@@ -13,19 +13,34 @@ workflow owns what, and the publishing rules that bite.
 `build.yml` is the entry point (pushes and PRs). It does not run the test suites itself: it holds
 `lint` (typecheck), `lint_format` (prettier, eslint, and the DuckDB/pg version-consistency guards),
 `runtime_test` (starts the built server bin under both `npx` with the Node shebang and a direct
-`bun run` on the bundle), `docker_smoke_test`, and `cross_platform_test`, which calls
-`cross-platform-tests.yml`.
+`bun run` on the bundle), `docker_smoke_test` (its steps are the local action
+`.github/actions/docker-smoke`, which `release-gates.yml` runs too), and `cross_platform_test`, which
+calls `cross-platform-tests.yml`.
+
+**What a merge waits for.** A merge waits only for the fast checks: `DCO`, `Typecheck`, `Lint and
+check formatting`, `npx test` and `Cross Platform Tests / Platform: (ubuntu-latest)`
+(the server unit shards and the client suites). The server component and integration suites, the
+Playwright suite and the Docker smoke test gate the release instead (`release-gates.yml`, see
+*Publishing*). On a pull request they still run, as information: a red one shows on the PR but does
+not block it. In the merge queue they do not run at all; their jobs are skipped by `if:`, and a
+skipped required check reports passed, so the queue moves whether or not the `main-2` ruleset still
+lists `Docker smoke test` and `Playwright (packages/app)`. On a push to `main` `build.yml` runs the
+Docker smoke test only to write the layer cache, and the release gate runs the rest. Nothing reverts
+a commit that turns a gate red: it holds the next release until someone fixes it or reverts it.
 
 `cross-platform-tests.yml` is `workflow_call`-only and is where the tests actually run: the SDK and
 Console suites (plus the SDK's two time-zone runs), the server unit, component and integration
 suites, the skills, examples, scripts, CLI and create-malloy-package tests, and the Linux-only CLI
 integration and scaffolder e2e suites. Its callers pick one of two shapes with its inputs:
 
-- **`linux: true`** (`build.yml`, every PR and every push to `main`): the whole suite on Linux, split
-  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/2, 2/2)`,
-  `Linux: server integration`, and `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. On the PR that introduced the split each ran 6-9 minutes, about 2 of them setup, and a PR waited about 12 minutes in all, against about 29 for the single Linux leg before.
-  A gate job, `Platform: (ubuntu-latest)`, needs all of them and fails unless every one passed. It
-  is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
+- **`linux: true`** (`build.yml`, every PR, queue entry and push to `main`): the Linux suites a merge
+  waits for, split into parallel jobs: `Linux: server unit (1/2, 2/2)` and
+  `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. **`linux_slow: true`** adds
+  `Linux: server component (1/3..3/3)` and `Linux: server integration`, behind a roll-up of their
+  own, `Linux: server component and integration`, which no ruleset requires: `build.yml` asks for
+  them on a PR only, and `release-gates.yml` on `main`. On the PR that introduced the split each ran 6-9 minutes, about 2 of them setup, and a PR waited about 12 minutes in all, against about 29 for the single Linux leg before.
+  A gate job, `Platform: (ubuntu-latest)`, needs the unit shards and the client job and fails
+  unless every one passed. It is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
@@ -86,7 +101,7 @@ A nightly failure is reported the way every scheduled run is today, by GitHub's 
 the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
 its own in each of them.
 
-A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
+A release does not re-run the suites: it releases a commit already on `main` whose gate marks pass,
 and `stage-npm` builds and checks the packages from that commit (Publishing, below).
 
 `app-playwright.yml` runs the browser suite on every PR, whatever its base (a PR stacked on another
@@ -101,10 +116,11 @@ spec files each shard runs are listed in `packages/app/tests/playwright/shards.j
 measured per-file durations. Shard 2 carries the least and also runs the model viewer pass.
 `shards.mjs check` runs first in every shard. It fails the shard when a spec is in no group, is in
 two, or a group names a file that is gone, so **a new spec must be added to `shards.json`**.
-A gate job, `Playwright (packages/app)`, needs every shard and fails unless all of them passed. It is the
-**only** required check for the suite, under the name the single job had before the split, so
-regrouping never touches branch protection. Do not make the shards required, and do not give one
-that name. Chromium's headless shell is cached under `PLAYWRIGHT_BROWSERS_PATH`, keyed on the
+A roll-up, `Playwright (packages/app)`, needs every shard and fails unless all of them passed, under
+the name the single job had before the split. The suite gates the release, not the merge:
+`release-gates.yml` calls this workflow and marks the commit `publisher/playwright` from the
+roll-up. On a PR it is information only, and in the queue the shards and the roll-up are skipped.
+Do not make the shards required, and do not give one that name. Chromium's headless shell is cached under `PLAYWRIGHT_BROWSERS_PATH`, keyed on the
 `@playwright/test` version. Credible's image has Chromium's system packages, so apt runs there only
 if the browser is missing a library. GitHub's image does not have them all, so it takes `--with-deps`.
 
@@ -194,9 +210,10 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
   and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
   name, which any token with `checks: write` could post. Each workflow names only jobs that test:
-  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `Docker smoke test`,
+  `build.yml` the Linux groups a merge waits for, `Typecheck`, `Lint and check formatting`,
   `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
-  `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
+  `app-playwright.yml` the shards. `build.yml` does not name the Docker smoke test or the component
+  and integration groups: the queue never runs them, so a red one on the PR does not stop a reuse. The two gates, `Platform: (ubuntu-latest)` and
   `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
 
 When it skips:
@@ -332,9 +349,13 @@ it is the merge base and not the tag.
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
   read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
-  and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
-  commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
-  `publisher/main-thread` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  and Windows), `main-thread` calls `main-thread-regression.yml`, `linux` calls
+  `cross-platform-tests.yml` again with `linux_slow` (the server component and integration suites),
+  `playwright` calls `app-playwright.yml`, and `docker-smoke` runs `.github/actions/docker-smoke`.
+  Each checks out `github.sha`, the commit the run started on, and **`mark`** marks that commit
+  `publisher/cross-platform`, `publisher/main-thread`, `publisher/linux`, `publisher/playwright` and
+  `publisher/docker-smoke` with the result. A release needs every one of them (`GATES` in
+  `scripts/release/statuses.mjs`). A cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -381,7 +402,7 @@ was staged).
   `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
-  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  first-parent commits since the newest release tag whose gate marks are all successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
   version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
   the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
@@ -466,6 +487,9 @@ it. Any other cancellation marks the gate failed.
 |---|---|---|
 | `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
 | `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
+| `publisher/linux` | `release-gates.yml` | The Linux server component and integration suites passed (or failed) on this commit |
+| `publisher/playwright` | `release-gates.yml` | The Playwright suite passed (or failed) on this commit |
+| `publisher/docker-smoke` | `release-gates.yml` | The Docker smoke test passed (or failed) on this commit |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
 | `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
 | `publisher/docker` | `mark-release` | This commit's release image was pushed |

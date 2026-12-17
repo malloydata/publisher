@@ -6,8 +6,8 @@
 # a bare 500 or sit silently in a state that reads as "still starting"; and a
 # package location the server only reads must not need to be writable.
 #
-# Run by build.yml's `docker_smoke_test` job against the image it just built
-# from the root Dockerfile, and runnable locally the same way:
+# Run by the Docker smoke test (.github/actions/docker-smoke) against the image
+# it just built from the root Dockerfile, and runnable locally the same way:
 #
 #   scripts/docker-smoke-fs-write-errors.sh malloy-publisher:smoke-test
 #

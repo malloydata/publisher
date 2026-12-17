@@ -73,8 +73,9 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
 - **What ships next:** read the "Next release" issue, or run
   `node scripts/release/next-release.mjs` for the plan of `HEAD`.
 - **Now, from what already passed:** run the `Release` workflow by hand with task `release`. It
-  takes the newest commit whose `publisher/cross-platform` and `publisher/main-thread` statuses (from
-  the CI evidence App, `malloy-publisher-ci-evidence[bot]`) are successes.
+  takes the newest commit whose gate statuses (`publisher/cross-platform`, `publisher/main-thread`,
+  `publisher/linux`, `publisher/playwright`, `publisher/docker-smoke`, from the CI evidence App,
+  `malloy-publisher-ci-evidence[bot]`) are all successes.
 - **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
   `main` (about an hour for the macOS and Windows legs), then task `release`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the

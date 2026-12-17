@@ -17,6 +17,17 @@ const marks = (cross: string, main: string) =>
       { state: cross, target_url: `https://runs/${cross}` },
     ],
     ["publisher/main-thread", { state: main, target_url: "https://runs/mt" }],
+    ...[
+      "publisher/linux",
+      "publisher/playwright",
+      "publisher/docker-smoke",
+    ].map(
+      (context) =>
+        [context, { state: "success", target_url: "https://runs/linux" }] as [
+          string,
+          { state: string; target_url: string },
+        ],
+    ),
   ]);
 
 describe("the gate state of each commit since the last release", () => {

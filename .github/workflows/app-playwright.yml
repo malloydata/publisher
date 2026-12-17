@@ -3,13 +3,30 @@
 
 name: App Playwright E2E
 
-# Every pull request, whatever its base, as build.yml does: a PR stacked on
-# another PR's branch changes the Console as much as one into main.
+# The browser suite gates the release, not the merge.
+#
+# - pull_request: every pull request, whatever its base, as build.yml does (a
+#   PR stacked on another PR's branch changes the Console as much as one into
+#   main). Information only once the `main-2` ruleset no longer requires
+#   `Playwright (packages/app)`.
+# - merge_group: nothing runs. The shards and the roll-up are skipped by
+#   `if:`, and a skipped required check reports passed, so the queue moves
+#   whether or not the ruleset still requires the roll-up.
+# - workflow_call: release-gates.yml's gate, a commit on main; the gate marks
+#   it publisher/playwright from the roll-up.
 on:
   pull_request:
-  # The merge queue: `Playwright (packages/app)` is a required check, so it
-  # runs on the queue's commit too.
   merge_group:
+  workflow_call:
+    inputs:
+      restore_cache:
+        description: >-
+          Restore and save the Bun install cache and Playwright's browser.
+          release-gates.yml passes false: a run that gates a publish reads no
+          Actions cache (CONTEXT.md).
+        type: boolean
+        required: false
+        default: true
 
 env:
   BUN_VERSION: 1.4.4
@@ -31,8 +48,12 @@ permissions:
 # waits: every merged commit is tested. (Keying those on github.ref with
 # cancel-in-progress off would still drop runs, because a group holds only one
 # pending run and a newer one cancels it.)
+#
+# The group names this workflow by a literal, not `github.workflow`: called
+# from release-gates.yml, `github.workflow` is the caller's name, and the
+# main-thread gate, called from the same run, would share the group and wait.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: app-playwright-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -98,7 +119,7 @@ jobs:
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
     needs: test_gate
-    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' && github.event_name != 'merge_group' }}
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +143,8 @@ jobs:
       # Bun, the retried install, API types, and `bun run build`, which builds
       # the SDK, the app and the server. The app needs no build of its own.
       - uses: ./.github/actions/setup-workspace
+        with:
+          restore-cache: ${{ format('{0}', inputs.restore_cache) != 'false' }}
 
       - name: Read the Playwright version
         id: playwright-version
@@ -131,6 +154,9 @@ jobs:
       # Keyed on the Playwright version, which pins the browser build: no
       # restore-keys, since another version's browser is never the one needed.
       - name: Cache Playwright's headless Chromium
+        # Outside a call `inputs.restore_cache` is null, which compares equal
+        # to false, so the test is on its text.
+        if: ${{ format('{0}', inputs.restore_cache) != 'false' }}
         uses: actions/cache@v5
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
@@ -240,14 +266,16 @@ jobs:
             packages/app/test-results-model-viewer
           retention-days: 7
 
-  # The required status check, under the name the single job had before the
-  # split, so branch protection did not change. Green only when every shard
-  # passed: a failed, cancelled or skipped shard fails it. `!cancelled()`
-  # rather than `always()`, so a cancelled run (a newer push to the PR)
-  # reports this check cancelled, not red. Never give a shard this name.
+  # The roll-up, under the name the single job had before the split. Green
+  # only when every shard passed: a failed, cancelled or skipped shard fails
+  # it. release-gates.yml marks the commit from it. `!cancelled()` rather than
+  # `always()`, so a cancelled run (a newer push to the PR) reports this check
+  # cancelled, not red. Skipped in the merge queue, where it reports passed
+  # for as long as the `main-2` ruleset still requires it. Never give a shard
+  # this name.
   playwright:
     name: Playwright (packages/app)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     needs:
       - test_gate
       - playwright_shard

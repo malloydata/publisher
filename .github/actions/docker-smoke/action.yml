@@ -1,0 +1,428 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The Docker smoke test: builds the production image with the release
+# Dockerfile, runs it, and checks that it boots, serves, writes as uid 1000
+# and carries what it should. This proves the image produced by `docker build`
+# actually boots, not just that the bundled .mjs executes under Bun (which
+# build.yml's runtime_test covers). One copy for its two callers:
+#
+# - build.yml's `Docker smoke test`: on a PR, as information (no ruleset
+#   requires it once the `main-2` ruleset drops it), and on a push to main,
+#   where it writes the donated runners' layer cache.
+# - release-gates.yml's `Gate (Docker smoke)`: a commit on main, marked
+#   publisher/docker-smoke. It writes no cache.
+#
+# Runs after actions/checkout with submodules. A caller that writes the
+# layer cache on Credible's runners needs `id-token: write`.
+
+name: Docker smoke test
+description: Build the production image, run it, and check that it serves.
+
+inputs:
+  bun-version:
+    description: The Bun version the version checks run under.
+    required: true
+  credible-runners:
+    description: >-
+      "true" on Credible's donated runners (vars.CREDIBLE_RUNNERS): the build
+      reads their registry layer cache rather than GitHub's Actions cache.
+    required: false
+    default: "false"
+  write-cache:
+    description: >-
+      "true" to write the layer cache (build.yml on a push to main only). On
+      Credible's runners this authenticates as the layer-cache writer, which
+      only main's OIDC subject can impersonate.
+    required: false
+    default: "false"
+  gha-cache:
+    description: >-
+      "false" to read no GitHub Actions cache on GitHub's runners. A release
+      gate passes "false": any `main` job can write `main`'s cache entries
+      (CONTEXT.md).
+    required: false
+    default: "true"
+  layer-cache:
+    description: The donated runners' registry layer cache.
+    required: false
+    default: us-central1-docker.pkg.dev/credibledata-oss-ci/layer-cache/publisher/smoke:buildcache
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Authenticate as the layer-cache writer
+      if: inputs.write-cache == 'true' && inputs.credible-runners == 'true'
+      uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: projects/160497775026/locations/global/workloadIdentityPools/oss-github/providers/github
+        service_account: layer-cache-writer@credibledata-oss-ci.iam.gserviceaccount.com
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: ${{ inputs.bun-version }}
+    # Version-contract gate that pairs with the offline LOAD smoke test below:
+    # that step proves the DuckLake extension is baked and loads offline; this
+    # one proves the catalog-format RANGE that engine supports (1.0 <= format
+    # <= its max) is still covered by the migration matrix. Derived purely from
+    # the pinned @duckdb/node-api version — it fails the build the moment a
+    # Malloy bump moves the engine to a minor line whose max DuckLake catalog
+    # format has not been verified and recorded (never an enumerated list).
+    - name: Check DuckLake catalog-format range contract
+      shell: bash
+      run: bun run validate-ducklake-catalog-range
+    # Derive the DuckDB CLI version from the engine Malloy resolves
+    # (@duckdb/node-api in bun.lock) so the image's baked CLI/extensions
+    # always match the runtime, regardless of the Dockerfile ARG default.
+    - name: Resolve DuckDB version from Malloy
+      id: duckdb
+      # And the runner's DuckDB extension mirror, which the Dockerfile's bake reads:
+      # set on Credible's runners, empty elsewhere.
+      run: |
+        echo "version=$(node scripts/duckdb-version.js)" >> "$GITHUB_OUTPUT"
+        echo "extension_mirror=${CI_DUCKDB_EXTENSION_MIRROR:-}" >> "$GITHUB_OUTPUT"
+      shell: bash
+    # The UTC date, passed as APT_REFRESH so the Dockerfile's `apt-get upgrade`
+    # layer rebuilds daily instead of being served from the build cache forever.
+    # Daily rather than weekly so a Debian fix published mid-week is picked up by
+    # the next build instead of waiting for the week to roll over.
+    - name: Date for the apt refresh
+      id: day
+      run: echo "value=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      shell: bash
+    - name: Build image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: ./Dockerfile
+        load: true
+        build-args: |
+          DUCKDB_VERSION=${{ steps.duckdb.outputs.version }}
+          APT_REFRESH=${{ steps.day.outputs.value }}
+          CI_DUCKDB_EXTENSION_MIRROR=${{ steps.duckdb.outputs.extension_mirror }}
+        tags: malloy-publisher:smoke-test
+        # The donated runners' registry cache when on them (GitHub's runners
+        # cannot reach it), GitHub's cache otherwise unless the caller turns
+        # it off. Only build.yml's push to main writes.
+        cache-from: >-
+          ${{ inputs.credible-runners == 'true' && format('type=registry,ref={0}', inputs.layer-cache)
+              || (inputs.gha-cache == 'true' && 'type=gha' || '') }}
+        # main first: `x && '' || y` yields y, since '' is falsy, so '' can only be the last alternative.
+        cache-to: >-
+          ${{ inputs.write-cache == 'true'
+              && (inputs.credible-runners == 'true' && format('type=registry,ref={0},mode=max', inputs.layer-cache) || 'type=gha,mode=max')
+              || '' }}
+    - name: Inspect image metadata
+      shell: bash
+      run: |
+        # Lock in the Dockerfile claims made for audit findings #7 and #8:
+        # both runtime ports must be EXPOSEd, and the OCI image labels
+        # that surface mount-path docs must be present. A LABEL syntax
+        # typo or a dropped EXPOSE line would otherwise only surface to
+        # users at deploy time.
+        set -e
+        exposed=$(docker inspect malloy-publisher:smoke-test \
+          --format='{{json .Config.ExposedPorts}}')
+        echo "ExposedPorts: $exposed"
+        echo "$exposed" | jq -e '."4000/tcp"' >/dev/null \
+          || { echo "✗ Missing EXPOSE 4000"; exit 1; }
+        echo "$exposed" | jq -e '."4040/tcp"' >/dev/null \
+          || { echo "✗ Missing EXPOSE 4040"; exit 1; }
+        echo "✓ All runtime ports declared"
+        labels=$(docker inspect malloy-publisher:smoke-test \
+          --format='{{json .Config.Labels}}')
+        echo "Labels: $labels"
+        for key in title description source documentation licenses; do
+          echo "$labels" | jq -e --arg k "org.opencontainers.image.$key" \
+            '.[$k] | strings | length > 0' >/dev/null \
+            || { echo "✗ Missing/empty OCI label: org.opencontainers.image.$key"; exit 1; }
+        done
+        echo "✓ All five OCI image labels present"
+        # Nobody starts an agent session inside the container, so the
+        # .mcp.json the server writes into its working directory could never
+        # be read there. The git-working-tree guard that would otherwise
+        # cover /publisher cannot fire, because .dockerignore excludes .git
+        # from the image, so this ENV is the only thing suppressing it. A new
+        # final stage or a stage reorder would drop it with nothing going
+        # red. Scope: this checks the smoke image built here. docker-image.yml
+        # builds its own from the same default final stage and asserts
+        # nothing, so a release built from an unchecked ref is not covered.
+        env_json=$(docker inspect malloy-publisher:smoke-test \
+          --format='{{json .Config.Env}}')
+        echo "$env_json" | jq -e 'index("PUBLISHER_MCP_CONFIG_FILE_ENABLED=false")' >/dev/null \
+          || { echo "✗ Image does not set PUBLISHER_MCP_CONFIG_FILE_ENABLED=false"; exit 1; }
+        echo "✓ .mcp.json creation suppressed in the image"
+        # The server runs as uid 1000, and the USER must stay numeric:
+        # Kubernetes' runAsNonRoot cannot verify a named user. A new final
+        # stage, or a USER line lost in a reorder, would put the server back
+        # on root with every other check here still passing.
+        user=$(docker inspect malloy-publisher:smoke-test --format='{{.Config.User}}')
+        [ "$user" = "1000:1000" ] \
+          || { echo "✗ Image USER is '${user:-<unset, root>}', expected 1000:1000"; exit 1; }
+        echo "✓ Image runs as uid 1000"
+    - name: Verify baked DuckDB extensions
+      shell: bash
+      run: |
+        # The image bakes the DuckDB extensions the server loads at runtime
+        # (the Dockerfile's duckdb-extensions stage runs bake-duckdb-extensions
+        # and the final image copies its ~/.duckdb/extensions). This asserts
+        # they are actually present and LOAD *offline* -- with the network cut
+        # off, so a load can only succeed from the baked on-disk cache, never a
+        # fallback download. Catches a broken bake, a version mismatch between
+        # the baked dir and the CLI, or the snowflake bundled-driver regression
+        # (we removed the external ADBC driver install).
+        set -e
+        version="${{ steps.duckdb.outputs.version }}"
+
+        # 1. The CLI version must match the version we baked against, or the
+        #    baked v<version>/ dir is invisible to it.
+        cli_version=$(docker run --rm --entrypoint duckdb \
+          malloy-publisher:smoke-test -noheader -list -c "SELECT version();")
+        echo "CLI version: $cli_version (expected v$version)"
+        echo "$cli_version" | grep -q "v$version" \
+          || { echo "✗ DuckDB CLI version != baked version"; exit 1; }
+
+        # 2. Each core extension must LOAD with no network (--network none).
+        #    INSTALL is a no-op when already baked; LOAD proves it's usable.
+        for ext in httpfs aws azure postgres ducklake excel; do
+          docker run --rm --network none --entrypoint duckdb \
+            malloy-publisher:smoke-test -c "INSTALL $ext; LOAD $ext;" \
+            || { echo "✗ core extension '$ext' failed to load offline"; exit 1; }
+          echo "✓ $ext loads offline"
+        done
+
+        # 3. The community extensions (bigquery, snowflake) must load offline too.
+        for ext in bigquery snowflake; do
+          docker run --rm --network none --entrypoint duckdb \
+            malloy-publisher:smoke-test -c "LOAD $ext;" \
+            || { echo "✗ community extension '$ext' failed to load offline"; exit 1; }
+          echo "✓ $ext loads offline"
+        done
+
+        # 4. snowflake does NOT self-provide its ADBC driver, whatever an earlier
+        #    version of this comment asserted. The extension is a wrapper over
+        #    libadbc_driver_snowflake.so, which the image installs separately.
+        #    LOAD succeeds without it and only snowflake_query() fails, so step 3
+        #    cannot see it missing -- which is how the image came to ship unable
+        #    to run a single Snowflake query.
+        #
+        #    4a. Structural: a driver beside EVERY directory holding the
+        #    extension. The Dockerfile places one per directory and asserts that
+        #    at least one exists; "at least one" and "one beside each" diverge if
+        #    a copy fails in a non-final loop iteration, because a pipeline's
+        #    status is its last command's. The explicit zero-match guard matters
+        #    for the same reason: `find | while read` succeeds vacuously when the
+        #    loop body never runs.
+        #    ADBC-SHIM: libadbc_driver_snowflake.so is currently the shim from
+        #    packages/server/adbc-shim/ and the upstream driver sits beside it as
+        #    libadbc_driver_snowflake.real.so, so BOTH are asserted per directory —
+        #    the shim alone loads and then fails every query when its driver is
+        #    missing, which is the exact failure this step exists to catch. When the
+        #    shim is removed, drop the .real.so line and this note.
+        docker run --rm --entrypoint sh malloy-publisher:smoke-test -c '
+          n=$(find /home/bun/.duckdb/extensions -name snowflake.duckdb_extension -printf "%h\n" | wc -l)
+          [ "$n" -gt 0 ] || { echo "no snowflake.duckdb_extension in the image"; exit 1; }
+          find /home/bun/.duckdb/extensions -name snowflake.duckdb_extension -printf "%h\n" \
+            | while read -r d; do
+                [ -f "$d/libadbc_driver_snowflake.so" ] || { echo "no driver beside $d"; exit 1; }
+                [ -f "$d/libadbc_driver_snowflake.real.so" ] || { echo "no real driver beside $d (ADBC-SHIM)"; exit 1; }
+              done' \
+          || { echo "✗ ADBC Snowflake driver (shim + real) not co-located with the extension"; exit 1; }
+        echo "✓ ADBC driver shim and real driver sit beside every snowflake.duckdb_extension"
+
+        #    4b. Functional: the driver actually LOADS. Presence cannot show that
+        #    -- a truncated or wrong-architecture .so sits there and fails to
+        #    dlopen, which 4a reports as perfectly fine.
+        #
+        #    Asserted by PROGRESS rather than by message. Offline with a bogus
+        #    secret the query fails whatever happens; what differs is how far it
+        #    gets. With the driver loaded it clears ADBC init and enters
+        #    Snowflake's login retry loop, so it is still running when the timeout
+        #    kills it (124). A missing or unloadable driver dies immediately.
+        #
+        #    Two properties follow, both measured against a real image, one with
+        #    the driver deleted and one with it truncated. It cannot rot: no error
+        #    text is matched, so a reworded message cannot quietly stop the check
+        #    from checking -- the failure this step exists to correct. And it
+        #    costs ~10s rather than the ~3.5 MINUTES that letting the login
+        #    retries exhaust takes. That wait is the retry loop itself and is not
+        #    avoidable by pointing the secret at loopback (measured: identical).
+        rc=0
+        docker run --rm --network none --entrypoint bash \
+          malloy-publisher:smoke-test -c \
+          "timeout 10 duckdb -c \"LOAD snowflake;
+             CREATE SECRET s (TYPE snowflake, ACCOUNT 'x', USER 'y', PASSWORD 'z');
+             SELECT * FROM snowflake_query('SELECT 1','s');\" >/dev/null 2>&1" \
+          >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -ne 124 ]; then
+          echo "✗ snowflake_query() died before reaching the network (exit $rc)"
+          echo "  the ADBC driver is missing or failed to load"
+          exit 1
+        fi
+        echo "✓ ADBC driver loads (a real query reaches Snowflake's login retry)"
+        echo "✓ All baked DuckDB extensions load offline"
+    - name: Start container
+      shell: bash
+      run: |
+        # A fresh named volume on publisher_data/, the way the Compose
+        # example runs it: Docker seeds it from the image's directory, so
+        # this boot is what shows the non-root server can write there.
+        docker run -d --name malloy-publisher-smoke \
+          -p 4000:4000 \
+          -v malloy-publisher-smoke-data:/publisher/publisher_data \
+          malloy-publisher:smoke-test
+        echo "Container ID: $(docker ps -q -f name=malloy-publisher-smoke)"
+    - name: Wait for server to reach 'serving' state
+      shell: bash
+      run: |
+        for i in $(seq 1 90); do
+          if ! docker ps -q -f name=malloy-publisher-smoke | grep -q .; then
+            echo "✗ Container exited"
+            echo "--- container logs ---"
+            docker logs malloy-publisher-smoke || true
+            exit 1
+          fi
+          status=$(curl -sf http://localhost:4000/api/v0/status || true)
+          state=$(echo "$status" | jq -r '.operationalState // empty')
+          echo "[${i}s] operationalState=${state:-<no response>}"
+          if [ "$state" = "serving" ]; then
+            echo "✓ Server is serving after ${i}s"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "✗ Server did not reach 'serving' within 90s"
+        echo "--- container logs ---"
+        docker logs malloy-publisher-smoke || true
+        exit 1
+    - name: Test /api/v0/environments
+      shell: bash
+      run: |
+        # This container mounts no config, so an empty list is the CORRECT
+        # answer and the assertion pins that rather than tolerating it: a
+        # `type == "array"` check alone passes for both an empty catalog and
+        # a full one, which is how an image that served nothing stayed green.
+        #
+        # This job only ever boots the image unconfigured, so it cannot also
+        # show that a configured image SERVES.
+        set -e
+        response=$(curl -s http://localhost:4000/api/v0/environments)
+        echo "API Response: $response"
+        echo "$response" | jq -e '. | type == "array"' >/dev/null \
+          || { echo "✗ /api/v0/environments did not return a JSON array"; exit 1; }
+        echo "$response" | jq -e '. | length == 0' >/dev/null \
+          || { echo "✗ unmounted image loaded environments it was never given"; exit 1; }
+        echo "✓ /api/v0/environments returned an empty JSON array"
+    - name: Assert the unconfigured boot says why it is empty
+      shell: bash
+      run: |
+        # The counts already distinguish "serving" from "serving nothing"
+        # (PUBLISHER_READY carries environments=/packages=/load_errors=), but
+        # nothing said WHY the numbers were zero, so an operator who forgot
+        # the config mount saw a healthy server and an empty catalog. Assert
+        # the reason is emitted, naming the path that was checked.
+        #
+        # One grep spanning both halves, not two independent ones: the
+        # bundled-default line in config.ts has the shape "No
+        # publisher.config.json found at <root>/publisher.config.json", so
+        # separate greps would pass on a notice naming the WRONG path as long
+        # as any other line carried the right one.
+        set -e
+        logs=$(docker logs malloy-publisher-smoke 2>&1)
+        echo "$logs" \
+          | grep -q "Serving with no environments: no publisher.config.json was found at /publisher/publisher.config.json" \
+          || { echo "✗ empty boot did not name its missing config"; echo "$logs" | tail -30; exit 1; }
+        echo "✓ the empty boot names its missing config"
+    - name: Assert the server writes as uid 1000
+      shell: bash
+      run: |
+        # The image's USER says what the container starts as; this says what
+        # the running server actually wrote as. Both writable places are
+        # checked: the server root, where publisher.db lives, and the named
+        # volume. Reaching serving proves neither: a server denied
+        # publisher_data/ still serves, with the environment it could not
+        # write reported under loadErrors.
+        set -e
+        docker exec malloy-publisher-smoke sh -c '
+          for f in /publisher/publisher.db /publisher/publisher_data /publisher/ducklake_data; do
+            [ -e "$f" ] || { echo "$f does not exist"; exit 1; }
+            owner=$(stat -c %u "$f")
+            [ "$owner" = 1000 ] || { echo "$f is owned by uid $owner"; exit 1; }
+          done
+          touch /publisher/publisher_data/.write-probe && rm /publisher/publisher_data/.write-probe' \
+          || { echo "✗ the server is not writing as uid 1000"; exit 1; }
+        echo "✓ publisher.db, publisher_data and ducklake_data are owned by uid 1000"
+    - name: Assert a fresh volume on ducklake_data takes a DuckLake write as uid 1000
+      shell: bash
+      # What the prepared directory is for: a named volume mounted there is
+      # seeded owned by uid 1000, so a DuckLake storage destination with a
+      # local bucketUrl can write Parquet into it with no chown. Uses the
+      # image's baked duckdb CLI and the ducklake extension offline, with a
+      # metadata-file catalog so no Postgres is needed. DATA_INLINING_ROW_LIMIT
+      # 0 forces a real Parquet file; a small table would otherwise be
+      # inlined into the metadata and the data path never written.
+      run: |
+        set -e
+        docker volume create smoke-ducklake >/dev/null
+        trap 'docker volume rm -f smoke-ducklake >/dev/null' EXIT
+        docker run --rm --network none -v smoke-ducklake:/publisher/ducklake_data \
+          --entrypoint duckdb malloy-publisher:smoke-test -noheader -list -c "
+            LOAD ducklake;
+            ATTACH 'ducklake:/publisher/ducklake_data/meta.ducklake' AS l
+              (DATA_PATH '/publisher/ducklake_data/data/', DATA_INLINING_ROW_LIMIT 0);
+            CREATE TABLE l.t AS SELECT range AS x FROM range(1000);
+            SELECT count(*) FROM l.t;" | grep -qx 1000 \
+          || { echo "✗ a fresh ducklake_data volume is not writable by uid 1000"; exit 1; }
+        docker run --rm -v smoke-ducklake:/d --entrypoint sh malloy-publisher:smoke-test \
+          -c 'find /d -name "*.parquet" -user 1000 | grep -q .' \
+          || { echo "✗ no Parquet file written as uid 1000"; exit 1; }
+        echo "✓ a fresh ducklake_data volume takes a DuckLake write as uid 1000"
+    - name: Assert the image runs on Bun and carries no Node or Python runtime
+      shell: bash
+      run: |
+        # The server is a Bun process and nothing in it spawns `node`, so the
+        # image installs no Node: the NodeSource package would also bring in
+        # python3 and its unfixed Debian CVEs. This pins that decision. Three
+        # things are checked against the running container: PID 1 is Bun (the
+        # image's CMD), a `node` command resolves to the Bun fallback the
+        # oven/bun base provides rather than to a real Node, and python3 is
+        # absent. Reaching 'serving' alone shows the server boots, not that
+        # a real Node did not quietly come back.
+        set -e
+        docker exec malloy-publisher-smoke sh -c '
+          exe=$(basename "$(readlink /proc/1/exe)")
+          [ "$exe" = bun ] || { echo "PID 1 is $exe, not bun"; exit 1; }
+          runtime=$(node -e "console.log(typeof Bun)")
+          [ "$runtime" = object ] || { echo "node resolves to a runtime where typeof Bun is $runtime, not Bun"; exit 1; }
+          if command -v python3 >/dev/null 2>&1; then echo "python3 is installed: $(command -v python3)"; exit 1; fi' \
+          || { echo "FAIL: the image is expected to run on Bun with no Node or Python runtime"; exit 1; }
+        echo "OK: PID 1 is Bun, node resolves to Bun, and python3 is absent"
+    - name: Assert package mounts need no writes, and a refused access names its errno
+      shell: bash
+      # The step above proves the server CAN write where the image prepared
+      # it to. This one proves a root-owned or read-only package mount still
+      # loads (nothing is written beside a zip), and that a write the uid-1000
+      # server cannot make -- a publisher_data volume left root-owned by a
+      # 0.8.x, an unreadable config or credentials file -- is reported with
+      # its errno rather than a bare 500. Its own containers and volumes, on
+      # their own ports, so the container above is untouched. Extracted to a
+      # script so it runs identically on a laptop.
+      run: scripts/docker-smoke-fs-write-errors.sh malloy-publisher:smoke-test
+    - name: Assert the image serves a storefront query
+      shell: bash
+      run: scripts/docker-smoke-query.sh malloy-publisher:smoke-test
+    - name: Assert every external imports from the pruned image
+      shell: bash
+      run: scripts/docker-smoke-externals.sh malloy-publisher:smoke-test
+    - name: Container logs (always)
+      shell: bash
+      if: always()
+      run: docker logs malloy-publisher-smoke || true
+    - name: Cleanup
+      shell: bash
+      if: always()
+      run: |
+        docker rm -f malloy-publisher-smoke || true
+        docker volume rm malloy-publisher-smoke-data || true

@@ -49,6 +49,26 @@ describe("latestByContext", () => {
     const one = latestByContext([status(GATES[0], "success")], APP);
     expect(passed(one)).toBe(false);
   });
+
+  // The suites no merge waits for gate the release instead, so a commit
+  // marked only by the macOS/Windows and main-thread gates is not released.
+  it("holds a commit whose Linux, Playwright or Docker smoke gate has not passed", () => {
+    expect(GATES).toEqual([
+      "publisher/cross-platform",
+      "publisher/main-thread",
+      "publisher/linux",
+      "publisher/playwright",
+      "publisher/docker-smoke",
+    ]);
+    const older = latestByContext(
+      [
+        status("publisher/cross-platform", "success"),
+        status("publisher/main-thread", "success"),
+      ],
+      APP,
+    );
+    expect(passed(older)).toBe(false);
+  });
 });
 
 describe("newestPassing", () => {

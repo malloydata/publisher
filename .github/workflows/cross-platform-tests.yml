@@ -3,12 +3,16 @@
 
 # Where the test suites run. Two shapes, chosen by the caller:
 #
-# - `linux` (build.yml, every PR and every push to main): the whole suite on
-#   Linux, split across parallel jobs so a PR waits about as long as its
-#   slowest group rather than the sum. The `Platform: (ubuntu-latest)` job
-#   needs every one of them and is the single required status check for the
-#   lot, so splitting or rebalancing the groups never touches branch
-#   protection.
+# - `linux` (build.yml, every PR, queue entry and push to main): the Linux
+#   suites a merge waits for, split across parallel jobs so a PR waits about
+#   as long as its slowest group rather than the sum: the server unit shards
+#   and the client suites. The `Platform: (ubuntu-latest)` job needs every one
+#   of them and is the single required status check for the lot, so
+#   splitting or rebalancing the groups never touches branch protection.
+# - `linux_slow` (build.yml on a PR, as information; release-gates.yml's gate
+#   on main): the server component shards and the server integration suite.
+#   No merge waits for them. `Linux: server component and integration` needs
+#   all of them, and release-gates.yml marks the commit from it.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
 #   whole suite on each OS, split the same way into seven jobs: the server
@@ -29,6 +33,13 @@ on:
         type: boolean
         required: false
         default: true
+      linux_slow:
+        description: >-
+          Run the server component and integration suites on Linux. They gate
+          a release, not a merge.
+        type: boolean
+        required: false
+        default: false
       macos_windows:
         description: Run the whole suite on macOS and on Windows, split into parallel jobs.
         type: boolean
@@ -37,7 +48,8 @@ on:
       skip_tests:
         description: >-
           build.yml's test gate skips (.github/actions/test-gate): the Linux
-          groups skip and the `Platform: (ubuntu-latest)` gate passes.
+          groups skip, `linux_slow`'s too, and the `Platform: (ubuntu-latest)`
+          gate passes.
         type: boolean
         required: false
         default: false
@@ -87,7 +99,7 @@ jobs:
 
   linux_server_component:
     name: "Linux: server component (${{ matrix.shard }}/3)"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux_slow && !inputs.skip_tests
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +176,7 @@ jobs:
 
   linux_server_integration:
     name: "Linux: server integration"
-    if: inputs.linux && !inputs.skip_tests
+    if: inputs.linux_slow && !inputs.skip_tests
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -248,10 +260,12 @@ jobs:
         run: bun run --cwd packages/create-malloy-package test:e2e
         shell: bash
 
-  # The required status check for the Linux suite, under the name the single
-  # Linux leg had before the split, so branch protection did not change for
-  # it. Green only when every Linux job above passed: a failed, cancelled or
-  # skipped group fails it. `!cancelled()` rather than `always()`, so a
+  # The required status check for the Linux suites a merge waits for, under
+  # the name the single Linux leg had before the split, so branch protection
+  # did not change for it. Green only when the server unit shards and the
+  # client suites passed: a failed, cancelled or skipped group fails it. The
+  # component and integration suites are not in it: they gate the release
+  # (`linux_slow`, below). `!cancelled()` rather than `always()`, so a
   # cancelled run reports this check cancelled, not red.
   #
   # The name is an expression on purpose. A caller that passes `linux: false`
@@ -265,9 +279,7 @@ jobs:
       ${{ inputs.linux && 'Platform: (ubuntu-latest)' || 'Linux gate (not requested)' }}
     if: ${{ !cancelled() && inputs.linux }}
     needs:
-      - linux_server_component
       - linux_server_unit
-      - linux_server_integration
       - linux_clients
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -285,6 +297,32 @@ jobs:
           failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
           if [ -n "$failed" ]; then
             echo "::error::Linux test groups did not pass: $failed"
+            exit 1
+          fi
+        shell: bash
+
+  # The roll-up over the component and integration suites. release-gates.yml
+  # marks the commit from it (publisher/linux). On a PR it is information
+  # only: no ruleset requires it, so a red one does not block a merge. Green
+  # only when every one of them passed. Skipped when not asked for, or when
+  # build.yml's test gate skips.
+  linux_slow:
+    name: "Linux: server component and integration"
+    if: ${{ !cancelled() && inputs.linux_slow && !inputs.skip_tests }}
+    needs:
+      - linux_server_component
+      - linux_server_integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the component and integration suites to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')
+          if [ -n "$failed" ]; then
+            echo "::error::Linux component and integration jobs did not pass: $failed"
             exit 1
           fi
         shell: bash

@@ -22,7 +22,13 @@ import { fileURLToPath } from "node:url";
 import { repo, request } from "./github.mjs";
 
 /** The marks a commit needs before it is released. */
-export const GATES = ["publisher/cross-platform", "publisher/main-thread"];
+export const GATES = [
+  "publisher/cross-platform",
+  "publisher/main-thread",
+  "publisher/linux",
+  "publisher/playwright",
+  "publisher/docker-smoke",
+];
 
 /** The marks the release flow adds to a commit. */
 export const MARKS = {

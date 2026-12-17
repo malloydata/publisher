@@ -106,11 +106,14 @@ jobs:
             elif grep -qE 'The operation was canceled\.|A task was canceled\.|exit code 130\.' <<<"$msgs"; then
               lost="$lost $name"
             elif [ "$name" = "Cross Platform Tests / Platform: (ubuntu-latest)" ] \
+              || [ "$name" = "Cross Platform Tests / Linux: server component and integration" ] \
               || [ "$name" = "Playwright (packages/app)" ] \
-              || [ "$name" = "Gate (macOS, Windows) / Platform: (macOS, Windows)" ]; then
-              # A gate over sharded jobs (cross-platform-tests.yml's Linux gate, app-playwright.yml's
-              # roll-up, the release gates' macOS and Windows roll-up), which fails when a shard does:
-              # the shards decide. By job name, so a rename there must change here.
+              || [ "$name" = "Gate (macOS, Windows) / Platform: (macOS, Windows)" ] \
+              || [ "$name" = "Gate (Linux) / Linux: server component and integration" ] \
+              || [ "$name" = "Gate (Playwright) / Playwright (packages/app)" ]; then
+              # A gate over sharded jobs (cross-platform-tests.yml's two Linux roll-ups,
+              # app-playwright.yml's roll-up, and the same roll-ups in the release gates), which fails
+              # when a shard does: the shards decide. By job name, so a rename there must change here.
               :
             else
               other="$other $name"

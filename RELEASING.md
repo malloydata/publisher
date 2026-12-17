@@ -238,7 +238,8 @@ changes nothing about what ships.
                                  │       one version; mark publisher/canary; comment on its PRs
                                  │
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
-                                      on the newest commit         publisher/main-thread
+                                      on the newest commit         /main-thread, /linux,
+                                                                   /playwright, /docker-smoke
                                          │
                                          ▼
                      on the schedule: newest commit since the last release whose marks pass
@@ -262,15 +263,18 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
    canary gets the version it published, or the failure and its run link.
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
-   requests run it on Linux only) and the main-thread regression check against the anchor release.
-   Each marks the commit it tested with a commit status, `publisher/cross-platform` and
-   `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
+   requests run it on Linux only), the main-thread regression check against the anchor release, and
+   the Linux suites no merge waits for: the server component and integration suites, the
+   Playwright suite and the Docker smoke test. Each marks the commit it tested with a commit status
+   (`publisher/cross-platform`, `publisher/main-thread`, `publisher/linux`, `publisher/playwright`,
+   `publisher/docker-smoke`), success or failure. A gate passes only when its own jobs ran and
+   passed: macOS and Windows both, not just a green run. A red gate holds the release, never a
+   merge. Nothing is reverted for you: whoever broke it fixes it, with a fix or a revert. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **On its schedule, the release takes the newest commit since the last release that carries both
-   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
+3. **On its schedule, the release takes the newest commit since the last release that carries every
+   gate mark as a success.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
    off the hour, since GitHub delays scheduled runs most at the top of the hour.
    Nothing else depends on it, so releasing more often is a change to that one line. It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
