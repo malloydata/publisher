@@ -195,6 +195,9 @@ describe("the deprecation register", () => {
       it("caps a new entry with nothing to wait on at two minors", () => {
          expect(problems({ removeIn: "0.29.0" })).toEqual([]);
          expect(problems({ removeIn: "0.30.0" })).toHaveLength(1);
+         // Past a major, too; only 1.0.0 is exempt.
+         expect(problems({ removeIn: "1.1.0" })).toHaveLength(1);
+         expect(problems({ removeIn: "1.0.0" })).toEqual([]);
          expect(
             problems({
                removeIn: "0.30.0",
@@ -226,6 +229,13 @@ describe("the deprecation register", () => {
             problems(waits([{ ...slip, date: "2026-12-18" }])),
          ).toHaveLength(1);
          expect(problems(waits([slip, slip, slip]))).toHaveLength(1);
+         // A date that is not a real day, which a string compare would pass.
+         for (const date of ["2026-02-30", "2026-13-01", "2026-1-05"]) {
+            expect([date, problems(waits([{ ...slip, date }]))]).toEqual([
+               date,
+               [expect.stringContaining("is not a YYYY-MM-DD day")],
+            ]);
+         }
       });
 
       it("finds a counted label no seam records, and passes one a helper records", () => {

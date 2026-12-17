@@ -9,10 +9,12 @@
  * "Now" is PUBLISHER_RELEASE_VERSION when it is set: the release workflow's
  * `deprecation-gate` job runs this spec with the version it is about to
  * publish, before either stage job builds a package or an image, so a
- * release at or past a due removal stops there. Otherwise (pull requests and main) it is the newest Publisher
- * release tag (`v*`) reachable from HEAD: a version already released, so an
- * entry the next minor removes never turns main red before that release is
- * cut. A clone with no tags judges nothing.
+ * release at or past a due removal stops there. That job is the gate.
+ * Otherwise it is the newest Publisher release tag (`v*`) reachable from
+ * HEAD: a version already released, so an entry the next minor removes never
+ * turns main red before that release is cut. A clone with no tags judges
+ * nothing, and CI's pull-request and main checkouts are shallow and carry no
+ * tags, so there it is a local check for a developer's full clone.
  */
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
