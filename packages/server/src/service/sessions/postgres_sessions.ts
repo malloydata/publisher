@@ -756,6 +756,8 @@ const DECLARED: SessionDriver<PgSession> = {
 export function declarePostgresConnection(args: {
    connectionName: string;
    environment?: string;
+   /** The connection's own pool sizes, which /status reports before it opens. */
+   poolSizes?: { query?: number; build?: number };
 }): () => Promise<void> {
    const member = sessionBroker().register<PgSession>({
       groupKey: "declared",
@@ -763,6 +765,7 @@ export function declarePostgresConnection(args: {
       ...(args.environment !== undefined
          ? { environment: args.environment }
          : {}),
+      ...(args.poolSizes ? { poolSizes: args.poolSizes } : {}),
       reuse: false,
       declared: true,
       driver: DECLARED,

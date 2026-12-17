@@ -3055,12 +3055,14 @@ export function buildEnvironmentMalloyConfig(
          const pg = metadata.apiConnection.postgresConnection;
          if (metadata.apiConnection.type !== POSTGRES.type || !pg) continue;
          if (metadata.proxy) {
+            const poolSizes = connectionPoolSizes(metadata.apiConnection);
             declarations.push(
                declarePostgresConnection({
                   connectionName: name,
                   ...(environmentName !== undefined
                      ? { environment: environmentName }
                      : {}),
+                  ...(poolSizes ? { poolSizes } : {}),
                }),
             );
             continue;

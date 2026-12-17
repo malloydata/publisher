@@ -354,6 +354,8 @@ interface Conn<S> {
    gens: Map<string, Gen<S>>;
    /** The generation new statements go to: the newest pool member's. */
    current?: Gen<S>;
+   /** A declared connection's own pool sizes, for /status before its first generation. */
+   declaredSizes?: Partial<Record<PoolClass, number>>;
    /** Statements in flight. */
    statements: number;
    /** Every session lent now, by its waiter: the exhaustion log's `holders`. */
@@ -551,6 +553,10 @@ export class SessionBroker {
          };
          this.conns.set(key, conn as Conn<unknown>);
       }
+      if (spec.declared) {
+         if (spec.poolSizes) conn.declaredSizes = spec.poolSizes;
+         else delete conn.declaredSizes;
+      }
       const gen = spec.declared ? undefined : this.genFor(conn, spec);
       if (gen) gen.members++;
       const member: Member<S> = {
@@ -717,8 +723,13 @@ export class SessionBroker {
    }
 
    /** A pool's size: the generation's own, else the setting. */
-   private sizeOf<S>(gen: Gen<S> | undefined, cls: PoolClass): number {
-      const own = gen?.sizes?.[cls];
+   private sizeOf<S>(
+      gen: Gen<S> | undefined,
+      cls: PoolClass,
+      conn?: Conn<S>,
+   ): number {
+      // With no generation yet, a declared connection's own sizes.
+      const own = gen ? gen.sizes?.[cls] : conn?.declaredSizes?.[cls];
       if (own !== undefined && own >= 1) return own;
       const limits = this.limits();
       return cls === "query" ? limits.queryPoolSize : limits.buildPoolSize;
@@ -836,11 +847,16 @@ export class SessionBroker {
          open,
          inUse,
          waiting,
-         size: conn.role === "attach" ? open : this.sizeOf(conn.current, cls),
+         size:
+            conn.role === "attach"
+               ? open
+               : this.sizeOf(conn.current, cls, conn),
          sizeEffective:
             conn.role === "attach"
                ? open
-               : this.effectiveSize(conn.current, cls),
+               : conn.current
+                 ? this.effectiveSize(conn.current, cls)
+                 : this.sizeOf(undefined, cls, conn),
       };
    }
 

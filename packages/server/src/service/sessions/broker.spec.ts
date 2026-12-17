@@ -1892,3 +1892,25 @@ describe("a catalog read's wait (phase 2)", () => {
       await catalog.close();
    });
 });
+
+describe("a declared connection's sizes", () => {
+   it("reports its own pool sizes in /status before it opens a session", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits());
+      const declared = broker.register<FakeSession>({
+         groupKey: "declared",
+         connectionName: "tunnelled",
+         environment: "e",
+         reuse: false,
+         declared: true,
+         poolSizes: { query: 7, build: 3 },
+         driver: f.driver,
+      });
+      expect(broker.connectionStatus()[0].sessions).toMatchObject({
+         query: { size: 7, sizeEffective: 7, open: 0 },
+         build: { size: 3, sizeEffective: 3 },
+      });
+      expect(f.opened).toHaveLength(0);
+      await declared.close();
+   });
+});
