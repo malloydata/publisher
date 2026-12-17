@@ -1033,6 +1033,126 @@ describe.skipIf(!SUPERUSER)(
          ]);
       });
 
+      /** Replaces the existence check every create makes, for one test. */
+      const withExistsCheck = async <T>(
+         check: (
+            real: () => Promise<boolean>,
+            call: number,
+         ) => Promise<boolean>,
+         run: () => Promise<T>,
+      ): Promise<T> => {
+         const proto = CatalogAdmin.prototype as unknown as {
+            catalogExists: (...args: unknown[]) => Promise<boolean>;
+         };
+         const real = proto.catalogExists;
+         let calls = 0;
+         proto.catalogExists = function (this: unknown, ...args: unknown[]) {
+            return check(() => real.apply(this, args), ++calls);
+         };
+         try {
+            return await run();
+         } finally {
+            proto.catalogExists = real;
+         }
+      };
+
+      // The winner's create commits while the slower one is past its own
+      // check: the attach that follows meets a real catalog, which DuckLake
+      // opens without a word when the settings allow it.
+      for (const [first, second] of [
+         [false, true],
+         [true, false],
+         [true, true],
+      ] as const) {
+         it(`refuses a create that loses the race for a catalog, encrypted ${first} then ${second}, rather than opening the winner's`, async () => {
+            const name = `ds_race_${first}_${second}`;
+            const create = (encrypted: boolean, which: string) =>
+               admin.createCatalog({
+                  name,
+                  dataPath: join(root, `${name}_${which}`),
+                  encrypted,
+               });
+            let firstChecked!: () => void;
+            const checked = new Promise<void>((r) => (firstChecked = r));
+            let secondEntered!: () => void;
+            const entered = new Promise<void>((r) => (secondEntered = r));
+            let winner!: Promise<unknown>;
+            let loser!: Promise<unknown>;
+            const results = await withExistsCheck(
+               async (real, call) => {
+                  if (call === 1) {
+                     // The first create's check: it waits for the second to
+                     // check too, which a create that holds the catalog's
+                     // lock never lets happen, so the wait is bounded.
+                     const found = await real();
+                     firstChecked();
+                     await Promise.race([
+                        entered,
+                        new Promise((r) => setTimeout(r, 1_000)),
+                     ]);
+                     return found;
+                  }
+                  if (call === 2) {
+                     // The second check reads now and answers once the first
+                     // create has finished.
+                     secondEntered();
+                     const found = await real();
+                     await Promise.race([winner, loser]).catch(() => undefined);
+                     return found;
+                  }
+                  return real();
+               },
+               async () => {
+                  winner = create(first, "a");
+                  await checked;
+                  loser = create(second, "b");
+                  return Promise.allSettled([winner, loser]);
+               },
+            );
+            expect(results[0].status).toBe("fulfilled");
+            expect(results[1].status).toBe("rejected");
+            const refused = (results[1] as PromiseRejectedResult).reason;
+            expect(refused).toBeInstanceOf(CatalogAdminError);
+            expect([refused.status, refused.reason]).toEqual([
+               409,
+               "CATALOG_EXISTS",
+            ]);
+            expect((await admin.getCatalog(name)).encrypted).toBe(first);
+         });
+      }
+
+      // A catalog made by something other than a create of this API, after
+      // the check: the attach either fails on it or opens it.
+      for (const [first, second] of [
+         [false, true],
+         [true, false],
+      ] as const) {
+         it(`refuses a create whose catalog appeared after its check, encrypted ${first} then ${second}`, async () => {
+            const name = `ds_stale_${first}_${second}`;
+            await admin.createCatalog({
+               name,
+               dataPath: join(root, `${name}_a`),
+               encrypted: first,
+            });
+            const error = await withExistsCheck(
+               async (real, call) => (call === 1 ? false : real()),
+               () =>
+                  refusal(
+                     admin.createCatalog({
+                        name,
+                        dataPath: join(root, `${name}_b`),
+                        encrypted: second,
+                     }),
+                  ),
+            );
+            expect([error.status, error.reason]).toEqual([
+               409,
+               "CATALOG_EXISTS",
+            ]);
+            expect((await admin.getCatalog(name)).encrypted).toBe(first);
+         });
+      }
+
       describe("schemas", () => {
          const catalog = "ds_schemas";
          const csv = (dir: string, file: string, rowCount: number) => {
