@@ -655,6 +655,37 @@ def run_status(*, stopped: bool, moved: Any, items: int, void: int,
 # reported as the model fields it reads, and a field read through a join by
 # its dotted path. This is the one reader of it.
 
+# What a stored get_context call keeps of each source card (`rankedSummary.cards`): the source, its package,
+# its model file, and the names of the joins the card lists (`source_info.joins`). The join names are what
+# Score reads to say a field on a joined source's own card was within reach (score_rules.found_on).
+CARD_FIELDS = ("source", "package", "model_path", "joins")
+
+
+def cards_of(payload: Any) -> list[list[Any]]:
+    """Each source card of a response as [source, package, model path, [join names]] (CARD_FIELDS), in
+    order. Kept because the entity ids are deduplicated: the same source returned on two cards shows only
+    here. And because a card's join list is in no entity id."""
+    out = []
+    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
+        info = (node.get("source_info") or {}) if isinstance(node, dict) else {}
+        rid = info.get("resource_id") or {}
+        if rid.get("source"):
+            joins = [j["name"] for j in info.get("joins") or [] if isinstance(j, dict) and j.get("name")]
+            out.append([rid["source"], rid.get("package"), rid.get("model_path"), joins])
+    return out
+
+
+def card_joins(event: dict[str, Any]) -> dict[str, list[str]]:
+    """The joins each source's card listed in one stored call: {source: [join names]}. A call stored
+    before the join names were kept lists none."""
+    out: dict[str, list[str]] = {}
+    for card in ((event.get("rankedSummary") or {}).get("cards")) or []:
+        if isinstance(card, list) and card and len(card) > 3:
+            out.setdefault(card[0], [])
+            out[card[0]] += [j for j in card[3] or [] if j not in out[card[0]]]
+    return out
+
+
 def query_shape(path: Any) -> dict[str, Any] | None:
     """A query's shape from its path report (`path.query`), or None when the
     server sent none."""

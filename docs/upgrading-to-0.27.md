@@ -6,20 +6,36 @@ SPDX-License-Identifier: MIT
 # Upgrading to 0.27
 
 0.27.0 is a breaking minor. Postgres and SQL Server sessions are pooled per connection, no longer
-per database, so a database's session total changes: read [the first section](#1-session-totals-change-first)
-before you upgrade. This guide lists every change by who has to act:
+per database, so a database's session total changes: read
+[Session totals change first](#session-totals-change-first) before you upgrade. This guide lists
+every change by who has to act:
 
-1. [Session totals change first](#1-session-totals-change-first): what a database may now hold, and
-   what to set.
-2. [Operators](#2-operators): retired and new settings, connection fields, catalog reads, connection
-   tests, attaches, metrics.
-3. [API clients and hosts](#3-api-clients-and-hosts): the 503's `pool`, `/status`.
-4. [Check before you upgrade](#4-check-before-you-upgrade).
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
+3. [Operators](#3-operators): settings, startup, logs and metrics.
+4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
-The design is in [database-sessions.md](database-sessions.md); sizing is in
-[connections.md](connections.md#sizing-database-sessions).
+The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
+the full note for each change. The session design is in [database-sessions.md](database-sessions.md);
+sizing is in [connections.md](connections.md#sizing-database-sessions).
 
-## 1. Session totals change first
+## 1. Package authors (models)
+
+| Situation | 0.26.x | 0.27.0 | What to do |
+| --------- | ------ | ------ | ---------- |
+
+## 2. API clients and hosts
+
+| Field | 0.26.x | 0.27.0 | What to do |
+| --- | --- | --- | --- |
+| `pool` on `503 CONNECTION_POOL_EXHAUSTED` (and on a build failure's `connection_pool_exhausted`) | `connection`, `lane`, the database's `cap` | `class` (`query` or `build`) and, for a catalog read, `catalogConnection: true`, beside `lane` (kept for 0.27, `metadata` for a catalog read); `cap` is that pool's size in force, or the login burst on a connection test's refusal | Read `class` and `catalogConnection`; stop reading `lane` before the next minor |
+| `pool.cause` | `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate`, `total` | `lane` and `statements` are no longer sent (still listed in the schema for 0.27, removed after) | Treat `cap` as "the connection's pool is full" |
+| `GET /api/v0/status` `connections` | — | One entry per connection, `{ environment, connection, sessions }`: its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`), its breaker, and its catalog connection's `query` pool and breaker | Read it in place of `databases` |
+| `GET /api/v0/status` `databases` | One entry per database, every connection that reached it | Still served, deprecated: one entry per connection, its catalog connection counted in | Move to `connections` |
+
+## 3. Operators
+
+### Session totals change first
 
 0.25 put every Postgres and SQL Server session of a database in one budget, shared by every
 connection and environment that reached it. Its upgrade guide said so: three connections to one
@@ -57,18 +73,8 @@ no database-wide check, and nothing is translated from the retired settings: a d
 `PUBLISHER_POSTGRES_POOL_MAX` or `PUBLISHER_SESSIONS_PER_DATABASE` gets the default pools, 10 per
 connection per server, with a startup warning naming the setting, until it sets the new ones.
 
-| Configured | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
-| `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, `--sessions-per-database`), and its old names `postgres.poolMax` (`PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | The most sessions this server opened on one database, shared by every connection that reached it (default 5) | Warned at startup and ignored: it sizes nothing, and nothing is translated from it. Refused in a later release | Set `sessions.queryPoolSize` and `sessions.buildPoolSize` (or each connection's fields) for the total you want: per connection per server, query + build + query |
-| `sessions.statementsPerDatabase` (`PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE`) | Statements in flight per database | Warned at startup and ignored: a pool's size is its statement limit. Refused in a later release | Remove it; size the pools instead |
-| A connection's `sessionLimit` | Lowered its database's cap | Accepted and ignored, with a warning at load naming the connection, `queryPoolSize` and `buildPoolSize`. Refused in a later release | Replace it with the connection's `queryPoolSize` and `buildPoolSize` |
-| Several connections to one database | One cap, shared; one connection's queries could wait behind another's | Each connection its own pools, login rate and refusal breaker | Count every connection in the database's total |
-| Catalog reads (schema, catalog and collation reads, a package load's reads, a bind's reads, the `.sql()` schema read) | A `metadata` lane of the database's cap, at most 2 at once per database | The connection's catalog connection, its `query` pool sized like the connection's (4 at the default), so up to 4 per connection per server. A database that refused catalog work for lock or shared memory (`53200`) under many connections sees more of it at once | Lower `queryPoolSize` for connections to such a database, or run fewer connections to it |
-
 The retired settings go through Publisher's list of retired settings (warned and ignored). They
 move into the deprecation register, and are refused at startup, in the minor after 0.27.
-
-## 2. Operators
 
 ### New settings and connection fields
 
@@ -88,7 +94,12 @@ connection): a queue per pool, a login bucket and a breaker per connection.
 ### Behavior
 
 | Configured | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
+| ---------- | ------ | ------ | ---------- |
+| `sessions.perDatabase` (`PUBLISHER_SESSIONS_PER_DATABASE`, `--sessions-per-database`), and its old names `postgres.poolMax` (`PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | The most sessions this server opened on one database, shared by every connection that reached it (default 5) | Warned at startup and ignored: it sizes nothing, and nothing is translated from it. Refused in a later release | Set `sessions.queryPoolSize` and `sessions.buildPoolSize` (or each connection's fields) for the total you want: per connection per server, query + build + query |
+| `sessions.statementsPerDatabase` (`PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE`) | Statements in flight per database | Warned at startup and ignored: a pool's size is its statement limit. Refused in a later release | Remove it; size the pools instead |
+| A connection's `sessionLimit` | Lowered its database's cap | Accepted and ignored, with a warning at load naming the connection, `queryPoolSize` and `buildPoolSize`. Refused in a later release | Replace it with the connection's `queryPoolSize` and `buildPoolSize` |
+| Several connections to one database | One cap, shared; one connection's queries could wait behind another's | Each connection its own pools, login rate and refusal breaker | Count every connection in the database's total |
+| Catalog reads (schema, catalog and collation reads, a package load's reads, a bind's reads, the `.sql()` schema read) | A `metadata` lane of the database's cap, at most 2 at once per database | The connection's catalog connection, its `query` pool sized like the connection's (4 at the default), so up to 4 per connection per server. A database that refused catalog work for lock or shared memory (`53200`) under many connections sees more of it at once | Lower `queryPoolSize` for connections to such a database, or run fewer connections to it |
 | A login the database refuses for lack of connections (`53300`; SQL Server 17809, 10928, 10929, 10936) | Lowered the database's cap, for every connection that reached it | Lowers that connection's two pools in proportion, never past the lowered cap together; another connection to the same database is untouched until it meets the refusal itself | Nothing |
 | A package load's, publish's or bind's catalog read waiting for a session | Up to `sessions.waitMs` (10 s), then the load stopped `503 CONNECTION_POOL_EXHAUSTED` | Until the load's, publish's or bind's own deadline, where a load or publish stops `504 PACKAGE_LOAD_TIMEOUT`; an interactive caller still waits `sessions.waitMs` | Nothing |
 | A connection test | One test at a time per database, on a probe allowance under the cap | A fresh login on the connection's catalog connection's login token, outside every pool: never waits behind queries, builds or catalog reads; with no token left, `503 CONNECTION_POOL_EXHAUSTED` at once, `pool.cause` `login_rate`, and `pool.cap` is the burst. `POST /connections/test` names no environment, so each test gets a throwaway catalog connection and bucket: tests at once are bounded by `sessions.total`, not the burst. Tests get no budget or setting of their own: they are headroom inside `sessions.total`, by decision, to revisit in `/api/v1` | Retry a `login_rate` test after its `Retry-After`; count tests in flight in a database's headroom |
@@ -100,28 +111,16 @@ connection): a queue per pool, a login bucket and a breaker per connection.
 
 ### Metrics
 
-The `publisher_db_session*` instruments keep their names.
+The `publisher_db_session*` instruments keep their names; their labels change.
 
-| Label | 0.26.x | 0.27.0 |
-| --- | --- | --- |
-| `connection` | The first connection that reached the database | The connection's own name |
-| `class` | — | `query` or `build` (a catalog read's is `query`) |
-| `catalog` | — | `true` for the catalog connection's sessions, else `false` |
-| `lane` | `query`, `metadata` or `build` | Kept beside `class` and `catalog` for 0.27; `metadata` for the catalog connection. A dashboard that filters `lane="metadata"` moves to `catalog="true"` |
-
-`publisher_db_sessions_cap_effective` is now each pool's size in force (labels `connection`,
-`class`, `catalog`), and `publisher_db_sessions_open` is labelled by `connection` and `catalog`.
-Series grow from one per database to four per connection (two pools, and the catalog connection's
-query pool beside each connection's).
-
-## 3. API clients and hosts
-
-| Field | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
-| `pool` on `503 CONNECTION_POOL_EXHAUSTED` (and on a build failure's `connection_pool_exhausted`) | `connection`, `lane`, the database's `cap` | `class` (`query` or `build`) and, for a catalog read, `catalogConnection: true`, beside `lane` (kept for 0.27, `metadata` for a catalog read); `cap` is that pool's size in force, or the login burst on a connection test's refusal | Read `class` and `catalogConnection`; stop reading `lane` before the next minor |
-| `pool.cause` | `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate`, `total` | `lane` and `statements` are no longer sent (still listed in the schema for 0.27, removed after) | Treat `cap` as "the connection's pool is full" |
-| `GET /api/v0/status` `connections` | — | One entry per connection, `{ environment, connection, sessions }`: its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`), its breaker, and its catalog connection's `query` pool and breaker | Read it in place of `databases` |
-| `GET /api/v0/status` `databases` | One entry per database, every connection that reached it | Still served, deprecated: one entry per connection, its catalog connection counted in | Move to `connections` |
+| Metric | 0.27.0 | What to do |
+| ------ | ------ | ---------- |
+| `publisher_db_session*` label `connection` | The connection's own name (0.26.x: the first connection that reached the database) | Nothing, unless a dashboard sums by database |
+| `publisher_db_session*` label `class` (new) | `query` or `build` (a catalog read's is `query`) | Nothing |
+| `publisher_db_session*` label `catalog` (new) | `true` for the catalog connection's sessions, else `false` | Nothing |
+| `publisher_db_session*` label `lane` | Kept beside `class` and `catalog` for 0.27; `metadata` for the catalog connection | Move a filter on `lane="metadata"` to `catalog="true"` before the next minor |
+| `publisher_db_sessions_cap_effective` | Each pool's size in force, labelled `connection`, `class`, `catalog` (0.26.x: one per database) | Expect four series per connection where there was one per database |
+| `publisher_db_sessions_open` | Labelled by `connection` and `catalog` | Update panels that grouped by database |
 
 ## 4. Check before you upgrade
 

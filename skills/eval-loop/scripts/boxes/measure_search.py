@@ -133,14 +133,8 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
 
 
 def cards_of(payload: Any) -> list[list[Any]]:
-    """Each source card of the response as [source, package, model path], in order. Kept because the entity
-    ids are deduplicated: the same source returned on two cards shows only here."""
-    out = []
-    for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
-        rid = ((node.get("source_info") or {}).get("resource_id") or {}) if isinstance(node, dict) else {}
-        if rid.get("source"):
-            out.append([rid["source"], rid.get("package"), rid.get("model_path")])
-    return out
+    """Each source card of the response, in order (measure_rules.cards_of)."""
+    return measure_rules.cards_of(payload)
 
 
 def ask(args: dict[str, Any], send: Callable[[dict[str, Any]], Any]) -> tuple[Any, str | None, float]:

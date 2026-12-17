@@ -471,6 +471,18 @@ describe("why a derivation failed", () => {
       }
    });
 
+   it("is fixed words when the worker's plan error wraps DuckDB's text after a model path", async () => {
+      // The worker sends its error's top message only, prefixed with the
+      // model that failed (`m.malloy: …`), so a start-anchored check missed it.
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => failedWorkerPlan(`m.malloy: ${RAW}`)),
+      ).toBe(false);
+      expect(plan.lastDerivationError()).toBe(FIXED);
+   });
+
    it("keeps any other error's text", async () => {
       const { plan } = lifecycle();
       await plan.load(okWorkerPlan());

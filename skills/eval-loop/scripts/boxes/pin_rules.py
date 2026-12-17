@@ -160,6 +160,9 @@ def index_reading(index: Any) -> tuple[str | None, str | None]:
     if not isinstance(index, dict) or index.get("status") is None:
         return None, None
     status, reason = index["status"], index.get("reason")
+    if status == "ready" and index_engine(index).get("status") == "indexing":
+        # The engine's own state says a build is running: the index is not the one the next answer reads.
+        status = "indexing"
     if status == "ready":
         return "semantic", None
     if status == "lexical" and reason == "vectors-rebuilding":
@@ -172,6 +175,161 @@ def index_reading(index: Any) -> tuple[str | None, str | None]:
     if status == "error":
         return "error", reason
     return status, reason
+
+
+# ---------------------------------------------------------------- the index a measurement ran on
+# A measurement keeps the state of the search index it ran on: the embedding-index object as the server gave
+# it (`report`, whole: its fields change between server versions), and a few counts R prints. The engine's
+# build report is under `fcj.build` (the server's engine_state.fcjStatusOf). Every field is read by presence:
+# a server that says less is judged on less, and nothing here names a field the server may not send.
+INDEX_PARTS = {"questions": ("nodes", "written", "reused", "missing"),
+               "docParts": ("longDocs", "byModel", "byRules"),
+               "vectors": ("rows", "embedded", "reused", "deleted", "dims"),
+               "summaries": ("stored", "sources")}
+INDEX_ROWS = ("embeddedRows", "totalRows", "embeddedEntities", "totalEntities")
+
+
+def index_engine(index: Any) -> dict[str, Any]:
+    """The engine's own state in an embedding-index object (`fcj`); {} when the server sends none."""
+    got = index.get("fcj") if isinstance(index, dict) else None
+    return got if isinstance(got, dict) else {}
+
+
+def _build(index: Any) -> dict[str, Any]:
+    got = index_engine(index).get("build")
+    return got if isinstance(got, dict) else {}
+
+
+def index_counts(index: Any) -> dict[str, Any]:
+    """The few counts of an embedding-index object that R prints and a measurement keeps beside the whole
+    object: its status, its rows, and each step of the build (INDEX_PARTS) with why it was skipped or failed
+    when the build says. Only what the server sent."""
+    if not isinstance(index, dict):
+        return {}
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
+    out: dict[str, Any] = {k: index[k] for k in ("status", *INDEX_ROWS) if index.get(k) is not None}
+    build = _build(index)
+    for part, keys in INDEX_PARTS.items():
+        got = build.get(part)
+        if isinstance(got, dict):
+            out[part] = {**{k: got[k] for k in keys if num(got.get(k))},
+                         **{k: str(got[k]) for k in ("skipped", "failure") if got.get(k)}}
+    if num(build.get("ms")):
+        out["ms"] = build["ms"]
+    return out
+
+
+def index_line(counts: dict[str, Any]) -> str:
+    """One line on the index a measurement ran on, from index_counts: what R show and a check's page say."""
+    if not counts.get("status"):
+        return ""
+    said = [f"the search index is {counts['status']}"]
+    v = counts.get("vectors") or {}
+    if "embeddedRows" in counts and "totalRows" in counts:
+        said[0] += (f": {counts['embeddedRows']} of {counts['totalRows']} rows hold a vector"
+                    + (f" ({v['dims']} dims)" if "dims" in v else ""))
+    q = counts.get("questions") or {}
+    if q.get("skipped"):
+        said.append(f"questions: none written ({q['skipped']})")
+    elif {"written", "reused", "missing", "nodes"} <= set(q):
+        said.append(f"questions: {q['written']} written, {q['reused']} reused, {q['missing']} missing of "
+                    f"{q['nodes']} fields")
+    d = counts.get("docParts") or {}
+    if {"byModel", "byRules"} <= set(d):
+        said.append(f"long docs: {d['byModel']} split by the model, {d['byRules']} by rules")
+    if "ms" in counts:
+        said.append(f"built in {counts['ms'] / 1000:.1f} s")
+    return "; ".join(said)
+
+
+def index_record(index: Any) -> dict[str, Any] | None:
+    """What a measurement stores of the index it ran on (its `index` setting): {"report": the object as the
+    server gave it, "counts", "line"}. None when the server gave none."""
+    if not isinstance(index, dict) or not index:
+        return None
+    counts = index_counts(index)
+    return {"report": index, "counts": counts, "line": index_line(counts)}
+
+
+# What the server says of a question step that ran out of LLM calls (index_build.ts). It sets `skipped` too.
+QUESTIONS_CAPPED = "the per-sync LLM call limit ran out"
+
+
+def index_faults(index: Any, mode: str | None) -> dict[str, list[str]]:
+    """What makes an index not whole, in two lists. `broken`: a build that failed, has not finished or was
+    capped, a field with no question written by a step that ran, rows with no vector, or no vectors at all
+    in a run that ranks by embeddings (`mode`, the run's search mode). `skipped`: a step the build says it
+    skipped, in a run whose server has a model: the build ran without the model, or the server is set to
+    skip that step, and only a person can say which (R measure --index-as-is). A step skipped on a server
+    with no model is neither: that is its mode."""
+    from boxes import measure_rules
+    broken: list[str] = []
+    skipped: list[str] = []
+    if not isinstance(index, dict):
+        return {"broken": broken, "skipped": skipped}
+    engine, build = index_engine(index), _build(index)
+    if engine.get("status") == "error":
+        err = engine.get("lastError")
+        broken.append("its build failed" + (f": {err['message']}" if isinstance(err, dict) and err.get("message") else ""))
+    elif engine.get("status") == "indexing":
+        broken.append("its build has not finished")
+    for part, got in build.items():
+        if isinstance(got, dict) and got.get("failure"):
+            broken.append(f"its {part} step failed: {got['failure']}")
+    for name, got in [*index.items(), *build.items()]:
+        if isinstance(got, dict) and got.get("capped") is True:
+            broken.append(f"its {name} step was capped before it finished")
+    done, total = index.get("embeddedRows"), index.get("totalRows")
+    if isinstance(done, int) and isinstance(total, int) and total and done < total:
+        broken.append(f"{done} of its {total} rows hold a vector")
+    has_model = measure_rules.picker_of(mode) != "none"
+    q = build.get("questions")
+    if isinstance(q, dict):
+        # A step the build skipped whole says so, and wrote and reused nothing. The server then counts every
+        # field as missing, with a model or without: a step that was not run, not one that stopped part way
+        # (index_build.ts). A step that ran out of calls before its first question says `skipped` too, and
+        # it did run.
+        not_run = (bool(q.get("skipped")) and not q.get("written") and not q.get("reused")
+                   and q.get("skipped") != QUESTIONS_CAPPED)
+        if not not_run and isinstance(q.get("missing"), int) and q["missing"] > 0:
+            broken.append(f"{q['missing']} of its {q.get('nodes', '?')} fields have no question written")
+        elif q.get("skipped") and has_model:
+            skipped.append(f"no question was written, and this run's server has a model ({q['skipped']})")
+    d = build.get("docParts")
+    if isinstance(d, dict) and d.get("skipped") and has_model:
+        skipped.append(f"its long docs were not split by the model ({d['skipped']})")
+    v = build.get("vectors")
+    if isinstance(v, dict) and measure_rules.ranking_of(mode) == "semantic" and (v.get("skipped") or v.get("dims") == 0):
+        broken.append("it holds no vectors, and this run ranks by embeddings"
+                      + (f" ({v['skipped']})" if v.get("skipped") else ""))
+    return {"broken": broken, "skipped": skipped}
+
+
+def index_not_whole(index: Any, mode: str | None, reason_given: bool = False) -> str | None:
+    """Why no measurement is made on this index (index_faults), or None. A step skipped for want of a model
+    is passed when a person gave a reason (`reason_given`): the server is set that way."""
+    got = index_faults(index, mode)
+    said = [*got["broken"], *([] if reason_given else got["skipped"])]
+    return "; ".join(said) or None
+
+
+def index_state(publisher: str, environment: str, package: str) -> dict[str, Any] | None:
+    """The package's `GET …/embedding-index`, or the package resource's `embeddingIndex` on a server from
+    before that route. None when neither has one (a server with no index to describe)."""
+    import urllib.error
+    import urllib.parse
+    import publisher_rest  # noqa: E402 (eval-answer/scripts)
+    root = f"api/v0/environments/{urllib.parse.quote(environment)}/packages/{urllib.parse.quote(package)}"
+    try:
+        got = publisher_rest.get_json(publisher, f"{root}/embedding-index")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        got = (publisher_rest.get_json(publisher, root) or {}).get("embeddingIndex")
+    return got if isinstance(got, dict) else None
+
+
+INDEX_FILE = "search_index.json"
 
 
 def model_state(publisher: str, environment: str, package: str) -> dict[str, Any]:

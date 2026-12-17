@@ -267,6 +267,10 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # [signoff] as eval-loop's golden_rules.signoff reads it.
                 "signoff",
                 "serverVersion", "improverModel",
+                # The state of the search index the run answered on, as the
+                # server gave it when the run began (eval-loop's
+                # pin_rules.index_state): its counts and one line.
+                "searchIndex",
                 # The cases judging failed on (a judge error or an unreadable
                 # reply): no verdict, counted with the voided cases.
                 "judgeErrors",

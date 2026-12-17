@@ -393,10 +393,8 @@ describe("derived text", () => {
    it("does not let the parent's doc read as an undocumented extension's", () => {
       const plain = payments.sources.get("plain_payments@payments.malloy")!;
       // The compiler hands the extension its parent's notes as its own; the
-      // shipped entity carries them.
-      expect(plain.node.entities[0].doc).toBe(
-         "One row per payment transaction.",
-      );
+      // index reads only the notes written on it (#1497).
+      expect(plain.node.entities[0].doc).toBe("");
       expect(plain.node.doc).toBe("");
       expect(plain.node.displayDoc).toBe("");
       expect(paymentsText(plain.node.key)).toBe(

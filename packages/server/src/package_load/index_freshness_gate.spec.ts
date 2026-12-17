@@ -90,6 +90,14 @@ describe("the worker's #(index) freshness walk", () => {
       } finally {
          await env.closeAllConnections();
       }
-      expect(Array.isArray(seen[0])).toBe(true);
+      // The walk's fact for the `#(index)` dimension, not merely an array:
+      // an opted-in job that walked nothing would answer `[]`.
+      expect(seen[0]).toEqual([
+         expect.objectContaining({
+            model: "m.malloy",
+            source: "orders",
+            field: "cat",
+         }),
+      ]);
    });
 });

@@ -135,55 +135,60 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("Failed to parse"),
       },
    ],
-   servingApiEnabled: [
-      { name: "unset", expect: value(true) },
+   role: [
+      { name: "unset", expect: value("serve") },
       {
-         name: "PUBLISHER_SERVING_API_ENABLED",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         expect: value(false),
+         name: "PUBLISHER_ROLE",
+         env: { PUBLISHER_ROLE: "build" },
+         expect: value("build"),
       },
       {
-         name: "--no-serving-api-enabled",
-         argv: ["--no-serving-api-enabled"],
-         expect: value(false),
+         name: "--role",
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
-         name: "--serving-api-enabled wins over the variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         argv: ["--serving-api-enabled"],
-         expect: value(true),
+         name: "--role wins over the variable",
+         env: { PUBLISHER_ROLE: "build" },
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
          name: "the file",
-         file: { servingApiEnabled: false },
-         expect: value(false),
+         file: { role: "build" },
+         expect: value("build"),
       },
       {
          name: "the variable wins over the file",
-         env: { PUBLISHER_SERVING_API_ENABLED: "true" },
-         file: { servingApiEnabled: false },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "serve" },
+         file: { role: "build" },
+         expect: value("serve"),
       },
       {
-         name: "a ${VAR} in the file is read as a boolean",
-         env: { SERVE: "no" },
-         file: { servingApiEnabled: "${SERVE}" },
-         expect: value(false),
+         name: "a ${VAR} in the file",
+         env: { ROLE: "admin" },
+         file: { role: "${ROLE}" },
+         expect: value("admin"),
+      },
+      {
+         name: "any case",
+         env: { PUBLISHER_ROLE: " Build " },
+         expect: value("build"),
       },
       {
          name: "blank",
-         env: { PUBLISHER_SERVING_API_ENABLED: "" },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "" },
+         expect: value("serve"),
       },
       {
-         name: "an invalid variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "enabled" },
-         expect: fails("PUBLISHER_SERVING_API_ENABLED"),
+         name: "an unknown role",
+         env: { PUBLISHER_ROLE: "worker" },
+         expect: fails("PUBLISHER_ROLE"),
       },
       {
-         name: "a string in the file",
-         file: { servingApiEnabled: "yes" },
-         expect: fails("servingApiEnabled"),
+         name: "a boolean in the file",
+         file: { role: true },
+         expect: fails("role"),
       },
       {
          name: "an unreadable file fails startup",
@@ -3532,17 +3537,17 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       }
    };
 
-   it("both APIs off is refused", () => {
+   it("role admin with the admin API off is refused", () => {
       expect(
          check({
             env: {
-               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "admin",
                PUBLISHER_ADMIN_API_ENABLED: "false",
             },
          }),
       ).toEqual(
          fails(
-            "servingApiEnabled and adminApiEnabled are both false, so there is nothing to run.",
+            "role is admin and adminApiEnabled is false, so there is nothing to run.",
          ),
       );
    });
@@ -3559,16 +3564,20 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       );
    });
 
-   it("serving off needs an admin port", () => {
-      const result = check({ argv: ["--no-serving-api-enabled"] });
+   it("role admin needs an admin port", () => {
+      const result = check({ argv: ["--role", "admin"] });
       expect((result as { fails: string }).fails).toContain(
          "PUBLISHER_ADMIN_PORT is required",
       );
    });
 
-   it("serving off with an admin port starts", () => {
+   it("role admin with an admin port starts", () => {
       expect(
-         check({ argv: ["--no-serving-api-enabled", "--admin_port", "4100"] }),
+         check({ argv: ["--role", "admin", "--admin_port", "4100"] }),
       ).toEqual(value("starts"));
+   });
+
+   it("role build needs no admin port", () => {
+      expect(check({ argv: ["--role", "build"] })).toEqual(value("starts"));
    });
 });

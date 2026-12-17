@@ -47,6 +47,7 @@ import {
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { redactSecrets } from "../redaction";
+import { withheldFatalText } from "./duckdb_fatal";
 import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
@@ -416,7 +417,10 @@ async function withWhatIfExtracts<T>(
  * `problem` as a caller may read it: its message naming the package's files
  * package-relative, and its `at.url` a package file's path relative to the
  * package root, decoded (`sub dir/a b.malloy`, not `sub%20dir/…`), or
- * {@link OUTSIDE_PACKAGE} for a file outside the package.
+ * {@link OUTSIDE_PACKAGE} for a file outside the package. A DuckDB INTERNAL
+ * or FATAL error's text, which Malloy wraps in its own (`Invalid SQL, …`, a
+ * schema read failure) and which can quote a value or a server path, is
+ * fixed words, as a load records it (#2379).
  */
 function packageRelativeProblem(
    problem: TaggedLogMessage,
@@ -425,7 +429,10 @@ function packageRelativeProblem(
    const at = (problem as { at?: { url?: string } }).at;
    return {
       ...problem,
-      message: callerVisibleText(problem.message, packagePath),
+      message: callerVisibleText(
+         withheldFatalText(problem.message) ?? problem.message,
+         packagePath,
+      ),
       ...(at?.url !== undefined && {
          at: { ...at, url: callerVisibleUrl(at.url, packagePath) },
       }),
@@ -1215,7 +1222,11 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. Problems: ` +
-               error.problems.map((p) => p.message).join("; "),
+               // A DuckDB INTERNAL or FATAL error's text is fixed words here
+               // too, as in every scope's diagnostics (#2379).
+               error.problems
+                  .map((p) => withheldFatalText(p.message) ?? p.message)
+                  .join("; "),
          );
       }
       if (error instanceof ModelCompilationError) {

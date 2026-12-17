@@ -84,7 +84,15 @@ describe("writers of another run's metadata", () => {
          committed("prev", {
             metadata: {
                mode: "auto",
-               [INLINE_UNIQUENESS_KEY]: { passes: { d: {} }, checks: [] },
+               [INLINE_UNIQUENESS_KEY]: {
+                  passes: {
+                     d: {
+                        joinedAddress: "address-J",
+                        joinedTable: "customers_t",
+                     },
+                  },
+                  checks: [],
+               },
             },
             manifest: {
                builtAt: "2026-01-02T00:00:00Z",
@@ -100,6 +108,11 @@ describe("writers of another run's metadata", () => {
          }),
          makeMaterialization({ id: "next", status: "PENDING" }),
       ]);
+
+      // A pass the reader keeps, so the check below sees it forgotten.
+      expect(
+         Object.keys(uniquenessPassesIn(store.rows.get("prev")!.metadata)!),
+      ).toEqual(["d"]);
 
       // The delete reads the runs, and is held before it writes them back.
       const held = store.holdNextListing();
