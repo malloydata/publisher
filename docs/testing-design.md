@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 > [shared check format](check-format.md), and every tag follows the
 > [annotation rules](annotation-rules.md). How a source's data is supplied (interfaces, providers,
 > one resolution order, one contract check) is the shared rule in [inputs](inputs.md), which merged
-> with the dbt roadmap (#2063) and is itself proposed; this design applies it to tests.
+> with the dbt roadmap (#2063) and is partly built (0.25.0); this design applies it to tests.
 >
 > **Decided:** tags come first; a `test:` statement in the language comes later, only if tags prove
 > awkward. Every test is written on the `#(test)` route, never as a bare `# test.*`. D1 to D9
