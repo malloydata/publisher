@@ -476,6 +476,12 @@ async function clearMountTarget(targetPath: string): Promise<void> {
  * never reads it (#2345); what a crash leaves is swept at boot.
  */
 const CREATING_DIR_NAME = ".creating";
+/**
+ * Under `publisher_data/`: an environment a delete moved aside before its
+ * row went (`<env>-<uuid>`). Dot-named, so the boot's check never reads it;
+ * settled at boot (settleDeletedEnvironments).
+ */
+const DELETING_DIR_NAME = ".deleting";
 
 /** Remove a dot-named folder this store set aside; a failure is logged. */
 async function removeSetAside(dir: string): Promise<void> {
@@ -2490,6 +2496,7 @@ export class EnvironmentStore
       await fs.promises.mkdir(uploadDocsPath, { recursive: true });
       // An environment create a crash cut before its row: nothing names it.
       await removeSetAside(path.join(uploadDocsPath, CREATING_DIR_NAME));
+      if (!reInit) await this.settleDeletedEnvironments();
    }
 
    public async listEnvironments(
@@ -3364,10 +3371,33 @@ export class EnvironmentStore
       await environment.closeAllConnections();
 
       this.environments.delete(environmentName);
-      await this.deleteEnvironmentFromDatabase(environmentName);
-      if (environmentPath) {
+      // The folder goes aside before the row (#2345): a crash or a failed
+      // remove after the row must not leave package folders under an
+      // environment no row names, which the next boot reads as rows the store
+      // lost. Put back when the row's delete fails; a crash between the two
+      // is put back at boot (settleDeletedEnvironments).
+      const aside = environmentPath
+         ? await this.setEnvironmentAside(environmentName, environmentPath)
+         : null;
+      try {
+         await this.deleteEnvironmentFromDatabase(environmentName);
+      } catch (error) {
+         if (aside && environmentPath) {
+            await fs.promises
+               .rename(aside, environmentPath)
+               .catch((err) =>
+                  logger.error(
+                     "Could not put back an environment directory after its delete failed",
+                     { environmentName, code: errorCodeOf(err) },
+                  ),
+               );
+         }
+         throw error;
+      }
+      const removing = aside ?? environmentPath;
+      if (removing) {
          try {
-            await fs.promises.rm(environmentPath, {
+            await fs.promises.rm(removing, {
                recursive: true,
                force: true,
             });
@@ -3380,6 +3410,96 @@ export class EnvironmentStore
       }
 
       return environment;
+   }
+
+   /**
+    * Move an environment's folder to `publisher_data/.deleting/<name>-<uuid>`
+    * and return where it went, or null when it is not a folder directly
+    * under publisher_data/ or the move failed (the delete then removes it in
+    * place, as before).
+    */
+   private async setEnvironmentAside(
+      environmentName: string,
+      environmentPath: string,
+   ): Promise<string | null> {
+      const data = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
+      if (path.resolve(environmentPath) !== path.join(data, environmentName)) {
+         return null;
+      }
+      const aside = safeJoinUnderRoot(
+         data,
+         DELETING_DIR_NAME,
+         `${environmentName}-${crypto.randomUUID()}`,
+      );
+      try {
+         await fs.promises.mkdir(path.dirname(aside), { recursive: true });
+         await fs.promises.rename(environmentPath, aside);
+         return aside;
+      } catch (err) {
+         if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+            logger.warn("Could not move an environment directory aside", {
+               environmentName,
+               code: errorCodeOf(err),
+            });
+         }
+         return null;
+      }
+   }
+
+   /**
+    * At boot, before the check for lost rows: each environment folder a
+    * delete moved aside. One whose row is still stored (the process stopped
+    * before the row's delete) is put back; the rest are removed.
+    */
+   private async settleDeletedEnvironments(): Promise<void> {
+      const deleting = path.join(
+         this.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         DELETING_DIR_NAME,
+      );
+      const entries = await fs.promises
+         .readdir(deleting)
+         .catch(() => [] as string[]);
+      if (entries.length === 0) return;
+      const stored = new Set(
+         (await this.storageManager.getRepository().listEnvironments()).map(
+            (row) => row.name,
+         ),
+      );
+      for (const entry of entries) {
+         // `<name>-<uuid>`: a UUID is 36 characters.
+         const name = entry.slice(0, -37);
+         const target = path.join(
+            this.serverRootPath,
+            PUBLISHER_DATA_DIR,
+            name,
+         );
+         if (
+            name &&
+            stored.has(name) &&
+            !(await fs.promises
+               .lstat(target)
+               .then(() => true)
+               .catch(() => false))
+         ) {
+            try {
+               assertSafePackageName(name);
+               await fs.promises.rename(path.join(deleting, entry), target);
+               logger.warn(
+                  "Put back an environment directory whose delete did not finish",
+                  { environmentName: name },
+               );
+               continue;
+            } catch (err) {
+               logger.error("Could not put back an environment directory", {
+                  environmentName: name,
+                  code: errorCodeOf(err),
+               });
+               continue;
+            }
+         }
+         await removeSetAside(path.join(deleting, entry));
+      }
    }
 
    public static async reloadEnvironmentManifest(

@@ -242,4 +242,51 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
 
       await expectNextBootServes();
    }, 60_000);
+
+   async function environmentWithPackage(): Promise<EnvironmentStore> {
+      const s = await emptyBoot();
+      await s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(true);
+      return s;
+   }
+
+   it("an environment delete whose folder remove failed after its row went", async () => {
+      const s = await environmentWithPackage();
+      // The crash, or a failed remove: the folder is never removed.
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation(
+            (async () => {}) as typeof fs.promises.rm,
+         ),
+      );
+      await s.deleteEnvironment(ENV);
+
+      await expectNextBootServes();
+      expect(fs.existsSync(environmentDir())).toBe(false);
+   }, 60_000);
+
+   it("an environment delete cut before its row went is put back at boot", async () => {
+      const s = await environmentWithPackage();
+      // The crash: the row's delete never returns.
+      spy(
+         spyOn(s, "deleteEnvironmentFromDatabase").mockImplementation(
+            () => new Promise(() => {}),
+         ),
+      );
+      void s.deleteEnvironment(ENV);
+      for (let i = 0; i < 200 && fs.existsSync(environmentDir()); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(environmentDir())).toBe(false);
+
+      await expectNextBootServes();
+      // Its row was never deleted, so it is back, with its package.
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(true);
+      expect(
+         store!.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
+      ).toContain(ENV);
+   }, 60_000);
 });
