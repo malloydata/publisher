@@ -5029,7 +5029,7 @@ export class Environment {
                      packageName,
                      versionId,
                      (previous) =>
-                        this.retireReplacedCopy(
+                        this.releaseVersionCopy(
                            packageName,
                            versionId,
                            previous,
@@ -7054,32 +7054,25 @@ export class Environment {
    }
 
    /**
-    * Release `copy`, a version's copy another took the place of: now,
-    * unless a build of the version is running, which may hold it; then once
-    * the build settles (see registerVersionBuild).
+    * Release a version's copy that serves no more (evicted, replaced, or let
+    * go by a rebind): its connections drain, then close. While a build of
+    * the version is running it may still hold the copy, so the copy is held
+    * until the build settles instead (see registerVersionBuild), or until
+    * the environment closes (closeAllConnections).
     */
-   private retireReplacedCopy(
-      packageName: string,
-      versionId: string,
-      copy: Package,
-   ): void {
-      if (!this.isVersionBuilding(packageName, versionId)) {
-         this.releaseVersionCopy(packageName, versionId, copy);
-         return;
-      }
-      const k = versionKey(packageName, versionId);
-      const held = this.pendingVersionReleases.get(k) ?? [];
-      held.push(copy);
-      this.pendingVersionReleases.set(k, held);
-   }
-
-   /** Release a version's copy that serves no more: its connections drain, then close. */
    private releaseVersionCopy(
       packageName: string,
       versionId: string,
       loaded: Package,
    ): void {
       this.stopRefusedRecheck(packageName, versionId, loaded);
+      if (this.isVersionBuilding(packageName, versionId)) {
+         const k = versionKey(packageName, versionId);
+         const held = this.pendingVersionReleases.get(k) ?? [];
+         if (!held.includes(loaded)) held.push(loaded);
+         this.pendingVersionReleases.set(k, held);
+         return;
+      }
       this.retireConnectionGeneration(
          `package ${packageName} version ${versionId}`,
          () => loaded.releaseConnections(),
@@ -11604,6 +11597,18 @@ export class Environment {
       // Every loaded version too: each holds its own MalloyConfig. Evicting retires their connections,
       // which the release of retired generations below then closes at once.
       this.versionService?.cache.evictAll();
+      // And the versions' copies held for a build still running (evicted
+      // just now, or taken out of service before): nothing serves from a
+      // closed environment, so they are retired now, not when the build
+      // settles, and closed with the rest below.
+      for (const [k, held] of [...this.pendingVersionReleases]) {
+         for (const copy of held) {
+            this.retireConnectionGeneration(`held version ${k}`, () =>
+               copy.releaseConnections(),
+            );
+         }
+      }
+      this.pendingVersionReleases.clear();
 
       try {
          await this.malloyConfig.releaseConnections();
