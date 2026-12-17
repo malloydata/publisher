@@ -8122,7 +8122,31 @@ class ServedGuardTest(Base):
         # Run again on one load, it is taken.
         self.assertEqual(self.R("measure")[0], 0)
         self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
-        self.assertFalse(self.state().get("unchecked_runs"))
+        self.assertTrue(all(m.get("checked") for m in self.state()["run_marks"].values()))
+
+    def test_a_run_r_stopped_before_checking_is_set_aside_after_a_resume(self):
+        """R stopped after the runner wrote run.json and before the movement check, and the run was resumed
+        from its rows. The mark that said the run was unchecked lived only in the state, so the next R measure
+        took the run as it was. Now a run.json with no measurement row and no mark is set aside: R cannot
+        check it, so it runs again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        with mock.patch.object(record, "moved_during", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.resume()
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: R has no check that the model server held one model through it",
+                      msg)
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Run again, it is checked and taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
 
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before

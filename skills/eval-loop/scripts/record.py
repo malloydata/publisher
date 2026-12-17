@@ -6120,7 +6120,7 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
     # Kept before the runner starts, with the load and index read before it: a run.json R finds later
     # without this check passed is checked then (moved_run_guard), not taken as it is.
-    st.setdefault("unchecked_runs", {})[run.name] = {
+    st.setdefault("run_marks", {})[run.name] = {
         "load": st.get("index_load"), "line": (st.get("index") or {}).get("line"),
         "seq": seq, "task": task, "label": words_, "share": None if hold else share}
     st.save()
@@ -6133,12 +6133,16 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
 
 def take_checked(a, st: State, run: pathlib.Path, label: str, again: str, share_it: bool = True) -> None:
     """The movement check of a run the runner finished (answer_run): a run the server moved under is set
-    aside and R refuses (set_aside_moved); otherwise its mark is cleared and it is shared as asked."""
-    mark = (st.get("unchecked_runs") or {}).get(run.name)
-    if mark is None:
+    aside and R refuses (set_aside_moved); otherwise its mark says it was checked, so a run R stops before
+    recording is taken next time, and it is shared as asked."""
+    mark = (st.get("run_marks") or {}).get(run.name)
+    if mark is None or mark.get("checked"):
         return
     moved = moved_during(a, st, mark)
-    st["unchecked_runs"].pop(run.name, None)
+    if moved:
+        st["run_marks"].pop(run.name, None)
+    else:
+        mark["checked"] = True
     if moved:
         set_aside_moved(a, st, run, mark.get("seq"), mark.get("task"), label, mark.get("label") or "", moved,
                         again)
@@ -6165,10 +6169,8 @@ def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label:
                     why: str, again: str) -> None:
     """A measurement the server moved under (moved_during): its step is stopped, its run set aside in
     <workdir>/set-aside/ (so the next R measure runs it again under the same label, and nothing of it is
-    recorded or compared), and R refuses with why. The refusal is kept in the state (`moved_runs`) before
-    anything is moved, so a run that could not be moved aside is still never recorded (moved_run_guard)."""
-    st.setdefault("moved_runs", {})[run.name] = why
-    st.save()
+    recorded or compared), and R refuses with why. A run that could not be moved aside is still never
+    recorded: it has no measurement row and no mark, so moved_run_guard sets it aside next time."""
     if task:  # a repair after the run ended answers with no step open
         write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
                    run_id=label, label=words_)
@@ -6189,8 +6191,6 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
                       f"so it stays in {run}, and R will not record it.",
                       f"make {aside} a folder R can write (or move {run} out of the runs folder yourself), then "
                       f"{again}: R moves the run aside first, then runs it again") from None
-    (st.get("moved_runs") or {}).pop(run.name, None)
-    st.save()
     raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
                   f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
                   f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
@@ -6198,23 +6198,25 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
 
 
 def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
-    """Before a measurement reads or runs `run`: a run the server moved under whose folder R could not move
-    aside is moved now, and R refuses as it did; it is never recorded. One moved out by hand is forgotten.
-    A run.json R stopped before checking (answer_run's mark is still there) is checked now, against the
-    load read before it ran."""
-    if (run / "run.json").is_file() and run.name in (st.get("unchecked_runs") or {}):
-        take_checked(a, st, run, label, again)
-    elif run.name in (st.get("unchecked_runs") or {}):
-        st["unchecked_runs"].pop(run.name)
-        st.save()
-    why = (st.get("moved_runs") or {}).get(run.name)
-    if why is None:
-        return
+    """Before a measurement reads or runs `run`, a run.json R finds there is taken only when R checked that
+    the server held one model through it. Its mark (answer_run's, in the state) says whether R checked it:
+    one R stopped before checking is checked now, against the load read before it ran. One with no mark
+    and no measurement row is one R cannot check: the server moved under it and R could not move it aside,
+    or R stopped and the state that held the mark is gone (a resume from rows). It is set aside, and R
+    refuses: the next measurement runs it again."""
+    marked = run.name in (st.get("run_marks") or {})
     if not (run / "run.json").is_file():
-        st["moved_runs"].pop(run.name, None)
-        st.save()
+        if marked:
+            st["run_marks"].pop(run.name)
+            st.save()
         return
-    archive_moved(a, st, run, label, why, again)
+    if marked:
+        take_checked(a, st, run, label, again)
+        return
+    if any(r.get("run_id") == run.name for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)):
+        return
+    archive_moved(a, st, run, label, "R has no check that the model server held one model through it (R "
+                  "stopped before checking it, or could not move it aside when the server moved under it)", again)
 
 
 def wait_for_index(a, st: State) -> bool:
