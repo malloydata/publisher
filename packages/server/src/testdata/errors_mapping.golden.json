@@ -431,6 +431,46 @@
       ]
     }
   },
+  "PackageScopeConflictError": {
+    "class": "PackageScopeConflictError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version 2.0.0 declares another scope",
+        "reason": "PACKAGE_SCOPE_CONFLICT",
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version 2.0.0 declares another scope",
+      "suggestions": [
+        "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way."
+      ],
+      "reason": "PACKAGE_SCOPE_CONFLICT",
+      "details": {
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: version 2.0.0 declares another scope",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "BuildPlanUnavailableError": {
     "class": "BuildPlanUnavailableError",
     "http": {

@@ -14,6 +14,7 @@ import {
    PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
    PackageNotFoundError,
+   PackageScopeConflictError,
    PackageVersionError,
    refuseVersionDelete,
    VersionFilesMissingError,
@@ -32,7 +33,12 @@ import { compareSemver, isSemver, versionSpellingKey } from "./semver";
 import { isVersionFault } from "./load_fault";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
-import { readPackageManifest } from "../package_manifest";
+import {
+   declaredPackageScope,
+   readPackageManifest,
+   resolvePackageScope,
+   type PackageScope,
+} from "../package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../simulation";
 import type { BindingRecord } from "../inputs/binding_record";
 
@@ -144,6 +150,12 @@ export interface VersionHost<P> {
    ): Promise<T>;
    /** Whether the package is a watch-mounted source directory. */
    isWatchMounted(packageName: string): Promise<boolean>;
+   /**
+    * The package's materialization scope is now `scope`, the scope of its
+    * `latest` (SD-K-D5): set on the package's node. Called after a publish
+    * and a move of `latest`.
+    */
+   notePackageScope?(packageName: string, scope: PackageScope): void;
    /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
@@ -815,14 +827,21 @@ export class VersionService<P = unknown> {
       });
       try {
          await this.refuseWatchMounted(packageName);
-         if (await this.isVersioned(packageName)) {
-            return await this.publishStaged(staged, options, false);
+         const published = (await this.isVersioned(packageName))
+            ? await this.publishStaged(staged, options, false)
+            : await host.withPackageLock(packageName, () =>
+                 host.holdingUnversionedReads(packageName, () =>
+                    this.publishStaged(staged, options, true),
+                 ),
+              );
+         // A version this publish made latest, or the latest published again
+         // (as every boot does for a configured package): its scope is the
+         // package's. Read from what this server last saw of `latest`, not
+         // the registry, which would end what {@link mayBeLatest} keeps.
+         if (this.latestSeen.get(packageName) === published.version.versionId) {
+            await this.notePackageScope(published.version);
          }
-         return await host.withPackageLock(packageName, () =>
-            host.holdingUnversionedReads(packageName, () =>
-               this.publishStaged(staged, options, true),
-            ),
-         );
+         return published;
       } finally {
          // Committed or rolled back: a committed version is listed from its
          // row from here on.
@@ -895,6 +914,14 @@ export class VersionService<P = unknown> {
          const spelling = versionSpellingKey(versionId);
          const twin = versions.find(
             (v) => versionSpellingKey(v.versionId) === spelling,
+         );
+         // `scope` is a package attribute (SD-K-D5): a version that declares
+         // another scope than the package's `latest` is refused.
+         await this.refuseScopeChange(
+            packageName,
+            versionId,
+            await declaredPackageScope(staged.stagingPath),
+            "published",
          );
          if (twin) {
             throw new PackageVersionError(
@@ -1550,6 +1577,97 @@ export class VersionService<P = unknown> {
     * storage destination, then puts it back in service; it loads on its
     * next read. The state it is already in changes nothing.
     */
+   /**
+    * The package's materialization scope: its `latest` version's, read from
+    * that version's publisher.json (`package` when it declares none).
+    * Undefined when the package has no `latest`, or its files cannot be
+    * read or resolve no scope (its load reports why).
+    */
+   async packageScopeOf(
+      packageName: string,
+   ): Promise<PackageScope | undefined> {
+      const latest = await this.latestOf(packageName);
+      if (latest === null) return undefined;
+      const row = await this.registry.getVersion(
+         this.environmentId,
+         packageName,
+         latest,
+      );
+      // Read directly: filling publishedManifestOf's cache for the latest
+      // here would change when the scheduler reads it.
+      return row
+         ? declaredPackageScope(
+              this.requireStore().versionPath(packageName, row.dirName),
+           )
+         : undefined;
+   }
+
+   /**
+    * The materialization scope a published version declares, from its
+    * publisher.json as {@link publishedManifestOf} keeps it (the files are
+    * immutable); undefined when it cannot be read or resolved. For a version
+    * coming back into service, whose read the unarchive starts again anyway.
+    */
+   private async publishedScopeOf(
+      version: Pick<Version, "packageName" | "dirName">,
+   ): Promise<PackageScope | undefined> {
+      const manifest = await this.publishedManifestOf(version);
+      if (!manifest) return undefined;
+      try {
+         return resolvePackageScope(manifest.scope, manifest.materialization)
+            .scope;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * Refuse a version of `packageName` that declares another materialization
+    * scope than the package's `latest` (SD-K-D5): 409
+    * `PACKAGE_SCOPE_CONFLICT`. Compared against `latest` only, so a package
+    * with no `latest` yet, or a scope that cannot be read on either side,
+    * refuses nothing; the version that is `latest` is never refused.
+    */
+   private async refuseScopeChange(
+      packageName: string,
+      versionId: string,
+      requested: PackageScope | undefined,
+      action: "published" | "put back in service",
+   ): Promise<void> {
+      if (requested === undefined) return;
+      const latest = await this.latestOf(packageName);
+      if (latest === null || latest === versionId) return;
+      const packageScope = await this.packageScopeOf(packageName);
+      if (packageScope === undefined || packageScope === requested) return;
+      throw new PackageScopeConflictError(
+         `Version ${versionId} of package ${packageName} declares materialization scope "${requested}", ` +
+            `but the package's scope is "${packageScope}", the scope of its latest version ${latest}. ` +
+            `A version cannot be ${action} with another scope while the package has a latest version: ` +
+            `declare "materialization": { "scope": "${packageScope}" } in its publisher.json. ` +
+            `To change the package's scope, delete the package and publish it again.`,
+         packageScope,
+         requested,
+      );
+   }
+
+   /**
+    * Set the package's node to the scope of `latest`, the version just made
+    * or found to be latest (SD-K-D5). Takes the version rather than reading
+    * the registry, which would end what {@link mayBeLatest} keeps.
+    */
+   private async notePackageScope(
+      latest: Pick<Version, "packageName" | "dirName">,
+   ): Promise<void> {
+      const host = this.requireHost();
+      if (!host.notePackageScope) return;
+      // Read directly, not through publishedManifestOf: what that keeps is
+      // the scheduler's, and filling it here would change when it reads.
+      const scope = await declaredPackageScope(
+         this.requireStore().versionPath(latest.packageName, latest.dirName),
+      );
+      if (scope !== undefined) host.notePackageScope(latest.packageName, scope);
+   }
+
    async setArchived(
       packageName: string,
       rawVersion: unknown,
@@ -1584,6 +1702,15 @@ export class VersionService<P = unknown> {
             throw new PackageVersionError(
                "VERSION_BUILDING",
                `A materialization of version ${versionId} of package ${packageName} is running, and archiving would reclaim the tables it is writing. Wait for it, or stop it.`,
+            );
+         }
+         // A version back in service shares the package's scope (SD-K-D5).
+         if (!archived) {
+            await this.refuseScopeChange(
+               packageName,
+               versionId,
+               await this.publishedScopeOf(current),
+               "put back in service",
             );
          }
          // Still archived while this runs, so nothing loads it meanwhile.
@@ -2293,6 +2420,7 @@ export class VersionService<P = unknown> {
          if (moved) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await this.notePackageScope(target);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).

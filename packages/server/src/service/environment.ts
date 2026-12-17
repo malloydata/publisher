@@ -4527,6 +4527,11 @@ export class Environment {
             },
             isWatchMounted: (packageName) =>
                this.isWatchMountedPackage(packageName),
+            // `scope` is a package attribute (SD-K-D5): its latest version's.
+            notePackageScope: (packageName, scope) => {
+               const node = this.packageNodes.get(packageName);
+               if (node) node.scope = scope;
+            },
             retireUnversioned: (packageName) => {
                const unversioned = this.packages.get(packageKeyOf(packageName));
                if (!unversioned) return;
