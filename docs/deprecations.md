@@ -28,7 +28,7 @@ register, [`packages/server/src/deprecations/registry.ts`](../packages/server/sr
 
 A release cannot ship at or past an entry's removal while the entry is still in the register: the
 release workflow runs `src/deprecations/expiry.spec.ts` at the version it is about to publish,
-before anything is tagged, and it fails the release. An entry that waits on a host fails it too;
+before it builds a package or an image, and it fails the release. An entry that waits on a host fails it too;
 the fix is then a dated slip in the register, which moves its removal to a later release. On pull
 requests and `main` the same spec judges the newest release already tagged, so an entry the next
 minor removes does not turn `main` red before that release is cut. To change an entry, edit the register and run

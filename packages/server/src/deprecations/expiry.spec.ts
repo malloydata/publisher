@@ -7,9 +7,9 @@
  * (registry.ts, `waitsOn.slips`); there is no skip flag.
  *
  * "Now" is PUBLISHER_RELEASE_VERSION when it is set: the release workflow's
- * `stage-npm` job runs this spec with the version it is about to publish,
- * before anything is tagged, so a release at or past a due removal stops
- * there. Otherwise (pull requests and main) it is the newest Publisher
+ * `deprecation-gate` job runs this spec with the version it is about to
+ * publish, before either stage job builds a package or an image, so a
+ * release at or past a due removal stops there. Otherwise (pull requests and main) it is the newest Publisher
  * release tag (`v*`) reachable from HEAD: a version already released, so an
  * entry the next minor removes never turns main red before that release is
  * cut. A clone with no tags judges nothing.
