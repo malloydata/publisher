@@ -278,6 +278,8 @@ export const STAGING_DIR_NAME = ".staging";
  * fetch fallback (fetchVersionManifest); the least recently bound go first.
  */
 const MAX_LAST_BOUND_MANIFESTS = 256;
+/** The credentialed records' own bound: each is the only copy of a read the stored location can no longer repeat, so ordinary binds never evict one. */
+const MAX_CREDENTIALED_MANIFESTS = 1024;
 /**
  * How many connection edits' changed names an environment keeps, so a load
  * that edits overtook re-derives its plan for every one of them
@@ -891,8 +893,10 @@ export class Environment {
     * past the copy (that is its point: a load after an eviction or a memory
     * unload), dropped when the version is archived or deleted or its manifest
     * cleared, and the least recently bound dropped past
-    * {@link MAX_LAST_BOUND_MANIFESTS}. In memory: a restart starts with none,
-    * and a credentialed manifest is bound again with a fresh link.
+    * {@link MAX_LAST_BOUND_MANIFESTS} (credentialed ones, past
+    * {@link MAX_CREDENTIALED_MANIFESTS}, apart from the rest). In memory: a
+    * restart starts with none, and a credentialed manifest is bound again
+    * with a fresh link.
     */
    private readonly lastBoundManifests = new Map<
       string,
@@ -907,6 +911,8 @@ export class Environment {
       FetchedManifest,
       unknown
    >();
+   /** The failures of a read made with a credential (fetchManifestOnce): the location holds none, so nothing retries them by reading it. */
+   private readonly credentialedReadFailures = new WeakSet<object>();
    /**
     * The copies serving a last-bound fallback. Never reported to a host's
     * bind or placement as bound to their location (boundManifestOf), so one
@@ -9642,6 +9648,18 @@ export class Environment {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
       const key = transientKey("bind", packageName, versionId);
+      // The read had a credential the stored location lacks: a retry would read it bare (unsigned, or as the server's own identity), so the bind waits for the host to bind again.
+      if (
+         !fetched &&
+         typeof error === "object" &&
+         error !== null &&
+         this.credentialedReadFailures.has(error) &&
+         !this.credentialedRecord(pkg, manifestLocation)
+      ) {
+         this.transientRetries.forget(key);
+         this.bindRetryAttempts.delete(key);
+         return;
+      }
       if (
          !afterFallback &&
          !isTransientDatabaseError(error) &&
@@ -9822,29 +9840,49 @@ export class Environment {
       this.lastBoundManifests.delete(key);
       if (versionId === undefined && !bound.manifest.credentialed) return;
       this.lastBoundManifests.set(key, bound);
-      for (const oldest of this.lastBoundManifests.keys()) {
-         if (this.lastBoundManifests.size <= MAX_LAST_BOUND_MANIFESTS) break;
-         this.lastBoundManifests.delete(oldest);
+      const credentialed = bound.manifest.credentialed === true;
+      let count = 0;
+      for (const kept of this.lastBoundManifests.values()) {
+         if ((kept.manifest.credentialed === true) === credentialed) count++;
       }
+      const cap = credentialed
+         ? MAX_CREDENTIALED_MANIFESTS
+         : MAX_LAST_BOUND_MANIFESTS;
+      for (const [oldest, kept] of this.lastBoundManifests) {
+         if (count <= cap) break;
+         if ((kept.manifest.credentialed === true) === credentialed) {
+            this.lastBoundManifests.delete(oldest);
+            count--;
+         }
+      }
+   }
+
+   /** The record of a read `pkg` made with a credential at `location`, if one is kept. */
+   private credentialedRecord(
+      pkg: Package,
+      location: string,
+   ): FetchedManifest | undefined {
+      const last = this.lastBoundManifests.get(
+         versionKey(pkg.getPackageName(), pkg.getVersionId() ?? ""),
+      );
+      return last?.manifest.credentialed && last.uri === location
+         ? last.manifest
+         : undefined;
    }
 
    /**
     * The credentialed record of `pkg`'s location as the stand-in for a read of
     * it that failed with `error`, registered as a last-bound fallback so it is
-    * reported as one; undefined when there is none, and the retry reads the
-    * location as it would have.
+    * reported as one; undefined when there is none.
     */
    private credentialedStandIn(
       pkg: Package,
       location: string,
       error: unknown,
    ): Promise<FetchedManifest> | undefined {
-      const last = this.lastBoundManifests.get(
-         versionKey(pkg.getPackageName(), pkg.getVersionId() ?? ""),
-      );
-      if (!last?.manifest.credentialed || last.uri !== location)
-         return undefined;
-      const fallback = { ...last.manifest };
+      const recorded = this.credentialedRecord(pkg, location);
+      if (!recorded) return undefined;
+      const fallback = { ...recorded };
       this.lastBoundFallbacks.set(fallback, error);
       return Promise.resolve(fallback);
    }
@@ -9956,7 +9994,14 @@ export class Environment {
       const read: ManifestPreread["read"] =
          credentialed ??
          ((options) => fetchManifestEntries(manifestLocation, options));
-      const fetched = await read({ timeoutMs: MANIFEST_FETCH_TIMEOUT_MS });
+      const fetched = await read({
+         timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
+      }).catch((error: unknown) => {
+         if (credentialed && typeof error === "object" && error !== null) {
+            this.credentialedReadFailures.add(error);
+         }
+         throw error;
+      });
       return credentialed ? { ...fetched, credentialed: true } : fetched;
    }
 

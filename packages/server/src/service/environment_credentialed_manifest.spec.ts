@@ -316,6 +316,51 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
    });
 
+   it("does not read the unsigned location when the only signed read failed transiently, and stays bind_failed", async () => {
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 20,
+         maxDelayMs: 40,
+         windowMs: 2_000,
+      });
+      pkg.updateStoredMetadata({ manifestLocation: SIGNED_LOCATION });
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      ).mockResolvedValue({
+         tableNameManifest: {},
+         extractEntries: {},
+         digest: "from-the-bare-url",
+      });
+      try {
+         await internals().bindManifest(
+            pkg,
+            SIGNED_LOCATION,
+            "always",
+            internals().prereadOf(SIGNED_LOCATION, {
+               location: SIGNED_LOCATION,
+               read: async () => {
+                  throw Object.assign(new Error("Slow Down"), {
+                     name: "SlowDown",
+                  });
+               },
+            }),
+         );
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+         // Long enough for several of the retry's 20-40 ms attempts.
+         await new Promise((resolve) => setTimeout(resolve, 400));
+         expect(fetches).not.toHaveBeenCalled();
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+      } finally {
+         fetches.mockRestore();
+      }
+   });
+
    it("retries a bind whose tables applied and whose extracts and put-back both failed with the read it made, not a stand-in", async () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 20,
@@ -463,6 +508,41 @@ describe("an unversioned package bound from a credentialed read", () => {
          }),
       ).rejects.toThrow("the registry refused the delete");
       expect(internals().lastBoundManifests.size).toBe(1);
+   });
+
+   it("keeps a credentialed record past the ordinary cap, and bounds credentialed ones separately", async () => {
+      await credentialedBind();
+      const remember = (name: string, credentialed: boolean) =>
+         (
+            env as unknown as {
+               rememberBoundManifest(
+                  pkg: unknown,
+                  bound: { uri: string; manifest: FetchedManifest },
+               ): void;
+            }
+         ).rememberBoundManifest(
+            { getPackageName: () => name, getVersionId: () => "v1" },
+            {
+               uri: `https://h.test/${name}.json`,
+               manifest: {
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: name,
+                  ...(credentialed ? { credentialed: true } : {}),
+               },
+            },
+         );
+      const credentialedKeys = () =>
+         [...internals().lastBoundManifests.values()].filter(
+            (bound) => (bound as { manifest: FetchedManifest }).manifest.credentialed,
+         ).length;
+      for (let i = 0; i < 300; i++) remember(`ordinary-${i}`, false);
+      expect(credentialedKeys()).toBe(1);
+      for (let i = 0; i < 1100; i++) remember(`signed-${i}`, true);
+      // Its own bound, newest kept.
+      expect(credentialedKeys()).toBe(1024);
+      expect(internals().lastBoundManifests.has("signed-1099@v1")).toBe(true);
+      expect(internals().lastBoundManifests.has("signed-0@v1")).toBe(false);
    });
 
    it("drops what it kept when the package goes", async () => {
