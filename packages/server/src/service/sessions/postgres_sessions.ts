@@ -712,10 +712,13 @@ export function brokeredPgPool(args: {
          : {}),
       driver,
    };
-   // Each member retires the key only once neither still uses the group.
+   // Each member retires the key only once neither still uses the group,
+   // nor another connection with the same login.
    let groupsLive = args.probe ? 0 : 2;
    const onGroupRetired = () => {
-      if (--groupsLive === 0) retirePostgresGroupKey(groupKey);
+      if (--groupsLive === 0 && !sessionBroker().groupInUse(groupKey)) {
+         retirePostgresGroupKey(groupKey);
+      }
    };
    const member = sessionBroker().register<PgSession>({
       ...common,

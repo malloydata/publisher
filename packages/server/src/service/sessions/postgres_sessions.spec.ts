@@ -164,6 +164,26 @@ describe("a session group's key", () => {
       retirePostgresGroupKey(key);
       expect(postgresGroupKeyCount()).toBe(before);
    });
+
+   it("is kept while another connection with the same login still uses it", async () => {
+      const before = postgresGroupKeyCount();
+      const login = { host: "h", user: "u", password: "shared-login" };
+      const pool = (connectionName: string) =>
+         brokeredPgPool({
+            connectionName,
+            environment: "shared-key",
+            clientConfig: login,
+            setup: async () => undefined,
+         });
+      const a = pool("a");
+      const b = pool("b");
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await a.end();
+      // b's group keeps its key: a size-only edit of b keeps its pools.
+      expect(postgresGroupKeyCount()).toBe(before + 1);
+      await b.end();
+      expect(postgresGroupKeyCount()).toBe(before);
+   });
 });
 
 describe("a build statement's timeout", () => {

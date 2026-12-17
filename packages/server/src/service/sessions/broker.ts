@@ -520,6 +520,18 @@ export class SessionBroker {
       this.timings = { ...DEFAULT_TIMINGS, ...timings };
    }
 
+   /**
+    * Whether any connection still has a generation of group `key`: two
+    * connections with the same login share a key, which is retired only
+    * when neither uses it.
+    */
+   groupInUse(key: string): boolean {
+      for (const conn of this.conns.values()) {
+         if (conn.gens.has(key)) return true;
+      }
+      return false;
+   }
+
    /** One connection's handle on its pools. */
    register<S>(spec: MemberSpec<S>): BrokerMember<S> {
       const role: Conn<S>["role"] =

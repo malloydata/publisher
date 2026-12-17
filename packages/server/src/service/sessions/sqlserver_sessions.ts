@@ -782,10 +782,13 @@ export class BrokeredSqlServerPool extends MssqlPool {
          ...(this.args.poolSizes ? { poolSizes: this.args.poolSizes } : {}),
          driver,
       };
-      // Each member retires the key only once neither still uses the group.
+      // Each member retires the key only once neither still uses the group,
+      // nor another connection with the same login.
       let groupsLive = probe ? 0 : 2;
       const onGroupRetired = () => {
-         if (--groupsLive === 0) retireSqlServerGroupKey(groupKey);
+         if (--groupsLive === 0 && !sessionBroker().groupInUse(groupKey)) {
+            retireSqlServerGroupKey(groupKey);
+         }
       };
       this.member = sessionBroker().register<SqlServerSession>({
          ...common,
