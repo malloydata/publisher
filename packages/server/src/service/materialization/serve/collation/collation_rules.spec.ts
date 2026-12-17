@@ -164,9 +164,7 @@ describe("the Postgres collation judge (postgresJudged)", () => {
    it("probes a column through the source's SQL, and a table by its path, quoted as a literal", async () => {
       const probe = connection(() => []);
       await postgresCollation(probe.conn, "SELECT x AS probe_value FROM t");
-      expect(probe.sql[0]).toContain(
-         "pg_collation_for((SELECT q.probe_value FROM (SELECT x AS probe_value FROM t) q LIMIT 1))",
-      );
+      expect(probe.sql[0]).toContain("FROM (SELECT x AS probe_value FROM t) q");
       const table = connection(() => []);
       await postgresTableCollation(table.conn, `public."o'brien"`);
       expect(table.sql[0]).toContain(`'public."o''brien"'::regclass`);

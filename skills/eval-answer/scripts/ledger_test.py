@@ -219,6 +219,12 @@ class WriteContract(unittest.TestCase):
                          cache_write_tokens=900000)
         self.assertEqual(e["cache_write_tokens"], 900000)
 
+    def test_a_run_may_carry_the_search_index_it_answered_on(self):
+        # The runner keeps the index's state in run.json as `searchIndex`. A field
+        # the ledger does not know stops the run before a question is answered.
+        index = {"line": "semantic, whole", "counts": {"vectors": 281}}
+        self.assertEqual(ledger.run_config(**RUN, searchIndex=index)["searchIndex"], index)
+
     def test_run_config_requires_identity(self):
         with self.assertRaises(ValueError) as cm:
             ledger.run_config(**{k: v for k, v in RUN.items()
