@@ -72,7 +72,7 @@ For every rule, the linked instruction-skill section is the canonical source for
 
 - **Severity:** major (non-blocking) · **Category:** structure · machine-checkable
 - **Why:** a source built this way drops the measures, joins and views of the source it reads, and its compiled form carries a whole copy of that source. `extend` adds the same columns and keeps the rest.
-- **Detection:** `source: x is y -> { select: * } extend { ... }`, or a stage with no `group_by:`, `aggregate:`, `where:` or `calculate:` that lists the columns of the source it reads.
+- **Detection:** `source: x is y -> { select: * } extend { ... }`, or a stage with no `group_by:`, `aggregate:`, `where:`, `calculate:` or `limit:` that lists the columns of the source it reads. A stage with any of those changes the rows, which `extend` would not.
 - **Fix:** `source: x is y extend { ... }`.
 - **See:** `skill:malloy-model` § Key Rules · `malloy-model/reference/query-sources.md` § Key Rules
 

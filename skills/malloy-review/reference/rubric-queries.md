@@ -81,9 +81,9 @@ When a source defines a row-level ratio as a dimension (often with a docstring l
 
 - **Severity:** minor (non-blocking); major when the query has `limit:` or a report or page reads it · **Category:** queries · LLM-judgment, or a live data check
 - **Why:** rows that tie on every `order_by:` column come back in whatever order the database picks, which can change between runs. With `limit:`, the tie can change which rows come back.
-- **Detection, without data:** the `order_by:` columns do not include every `group_by:` column, or, for a `select:` query, the source's primary key.
-- **Detection, with `execute_query`:** run the view and compare its row count with the count of distinct `order_by:` value combinations. Any gap is a finding.
-- **Fix:** add the remaining `group_by:` columns, or the key, at the end of `order_by:`.
+- **Detection, without data:** the `order_by:` columns do not include every `group_by:` column, or, for a `select:` query, the source's primary key and every selected column reached through an array (a path into an array gives a row per element, so the key repeats).
+- **Detection, with `execute_query`:** run the view without its `limit:` and compare its row count with the count of distinct `order_by:` value combinations. Any gap is a finding. With the limit in place, a tie across the cutoff is cut off and goes unseen.
+- **Fix:** add the remaining `group_by:` columns, or the key and those array columns, at the end of `order_by:`.
 - **See:** `skill:malloy-queries` § Order By
 
 ## Detection guidance for the queries reviewer

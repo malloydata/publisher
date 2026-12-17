@@ -56,7 +56,7 @@ source: first_touch is conn.table('events') -> {
 
 ## Key Rules
 
-- **Name a stage only if something else reads it.** A query-based source carries a whole copy of the source it reads, and a join carries a whole copy of the joined source. So a chain of named sources repeats everything below it. Write a pipeline as one source with several `->` stages, as in the pipeline above. Split a stage out as its own source only when a second source reads it. Watch what a stage drops: `a -> { select: * }` keeps `a`'s columns but not its measures, joins or views, so `run: b -> { aggregate: n }` fails with `'n' is not defined` when `n` was a measure on `a`. To add a column to `a`, write `a extend { dimension: ... }`.
+- **Name a stage only if something else reads it.** A query-based source carries a whole copy of the source it reads, and a join carries a whole copy of the joined source. So a chain of named sources repeats everything below it. Write a pipeline as one source with several `->` stages, as in the pipeline above. Split a stage out as its own source only when a query, an `export` or another source reads it by name. Watch what a stage drops: `a -> { select: * }` keeps `a`'s columns but not its measures, joins or views, so `run: b -> { aggregate: n }` fails with `'n' is not defined` when `n` was a measure on `a`. To add a column to `a`, write `a extend { dimension: ... }`.
 
 - **Cannot redefine** columns from query-based sources, they already exist as fields. Add only NEW derived dimensions in `extend {}`.
 - To add `#(doc)` tags to existing query columns, use `include {}` between the query and extend.
