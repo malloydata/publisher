@@ -751,6 +751,22 @@ export const DEPRECATIONS = [
          "each is a coded package warning, which names its source on the package's `warnings`",
       docs: "docs/freshness.md",
    },
+   {
+      id: "content-manifest-location",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm:
+         "`manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load",
+      replacement:
+         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "read as a stored value (a PATCH writes it there too), so a load cannot tell content from a request",
+      docs: "docs/security-posture.md",
+   },
 ] as const satisfies readonly Deprecation[];
 
 /** A register entry's id. */
