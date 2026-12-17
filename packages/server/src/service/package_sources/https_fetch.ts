@@ -435,6 +435,7 @@ function codeOf(error: unknown): string | undefined {
    return typeof found === "string" ? found : undefined;
 }
 
+/** Whether the error carries a string code, whatever it names. */
 const namesTransportCode = (error: unknown) => codeOf(error) !== undefined;
 
 /** A network error's code (`ECONNRESET`): its message can carry the URL. */
@@ -484,7 +485,7 @@ export async function httpsGet(
          if (error instanceof UnrepresentableStatusError) {
             throw failed(`HTTP ${error.status}`, error.status);
          }
-         // A TypeError that names no network code is this server's own fault, not the location's.
+         // A TypeError with no string code at all is this server's own fault; one with any code (a Node `ERR_*` included) answers as the transport's.
          if (error instanceof TypeError && !namesTransportCode(error)) {
             throw error;
          }
