@@ -2189,7 +2189,7 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
         # whole record (within_run took it out).
         cross = () if whole else fact_columns.CROSS_RUN.get(table, ())
         cleared = {c: None for c, *_ in fact_columns.COLUMNS[table] if c not in cross}
-        new = {**row, **cleared, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole)}
+        new = {**row, **cleared, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole, facts_)}
         if any(cell(new[c]) != cell(row[c]) for c in new):
             changed[table] = changed.get(table, 0) + 1
         return new

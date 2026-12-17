@@ -326,6 +326,18 @@ class ReviewedRules(unittest.TestCase):
         self.assertNotIn("routes_id", got["measurement"][("k",)])
         self.assertTrue(got["measurement"][("k",)]["facts_pending"])
         self.assertNotIn(facts.OWN_ROUTES, got)
+        # Filled from that folder, the row says the routes rule's version where it wrote the routes, and pending
+        # only where it left the fallback for a fill over the whole record.
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for t, rows_ in stored.items():
+                record.write(out, t, "fx", rows_)
+            record.fill_facts(out, whole=False)
+        rules = {r["run_id"]: r["fact_rules"].split(",") for r in record.read_rows(out, "measurement")}
+        self.assertIn(f"pin_rules.routes_read={pin_rules.ROUTES_OF_VERSION}", rules["a"])
+        self.assertIn("pin_rules.routes_read=pending", rules["k"])
+        self.assertIn("decide_rules.measured_change=pending", rules["a"])
 
     def test_a_persons_override_of_a_right_answer_counts_in_the_changes_effect(self):
         self.assertEqual(self.candidate(self.change())["effect_after"], 1)

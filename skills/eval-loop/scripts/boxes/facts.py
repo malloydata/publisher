@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, pin_rules, propose_rules, score_replay,
                    score_rules, search_loop)
@@ -150,13 +150,15 @@ ITEM_KINDS = {CHECK_ITEM[0]: (CHECK_ITEM, CHECK_ITEM_RULE), CANDIDATE_ROUTE[0]: 
 FACT_RULES = "fact_rules"
 
 
-def rules_of(table: str, whole: bool = True) -> str:
+def rules_of(table: str, whole: bool = True, written: Iterable[str] = ()) -> str:
     """What a row's `fact_rules` says: each rule that made one of its facts, with its version. Without the whole
-    record, a rule that only made facts spanning runs (CROSS_RUN) reads `<rule>=pending`: those were not written."""
+    record, a rule that made a fact spanning runs (CROSS_RUN) reads `<rule>=pending`: that fact was not written.
+    `written`: the row's facts that were written all the same (a routes_id its own Scorecard read, OWN_ROUTES), so
+    their rule reads its version."""
     if table in ITEM_KINDS:
         rule, version = ITEM_KINDS[table][1]
         return f"{rule}={version}"
-    cross = set(CROSS_RUN.get(table, ())) if not whole else set()
+    cross = set(CROSS_RUN.get(table, ())) - set(written) if not whole else set()
     pending = {rule for c, _, rule, _ in COLUMNS[table] if c in cross}
     return ",".join(sorted({f"{rule}={PENDING}" if rule in pending else f"{rule}={v}" for _, _, rule, v in COLUMNS[table]}))
 
