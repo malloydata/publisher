@@ -1045,7 +1045,8 @@ default:
   it misbehaves. It is independent of `strictPublish`: a strict publish refuses on an error finding
   either way.
 
-**What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It keeps:
+**What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It closed unmerged
+on 2026-12-10, and I9 was built in #2501 (0.25.0); this is the re-scope as written. It keeps:
 
 - `wholeFileRefusal`, which refuses one model file whole (`MODEL_REFUSED`), with
   `load-import-refused` when what failed is a file it imports, for the one case
