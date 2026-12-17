@@ -16,8 +16,7 @@ import {
    surfaceOf,
    currentSurfaceRule,
    type SurfaceRule,
-   withHeldSources,
-   withWholeNamespace,
+   withHiddenSourcesBack,
 } from "../surface_view";
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
@@ -3175,7 +3174,7 @@ export class QueryGovernor {
       try {
          const view = await readPreparedQuery(runnable);
          const modelDef = view.modelDef
-            ? withHeldSources(view.modelDef as ModelDef, this.modelDef)
+            ? withHiddenSourcesBack(view.modelDef as ModelDef, this.modelDef)
             : this.modelDef;
          if (!modelDef)
             return {
@@ -3652,7 +3651,7 @@ export class QueryGovernor {
       try {
          assertInheritedSourceFiltersBind(
             target,
-            withWholeNamespace(modelDef, this.modelDef),
+            modelDef,
             {
                callerText:
                   callerRegion?.kind === "span"
@@ -4074,11 +4073,8 @@ export class QueryGovernor {
       filters: readonly FilterDefinition[],
    ): Promise<void> {
       try {
-         const resolved = await this.resolveRunTargetStruct(runnable);
-         const { struct, compositeResolvedSourceDef } = resolved;
-         // The declaring source is the server's own name (getFilters), so it
-         // is found in the whole namespace, not the caller's surface.
-         const modelDef = withWholeNamespace(resolved.modelDef, this.modelDef);
+         const { struct, modelDef, compositeResolvedSourceDef } =
+            await this.resolveRunTargetStruct(runnable);
          const executedStruct = compositeResolvedSourceDef ?? struct;
          // The runnable's own compiled `modelDef`, not `this.modelDef`: for a
          // notebook the latter can lack an imported base source and deny a

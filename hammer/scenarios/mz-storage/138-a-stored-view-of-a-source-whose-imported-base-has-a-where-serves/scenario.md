@@ -80,8 +80,11 @@ servedFrom: database
 
 ## Query an unexported base stays unknown to callers (refused)
 
+The surface refuses the name before anything compiles, with and without the
+fix; this pins the reason, so a server error would not pass as a refusal.
+
 ```malloy
 run: obs_base -> { group_by: key }
 ```
 
-refused
+cites: Query target is not queryable

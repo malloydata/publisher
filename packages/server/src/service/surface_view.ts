@@ -224,27 +224,43 @@ export function surfaceModelDef(
 const withHeld = new WeakMap<ModelDef, ModelDef>();
 
 /**
- * A compile of caller text (`compiled`), with each source of `full`, the
- * model it extended, that the surface took out of the namespace held in its
- * `sourceRegistry` by value, under its `sourceID`: where Malloy holds an
- * import's unexported dependency. The extension's own registry covers only
- * what its namespace reaches, so without this a check that walks a struct
- * back to its declaration could not find a source off the surface that an
- * exported one is built on. `compiled` itself with no rule in force.
+ * A compile of caller text (`compiled`), as the server's own checks read it:
+ * every source the surface took out of its namespace put back, for a check
+ * that walks a struct to its declaration (an inherited `where:` or an
+ * `#(access_filter)` bound to the source that declares it, a `#(filter)`
+ * traced to the ancestor that wrote it). A source the caller cannot name is
+ * still the model's. Never for resolving a name the caller wrote: the caller
+ * cannot write one (its text compiled against the surface), and a source the
+ * caller declares under a name the surface freed is kept, as written.
+ *
+ * - In `sourceRegistry`, by `sourceID`: each source of `full`, the model it
+ *   extended, not in the compile's namespace, as Malloy holds an import's
+ *   unexported dependency.
+ * - In `contents`, by name: each source the registry holds under its own
+ *   name (`as`) that no other registered source shares, then each of
+ *   `full`'s. The surface view keeps a removed source in the registry by
+ *   value (see {@link surfaceModelDef}), so a base only the extended file
+ *   reaches comes back too.
+ *
+ * `compiled` itself with no rule in force. Built once per compile.
  */
-export function withHeldSources(
+export function withHiddenSourcesBack(
    compiled: ModelDef,
    full: ModelDef | undefined,
 ): ModelDef {
-   if (!full || !currentSurfaceRule() || viewsOffForSpec) return compiled;
+   if (!currentSurfaceRule() || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
    const registry: ModelDef["sourceRegistry"] = Object.assign(
       Object.create(null),
       compiled.sourceRegistry ?? {},
    );
+   const contents: ModelDef["contents"] = Object.assign(
+      Object.create(null),
+      compiled.contents,
+   );
    let added = false;
-   for (const [name, entry] of Object.entries(full.contents)) {
+   for (const [name, entry] of Object.entries(full?.contents ?? {})) {
       if (!entry || Object.hasOwn(compiled.contents, name)) continue;
       if (!isSourceDef(entry as never)) continue;
       const id = (entry as { sourceID?: unknown }).sourceID;
@@ -252,42 +268,13 @@ export function withHeldSources(
       registry[id] = { entry: entry as never };
       added = true;
    }
-   const result = added ? { ...compiled, sourceRegistry: registry } : compiled;
-   withHeld.set(compiled, result);
-   return result;
-}
-
-/**
- * `compiled` with the names a surface view took out of its namespace put
- * back, for the server's own proofs only: an inherited `where:` bound to the
- * source that declares it, a `#(filter)` traced to its declaring source. A
- * source the caller cannot name is still the model's, and such a proof finds
- * a declaration by its name. Never for resolving a name the caller wrote.
- *
- * A removed source stays in the compile's `sourceRegistry` by value (see
- * {@link surfaceModelDef}), so each comes back under its own name when no
- * other registered source shares it; `full` (the model the request is
- * governed by) fills in the rest. `compiled` itself with no rule in force.
- */
-export function withWholeNamespace(
-   compiled: ModelDef | undefined,
-   full: ModelDef | undefined,
-): ModelDef | undefined {
-   if (!compiled || !currentSurfaceRule() || viewsOffForSpec) return compiled;
-   const contents: ModelDef["contents"] = Object.assign(
-      Object.create(null),
-      compiled.contents,
-   );
    const byName = new Map<string, unknown[]>();
-   for (const value of Object.values(compiled.sourceRegistry ?? {})) {
+   for (const value of Object.values(registry)) {
       const entry = (value as { entry?: unknown } | undefined)?.entry;
-      const name =
-         (entry as { as?: unknown; name?: unknown } | undefined)?.as ??
-         (entry as { name?: unknown } | undefined)?.name;
+      const name = (entry as { as?: unknown } | undefined)?.as;
       if (typeof name !== "string" || !isSourceDef(entry as never)) continue;
       byName.set(name, [...(byName.get(name) ?? []), entry]);
    }
-   let added = false;
    for (const [name, entries] of byName) {
       if (entries.length !== 1 || Object.hasOwn(contents, name)) continue;
       contents[name] = entries[0] as never;
@@ -298,5 +285,9 @@ export function withWholeNamespace(
       contents[name] = entry;
       added = true;
    }
-   return added ? { ...compiled, contents } : compiled;
+   const result = added
+      ? { ...compiled, sourceRegistry: registry, contents }
+      : compiled;
+   withHeld.set(compiled, result);
+   return result;
 }
