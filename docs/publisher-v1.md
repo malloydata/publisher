@@ -1137,6 +1137,7 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `package_patch` ([`package-patch`](deprecations.md#package-patch))
 - `legacy_package_name` ([`combined-package-name`](deprecations.md#combined-package-name))
 - `config:<old name>` ([`setting-aliases`](deprecations.md#setting-aliases))
+- `config:projects` ([`setting-aliases`](deprecations.md#setting-aliases))
 - `explores` ([`explores-keys`](deprecations.md#explores-keys))
 - `queryable_sources` ([`explores-keys`](deprecations.md#explores-keys))
 - `malloynb` ([`malloynb`](deprecations.md#malloynb))

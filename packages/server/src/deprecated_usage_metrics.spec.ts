@@ -395,6 +395,24 @@ describe("publisher_deprecated_usage_total", () => {
          expect(await used("strict_upstreams")).toBe(1);
       });
 
+      it("logs the projects key's own warning, and none for another old setting name", () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            noteDeprecated("config:MCP_PORT", { count: 0 });
+            noteDeprecated("config:projects", {
+               count: 0,
+               vars: { file: "publisher.config.json" },
+            });
+            expect(warn.mock.calls.map(([message]) => String(message))).toEqual(
+               [
+                  'publisher.config.json uses deprecated "projects" key; rename to "environments".',
+               ],
+            );
+         } finally {
+            warn.mockRestore();
+         }
+      });
+
       it("fills a warning's placeholders, and leaves a route's own braces", () => {
          const warn = spyOn(logger, "warn");
          try {

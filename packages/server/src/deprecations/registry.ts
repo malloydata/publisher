@@ -526,7 +526,12 @@ export const DEPRECATIONS = [
          {
             feature: "config:<old name>",
             countedAt:
-               "once per startup for each old name in use, as spelled (server.ts)",
+               "once per startup for each old name in use, as spelled (server.ts); the settings registry logs its own warning naming the new name",
+         },
+         {
+            feature: "config:projects",
+            countedAt:
+               "once per startup, as every old name is (server.ts); the config reader also warns that the file's `projects` key is read as `environments` (config.ts)",
             warning: {
                text: '{{file}} uses deprecated "projects" key; rename to "environments".',
             },
