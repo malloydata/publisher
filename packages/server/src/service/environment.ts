@@ -9823,8 +9823,8 @@ export class Environment {
       if (open?.open) {
          if (!preread) return fn();
          open.prereads.set(preread.location, preread.read);
-         // A fetch made before the request named the location read something else (its bare URL, say): the request's own read must win.
-         open.fetches.delete(preread.location);
+         // A fetch made before the request named the location read something else (its bare URL, say): the request's own credentialed read must win.
+         if (preread.read) open.fetches.delete(preread.location);
          try {
             return await fn();
          } finally {

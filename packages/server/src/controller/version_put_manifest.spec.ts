@@ -236,27 +236,87 @@ describe("a PUT that names the recorded https manifest again", () => {
 });
 
 describe("a PUT that names the bare location of a manifest bound from a signed link", () => {
-   it("reads the location and binds what it holds now, not the copy kept from the signed read", async () => {
-      const { env, controller } = await bound(false);
-      const boundDigest = async () =>
-         env().boundManifestSnapshot(
-            (await env().getVersionService()!.getLoaded(PKG, V))!.loaded,
-         )?.digest;
-      await controller().setManifest("testEnv", PKG, V, {
+   /** The digest of the manifest the version binds now. */
+   const boundDigest = async (env: () => Environment) =>
+      env().boundManifestSnapshot(
+         (await env().getVersionService()!.getLoaded(PKG, V))!.loaded,
+      )?.digest;
+
+   /** A version bound from `?sig=one`, whose object the host has rewritten since. */
+   async function signedThenRewritten(restart = false) {
+      const bind = await bound(restart);
+      await bind.controller().setManifest("testEnv", PKG, V, {
          manifestLocation: `${MANIFEST}?sig=one`,
       });
-      const signed = await boundDigest();
+      const signed = await boundDigest(bind.env);
       // The host rewrites the object in place.
       manifestBody = { entries: {}, build: "B" };
       requested.length = 0;
+      return { ...bind, signed };
+   }
+
+   it("reads the location and binds what it holds now, not the copy kept from the signed read", async () => {
+      const { env, controller, signed } = await signedThenRewritten();
 
       await controller().setManifest("testEnv", PKG, V, {
          manifestLocation: MANIFEST,
       });
 
       expect(requested).toEqual(["/m.json"]);
-      expect(await boundDigest()).toBeDefined();
-      expect(await boundDigest()).not.toBe(signed);
+      expect(await boundDigest(env)).toBeDefined();
+      expect(await boundDigest(env)).not.toBe(signed);
+   });
+
+   it("does so when it also names a contract location that loads the version again", async () => {
+      const { env, controller, contractLocation, signed } =
+         await signedThenRewritten();
+
+      expect(
+         await answered(() =>
+            controller().setManifest("testEnv", PKG, V, {
+               manifestLocation: MANIFEST,
+               contractLocation,
+            }),
+         ),
+      ).toEqual({ status: 200 });
+
+      expect(requested).toEqual(["/m.json"]);
+      expect(await boundDigest(env)).not.toBe(signed);
+   });
+
+   it("does so when it carries a binding record for a version that is not loaded", async () => {
+      const { env, controller, signed } = await signedThenRewritten();
+      (
+         env().getVersionService()! as unknown as {
+            cache: { evict(packageName: string, versionId: string): void };
+         }
+      ).cache.evict(PKG, V);
+
+      expect(
+         await answered(() =>
+            controller().setManifest("testEnv", PKG, V, {
+               manifestLocation: MANIFEST,
+               bindingRecord: { generation: 7, handles: [] },
+            }),
+         ),
+      ).toEqual({ status: 200 });
+
+      expect(requested).toEqual(["/m.json"]);
+      expect(await boundDigest(env)).not.toBe(signed);
+   });
+});
+
+describe("a PUT of an unsigned location that loads the version again", () => {
+   it("reads the manifest once", async () => {
+      const { controller, contractLocation } = await bound(false);
+      requested.length = 0;
+
+      await controller().setManifest("testEnv", PKG, V, {
+         manifestLocation: MANIFEST,
+         contractLocation,
+      });
+
+      expect(requested).toEqual(["/m.json"]);
    });
 });
 
