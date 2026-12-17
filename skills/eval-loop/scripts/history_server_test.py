@@ -55,5 +55,28 @@ class PortTaken(unittest.TestCase):
         self.assertIn("HISTORY_PORTS", str(caught.exception))
 
 
+class ServerStops(unittest.TestCase):
+    def test_a_server_that_does_not_load_is_stopped(self):
+        import subprocess
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        started = []
+        real = subprocess.Popen
+
+        def popen(cmd, **kw):
+            started.append(real(["sleep", "60"], stdout=kw.get("stdout"), stderr=kw.get("stderr")))
+            return started[-1]
+
+        def refuse(self, seconds=0):
+            raise AssertionError("A package did not load")
+        with mock.patch.object(history_server, "build_package", lambda home: home), \
+                mock.patch.object(history_server.subprocess, "Popen", popen), \
+                mock.patch.object(history_server.Served, "wait", refuse), \
+                mock.patch.dict("os.environ", {"HISTORY_PORTS": ""}):
+            with self.assertRaisesRegex(AssertionError, "did not load"):
+                history_server.Served(d / "server")
+        self.assertIsNotNone(started[0].poll(), "the server was left running")
+
+
 if __name__ == "__main__":
     unittest.main()

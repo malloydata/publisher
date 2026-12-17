@@ -2750,7 +2750,7 @@
    "round": "1"
   }
  ],
- "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "from": "the stored rows of the record and the answers of the history model to the app's queries, read 2026-12-16, before the model stopped working them out. Ids, codes, times and counts only.",
  "goldens": [
   {
    "at": "2026-12-15T22:15:14+00:00",

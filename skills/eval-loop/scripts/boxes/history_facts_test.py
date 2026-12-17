@@ -1,9 +1,9 @@
-"""The rules for the facts the history model alone computed, each tested on what the model says today.
+"""The rules for the facts the history model once worked out itself, each tested on what that model said.
 
 `testdata/history_facts/<record>.json` holds, for three real records, the stored rows a rule reads and the
-history model's answers to the app's queries, frozen on 2026-12-16 (history_freeze.py). A rule here must
-give the model's value from the stored rows, except where a ruling says the stored rows or the loop's own
-account win: those tests name the ruling and hold both values, the model's and the ruled one."""
+old history model's answers to the app's queries, read on 2026-12-16 before the facts were stored. A rule here
+must give that answer from the stored rows, except where the owner ruled that the stored rows or the loop's
+own account win (PR #2686 lists the rulings): those tests name the ruling and hold both values."""
 import collections
 import json
 import pathlib

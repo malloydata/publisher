@@ -1,8 +1,8 @@
 """The stored facts: boxes/facts.derive and record.fill_facts, on made rows.
 
-The three real records prove each fact against the history model (boxes/history_facts_test.py, and the
-proof of step S2). They hold no void, no override, no review, no second revision, no try in parts and no
-question a person asked: these fixtures do."""
+The three real records prove each fact against the history model (boxes/history_facts_test.py). They hold
+no void, no override, no review, no second revision, no try in parts and no question a person asked: these
+fixtures do."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import contextlib

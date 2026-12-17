@@ -1698,7 +1698,7 @@ class PageMore(Served):
 # drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which moves
 # line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each query the
 # page sent, in the order sent, and `ready` is false for a page still loading when the check gave up on it, or
-# one whose words never settled (history_freeze.py reads both).
+# one whose words never settled.
 READ_PAGES = read_pages.READ_PAGES
 
 
