@@ -1465,7 +1465,9 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Count the deprecated fields a host still sends on the database entries
-    * it binds, per bind (deprecations/registry.ts): an ignored
+    * it binds, once per entry per bind, whether the entries come as given
+    * (a host's manifest, through the package's reload or the store's
+    * rebind) or are admitted here (deprecations/registry.ts): an ignored
     * `freshnessWindowSeconds` or `freshnessFallback`
     * (`entry_freshness_fields`, deprecation:entry-freshness-fields), and
     * `origin: preaggregate` (`entry_origin_preaggregate`,
@@ -1495,6 +1497,8 @@ export class BindingLifecycle implements BoundTables {
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
+         // Every bind, a host's (as given) included.
+         this.noteDeprecatedDatabaseFields(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.adoptDatabase(
             update.databaseAsGiven ? database : this.admitDatabase(database),
@@ -2213,7 +2217,6 @@ export class BindingLifecycle implements BoundTables {
 
    /** The database entries the bind admits, logging and counting the rest. */
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
-      this.noteDeprecatedDatabaseFields(entries);
       const eligibility = this.plan.databaseSourceEligibility;
       const admitted = this.admissionOf(entries);
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();

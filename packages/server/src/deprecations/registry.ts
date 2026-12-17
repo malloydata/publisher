@@ -178,7 +178,7 @@ export const DEPRECATIONS = [
          {
             feature: "entry_origin_preaggregate",
             countedAt:
-               "each bound database entry with that origin, per bind (service/materialization/binding_lifecycle.ts)",
+               "each bound database entry with that origin, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
          },
       ],
       docs: "docs/preaggregation.md",
@@ -311,7 +311,7 @@ export const DEPRECATIONS = [
          {
             feature: "entry_freshness_fields",
             countedAt:
-               "each bound database entry that carries either, per bind (service/materialization/binding_lifecycle.ts)",
+               "each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
          },
       ],
       docs: "docs/freshness.md",
