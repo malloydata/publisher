@@ -39,7 +39,11 @@ given: ROLES :: string[]
 
 #(authorize) 'analyst' in $ROLES
 #(access_filter) org_id = $ORG
-source: customers is ${ROWS} extend { measure: n is count() }
+source: customers is ${ROWS} extend {
+   measure: n is count()
+   dimension: secret is concat('s', org_id)
+   view: v_secret is { group_by: secret }
+}
 
 query: cust_q is customers -> { group_by: id, org_id }
 
@@ -58,7 +62,7 @@ source: filtered is ${ROWS}
 query: filt_q is filtered -> { group_by: id, org_id }
 query: slim_q is filtered -> { group_by: id }
 
-source: plain is ${ROWS}
+source: plain is ${ROWS} extend { dimension: secret is concat('s', org_id) }
 
 query: plain_q is plain -> { group_by: id, org_id }
 `;
@@ -208,6 +212,34 @@ run: b -> { group_by: id order_by: id }`;
       // The filter has no field to land on in the derived source, so it is
       // refused rather than run unfiltered.
       await expectAccessDenied(run(derived("slim_q"), ANALYST("o1")));
+   });
+
+   it("refuses a refinement of the query's own stage, which would read the hidden source's fields", async () => {
+      // `q + { … }` refines q's stage against the base, unlike `q -> { … }`,
+      // so it could name any field or view the surface hides. Exporting a
+      // query publishes its result, not its base: the boundary's 404.
+      const refused: Array<[string, boolean]> = [];
+      for (const [query, givens] of [
+         ["run: cust_q + { group_by: secret }", ANALYST("o1")],
+         ["run: cust_q + v_secret", ANALYST("o1")],
+         ["run: plain_q + { group_by: secret }", {}],
+         [
+            "source: b is cust_q + { group_by: secret } extend {}\nrun: b -> { group_by: secret }",
+            ANALYST("o1"),
+         ],
+         [
+            "source: b is plain_q + { group_by: secret } extend {}\nrun: b -> { group_by: secret }",
+            {},
+         ],
+         [
+            "query: r is plain_q\nsource: b is r + { group_by: secret } extend {}\nrun: b -> { group_by: secret }",
+            {},
+         ],
+      ] as const) {
+         const err = await rejection(run(query, givens));
+         refused.push([query, err instanceof NotQueryableError]);
+      }
+      expect(refused.filter(([, ok]) => !ok)).toEqual([]);
    });
 
    it("never lets a join reach the hidden source", async () => {

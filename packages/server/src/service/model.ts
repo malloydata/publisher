@@ -2435,6 +2435,9 @@ export class Model {
          await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
       try {
          this.assertQueryBoundaryCompiled(compiledSource, query);
+         await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+            runnable,
+         );
       } catch (error) {
          if (error instanceof NotQueryableError) {
             return { stage: "boundary", error, compiledSource };
@@ -2482,12 +2485,11 @@ export class Model {
             : `run: ${quotedIdentifier(target.queryName)}`;
       if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
+      let runnable: QueryMaterializer | undefined;
       try {
          // The whole model, not the surface: this lint explains to the
          // author which source a tile reads off the surface.
-         const runnable = this.modelMaterializer.loadRestrictedQuery(
-            "\n" + text,
-         );
+         runnable = this.modelMaterializer.loadRestrictedQuery("\n" + text);
          await runnable.getPreparedQuery();
          compiledSource =
             await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
@@ -2511,6 +2513,11 @@ export class Model {
          );
          if (early === "deferred") {
             this.assertQueryBoundaryCompiled(compiledSource, query);
+            if (runnable) {
+               await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
+                  runnable,
+               );
+            }
          }
          return undefined;
       } catch (error) {

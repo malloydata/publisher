@@ -82,6 +82,7 @@ import {
    type PreparedQueryIr,
 } from "../caller_joins";
 import {
+   type IrQueryLike,
    preparedQueryView,
    readPreparedQuery,
    resolveStructRef,
@@ -825,6 +826,9 @@ export class QueryGovernor {
          this.host.assertQueryBoundaryCompiled(
             request.boundary.compiledSource,
             request.boundary.query,
+         );
+         await this.assertHiddenBasesReadOnlyThroughAuthoredStages(
+            live ?? compiled.runnable,
          );
          // The LIVE compile keeps the caller's joins; a routed one does not.
          if (request.callerRegion && live) {
@@ -2426,6 +2430,122 @@ export class QueryGovernor {
          return false;
       }
       return this.modelQuerySource(last.name) === source;
+   }
+
+   /** Memo for {@link authoredStages}. */
+   private authoredStagesMemo?: Set<string>;
+
+   /**
+    * Every first stage the author wrote over a source, as compared by
+    * {@link assertHiddenBasesReadOnlyThroughAuthoredStages}: each query node
+    * (a `structRef` with a `pipeline`) anywhere in the on-disk model.
+    */
+   private authoredStages(): Set<string> {
+      if (this.authoredStagesMemo) return this.authoredStagesMemo;
+      const stages = new Set<string>();
+      const seen = new Set<object>();
+      const stack: unknown[] = [this.modelDef?.contents];
+      while (stack.length > 0) {
+         const node = stack.pop();
+         if (!node || typeof node !== "object" || seen.has(node)) continue;
+         seen.add(node);
+         const { structRef, pipeline } = node as IrQueryLike;
+         if (structRef !== undefined && Array.isArray(pipeline)) {
+            const first = stageKey(pipeline[0]);
+            if (first) stages.add(first);
+         }
+         for (const child of Object.values(node)) stack.push(child);
+      }
+      this.authoredStagesMemo = stages;
+      return stages;
+   }
+
+   /**
+    * The compiled check that an exported named query is only ever run as
+    * written (#1161). Query text may run `q -> { … }` or derive from `q`, and
+    * the compiled query then reads q's own base, which may be hidden; but
+    * `q + { … }` refines q's own stage against that base, which would read any
+    * field the surface hides. So every query node the caller's compile holds
+    * over a hidden source that an exported query reads must start with a
+    * stage the author wrote, unrefined: a refusal is the boundary's 404. Inert
+    * when the boundary is.
+    */
+   public async assertHiddenBasesReadOnlyThroughAuthoredStages(runnable: {
+      getPreparedQuery(): Promise<unknown>;
+   }): Promise<void> {
+      const { mode, exploresDeclared } = this.queryBoundary;
+      if (mode === "all" || !exploresDeclared) return;
+      const onDisk = this.modelDef?.contents;
+      if (!onDisk) return;
+      let view: Awaited<ReturnType<typeof readPreparedQuery>>;
+      try {
+         view = await readPreparedQuery(runnable);
+      } catch {
+         // A query that does not compile is refused on that compile.
+         return;
+      }
+      // Only the sources an exported query reads are reachable this way.
+      const exportedBases = new Set(
+         (this.queries ?? [])
+            .filter((q) => q.name !== undefined && this.isCuratedQuery(q.name))
+            .map((q) => q.sourceName)
+            .filter((name): name is string => typeof name === "string"),
+      );
+      if (exportedBases.size === 0) return;
+      const compiled = view.modelDef?.contents ?? {};
+      // The on-disk source a name or struct is, when it is one: a caller's
+      // own declaration under a hidden name is not.
+      const declared = (ref: unknown): string | undefined => {
+         const struct =
+            typeof ref === "string" ? (compiled[ref] ?? onDisk[ref]) : ref;
+         if (!struct || typeof struct !== "object") return undefined;
+         const { as, name, sourceID } = struct as {
+            as?: unknown;
+            name?: unknown;
+            sourceID?: unknown;
+         };
+         const key = typeof ref === "string" ? ref : (as ?? name);
+         if (typeof key !== "string") return undefined;
+         const own = onDisk[key] as { sourceID?: unknown } | undefined;
+         return own && own.sourceID === sourceID ? key : undefined;
+      };
+      const seen = new Set<object>();
+      const stack: unknown[] = [view.query];
+      while (stack.length > 0) {
+         const node = stack.pop();
+         if (!node || typeof node !== "object" || seen.has(node)) continue;
+         seen.add(node);
+         const { structRef, pipeline } = node as IrQueryLike;
+         if (structRef !== undefined && Array.isArray(pipeline)) {
+            const base = declared(structRef);
+            if (
+               base !== undefined &&
+               exportedBases.has(base) &&
+               !this.host.isCuratedSource(base) &&
+               !this.authoredStages().has(stageKey(pipeline[0]) ?? "")
+            ) {
+               throw this.notQueryable(
+                  "Query target is not queryable.",
+                  true,
+                  "source",
+                  base,
+               );
+            }
+         }
+         for (const [key, child] of Object.entries(node)) {
+            // A caller's own declaration, named by string, is read too; an
+            // on-disk one is the author's.
+            if (
+               key === "structRef" &&
+               typeof child === "string" &&
+               declared(child) === undefined
+            ) {
+               stack.push(compiled[child]);
+               continue;
+            }
+            stack.push(child);
+         }
+      }
    }
 
    private modelQuerySource(name: string): string | undefined {
@@ -4205,4 +4325,12 @@ export class BuildQueryCallerDependentError extends Error {
       );
       this.name = "BuildQueryCallerDependentError";
    }
+}
+
+/** A stage compared by content, its own source locations left out. */
+function stageKey(stage: unknown): string | undefined {
+   if (!stage || typeof stage !== "object") return undefined;
+   return JSON.stringify(stage, (key, value: unknown) =>
+      key === "location" ? undefined : value,
+   );
 }

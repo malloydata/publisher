@@ -131,7 +131,9 @@ output column under such a name; it is the text's own, as any other name it decl
 A source the text derives from a published named query (`source: mine is top_customers extend {
 … }`), and a query that runs one further (`run: top_customers -> { … }`), are on the surface too, as
 running that query by name is, even when the source the query reads is hidden: exporting a query
-publishes its result. Every gate on the source behind the query still applies, published or hidden,
+publishes its result. It does not publish the source behind it: a refinement of the query's own stage
+(`top_customers + { … }`, as a run or as a derivation's base) could read any field of that source, so
+over a hidden source it answers the boundary's 404. Every gate on the source behind the query still applies, published or hidden,
 because gates follow the derivation back to it: `#(authorize)` denies a caller it does not admit,
 `#(access_filter)` scopes the rows by the caller's givens, and a caller who leaves a given the gate
 reads unset is denied. A hidden source with no gate runs with no givens. Gates follow a derivation,
