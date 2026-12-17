@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "../deprecations/notes";
+import { noteDeprecated } from "../deprecation_notes";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
