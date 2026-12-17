@@ -4,31 +4,43 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SyncInput, SyncRecord } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
-import { deleteSecrets, secretRef, syncRowId, writeSecrets } from "../secrets";
+import {
+   deleteSecrets,
+   readSecrets,
+   secretRef,
+   syncRowId,
+   writeSecrets,
+} from "../secrets";
 import { Row, rowRevision, rowTimestamps } from "./rows";
 
-// A sync's secrets are the ciphertext its `secret_ref` names, read in the same statement.
-const SELECT_SYNCS = `SELECT s.*, x.ciphertext AS secrets_ciphertext
-   FROM syncs s LEFT JOIN secrets x ON x.ref = s.secret_ref
-   WHERE s.environment_id = ?`;
+const SELECT_SYNCS = "SELECT * FROM syncs WHERE environment_id = ?";
+
+/** The syncs these rows hold, with the secrets their `secret_ref`s name. */
+async function syncsOf(q: CatalogQueries, rows: Row[]): Promise<SyncRecord[]> {
+   const secrets = await readSecrets(
+      q,
+      rows.flatMap((row) => (row.secret_ref ? [row.secret_ref as string] : [])),
+   );
+   return rows.map((row) => mapToSync(row, secrets));
+}
 
 // An environment's delete removes its syncs in its own cascade (EnvironmentRepository).
 export class SyncRepository {
    constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string): Promise<SyncRecord[]> {
-      const rows = await this.db.all<Row>(`${SELECT_SYNCS} ORDER BY s.name`, [
+      const rows = await this.db.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [
          environmentId,
       ]);
-      return rows.map(mapToSync);
+      return syncsOf(this.db, rows);
    }
 
    async get(environmentId: string, name: string): Promise<SyncRecord | null> {
-      const row = await this.db.get<Row>(`${SELECT_SYNCS} AND s.name = ?`, [
+      const row = await this.db.get<Row>(`${SELECT_SYNCS} AND name = ?`, [
          environmentId,
          name,
       ]);
-      return row ? mapToSync(row) : null;
+      return row ? (await syncsOf(this.db, [row]))[0] : null;
    }
 
    /** Reads, decides and writes in one transaction, so a concurrent push is never merged over a stale read; answers what it wrote, or undefined when the environment has no row. */
@@ -44,11 +56,12 @@ export class SyncRepository {
          if (!env) return undefined;
          const environmentId = env.id as string;
          const listed = async () =>
-            (
-               await tx.all<Row>(`${SELECT_SYNCS} ORDER BY s.name`, [
+            syncsOf(
+               tx,
+               await tx.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [
                   environmentId,
-               ])
-            ).map(mapToSync);
+               ]),
+            );
          const stored = await listed();
          const wrote = await this.write(
             tx,
@@ -124,16 +137,20 @@ export class SyncRepository {
    }
 }
 
-function mapToSync(row: Row): SyncRecord {
+function mapToSync(
+   row: Row,
+   secrets: ReadonlyMap<string, Record<string, unknown>>,
+): SyncRecord {
    return {
       environmentId: row.environment_id as string,
       name: row.name as string,
       source: row.source as string,
       package: row.package_name as string,
       settings: JSON.parse(row.settings as string),
-      secrets: row.secrets_ciphertext
-         ? JSON.parse(row.secrets_ciphertext as string)
-         : {},
+      secrets: (secrets.get(row.secret_ref as string) ?? {}) as Record<
+         string,
+         string
+      >,
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

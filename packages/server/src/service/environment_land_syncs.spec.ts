@@ -124,6 +124,70 @@ describe("Environment.landSyncs", () => {
       }
    });
 
+   it("opens nothing again for a pair it already landed, whatever pushed it", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue(["shop"]);
+      try {
+         await env.landSyncs(["shop"], { reopen: true });
+         expect(create).toHaveBeenCalledTimes(1);
+         const reopened = env.getEnvironmentMalloyConfig();
+         await env.landSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         expect(env.getEnvironmentMalloyConfig()).toBe(reopened);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   it("lands only the pairs it has not, and tries a pair whose create failed again", async () => {
+      const create = spyOn(storageAdmin, "createStorageSchemas")
+         .mockRejectedValueOnce(new Error("permission denied"))
+         .mockResolvedValue([]);
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         await env.landSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+         warn.mockRestore();
+      }
+   });
+
+   it("lands a destination's schemas again once the destination's configuration changes", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue([]);
+      try {
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         await env.update({
+            name: "env",
+            storageDestinations: [
+               {
+                  name: "dest",
+                  type: "ducklake",
+                  ducklakeConnection: {
+                     ...catalog,
+                     destinationSchema: "extracts",
+                  },
+               },
+            ],
+         } as never);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
    it("does nothing for a sync no managed connection lists", async () => {
       const create = spyOn(storageAdmin, "createStorageSchemas");
       try {

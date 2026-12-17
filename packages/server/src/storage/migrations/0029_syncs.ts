@@ -3,6 +3,7 @@
 
 // Keyed by environment id, not name, so a recreated environment never inherits the old one's secrets, which
 // live in `secrets` under `syncs/<environment id>/<name>`, named by `secret_ref` as a connection's are.
+// No foreign key to `environments`: the release before never reads this table, so it deletes an environment without its syncs (an FK would refuse), and the next open's sweep removes them (storage/secrets.ts).
 // A new table the release before never reads, so it carries `revision` from the start.
 
 import type { Migration } from "./migration";

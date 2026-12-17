@@ -6,11 +6,11 @@ import { BadRequestError } from "../errors";
 import { assertSafePackageName } from "../path_safety";
 import { logger } from "../logger";
 import {
+   containsSecretName,
    isSecretFieldName,
-   namesSecretConfigValue,
+   normalizeSettingKey,
    redactSecrets,
 } from "../redaction";
-import { settings } from "../settings";
 import type {
    ResourceRepository,
    SyncInput,
@@ -18,7 +18,7 @@ import type {
 } from "../storage/DatabaseInterface";
 import { isBareEntry, mergeSyncs } from "./connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "./reserved_catalog_names";
-import { SYNC_NAME, SYNC_SOURCE_BUILTIN, SYNC_SOURCE_FILE } from "./sync_names";
+import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 
 type ApiSync = components["schemas"]["Sync"];
 
@@ -76,20 +76,12 @@ function assertSyncName(name: unknown): string {
    return name;
 }
 
-/** A built-in, or a file in `sync.sourcesDir` named without a path: refused on a live write without the setting, warned at boot or reload. */
-function assertSyncSource(source: string, name: string, request: boolean) {
+/** A built-in: a source the dlt child ships. A file source (`<name>.py:<function>`) arrives with the hosted child, and is refused until then. */
+function assertSyncSource(source: string, name: string) {
    if (SYNC_SOURCE_BUILTIN.test(source)) return;
-   if (!SYNC_SOURCE_FILE.test(source)) {
-      throw new BadRequestError(
-         `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` or \`<name>.py:<function>\`, with no path (${SYNC_SOURCE_BUILTIN.source} or ${SYNC_SOURCE_FILE.source}).`,
-      );
-   }
-   if (settings.get("sync.sourcesDir")) return;
-   const message = `Sync "${name}": \`source\` ${JSON.stringify(source)} names a file, and this server has no \`sync.sourcesDir\` (PUBLISHER_SYNC_SOURCES_DIR, --sync-sources-dir) to read one from.`;
-   if (request) {
-      throw new BadRequestError(`${message} Use \`builtin:<name>\`.`);
-   }
-   logger.warn(`${message} A run of this sync will fail.`);
+   throw new BadRequestError(
+      `Sync "${name}": \`source\` ${JSON.stringify(source)} must be \`builtin:<name>\` (${SYNC_SOURCE_BUILTIN.source}). A file source arrives with the hosted dlt child.`,
+   );
 }
 
 /** Refuses a connection or storage destination that carries `syncs`: they belong to the environment, and a list stored in an entry's config would keep its secrets there. */
@@ -147,15 +139,13 @@ function isUrlWithCredential(value: string): boolean {
 
 /**
  * Keys that contain a secret's name and are known to hold something harmless, as
- * {@link normalizeKey} writes them. Narrow on purpose: a key not listed here that
- * contains a secret's name is refused, whatever it holds, since a missed
- * credential is read back by anyone who can read the environment.
+ * {@link normalizeSettingKey} writes them. Exact and narrow on purpose: a key not
+ * listed here that contains a secret's name is refused, whatever string it holds,
+ * since a missed credential is read back by anyone who can read the environment.
  */
-const HARMLESS_KEY_PREFIXES: readonly string[] = [
-   // `bypass_cache`, `bypass_auth_check`: flags and modes, which "pass" in "bypass" names.
-   "bypass",
-];
 const HARMLESS_KEYS: ReadonlySet<string> = new Set([
+   // A flag, in the name of which "pass" is "bypass".
+   "bypasscache",
    // The scheme of a token, `bearer`, not the token.
    "tokentype",
    // A count of tokens, as a string.
@@ -171,24 +161,13 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "compassmode",
 ]);
 
-/** A key as {@link HARMLESS_KEYS} lists it: lower case, with no `_`, `-` or `.`. */
-const normalizeKey = (key: string) => key.toLowerCase().replace(/[-_.]/g, "");
-
-const isHarmlessKey = (key: string) => {
-   const k = normalizeKey(key);
-   return (
-      HARMLESS_KEYS.has(k) ||
-      HARMLESS_KEY_PREFIXES.some((prefix) => k.startsWith(prefix))
-   );
-};
-
-// Any value under a secret's name is refused, and so is any string, of any length, under a key that merely contains one (`stripe_api_key`, `dbpassword`) unless the key is listed as harmless; a number or a flag under a containing key (`bypass_cache: true`) is not a credential.
+// Any value under a secret's name is refused, and so is any string, of any length, under a key that merely contains one (`stripe_api_key`, `dbpassword`, `sas_url`) unless the key is listed as harmless; a number or a flag under a containing key (`bypass_cache: true`) is not a credential.
 const namesCredential = (key: string | undefined, inner: unknown) =>
    key !== undefined &&
-   (isSecretFieldName(key) ||
+   (isSecretFieldName(normalizeSettingKey(key)) ||
       (typeof inner === "string" &&
-         namesSecretConfigValue(key) &&
-         !isHarmlessKey(key)));
+         containsSecretName(key) &&
+         !HARMLESS_KEYS.has(normalizeSettingKey(key))));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // The operator audience, which leaves a storage location alone.
@@ -196,7 +175,7 @@ const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && redactSecrets(inner, "operator") !== inner;
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
-export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
+export function parseSyncs(raw: unknown): ApiSync[] {
    if (!Array.isArray(raw)) {
       throw new BadRequestError(
          "The `syncs` of an environment must be a list.",
@@ -237,7 +216,7 @@ export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
                `Sync "${name}": \`source\` must be the dlt source it reads.`,
             );
          }
-         assertSyncSource(source, name, request);
+         assertSyncSource(source, name);
       }
       // `null` unsets, as on a connection.
       if (
@@ -343,6 +322,21 @@ function resolveEntries(
    });
 }
 
+/** What `incoming` makes of the `stored` syncs, as they are stored. A sync whose `source` an entry changes starts with no secrets: a credential was given for the source it was given to, and an entry that wants it for another sends it again. */
+function mergeEntries(
+   stored: readonly (SyncRecord | Sync)[],
+   incoming: readonly ApiSync[],
+): SyncInput[] {
+   const resolved = resolveEntries(stored, incoming);
+   const sources = new Map(resolved.map((entry) => [entry.name, entry.source]));
+   const base = stored.map((sync) =>
+      sources.get(sync.name) === sync.source
+         ? toApiSync(sync)
+         : { ...toApiSync(sync), secrets: {} },
+   );
+   return mergeSyncs(base, resolved).map(toSyncInput);
+}
+
 /** Refuses secrets over what a child's environment carries; run over the merged record, since an update keeps the stored keys. */
 function assertSecretsFit(name: string, secrets: Record<string, string>): void {
    const total = Object.values(secrets).reduce(
@@ -396,10 +390,6 @@ function toSync(record: SyncRecord): Sync {
 /** The environment's `syncs` as a push sent them, checked before anything is written. */
 export interface SyncPlan {
    incoming: ApiSync[];
-   /** A live write (REST or push), not a boot, restore or reload from config: a file `source` without `sync.sourcesDir` is refused rather than warned. */
-   request: boolean;
-   /** The list is every sync the environment has: one it omits is removed. */
-   replace: boolean;
 }
 
 // A sync is read through its name; nothing here runs one.
@@ -421,57 +411,27 @@ export class SyncService {
    }
 
    // Fails fast (400) before anything changes; apply() resolves again inside its transaction.
-   async plan(
-      environment: string,
-      raw: unknown,
-      {
-         replace,
-         request,
-      }: {
-         replace: boolean;
-         // A live write (REST or push), not a boot, restore or reload from config.
-         request: boolean;
-      },
-   ): Promise<SyncPlan> {
-      const incoming = parseSyncs(raw, request);
+   async plan(environment: string, raw: unknown): Promise<SyncPlan> {
+      const incoming = parseSyncs(raw);
       // Read whatever the path: an environment with no row has none, and a refusal must come before any change.
       const stored = await this.list(environment);
-      // apply() resolves again, against what it reads inside its transaction.
-      const resolved = resolveEntries(stored, incoming);
       // Before anything is written: what apply() would store must fit, so it is the same computation.
-      mergeSyncs(stored.map(toApiSync), resolved).map(toSyncInput);
-      return { incoming, replace, request };
-   }
-
-   /** Counts the writes completed, so a read stamped before one can tell its list may be behind it, whatever the store's isolation. */
-   private writes = 0;
-
-   /** What a read taken now is stamped with: the writes completed so far. */
-   get stamp(): number {
-      return this.writes;
+      mergeEntries(stored, incoming);
+      return { incoming };
    }
 
    /** Writes a plan's syncs, which the environment's row is bound before; answers the names it added. */
    async apply(environment: string, plan: SyncPlan): Promise<string[]> {
       const before = new Set<string>();
-      const written = await this.repository()
-         .updateSyncs(environment, (current) => {
+      const written = await this.repository().updateSyncs(
+         environment,
+         (current) => {
             before.clear();
             for (const sync of current) before.add(sync.name);
-            const incoming = resolveEntries(current, plan.incoming);
-            const merged = mergeSyncs(current.map(toApiSync), incoming).map(
-               toSyncInput,
-            );
-            // A replacement removes what it leaves out, with its secrets.
-            const sent = new Set(merged.map((sync) => sync.name));
-            const unlisted = plan.replace
-               ? []
-               : current.filter((sync) => !sent.has(sync.name));
-            return [...unlisted.map(toSyncInput), ...merged];
-         })
-         .finally(() => {
-            this.writes++;
-         });
+            // The list is every sync the environment has: what it leaves out is removed, with its secrets.
+            return mergeEntries(current, plan.incoming);
+         },
+      );
       if (!written) {
          logger.warn(
             `Syncs of environment "${environment}" were not stored: it has no row`,

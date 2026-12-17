@@ -1992,7 +1992,6 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--mcp-app-origin",
    "--logs-retention-days",
    "--duckdb-threads",
-   "--sync-sources-dir",
    "--duckdb-sessions-per-destination",
    "--duckdb-destination-memory-limit",
    "--duckdb-destination-threads",

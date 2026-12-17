@@ -11,7 +11,6 @@ import { retrieval } from "./retrieval";
 import { server } from "./server";
 import { sessions } from "./sessions";
 import { storage } from "./storage";
-import { sync } from "./sync";
 
 /**
  * Every Publisher setting, in one list. The files hold one table of the
@@ -26,7 +25,6 @@ export const REGISTRY = [
    ...query,
    ...sessions,
    ...storage,
-   ...sync,
    ...access,
    ...retrieval,
    ...logs,

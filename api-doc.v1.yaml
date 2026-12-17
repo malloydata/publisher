@@ -6077,13 +6077,12 @@ components:
         source:
           type: string
           minLength: 1
-          pattern: "^(builtin:[a-z][a-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.py:[A-Za-z_][A-Za-z0-9_]*)$"
+          pattern: "^builtin:[a-z][a-z0-9_]*$"
           description: >
             The dlt source the sync reads: `builtin:<name>`, a source the dlt
-            child ships, or `<name>.py:<function>`, a Python source in the
-            operator's `sync.sourcesDir`. A path is refused with 400
-            `INVALID_REQUEST`, and a file source is refused when the server has
-            no `sync.sourcesDir`. A write may change it, and the stored sync takes the new one.
+            child ships. Anything else, a file source included, is refused with
+            400 `INVALID_REQUEST`. A write may change it, and the stored sync takes the new one,
+            with none of the stored secrets unless the entry sends them again.
         package:
           type: string
           minLength: 1
@@ -6093,7 +6092,7 @@ components:
           type: object
           additionalProperties: true
           description: The source's non-secret settings, returned as written. A credential, or a URL that carries a query
-            string, userinfo or fragment, or a string a redaction pass would mask or one under a key that contains a secret's name (`stripe_api_key`), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
+            string, userinfo or fragment, or a string a redaction pass would mask or a string, of any length, under a key that contains a secret's name (`stripe_api_key`; a few harmless compounds such as `token_type` excepted), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
             in `details.field`.
         secrets:
           type: object
@@ -6102,7 +6101,7 @@ components:
             type: string
           description: "The source's credentials, by the key the source reads (any name). Never returned and never logged. A
             key the entry leaves out keeps its stored value, a key sent replaces it, and a key sent as `null` or an
-            empty string is removed; `secrets` sent `null` removes them all. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
+            empty string is removed; `secrets` sent `null` removes them all. An entry that changes `source` starts with no stored secrets, so it sends the ones it needs again. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
         withheldFields:
           $ref: "#/components/schemas/WithheldFields"
           readOnly: true

@@ -111,6 +111,17 @@ describe("a sync's secrets", () => {
       ).toEqual({ account_sid: "s1" });
    });
 
+   it("go, with the sync, when the release before deleted its environment alone: the next open sweeps both", async () => {
+      await seed([sync("a"), sync("b")]);
+      // As that release deletes: the environment row, and no sync it does not know of.
+      await db.run("DELETE FROM environments WHERE id = ?", [environmentId]);
+      expect(await syncRows()).toBe(2);
+      expect(await secretRows()).toHaveLength(2);
+      await sweepOrphanSecrets(db);
+      expect(await syncRows()).toBe(0);
+      expect(await secretRows()).toHaveLength(0);
+   });
+
    it("are not rewritten by a push that echoes them, and are by one that changes them", async () => {
       await seed([sync("a")]);
       const [first] = await secretRows();
@@ -122,6 +133,14 @@ describe("a sync's secrets", () => {
          account_sid: "rotated-secret",
       });
       expect(rotated.updated_at).not.toEqual(first.updated_at);
+   });
+
+   it("are refused, not read as text, when stored under a key this release cannot use", async () => {
+      await seed([sync("a")]);
+      await db.run("UPDATE secrets SET key_id = 'k1'");
+      await expect(repository.getSync(environmentId, "a")).rejects.toThrow(
+         /encrypted under key k1/,
+      );
    });
 
    it("are not read when a sync has none", async () => {

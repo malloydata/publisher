@@ -192,7 +192,7 @@ export class ConnectionService {
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
       // A connection that lists a sync's schema may be the first to bring a landing pair; the syncs are the environment's own, so no other row is read.
-      await environment.landSyncs(environment.syncs().map((s) => s.name));
+      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully added connection "${connection.name}" to environment "${environmentName}"`,
@@ -275,7 +275,7 @@ export class ConnectionService {
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
-      await environment.landSyncs(environment.syncs().map((s) => s.name));
+      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully updated connection "${connectionName}" in environment "${environmentName}"`,

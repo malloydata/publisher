@@ -182,7 +182,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.metadataStatementTimeoutMs": () =>
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
-   "sync.sourcesDir": () => settings.get("sync.sourcesDir") ?? null,
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
       getMemoryGovernorConfig()?.highWaterFraction,

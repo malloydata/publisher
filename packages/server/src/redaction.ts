@@ -280,6 +280,29 @@ export function isSecretFieldName(name: string): boolean {
 }
 
 /**
+ * A settings key as {@link containsSecretName} compares it: lower case, with no
+ * whitespace, `_`, `-` or `.`. Wider than {@link normalizedName}, which the
+ * logger's mask and the store's secret split also use, so a name written
+ * `private.key` or `api key` is one here without moving what those mask or split.
+ */
+export function normalizeSettingKey(key: string): string {
+   return key.toLowerCase().replace(/[\s_.-]/g, "");
+}
+
+/**
+ * Whether a settings key contains any of {@link SECRET_FIELD_NAMES}, with no
+ * exclusions (`connection_string` and `sas_url` count, unlike in
+ * {@link namesSecretConfigValue}): for a check that must fail closed.
+ */
+export function containsSecretName(key: string): boolean {
+   const k = normalizeSettingKey(key);
+   for (const name of NORMALIZED_SECRET_NAMES) {
+      if (k.includes(name)) return true;
+   }
+   return false;
+}
+
+/**
  * The names whose value is kept readable in a connection config, because their
  * host and port tell "wrong password" from "wrong host": the shape passes mask
  * the credential inside them instead.

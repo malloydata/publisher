@@ -62,6 +62,7 @@ import {
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   schemaExists,
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
@@ -2248,7 +2249,7 @@ export class CatalogAdmin {
       }
    }
 
-   /** A sync's schema holds its pipelines' tables, which its builder owns: an admin write there is refused, in memory, from the environments' configured syncs. */
+   /** A sync's schema is the one its landed tables are to go in, so an admin write there is refused, in memory, from the environments' configured syncs. */
    private refuseSyncSchema(catalog: string, schema: string): void {
       const lake = this.connection(catalog, undefined);
       for (const environment of this.environments?.getLoadedEnvironments() ??
@@ -2257,7 +2258,7 @@ export class CatalogAdmin {
             throw new CatalogAdminError(
                409,
                "SCHEMA_IS_DESTINATION",
-               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' lands a pipeline's tables in it, which its builder owns, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
+               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' declares a sync of that name, whose tables land there, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
             );
          }
       }
@@ -3402,19 +3403,6 @@ function refuseReserved(schema: string, hint = ""): void {
          `'${schema}' is a reserved schema name${hint}.`,
       );
    }
-}
-
-async function schemaExists(
-   session: DuckDBConnection,
-   catalog: string,
-   schema: string,
-): Promise<boolean> {
-   const found = await rows(
-      session,
-      `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
-         `AND schema_name = '${escapeSQL(schema)}'`,
-   );
-   return found.length > 0;
 }
 
 async function requireSchema(

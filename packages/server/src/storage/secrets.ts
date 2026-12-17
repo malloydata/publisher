@@ -132,6 +132,37 @@ export async function writeSecrets(
 }
 
 /**
+ * The secrets the rows `refs` name, by ref, on `q`: the one place a stored
+ * secret is read, and so where it will be decrypted. `key_id` is NULL while
+ * nothing is encrypted; a secret under a key this release cannot use is
+ * refused rather than read as text.
+ */
+export async function readSecrets(
+   q: CatalogQueries,
+   refs: readonly string[],
+): Promise<Map<string, Record<string, unknown>>> {
+   const found = new Map<string, Record<string, unknown>>();
+   if (refs.length === 0) return found;
+   const rows = await q.all<{
+      ref: string;
+      ciphertext: string;
+      key_id: string | null;
+   }>(
+      `SELECT ref, ciphertext, key_id FROM secrets WHERE ref IN (${refs.map(() => "?").join(", ")})`,
+      [...refs],
+   );
+   for (const row of rows) {
+      if (row.key_id !== null) {
+         throw new Error(
+            `Secret ${row.ref} is encrypted under key ${row.key_id}, which this release cannot read`,
+         );
+      }
+      found.set(row.ref, JSON.parse(row.ciphertext));
+   }
+   return found;
+}
+
+/**
  * Write a row's settings and secret from the entry its `config` holds, on
  * `q` (the transaction that wrote the row). A row with no secret owns none.
  */
@@ -157,11 +188,15 @@ export async function writeSettings(
 }
 
 /**
- * Delete every secret of a connection or destination whose row is gone. The
- * release before, after a rollback, deletes such a row without its secret;
- * run at every open, this removes what such a delete left.
+ * Delete every secret of a connection, destination or sync whose row is gone,
+ * and first the syncs of an environment that is. The release before, after a
+ * rollback, deletes such a row without its secret, and an environment without
+ * its syncs; run at every open, this removes what such a delete left.
  */
 export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
+   await q.run(
+      "DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+   );
    // Only refs under the prefixes this release owns: a secret of a kind a
    // later release adds is left alone after a rollback to this one. `left`
    // rather than LIKE, in which the `_` of a table name is a wildcard.

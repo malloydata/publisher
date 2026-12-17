@@ -124,13 +124,10 @@ describe("creating a sync's schemas", () => {
       } as never as { ran: string[] } & DuckDBConnection;
    }
 
-   it("creates each schema if absent, qualified by the catalog, and says which were absent", async () => {
+   it("creates each schema that is absent, qualified by the catalog, sends nothing for one that exists, and says which were absent", async () => {
       const s = session(undefined, ["shop"]);
       expect(await createSchemas(s, "dest", ["crm", "shop"])).toEqual(["crm"]);
-      expect(s.ran).toEqual([
-         'CREATE SCHEMA IF NOT EXISTS "dest"."crm"',
-         'CREATE SCHEMA IF NOT EXISTS "dest"."shop"',
-      ]);
+      expect(s.ran).toEqual(['CREATE SCHEMA IF NOT EXISTS "dest"."crm"']);
    });
 
    it("counts a create another replica won as made, and goes on to the rest", async () => {

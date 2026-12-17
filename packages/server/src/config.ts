@@ -143,12 +143,7 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
-   syncs?: Sync[];
-};
-
-export type Sync = {
-   name: string;
-   source: string;
+   syncs?: ApiSync[];
 };
 
 /**

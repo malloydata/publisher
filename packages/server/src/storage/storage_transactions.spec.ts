@@ -94,6 +94,12 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       why: "runs on the transaction that writes or deletes the row owning the secret",
    })),
    {
+      // At open: the syncs of an environment the release before deleted alone.
+      delete:
+         "storage/secrets.ts :: DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+      why: "a single idempotent statement at open that removes the syncs of an environment a rollback deleted",
+   },
+   {
       // At open: one statement, idempotent, removing what a rollback's
       // deletes left; a crash before it runs leaves the next open to do it.
       delete:

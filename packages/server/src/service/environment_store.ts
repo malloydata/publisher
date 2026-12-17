@@ -3129,10 +3129,7 @@ export class EnvironmentStore
       }
       const existingEnvironment = this.environments.get(environmentName);
       // Before any disk work: a bad sync refuses the whole request.
-      const planned = await this.planSyncs(environmentName, environment, {
-         replace: !connectionsAreFallback,
-         request: syncPath === "request",
-      });
+      const planned = await this.planSyncs(environmentName, environment);
       environment = planned.environment;
       const syncPlan = planned.plan;
       if (!existingEnvironment && syncPath === "request") {
@@ -3315,16 +3312,13 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      // Refused before anything changes: a bad sync. Outside the mutex, as the
-      // plan is only a check: `apply` resolves again against what it reads.
-      const planned = await this.planSyncs(environmentName, environment, {
-         replace: true,
-         request: true,
-      });
       // Under the environment's mutex, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
       return this.withEnvironmentLock(environmentName, async () => {
+         // Refused before anything changes: a bad sync. Planned under the mutex,
+         // against the syncs an update ahead of this one has stored.
+         const planned = await this.planSyncs(environmentName, environment);
          const existingEnvironment = this.environments.get(environmentName);
          if (!existingEnvironment) {
             throw new EnvironmentNotFoundError(
@@ -3377,7 +3371,6 @@ export class EnvironmentStore
    private async planSyncs(
       environmentName: string,
       environment: ApiEnvironment,
-      options: Parameters<SyncService["plan"]>[2],
    ): Promise<{ environment: ApiEnvironment; plan: SyncPlan | undefined }> {
       refuseNestedSyncs("Connection", environment.connections);
       refuseNestedSyncs("Storage destination", environment.storageDestinations);
@@ -3385,7 +3378,7 @@ export class EnvironmentStore
       if (syncs === undefined) return { environment, plan: undefined };
       return {
          environment: rest,
-         plan: await this.syncs.plan(environmentName, syncs, options),
+         plan: await this.syncs.plan(environmentName, syncs),
       };
    }
 
@@ -3409,7 +3402,7 @@ export class EnvironmentStore
       );
       const names = read
          ? await this.publishSyncs(environment)
-         : environment.syncs().map((sync) => sync.name);
+         : [...environment.syncs()];
       if (land || added.length > 0) {
          await environment.landSyncs(names, { reopen: added.length > 0 });
       }
@@ -3424,20 +3417,13 @@ export class EnvironmentStore
       return this.syncs.apply(environmentName, plan);
    }
 
-   /** Hands the environment its stored syncs, which its packages' declarations are judged against, and returns their names. */
+   /** Hands the environment the names of its stored syncs, and returns them. */
    private async publishSyncs(environment: Environment): Promise<string[]> {
-      // Stamped before the read: a write that begins after it leaves this list behind it.
-      const stamp = this.syncs.stamp;
-      const stored = await this.syncs.list(environment.getEnvironmentName());
-      environment.setSyncs(
-         stored.map(({ name, source, package: owner }) => ({
-            name,
-            source,
-            package: owner,
-         })),
-         stamp,
-      );
-      return stored.map((sync) => sync.name);
+      const names = (
+         await this.syncs.list(environment.getEnvironmentName())
+      ).map((sync) => sync.name);
+      environment.setSyncs(names);
+      return names;
    }
 
    /** Creates the schemas of the environment's stored syncs where its landing connections read them. */

@@ -49,21 +49,6 @@ export function landingSchemas(
    }));
 }
 
-/** The managed connections that list any of `syncs` as a schema they read: where a pipeline source of one lands. */
-export function landingConnectionNames(
-   connections: readonly ApiConnection[],
-   syncs: readonly string[],
-): string[] {
-   return connections
-      .filter((c) => {
-         const listed = normalizeReadableSchemas(
-            c.ducklakeConnection?.readableSchemas,
-         );
-         return c.managed === true && syncs.some((s) => listed?.includes(s));
-      })
-      .flatMap((c) => (c.name ? [c.name] : []));
-}
-
 /** The entries made whole; a failure is logged and its entry left out, since a build that finds a schema missing says so. */
 export async function createSyncSchemas(
    landing: readonly LandingSchemas[],

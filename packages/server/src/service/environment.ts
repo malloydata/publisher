@@ -167,8 +167,8 @@ import {
 } from "./destination_overlap";
 import {
    createSyncSchemas,
-   landingConnectionNames,
    landingSchemas,
+   type LandingSchemas,
 } from "./sync_schemas";
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
@@ -827,13 +827,6 @@ export interface EnvironmentUpdate {
    storageDestinations?: ApiConnection[];
 }
 
-/** A sync as a package's declaration is judged against it: its dlt source and the package that owns it. */
-export interface SyncOwner {
-   name: string;
-   source: string;
-   package: string;
-}
-
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -955,10 +948,13 @@ export class Environment {
     * CONNECTION_CHANGES_KEPT only.
     */
    private connectionChanges: { generation: number; names: string[] }[] = [];
-   /** Each sync's source and owning package, as a package's `#(pipeline)` declarations judge them; unset until the store reads them. */
-   private syncOwners: ReadonlyMap<string, SyncOwner> | undefined;
-   /** The stamp of the newest list {@link setSyncs} took, so an older read never replaces it. */
-   private syncStamp = -1;
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   private syncNames: readonly string[] = [];
+   /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
+   private landedSchemas = new Map<
+      string,
+      { destination: string; schemas: Set<string> }
+   >();
    /**
     * Packages waiting to re-derive their build plan (see
     * schedulePlanRefresh), each with every connection the edits that queued
@@ -1362,7 +1358,7 @@ export class Environment {
       return landingSchemas(
          this.apiConnections,
          this.namedDestinations(),
-         this.syncs().map((sync) => sync.name),
+         this.syncs(),
       )
          .filter(({ destination }) =>
             destinationOverlaps([lake], [destination]).some(
@@ -1372,27 +1368,69 @@ export class Environment {
          .flatMap(({ schemas }) => schemas.map((s) => s.toLowerCase()));
    }
 
-   /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. */
+   /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. A pair already landed is not opened again, so a push that repeats one touches no catalog. */
    public async landSyncs(
       names: readonly string[],
       { reopen = false }: { reopen?: boolean } = {},
    ): Promise<void> {
       // Simulated materialization writes nothing to a lake.
       if (simulationActive()) return;
-      const landing = await this.runConnectionUpdateExclusive(async () =>
-         landingSchemas(this.apiConnections, this.namedDestinations(), names),
+      const { landing, fresh } = await this.runConnectionUpdateExclusive(
+         async () => {
+            const landing = landingSchemas(
+               this.apiConnections,
+               this.namedDestinations(),
+               names,
+            );
+            return { landing, fresh: this.notYetLanded(landing) };
+         },
       );
       if (landing.length === 0) return;
       // Outside the lock: attaching a destination and running DDL is network I/O.
-      const made = await createSyncSchemas(landing, {
-         name: this.environmentName,
-         path: this.environmentPath,
-      });
+      const made =
+         fresh.length > 0
+            ? await createSyncSchemas(fresh, {
+                 name: this.environmentName,
+                 path: this.environmentPath,
+              })
+            : [];
+      // A pair whose create failed is left out of `made`, and is tried again by the next push.
+      for (const entry of made) {
+         const name = entry.destination.name ?? "";
+         const signature = JSON.stringify(entry.destination);
+         const landed = this.landedSchemas.get(name);
+         if (landed?.destination !== signature) {
+            this.landedSchemas.set(name, {
+               destination: signature,
+               schemas: new Set(entry.schemas),
+            });
+         } else {
+            for (const schema of entry.schemas) landed.schemas.add(schema);
+         }
+      }
+      // Every create failed.
+      if (fresh.length > 0 && made.length === 0) return;
       if (!reopen && !made.some(({ created }) => created.length > 0)) return;
-      if (made.length === 0) return;
       await this.runConnectionUpdateExclusive(async () =>
          this.updateConnections(this.reopenedConnections(this.destinations)),
       );
+   }
+
+   /** The pairs of `landing` that this environment has not landed under its destinations as they stand. */
+   private notYetLanded(landing: readonly LandingSchemas[]): LandingSchemas[] {
+      return landing
+         .map((entry) => {
+            const landed = this.landedSchemas.get(entry.destination.name ?? "");
+            const same =
+               landed?.destination === JSON.stringify(entry.destination);
+            return {
+               ...entry,
+               schemas: entry.schemas.filter(
+                  (schema) => !(same && landed.schemas.has(schema)),
+               ),
+            };
+         })
+         .filter((entry) => entry.schemas.length > 0);
    }
 
    static async create(
@@ -1764,41 +1802,14 @@ export class Environment {
       }
    }
 
-   /** The environment's syncs as the store last read them: none before it has. */
-   public syncs(): readonly SyncOwner[] {
-      return [...(this.syncOwners?.values() ?? [])];
+   /** The names of the environment's syncs as the store last read them: none before it has. */
+   public syncs(): readonly string[] {
+      return this.syncNames;
    }
 
-   /**
-    * Take the environment's syncs as the store holds them. A change to one
-    * that is already known (its owning package, its source, a sync added or
-    * removed) re-derives the plan of every loaded package that declares a
-    * pipeline source on a connection landing it, since who owns a sync decides
-    * which package's declaration is refused.
-    */
-   public setSyncs(syncs: readonly SyncOwner[], stamp: number): void {
-      // A read that began before a write the environment already took is behind it.
-      if (stamp < this.syncStamp) return;
-      this.syncStamp = stamp;
-      const previous = this.syncOwners;
-      this.syncOwners = new Map(syncs.map((s) => [s.name, s]));
-      if (!previous) return;
-      const moved = [
-         ...new Set([...previous.keys(), ...this.syncOwners.keys()]),
-      ]
-         .filter((name) => {
-            const before = previous.get(name);
-            const after = this.syncOwners!.get(name);
-            return (
-               before?.package !== after?.package ||
-               before?.source !== after?.source
-            );
-         })
-         .sort();
-      if (moved.length === 0) return;
-      this.refreshBuildPlans(
-         new Set(landingConnectionNames(this.apiConnections, moved)),
-      );
+   /** Take the names of the environment's syncs as the store holds them. */
+   public setSyncs(names: readonly string[]): void {
+      this.syncNames = names;
    }
 
    /**

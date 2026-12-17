@@ -114,6 +114,22 @@ export async function dropStorageTable(params: {
    );
 }
 
+/** Whether `catalog` holds `schema`. */
+export async function schemaExists(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+): Promise<boolean> {
+   const found = resultRows(
+      await runSQLBounded(
+         session,
+         `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
+            `AND schema_name = '${escapeSQL(schema)}'`,
+      ),
+   );
+   return found.length > 0;
+}
+
 /** The schemas that were absent; a create another replica won counts as made. */
 export async function createSchemas(
    session: DuckDBConnection,
@@ -122,13 +138,7 @@ export async function createSchemas(
 ): Promise<string[]> {
    const created: string[] = [];
    for (const schema of schemas) {
-      const found = resultRows(
-         await runSQLBounded(
-            session,
-            `SELECT 1 FROM duckdb_schemas() WHERE database_name = '${escapeSQL(catalog)}' ` +
-               `AND schema_name = '${escapeSQL(schema)}'`,
-         ),
-      );
+      if (await schemaExists(session, catalog, schema)) continue;
       try {
          await session.runSQL(
             `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(catalog, STORAGE_DIALECT)}.${quoteIdentifier(schema, STORAGE_DIALECT)}`,
@@ -136,7 +146,7 @@ export async function createSchemas(
       } catch (error) {
          if (!lostCreateRace(error, "schema")) throw error;
       }
-      if (found.length === 0) created.push(schema);
+      created.push(schema);
    }
    return created;
 }

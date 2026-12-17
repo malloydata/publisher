@@ -91,7 +91,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
@@ -140,7 +140,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          });
@@ -293,7 +293,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
@@ -353,7 +353,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
@@ -532,7 +532,7 @@ describe("service/connection_service", () => {
                },
             ]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
@@ -635,7 +635,7 @@ describe("service/connection_service", () => {
                .stub()
                .returns([connection1, connection2]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
@@ -684,7 +684,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
@@ -747,7 +747,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([dbConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
@@ -840,7 +840,7 @@ describe("service/connection_service", () => {
             listApiConnections: sinon.stub().returns([duckdbConnection]),
             getApiConnection: sinon.stub().returns(duckdbConnection),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns([{ name: "shop" }]),
+            syncs: sinon.stub().returns(["shop"]),
             landSyncs: sinon.stub().resolves(),
             retireDuckDBConnectionFile: sinon.stub().resolves(removeRetired),
             metadata: { location: "/test/path" },

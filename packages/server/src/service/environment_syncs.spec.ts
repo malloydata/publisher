@@ -240,6 +240,35 @@ describe("syncs on an environment push", () => {
       expect(manifest.environments[0]).not.toHaveProperty("syncs");
    });
 
+   it("treats a config's declared syncs as the list at a reload, as it does at boot: one it leaves out is removed with its secrets", async () => {
+      const current = await openStore();
+      await add(current, [
+         twilio(),
+         { name: "extra", source: "builtin:url", package: "shop" },
+      ]);
+      fs.mkdirSync(path.join(root, "server", "p"));
+      fs.writeFileSync(
+         path.join(root, "server", "publisher.config.json"),
+         JSON.stringify({
+            environments: [
+               {
+                  name: ENV,
+                  packages: [{ name: "p", location: "./p" }],
+                  connections: [lake()],
+                  syncs: [twilio()],
+               },
+            ],
+         }),
+      );
+      await current.getEnvironment(parseEnvironmentName(ENV), true);
+      expect(await syncNames(current)).toEqual(["twilio"]);
+      expect(
+         await current.storageManager
+            .getDuckDbConnection()
+            .all("SELECT ref FROM secrets WHERE ref LIKE '%/extra'"),
+      ).toEqual([]);
+   });
+
    it("refuses a bad sync name before anything is stored, naming the rule", async () => {
       const current = await openStore();
       await expect(
@@ -430,7 +459,9 @@ describe("syncs on an environment push", () => {
                   tokenizer: "bpe",
                   compass_mode: "north-east",
                   bypass_cache: true,
-                  bypass: "yes",
+                  "bypass.cache": "no",
+                  url: "https://example.test/data.csv",
+                  bucket: "s3://acme-lake/raw/",
                },
             },
          ]);
@@ -439,6 +470,12 @@ describe("syncs on an environment push", () => {
 
       it("refuses a string of any length under a key that contains a secret's name, with or without a separator, and says how to allow a harmless key", async () => {
          await refused({ dbpassword: "hunter2" }, "dbpassword", "joined");
+         await refused({ "stripe.api.key": "x" }, "stripe.api.key", "dotted");
+         await refused({ "private.key": "x" }, "private.key", "dotted name");
+         await refused({ "api key": "x" }, "api key", "spaced");
+         await refused({ sas_url: "https://a.b/c" }, "sas_url", "sas url");
+         await refused({ connection_string: "x" }, "connection_string", "dsn");
+         await refused({ bypass_password: "x" }, "bypass_password", "bypass");
          await refused({ db_password: "x" }, "db_password", "short");
          await refused({ apitoken: "abc" }, "apitoken", "joined token");
          await refused(
@@ -575,6 +612,13 @@ describe("syncs on an environment push", () => {
          });
       });
 
+      it("keeps the secrets of an entry that sends an empty object", async () => {
+         const current = await openStore();
+         await add(current, [twilio()]);
+         await push(current, [twilio({})]);
+         expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+      });
+
       it("clears a secret sent empty, and all of them sent null", async () => {
          const current = await openStore();
          await add(current, [
@@ -694,8 +738,7 @@ describe("syncs on an environment push", () => {
             .getLoadedEnvironments()
             .find((e) => e.getEnvironmentName() === ENV)!
             .syncs()
-            .map((sync) => sync.name)
-            .sort(),
+            .toSorted(),
       ).toEqual(["stripe", "twilio"]);
       await current.addEnvironment({
          name: ENV,
@@ -746,51 +789,35 @@ describe("syncs on an environment push", () => {
       expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
    });
 
-   it("a push that echoed a sync before another rotated its secret does not undo the rotation", async () => {
+   it("an echo planned before another push rotated a secret does not undo the rotation when it applies: apply merges against what it reads", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
       const rotated = "ROTATED-1";
-      const isRotation = (incoming: unknown) =>
-         JSON.stringify(incoming).includes(rotated);
-      const echoPlanned = Promise.withResolvers<void>();
-      const rotationApplied = Promise.withResolvers<void>();
-      const realPlan = current.syncs.plan.bind(current.syncs);
-      const realApply = current.syncs.apply.bind(current.syncs);
-      // The echo plans against the old secret; the rotation applies; only then does the echo apply.
-      spyOn(current.syncs, "plan").mockImplementation(async (...args) => {
-         const plan = await realPlan(...args);
-         if (!isRotation(plan.incoming)) echoPlanned.resolve();
-         return plan;
-      });
-      spyOn(current.syncs, "apply").mockImplementation(
-         async (environment, plan) => {
-            if (isRotation(plan.incoming)) {
-               await echoPlanned.promise;
-               const added = await realApply(environment, plan);
-               rotationApplied.resolve();
-               return added;
-            }
-            await rotationApplied.promise;
-            return realApply(environment, plan);
-         },
-      );
-
-      await Promise.all([
-         push(current, [twilio({ account_sid: rotated })]),
-         push(current, [
-            { name: "twilio", source: "builtin:twilio", package: "shop" },
-         ]),
+      const echo = await current.syncs.plan(ENV, [
+         { name: "twilio", source: "builtin:twilio", package: "shop" },
       ]);
-
+      const rotation = await current.syncs.plan(ENV, [
+         twilio({ account_sid: rotated }),
+      ]);
+      await current.syncs.apply(ENV, rotation);
+      await current.syncs.apply(ENV, echo);
       expect(await secretsOf(current)).toEqual({ account_sid: rotated });
+   });
+
+   it("plans a push against what the push ahead of it stored: a bare entry for a sync that push adds is accepted", async () => {
+      const current = await openStore();
+      await add(current);
+      const results = await Promise.allSettled([
+         push(current, [twilio()]),
+         push(current, [{ name: "twilio" }]),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
    });
 
    it("warns, and stores nothing, for syncs of an environment with no row", async () => {
       const current = await openStore();
-      const plan = await current.syncs.plan("ghost_env", [twilio()], {
-         replace: true,
-         request: true,
-      });
+      const plan = await current.syncs.plan("ghost_env", [twilio()]);
       const warn = spyOn(logger, "warn").mockImplementation(
          (() => logger) as never,
       );
@@ -999,7 +1026,7 @@ describe("a sync entry in a push merges into its stored sync, as a connection en
 });
 
 describe("a sync's source and package", () => {
-   it("accepts a push that names another source: the stored sync takes it, and keeps its secrets", async () => {
+   it("accepts a push that names another source: the stored sync takes it, with none of its stored secrets", async () => {
       const current = await openStore();
       await add(current, [twilio()]);
       await push(current, [
@@ -1012,7 +1039,35 @@ describe("a sync's source and package", () => {
       ]);
       const stored = await current.syncs.get(ENV, "twilio");
       expect(stored?.source).toBe("builtin:stripe");
-      expect(stored?.secrets).toEqual({ account_sid: SECRET });
+      expect(stored?.secrets).toEqual({});
+      expect(stored?.settings).toEqual({ start_date: "2024-01-01" });
+   });
+
+   it("keeps what a changed source's entry sends again, and drops the rest of the stored secrets", async () => {
+      const current = await openStore();
+      await add(current, [
+         twilio({ account_sid: SECRET, auth_token: "tok-1-secret" }),
+      ]);
+      await push(current, [
+         {
+            name: "twilio",
+            source: "builtin:stripe",
+            package: "shop",
+            secrets: { api_key: "key-for-stripe" },
+         },
+      ]);
+      expect(await secretsOf(current)).toEqual({ api_key: "key-for-stripe" });
+   });
+
+   it("keeps the secrets of an entry that names the source it already has, or is exactly {name}", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      await push(current, [
+         { name: "twilio", source: "builtin:twilio", package: "shop" },
+      ]);
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+      await push(current, [{ name: "twilio" }]);
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
    });
 
    it("takes another source from the config file at a load, as from a push", async () => {
@@ -1129,7 +1184,7 @@ describe("a sync's secrets and fields", () => {
    });
 });
 
-describe("a sync's source is a built-in or a file in sync.sourcesDir, never a path", () => {
+describe("a sync's source is a built-in, never a path or a file", () => {
    const refused = [
       "/etc/cron.d/x.py:f",
       "../x.py:f",
@@ -1141,29 +1196,25 @@ describe("a sync's source is a built-in or a file in sync.sourcesDir, never a pa
       "builtin:Url",
       "x..py:f",
    ];
-   const sourcesDir = { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" };
 
-   for (const env of [{}, sourcesDir]) {
-      const label = Object.keys(env).length === 0 ? "unset" : "set";
-      it(`refuses a path on an environment push, with sync.sourcesDir ${label}`, async () => {
-         const current = await openStore(env);
-         for (const source of refused) {
-            await expect(
-               add(current, [{ name: "orders", source }]),
-            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-         }
-         expect(await connectionRows(current)).toEqual([]);
-         await add(current);
-         for (const source of refused) {
-            await expect(
-               push(current, [{ name: "orders", source }]),
-            ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
-         }
-         expect(await current.syncs.get(ENV, "orders")).toBeNull();
-      });
-   }
+   it("refuses a path on an environment push, naming the rule", async () => {
+      const current = await openStore();
+      for (const source of refused) {
+         await expect(
+            add(current, [{ name: "orders", source }]),
+         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+      }
+      expect(await connectionRows(current)).toEqual([]);
+      await add(current);
+      for (const source of refused) {
+         await expect(
+            push(current, [{ name: "orders", source }]),
+         ).rejects.toThrow(/`source`.*must be `builtin:<name>`/);
+      }
+      expect(await current.syncs.get(ENV, "orders")).toBeNull();
+   });
 
-   it("accepts a built-in with sync.sourcesDir unset", async () => {
+   it("accepts a built-in", async () => {
       const current = await openStore();
       await add(current, [
          { name: "orders", source: "builtin:url", package: "shop" },
@@ -1173,68 +1224,27 @@ describe("a sync's source is a built-in or a file in sync.sourcesDir, never a pa
       );
    });
 
-   it("refuses a file source with sync.sourcesDir unset, naming the setting", async () => {
-      const current = await openStore();
-      await expect(
-         add(current, [
-            { name: "orders", source: "orders.py:source", package: "shop" },
-         ]),
-      ).rejects.toThrow(/sync\.sourcesDir.*PUBLISHER_SYNC_SOURCES_DIR/);
-   });
-
-   it("loads a config's file source with sync.sourcesDir unset, with one warning, where the same write is refused", async () => {
+   it("refuses a file source on a push and at a config load, saying it arrives with the hosted child", async () => {
       const current = await openStore();
       const sync = {
          name: "orders",
          source: "orders.py:source",
          package: "shop",
       };
-      const warn = spyOn(logger, "warn").mockImplementation(
-         (() => logger) as never,
+      await expect(add(current, [sync])).rejects.toThrow(
+         /file source arrives with the hosted dlt child/,
       );
-      try {
-         await current.addEnvironment(
-            { name: ENV, connections: [lake()], syncs: [sync] },
-            true,
-         );
-         const warned = warn.mock.calls.filter((args) =>
-            mentions(args, "sync.sourcesDir"),
-         );
-         expect(warned).toHaveLength(1);
-         expect(String(warned[0][0])).toContain(`Sync "orders"`);
-      } finally {
-         warn.mockRestore();
-      }
-      expect(
-         current.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
-      ).toContain(ENV);
-      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-         "orders.py:source",
+      await add(current);
+      await expect(push(current, [sync])).rejects.toThrow(
+         /file source arrives with the hosted dlt child/,
       );
-      await expect(push(current, [sync])).rejects.toThrow(/sync\.sourcesDir/);
-      // A path is refused at boot too: the grammar check runs on every path.
       await expect(
          current.addEnvironment(
-            {
-               name: "other",
-               connections: [lake()],
-               syncs: [
-                  { name: "orders", source: "../x.py:f", package: "shop" },
-               ],
-            },
+            { name: "other", connections: [lake()], syncs: [sync] },
             true,
          ),
-      ).rejects.toThrow(/must be `builtin:<name>`/);
-   });
-
-   it("accepts a file source only with sync.sourcesDir set", async () => {
-      const current = await openStore(sourcesDir);
-      await add(current, [
-         { name: "orders", source: "orders.py:source", package: "shop" },
-      ]);
-      expect((await current.syncs.get(ENV, "orders"))?.source).toBe(
-         "orders.py:source",
-      );
+      ).rejects.toThrow(/file source arrives with the hosted dlt child/);
+      expect(await current.syncs.get(ENV, "orders")).toBeNull();
    });
 });
 
