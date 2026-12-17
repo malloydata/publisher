@@ -658,10 +658,12 @@ test('a kept or confirmed change leads the headline only when it came after the 
   assert.equal(keptAfter([q], 'quality', '2026-12-09T20:00:00Z'), null)
   assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 of 40 answers right before it, 37 of 40 with it (right on every try).')
   assert.equal(keptQualityLine({ ...q, cand_right_every: null }), null)
-  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
+  const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400, baseline_basis: 'beside' }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
   assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against a replay without it on the same server.')
   assert.equal(keptLatencyLine({ ...l, confirm_p50_ms: null }), null)
+  // A fallback baseline (the candidate's earlier one) is never said to be on the same server.
+  assert.equal(keptLatencyLine({ ...l, baseline_basis: null }), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against an earlier replay without it, from another server session.')
 })
 
 test('a diff is files of lines: added, removed, unchanged and part headers, as text', () => {

@@ -588,13 +588,15 @@ export function keptQualityLine(c) {
   return `Kept ${c.title || c.candidate_id}: ${right.before} of ${c.out_of} answers right before it, ${right.after} of ${c.out_of} with it (right on every try).`
 }
 /**
- * A kept latency change as a headline, against the replay of the model without it on the same server:
- * "Confirmed Candidate 1: typical query 0.10 s → 0.01 s, slowest 5% 1.85 s → 0.40 s." Null without both replays.
+ * A kept latency change as a headline, against the replay of the model without it: on the same server when the base
+ * was replayed beside the confirm or in its run (`baseline_basis`), else the candidate's earlier baseline, which is
+ * said as such. "Kept: Candidate 1, built and checked: typical query 0.10 s → 0.01 s, ..." Null without both replays.
  */
 export function keptLatencyLine(c) {
   if (!c || c.baseline_p50_ms === null || c.baseline_p50_ms === undefined || c.confirm_p50_ms === null || c.confirm_p50_ms === undefined) return null
   const p95 = secsChange(c.baseline_p95_ms, c.confirm_p95_ms)
-  return `Kept: ${c.title || c.candidate_id}, built and checked: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, each against a replay without it on the same server.`
+  const against = c.baseline_basis === 'beside' || c.baseline_basis === 'same_run' ? 'each against a replay without it on the same server' : 'each against an earlier replay without it, from another server session'
+  return `Kept: ${c.title || c.candidate_id}, built and checked: typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}${p95 ? `, slowest 5% ${p95}` : ''}, ${against}.`
 }
 /** A refused change in a table row: how many queries it broke, never their error, which its own page shows. */
 export const refusedShort = (n) => (n ? `Not kept: ${n === 1 ? 'one query' : `${n} queries`} broke once its tables existed. Open it for the error.` : null)

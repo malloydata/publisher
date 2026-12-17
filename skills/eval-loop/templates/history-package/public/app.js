@@ -36,8 +36,9 @@
 //   #/option/<key>        one set of tables the simulator scored: what it builds, what a refresh costs, each query
 //
 // Every number, status and label comes from a named view of history.malloy; this file lays them out and writes
-// sentences from them. It shows goldens: the app is for the people optimizing, and only modelers can open the
-// package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
+// sentences from them. It shows goldens: the app is for the people optimizing. Publisher does not authenticate anyone,
+// so a private history is restricted at the gateway in front of it. (The scripts an agent runs never print a golden.)
+// DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
@@ -148,7 +149,8 @@ const Q = {
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   // Each query of a confirm replay's Comparison with the status it stored: which it left out of the time comparison.
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
-  allPairs: all('query_pairs', 'by_query'),
+  // Every candidate's pairs: past by_query's own 5,000-row cap, which a long history passes, so no total is partial.
+  allPairs: `run: query_pairs -> by_query + { where: target = ${S.lit(TARGET)}; limit: 100000 }`,
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
   domains: all('domain_results', 'by_domain'),
   domainOptions: all('domain_results', 'by_option'),
@@ -346,7 +348,8 @@ function editParts(c, mine, undone) {
     arr(undone).filter((e) => e.edit_id !== own?.edit_id).map((e) => part(undoneTitle(e), String(e.caveat ?? '').trim() !== String(c.run_caveat ?? '').trim() ? runCaveat(e.caveat) : null, editView(e)))]
 }
 // A pull request, with its address written out: a frame may refuse to open a new tab, and text can be copied.
-const prLink = (c) => (c.pr_url ? [ext(c.pr_url, `Pull request ${c.pr_number ?? ''}`.trim()), ` (${c.pr_url})`] : c.pr_number ? [`Pull request ${c.pr_number}`] : [])
+// Only an http(s) address is a link (webUrl): anything else stored there is shown as the number alone.
+const prLink = (c) => (webUrl(c.pr_url) ? [ext(webUrl(c.pr_url), `Pull request ${c.pr_number ?? ''}`.trim()), ` (${webUrl(c.pr_url)})`] : c.pr_number ? [`Pull request ${c.pr_number}`] : [])
 // The top of a page that is one thing: where it sits (each part a link up), its name, and a line under it.
 // `crumbs` and `title` are functions of nothing: they are written at once from the names the app has, and again
 // when the names arrive, for a page opened by its address before any name was read.
@@ -2129,7 +2132,7 @@ function runStory(d, w, story) {
   const cands = arr(w.candidates).filter((c) => c.candidate_id).map((c, i) => ({ c, i })).sort((x, y) => Number(isKept(y.c)) - Number(isKept(x.c)) || x.i - y.i).map((x) => x.c)
   for (const c of cands) {
     // Why it was kept or not is said once, under "The changes it tried" above; here only what it ended as.
-    out.push(h('li', {}, isKept(c) ? [status(c.status, 'kept'), ' '] : null, link('candidate', c.candidate_id, c.title), ': ', [status(statusOf(c), candidateStatus(c)), '.'], effectWithTokens(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectWithTokens(c)}.` : '', c.pr_url ? [' ', prLink(c), '.'] : ''))
+    out.push(h('li', {}, isKept(c) ? [status(c.status, 'kept'), ' '] : null, link('candidate', c.candidate_id, c.title), ': ', [status(statusOf(c), candidateStatus(c)), '.'], effectWithTokens(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectWithTokens(c)}.` : '', prLink(c).length ? [' ', prLink(c), '.'] : ''))
   }
   const improved = arr(w.kinds).some((k) => String(k.kind).startsWith('improve_'))
   if (improved && !cands.length) out.push(h('li', {}, 'It was an improve run, and it ', b2('tried no candidate'), '. The timeline below shows how far it got.'))
@@ -2279,11 +2282,11 @@ function candidatePage(s) {
             part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the candidate.' : 'Its title and summary were not stored: an older run did not record them. The run’s reply or pull request describes the candidate.')),
             facts([['Kind', c.kind_label], ['Status', status(statusOf(c), candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
-              [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
+              [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', prLink(c).length ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
             opt ? more(PREDICTED, h('p', { text: `${LATENCY_GOAL} ${FORECAST_METHOD}` }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open them'), ' for each query’s forecast time with them.')) : null,
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),
               h('span', { class: 'timeline__label' }, EVENT_WORDS[e.event] || e.event, e.event === 'predicted' && METRIC_WORDS[e.metric] && secsChange(e.before, e.after) ? h('span', { class: 'timeline__detail', text: ` · ${METRIC_WORDS[e.metric] || ''}${secsChange(e.before, e.after)} (${BASIS_WORDS[e.basis] || e.basis})` }) : null,
-                ['dropped', 'undecided'].includes(e.event) && reasonWords(e.reason) ? h('span', { class: 'timeline__detail', text: `: ${reasonWords(e.reason)}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
+                ['dropped', 'undecided'].includes(e.event) && reasonWords(e.reason) ? h('span', { class: 'timeline__detail', text: `: ${reasonWords(e.reason)}` }) : null, webUrl(e.pr_url) ? [' · ', ext(webUrl(e.pr_url), webUrl(e.pr_url))] : null, e.version ? ` · version ${e.version}` : ''),
               h('span', { class: 'timeline__status' }))), c.undecided ? h('li', {}, h('span', { class: 'timeline__at' }), h('span', { class: 'timeline__label', text: cap(candidateStatus(c)) }), h('span', { class: 'timeline__status' })) : null)))
         },
       }),
@@ -3379,7 +3382,7 @@ function draw() {
       // Each card's detail page (words.js DETAIL_PAGES), reached from the Quality and Latency pages.
       ...DETAIL_PAGES.map((d) => page(d.id, crumbText(d), DETAIL_RENDER[d.id], { hidden: true })),
     ],
-    footer: 'Times are UTC. Readable by modelers only: this app shows every golden.',
+    footer: 'Times are UTC. This app shows every golden: keep a private history behind a gateway that admits only the people optimizing.',
   })
   recordingBanner()
   drawTheRest()
