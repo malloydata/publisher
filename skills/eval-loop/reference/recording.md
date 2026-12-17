@@ -114,9 +114,13 @@ marks nothing stored. A lock whose writer is gone is taken over, and said.
     undecided one too. A latency confirm stores its Comparison and decision
     the same way, instrument `replay` (`latency-data.md`), and the search
     check instrument `search`. A candidate's outcome events say the same with
-    the reason (`candidate_event`). When R could not serve the model the run
-    goes on from after a decision, it stores `serve_owed` (with the files'
-    git `tree`), and `owed_served` once it serves it. A resume reads them,
+    the reason (`candidate_event`). When R could not serve a model the run
+    goes on from (after a decision, or the kept edits after it answered
+    questions on the model before them), it stores `serve_owed`: the git
+    `tree` to serve, the `side` the serve command is asked for, and the
+    tree the `files` held then. It stores `owed_served` once it serves it.
+    Both carry the debt's id in `reason`. Every command that serves or
+    measures serves an owed model first, or refuses. A resume reads them,
     so it owes the same serve. The app does not show them.
   - Per check: its result, reasons and numbers, each split's tallies and
     each side's runs (`check`), and the Comparison of its two sides. Each

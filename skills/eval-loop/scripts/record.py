@@ -267,9 +267,10 @@ OUTCOMES = decide_rules.OUTCOMES
 RELEASE_EVENTS = ("pr_opened", "merged", "published")
 KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
 EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
-# Not steps of a candidate's life: R decided it and could not serve the model the run goes on from
-# (serve_owed, with the tree the files held then), and later served it (owed_served). A resume reads them
-# back, so it owes what the state owed (resume_owed_serve). No status or timeline reads them.
+# Not steps of a candidate's life: R could not serve a model the run goes on from (serve_owed: the tree to
+# serve, as candidate_id's side, and the tree the files held then; owe_model), and later served it
+# (owed_served). A resume reads them back, so it owes what the state owed (resume_owed_serve). No status or
+# timeline reads them.
 SERVE_EVENTS = ("serve_owed", "owed_served")
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
               "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro",
@@ -790,11 +791,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("at", "timestamp", V), ("event", "varchar", (*EVENTS, *SERVE_EVENTS)),
         ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
-        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why.
+        # An outcome's reason code (decide_rules.REASONS); on `reopened`, why; on serve_owed and owed_served,
+        # the debt's id (when R owed it, to the microsecond: `at` holds seconds, and R may pay one debt and
+        # owe the next within a second).
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
         ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, "")),
-        # On serve_owed: the git tree the model's files held when the serve failed.
-        ("tree", "varchar", V)]),
+        # On serve_owed: the model R owes (owe_model): the git tree to serve, the side the serve command is
+        # asked for (of candidate_id), and the git tree the model's files held when the serve failed.
+        ("tree", "varchar", V), ("side", "varchar", ("candidate", "baseline", "")), ("files", "varchar", V)]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS) and reason (decide_rules.REASONS: the
     # first rule that failed, or `more_runs` when it asks for a rerun round),
@@ -3870,7 +3874,7 @@ def resume(a) -> int:
         # The next candidate is built on the newest kept edit, whichever check kept it (cmd_decide,
         # measure_search): R serves that one as its base.
         st["base_candidate"] = kept_quality(st)[-1][1]["id"]
-    resume_owed_serve(st, events)
+    resume_owed_serve(st, R["candidate_event"])
     if not wfrow.get("signoff_by"):
         # Every workflow row written since these were stored says who signs off: this one is older.
         print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
@@ -3892,27 +3896,25 @@ def resume(a) -> int:
     return 0
 
 
-def resume_owed_serve(st: State, events: dict[str, dict[str, dict]]) -> None:
-    """On resume: the model a decision owed and R had not served yet (owe_serve), from the candidate's
-    serve_owed and owed_served rows, so served_guards and R end serve it, or refuse, as they would have.
-    The files it left are written over by nothing new. The server's content hashes are not stored, so
-    the first serve of it asks the server to read the files (unconfirmed_write) rather than take files
-    that match as served."""
-    owed = []
-    for cid, ev in events.items():
-        o, done = ev.get("serve_owed"), ev.get("owed_served")
-        at = parse_at((o or {}).get("at"))
-        # A serve paid in the same second as the debt came after it: R serves only after it decides.
-        if o and at and not (done and (parse_at(done.get("at")) or at) >= at):
-            owed.append((at, cid, o))
+def resume_owed_serve(st: State, rows: list[dict]) -> None:
+    """On resume: the model R owed and had not served yet (owe_model), from the newest serve_owed row, so
+    the next command that serves or measures serves it first, or refuses, as it would have. R owes one
+    model at a time, and an owed_served row names the debt it paid (both carry its id in `reason`). The
+    server's content hashes are not stored, so the first serve of it asks the server to read the files
+    (unconfirmed_write) rather than take files that match as served."""
+    owed = [r for r in rows if r.get("event") == "serve_owed"]
     if not owed:
         return
-    at, cid, o = max(owed, key=lambda x: x[0])
-    st["serve_owed"] = {"id": cid, "when": "resume", **({"files": o["tree"]} if o.get("tree") else {})}
+    o = max(owed, key=lambda r: r.get("reason") or "")
+    debt, cid = o.get("reason") or "", o["candidate_id"]
+    if any(r.get("event") == "owed_served" and (r.get("reason") or "") == debt for r in rows):
+        return
+    st["owed"] = {"side": o.get("side") or "candidate", "id": cid, "tree": o.get("tree"), "files": o.get("files"),
+                  "what": f"the model R owed for {cid} when the record was written", "debt": debt}
     if o.get("tree"):
         st["unconfirmed_write"] = {"tree": o["tree"]}
-    print(f"# {cid}: the model the run goes on from after it was decided was not served when the record was "
-          f"written: R serves it before the next measurement, or refuses", file=sys.stderr)
+    print(f"# {cid}: R owed a model the run goes on from when the record was written, and had not served it: "
+          f"the next command that serves or measures serves it first, or refuses", file=sys.stderr)
 
 
 def undecided_confirm(decisions: list[dict], ids: list[str], since) -> dict | None:
@@ -4331,10 +4333,9 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
-    # The model the run leaves served is one it decided: a model a decision owes, and kept edits R could not
-    # serve again, are served before anything is recorded, or R end refuses and the step stays open.
-    serve_kept_again(a, st, "R end")
-    serve_owed_again(a, st, "R end")
+    # The model the run leaves served is one it decided: a model R owes (a decision's, or kept edits R could
+    # not serve again) is served before anything is recorded, or R end refuses and the step stays open.
+    pay_owed(a, st, "R end")
     settle_open_change(a, st)
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
@@ -4894,95 +4895,77 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
-def owe_serve(a, st: State, c: dict, when: str) -> None:
-    """R decided candidate c and could not serve the model the run goes on from (the line before says
-    why). Kept in the state, with the tree the model's files hold now (what the decision left), so
-    served_guards serves it before the next measurement, or refuses; and never over an edit made since."""
+def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str) -> None:
+    """R could not serve a model the run goes on from (the line before says why): the model after a
+    decision, or the kept edits after R answered questions on the model before them. Kept as one record,
+    in the state and as a serve_owed row, with exactly what to serve: the serve command's `side` of
+    candidate `who`, and the git `tree` written back without one. The tree the files hold now (what the
+    failed serve left) is kept too: R writes the owed model over those files, never over an edit made
+    since. Every command that serves or measures serves it first (pay_owed), or refuses."""
     try:
         files = snapshot_tree(a)
     except (Refused, OSError):
         files = None
-    st["serve_owed"] = {"id": c["id"], "when": when, **({"files": files} if files else {})}
+    debt = utcnow().isoformat(timespec="microseconds")
+    st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt}
     st.save()
-    event(a, st, c["id"], "serve_owed", tree=files or None)
-    print(f"# {c['id']}: the model the run goes on from could not be served; R measures nothing until it is "
-          f"(R serves it again before the next measurement)", file=sys.stderr)
+    event(a, st, who, "serve_owed", reason=debt, tree=tree or None, side=side, files=files or None)
+    print(f"# {what} could not be served: R measures nothing until it is (the next command that serves or "
+          f"measures serves it first, or refuses)", file=sys.stderr)
 
 
-def serve_owed_again(a, st: State, then: str = "") -> None:
-    """Serve the model a decision could not serve after it (owe_serve), or refuse. It is the model the next
-    candidate starts from: the kept edit, the edits kept at search it stood on, or the base again. `then`
-    names the command the refusal says to run again (R end passes its own); by default, a measurement."""
-    owed = st.get("serve_owed")
+def pay_owed(a, st: State, then: str) -> None:
+    """At the start of a command that serves or measures, before it serves the model it wants: serve the
+    model R owes (owe_model), or refuse. `then` names the command the refusal says to run again. The files
+    are written only over what the failed serve left, the owed model itself, or a model this run recorded;
+    anything else is an edit made since, which no tree of this run holds. With a serve command the files
+    are not what is served. Files that hold the owed model already are not taken as served: the server is
+    asked to read them (unconfirmed_write)."""
+    owed = st.get("owed")
     if not owed:
         return
-    c = next((x for x in st.cands().values() if x["id"] == owed.get("id")), None)
-    if c is None:
-        st.pop("serve_owed")
-        st.save()
-        event(a, st, owed["id"], "owed_served")
-        return
-    # The model's files are written only over what the decision left: the files as they were then, a model
-    # this run recorded, or the tree R was writing when it stopped. Anything else is an edit made since (the next candidate's), which
-    # no tree of this run holds. With a serve command the files are not what is served.
+    what, tree = owed.get("what") or f"the model of {owed['id']}", owed.get("tree")
     now_tree = snapshot_tree(a)
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
-    left = {owed.get("files"), (st.get("unconfirmed_write") or {}).get("tree")}
+    left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
     if now_tree and not serve_command(a) and now_tree not in recorded | left:
-        raise Refused(f"the model the run goes on from after {owed['id']} was decided is not served, and the "
-                      f"model's files have changed since (git tree {now_tree[:12]}), so R will not write it over "
-                      f"them.",
-                      f"put aside the edit made since, so the files hold what the decision left, then "
-                      f"{then or 'measure (or open the candidate)'} again: R serves that model first")
-    ok = serve_model(a, st, c, "candidate") if c.get("last") == "kept" else serve_before(a, st, c)
-    if not ok:
-        raise Refused(f"the model the run goes on from after {c['id']} was decided is not served (the line above "
-                      f"says why), so " + ("the run would end on another model." if then else
-                                          "a measurement now would measure another model."),
-                      f"fix what the line above names (the serve command, git in the model's repository, or the "
-                      f"model server), then {then or 'measure'} again: R serves it first")
-    st.pop("serve_owed")
-    st.save()
-    event(a, st, c["id"], "owed_served")
-
-
-def serve_kept_again(a, st: State, then: str = "") -> None:
-    """Serve the kept edits R could not serve again after it answered questions
-    on the model before them (a reworded question's base answers, reanswer_base,
-    or a confirm check's reruns), or refuse. `then` names the command the
-    refusal says to run again; by default, a measurement. With the model's files in a repository, they
-    are written only over the files the repair left (the model before the kept
-    edits), never over an edit made since: the conductor's open candidate, or
-    a side R served for a rerun. Files that are the kept edits already are
-    not written, but the server is still asked to be seen serving them: files
-    R wrote are not a model served until the server has taken them up."""
-    if not st.get("kept_unserved"):
-        return
-    kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
-    first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
-    now_tree = snapshot_tree(a)
-    if now_tree and now_tree != (kept or {}).get("cand_tree") and now_tree not in (
-            (first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after R answered questions "
-                      f"on the model before them, and the model's files have changed since, so R "
-                      f"will not write over them.",
-                      f"make the model's files the kept edits again (put aside any edit made since), then "
-                      f"{then or 'measure'} again")
-    if kept and now_tree and now_tree == kept.get("cand_tree"):
-        # The files hold the kept edits, and they were not seen served: a write R could not confirm, which
-        # makes R read what the server serves (write_and_reload) rather than take matching files as served.
-        st["unconfirmed_write"] = {"tree": now_tree}
+        raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
+                      f"{now_tree[:12]}), so R will not write it over them.",
+                      f"put aside the edit made since, so the files hold what R left, then {then} again: R serves "
+                      f"that model first")
+    if now_tree and tree and now_tree == tree:
+        st["unconfirmed_write"] = {"tree": tree}
         st.save()
-    if not kept or not serve_model(a, st, kept, "candidate"):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after R answered "
-                      f"questions on the model before them, so " + ("the run would end on the wrong model." if then
-                                                                    else "a measurement now would measure the "
-                                                                         "wrong model."),
-                      f"fix what stopped R serving them (the serve command, git in the model's repository, "
-                      f"or the model server not taking them up: the line above says which), then "
-                      f"{then or 'measure'} again: R serves them first")
-    st.pop("kept_unserved")
+    if not serve_as(a, st, owed["side"], owed["id"], tree):
+        raise Refused(f"{what} is not served (the line above says why), so "
+                      + ("the run would end on another model." if then == "R end" else
+                         "a measurement now would measure another model."),
+                      f"fix what the line above names (the serve command, git in the model's repository, or the "
+                      f"model server), then {then} again: R serves it first")
+    st.pop("owed")
     st.save()
+    event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
+    print(f"# {what} is served now", file=sys.stderr)
+
+
+def owed_guard(st: State) -> None:
+    """Before a measurement: nothing is measured while R owes a model. The command paid what it owed when
+    it started (pay_owed), so a debt here is a serve that failed inside this command."""
+    owed = st.get("owed")
+    if owed:
+        raise Refused(f"{owed.get('what') or 'a model the run goes on from'} is not served (a serve failed in this "
+                      f"command: the line above says why), so a measurement now would measure another model.",
+                      "fix what the line above names, then run the command again: it serves that model first")
+
+
+def serve_kept_edits(a, st: State, kept: dict) -> bool:
+    """Serve the kept edits (`kept`, the newest of them) again after R served the model before them to
+    answer questions on it, or owe them (owe_model). True when served."""
+    if serve_model(a, st, kept, "candidate"):
+        return True
+    owe_model(a, st, "candidate", kept["id"], kept.get("cand_tree"), f"the model with the kept edits ({kept['id']})")
+    return False
+
 
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
@@ -4998,10 +4981,10 @@ def served_guards(a, st: State, role: str) -> None:
        edit can be on the draft before this run made one.
 
     Skipped, with a note, when the set has no eval.toml (no server named).
-    First of all, kept edits a repair could not serve again are served
-    (reanswer_base); until they are, nothing is measured."""
-    serve_kept_again(a, st)
-    serve_owed_again(a, st)
+    First of all, nothing is measured while R owes a model (owed_guard): the
+    command served it when it started (pay_owed), so a debt here is a serve
+    that failed inside it."""
+    owed_guard(st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -6286,6 +6269,7 @@ def cmd_measure(a) -> int:
     if kind is None:
         raise Refused(f"R measure has nothing to measure in the {st.task()} task.",
                       "R begin --task measure-quality (or measure-latency) first")
+    pay_owed(a, st, "R measure")
     extra = a.extra[1:] if a.extra[:1] == ["--"] else a.extra
     open_ = st.open_candidate() if kind == "quality" else None
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
@@ -9451,6 +9435,7 @@ def cmd_check(a) -> int:
     if a.abandon:
         return abandon_check(a, st, p)
     if a.recover:
+        pay_owed(a, st, "R check --recover")
         p = recover_check(a, st, p, slices)
     last = (st.get("checks") or {}).get(str(st.get("check_n") or ""))
     if not p and last and "quick" in (last.get("failed") or []):
@@ -10490,9 +10475,9 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
-    # A model a decision could not serve is served before the next edit starts from it, so its base is that
-    # model and no restore later writes over the new edit (serve_owed_again refuses when the files changed).
-    serve_owed_again(a, st)
+    # A model R owes is served before the next edit starts from it, so its base is that model and no restore
+    # later writes over the new edit (pay_owed refuses when the files changed).
+    pay_owed(a, st, "R candidate")
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
@@ -11110,6 +11095,9 @@ def reopen_candidate(a, st: State) -> int:
         raise Refused(f"nothing {c['id']} was decided on has changed since {at.isoformat()}: the same keep rule "
                       f"(version {ver}) and no golden it read repaired since.",
                       "open a new candidate if the edit is different; rerunning the same decision is not a reason")
+    # A model R owes (a serve after the decision that failed) is served before the candidate opens again:
+    # later its reruns serve its own sides, and nothing serves the owed model over them.
+    pay_owed(a, st, f"R candidate --reopen {c['id']}")
     if repaired:
         rejudge_reopened(a, st, c, repaired, len(c.get("reopened") or []) + 1)
     c["last"] = "open"
@@ -11406,6 +11394,8 @@ def cmd_decide(a) -> int:
         raise audit_refusal(exc, "no candidate is decided") from exc
     if read:
         raise void_refusal(a, st, "No candidate is decided.")
+    # Before any rerun serves the side it wants: a model R owes is served first, or R decide refuses.
+    pay_owed(a, st, "R decide")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -11587,10 +11577,14 @@ def cmd_decide(a) -> int:
         if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
             # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
             ok = serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            model = ("candidate", covered[-1]["id"], c.get("base_tree"))
         else:
-            ok = serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+            side = "candidate" if c["last"] == "kept" else "baseline"
+            ok = serve_model(a, st, c, side)
+            model = model_of(st, c, side)
         if not ok:
-            owe_serve(a, st, c, "next")
+            # The model this serve tried, exactly, so the debt is paid with it whatever c is later.
+            owe_model(a, st, *model, f"the model the run goes on from after {c['id']} was decided")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -12045,16 +12039,7 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     run."""
     if side == "candidate" and not c.get("cand_tree"):
         record_tree(a, st, c)
-    under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
-    if side == "candidate":
-        tree = c.get("cand_tree")
-    elif under:
-        tree = under.get("cand_tree") or c.get("base_tree")
-    else:  # the model before any edit of this workflow run: where its first candidate started
-        first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
-        tree = first.get("base_tree") or c.get("base_tree")
-    as_side, who = ("candidate", under["id"]) if under else (side, c["id"])
-    ok = serve_as(a, st, as_side, who, tree)
+    ok = serve_as(a, st, *model_of(st, c, side))
     if ok:
         c["served_by_r"] = True
         c["serving"] = side
@@ -12063,6 +12048,20 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
     else:
         serving_unknown(st, c)
     return ok
+
+
+def model_of(st: State, c: dict, side: str) -> tuple[str, str, str | None]:
+    """The model serve_model serves for candidate c's `side`, as serve_as takes it: the serve command's side,
+    the candidate it is asked for, and the git tree written back without one."""
+    under = base_candidate_of(st, c) if side == "baseline" and c.get("id") else None
+    if side == "candidate":
+        tree = c.get("cand_tree")
+    elif under:
+        tree = under.get("cand_tree") or c.get("base_tree")
+    else:  # the model before any edit of this workflow run: where its first candidate started
+        first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, {}))[1]
+        tree = first.get("base_tree") or c.get("base_tree")
+    return ("candidate", under["id"], tree) if under else (side, c["id"], tree)
 
 
 def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
@@ -12121,11 +12120,11 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     if not top.get("cand_tree"):
         record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
     if not serve_for_confirm(a, st, "baseline", top):
-        # R may have written the model before the edits already: the kept edits are served again, or nothing
-        # is measured until they are.
+        # R may have written the model before the edits already: the kept edits are served again, or R owes
+        # them and nothing is measured until they are.
         if not serve_for_confirm(a, st, "candidate", top):
-            st["kept_unserved"] = top["id"]
-            st.save()
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
         return False
     print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
           f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
@@ -12164,11 +12163,9 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     finally:
         # Whatever happened, the model the run goes on from is the kept edits.
         if not serve_for_confirm(a, st, "candidate", top):
-            # served_guards serves them again before the next measurement, or refuses.
-            st["kept_unserved"] = top["id"]
-            st.save()
-            print(f"# R could not serve the kept edits again after the reruns: R measures nothing until "
-                  f"{top['id']}'s edit is served again.", file=sys.stderr)
+            # The next command that serves or measures serves them first, or refuses.
+            owe_model(a, st, "candidate", top["id"], top.get("cand_tree"),
+                      f"the model with the kept edits ({top['id']})")
     cf["rounds"] = round_
     st.save()
     return True
@@ -14137,8 +14134,7 @@ def cmd_repair(a) -> int:
     if changed == "question":
         # A reworded question is answered again on the model served now: the model the run owes is served
         # first, or the repair refuses before it stores anything.
-        serve_kept_again(a, st, "R repair")
-        serve_owed_again(a, st, "R repair")
+        pay_owed(a, st, "R repair")
     needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
@@ -14698,13 +14694,10 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             m[lab] = new
             done += 1
     finally:
-        if back and not serve_model(a, st, back, "candidate"):
-            # Every measurement from here would measure the model before the
-            # kept edits: served_guards refuses until they are served again.
-            st["kept_unserved"] = back["id"]
-            st.save()
-            print(f"# the kept edits ({back['id']}) could not be served again after {qid}'s answers on the "
-                  f"model before them: R measures nothing until they are", file=sys.stderr)
+        if back:
+            # Every measurement from here would measure the model before the kept edits: R owes them until
+            # they are served again.
+            serve_kept_edits(a, st, back)
     map_copies(a, st, m, [qid])
     st.setdefault("repairs", []).append({"qid": qid, "changed": "question", "reason": reason, "at": now(),
                                          "base_runs": done})
@@ -14758,12 +14751,9 @@ def serve_origin_model(a, st: State) -> dict | bool | None:
 
 def put_kept_back(a, st: State, kept: dict) -> bool:
     """After a model before the kept edits could not be served, R may have written its files already: the
-    kept edits are served again now, or, when they cannot be, nothing is measured until they are
-    (kept_unserved, which served_guards serves again or refuses on). Returns False: the model asked for
-    was not served."""
-    if not serve_model(a, st, kept, "candidate"):
-        st["kept_unserved"] = kept["id"]
-        st.save()
+    kept edits are served again now, or, when they cannot be, R owes them (serve_kept_edits). Returns False:
+    the model asked for was not served."""
+    serve_kept_edits(a, st, kept)
     return False
 
 
