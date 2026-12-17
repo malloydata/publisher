@@ -4680,6 +4680,9 @@ export class Environment {
             },
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),
+            holdsCapturedContract: (loaded) =>
+               loaded.getInputContract() !== undefined &&
+               loaded.getLoadedContractLocation() === undefined,
             capturedContractOf: (loaded) => this.capturedContractOf(loaded),
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
