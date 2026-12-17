@@ -6,6 +6,7 @@ import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { BadRequestError } from "../../errors";
 import { GcsPackageSource } from "./gcs_source";
 import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
@@ -252,6 +253,42 @@ describe("GcsPackageSource listing (#2644)", () => {
          );
          expect(downloaded).toEqual(["pkgs/sales.zip"]);
          expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource local names (#2643)", () => {
+   it("refuses, before any download, two objects written to one local file", async () => {
+      let downloads = 0;
+      const file = (name: string) => ({
+         name,
+         download: async () => {
+            downloads += 1;
+            return [Buffer.from("x")];
+         },
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [file("pkg/sub/a.malloy"), file("pkg/sub/./a.malloy")],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const attempt = new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkg",
+            path.join(dir, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+         await expect(attempt).rejects.toThrow(
+            /would be written to one local file/,
+         );
+         expect(downloads).toBe(0);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

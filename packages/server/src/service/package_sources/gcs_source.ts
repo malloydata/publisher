@@ -17,6 +17,7 @@ import {
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { assertDistinctLocalNames } from "./local_names";
 import { downloadAndUnzip } from "./zip";
 
 /** A `gs://bucket/prefix` location (a `.zip` key is one archive). */
@@ -102,6 +103,7 @@ export class GcsPackageSource implements PackageSource {
                absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
             };
          });
+      await assertDistinctLocalNames(absoluteDirPath, entries, gcsPath);
       // Every started file's directory work settles before a failure is
       // answered, and the first failure stops the others' downloads being
       // waited on (see settledOrThrow).

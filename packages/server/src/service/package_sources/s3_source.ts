@@ -16,6 +16,7 @@ import {
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { assertDistinctLocalNames } from "./local_names";
 import { downloadAndUnzip } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
@@ -155,6 +156,7 @@ export class S3PackageSource implements PackageSource {
             },
          ];
       });
+      await assertDistinctLocalNames(absoluteDirPath, entries, s3Path);
       // Every started file's directory work settles before a failure is
       // answered, and the first failure aborts the others' requests (see
       // settledOrThrow).

@@ -6,7 +6,11 @@ import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { internalErrorToHttpError, PackageNotFoundError } from "../../errors";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   PackageNotFoundError,
+} from "../../errors";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
 import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
@@ -487,5 +491,71 @@ describe("S3PackageSource folder listing (#2644)", () => {
       ]);
       expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
       expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
+   });
+});
+
+/** Whether the volume holding `dir` stores `A` and `a` as one file. */
+function caseInsensitiveVolume(dir: string): boolean {
+   const probe = path.join(dir, "case-probe");
+   fs.writeFileSync(probe, "");
+   try {
+      return fs.existsSync(path.join(dir, "CASE-PROBE"));
+   } finally {
+      fs.rmSync(probe, { force: true });
+   }
+}
+
+describe("S3PackageSource local names (#2643)", () => {
+   it("refuses, before any download, two objects written to one local file", async () => {
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/a.malloy" }, { Key: "pkg//a.malloy" }],
+            }),
+            send: async () => {
+               sent += 1;
+               return { Body: body("x", false) };
+            },
+         }) as unknown as S3;
+      const attempt = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         { environmentName: "env", packageName: "pkg" },
+      );
+      await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      await expect(attempt).rejects.toThrow(
+         /"pkg\/a\.malloy" and "pkg\/\/a\.malloy" would be written to one local file/,
+      );
+      expect(sent).toBe(0);
+   });
+
+   it("refuses names that differ only in case on a case-insensitive volume, and keeps both on a case-sensitive one", async () => {
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/Model.malloy" },
+                  { Key: "pkg/model.malloy" },
+               ],
+            }),
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      const attempt = new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      if (caseInsensitiveVolume(root)) {
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      } else {
+         await attempt;
+         expect(fs.readdirSync(target).sort()).toEqual([
+            "Model.malloy",
+            "model.malloy",
+         ]);
+      }
    });
 });
