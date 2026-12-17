@@ -20,6 +20,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -76,6 +77,7 @@ function host(): VersionHost<Loaded> {
       },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => watchMounted,
