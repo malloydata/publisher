@@ -7705,6 +7705,28 @@ export class Environment {
    ): Promise<void> {
       const packageName = loaded.getPackageName();
       if (options.withoutFetch && manifestPath) {
+         // The manifest the version last bound from a signed link binds again from memory, as a load of the row binds it.
+         const kept = this.credentialedRecord(
+            packageName,
+            loaded.getVersionId(),
+            manifestPath,
+         );
+         if (kept) {
+            loaded.updateStoredMetadata({ manifestLocation: manifestPath });
+            await this.trackPackageLoad(
+               packageName,
+               () =>
+                  this.bindManifest(
+                     loaded,
+                     manifestPath,
+                     "if-changed",
+                     Promise.resolve(kept),
+                     "serve-live",
+                  ),
+               versionScope(loaded),
+            );
+            return;
+         }
          // Recorded, not fetched (see VersionHost.bindVersionManifest).
          logger.warn(
             "Not fetching a version's manifest to undo a refused bind; serving the local store or live, reported bind_failed",
@@ -10115,8 +10137,8 @@ export class Environment {
       if (open?.open) {
          if (!preread) return fn();
          open.prereads.set(preread.location, preread.read);
-         // A fetch made before the request named the location read something else (its bare URL, say): the request's own read must win.
-         open.fetches.delete(preread.location);
+         // A fetch made before a credential's own read read something else (its bare URL, say): that read must win. A bare location has no read of its own, so a fetch made before it is the one this request makes.
+         if (preread.read) open.fetches.delete(preread.location);
          try {
             return await fn();
          } finally {

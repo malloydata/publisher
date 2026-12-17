@@ -334,7 +334,7 @@ There is no directory scan: a package on disk serves only once it is registered.
   `PATCH`. A package's own `publisher.json` never causes a fetch of one (a load, a reload, a drop's check and an orchestrated build's upstream reuse included): a version binds the manifest its
   request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
   one answers `400`, "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)", before the package is loaded; one in its `publisher.json` is
-  logged, the package serves live and carries a `content-manifest-not-bound` warning, which a package added by `POST` with no bind shows too).
+  logged, the package serves live, reports `bind_failed` after a load (`unbound` where no bind ran), and carries a `content-manifest-not-bound` warning, which a package added by `POST` with no bind shows too).
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
   download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
@@ -352,13 +352,13 @@ Publisher keeps no signature. It records a signed link's location without its us
 fragment, and keeps the manifest a signed request read in memory only, and may drop it: a reload or an unload
 under memory pressure binds from that copy while it is kept, and deleting the package or version drops it. A restart, an
 archive, an eviction or a first signed bind that failed transiently leaves none, and a signed read that failed is never
-retried by reading the bare URL: the binding stays `bind_failed` until the host binds again.
+retried by reading the bare URL: the binding stays `bind_failed` until the host binds again. A `PUT` of the bare URL that the host refuses (`400`) leaves the version bound from the kept copy, loaded or not.
 
 **After a restart, a version bound from a signed link must be bound again by the host with a
 fresh link, and so must one whose binding reports `bind_failed`.** What the server does meanwhile is a fallback, not
 part of the contract, and a later release may refuse it instead (for example, once installs record that they were
 signed). Today a lazy load reads the bare recorded URL: a host that needs the signature refuses it and the version
-serves live, and one that does not binds what the URL serves. A version installed from a signed `.zip` is not fetched
+serves live, reporting `bind_failed`, and one that does not binds what the URL serves. A version installed from a signed `.zip` is not fetched
 again to restore its files: the restore answers the files-missing `424` (no `reason`), "installed from an https URL:
 publish it again", as an Azure SAS link's does (its recorded location is the bare blob URL, which a restore reads through
 the server's Azure identity when it has one with access, and answers that `424` when the fetch fails). A manifest read with
