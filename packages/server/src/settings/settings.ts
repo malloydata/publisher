@@ -351,6 +351,12 @@ class Loader {
       flag: FlagName;
       next: string;
    }> = [];
+   /** A retired switch followed by `true` or `false` as its own argument. */
+   private readonly valuesAfterRetiredSwitches: Array<{
+      retired: RetiredSetting;
+      name: string;
+      next: string;
+   }> = [];
    private file: Record<string, unknown> = {};
    private configPath: string | undefined;
    private fileError: Error | undefined;
@@ -477,6 +483,28 @@ class Loader {
                flag = head;
                joinedValue = name.slice(joined + 1);
                name = name.slice(0, joined);
+            } else if (head) {
+               // `--switch=true` and `--switch=false`, and only those, as a retired switch reads them.
+               const given = name.slice(joined + 1);
+               name = name.slice(0, joined);
+               if (head.switches && (given === "true" || given === "false")) {
+                  const hits = this.flags.get(head.entry.key) ?? [];
+                  hits.push({
+                     kind: "flag",
+                     name,
+                     raw: given === "true",
+                     old: head.old,
+                     today: false,
+                  });
+                  this.flags.set(head.entry.key, hits);
+               } else {
+                  this.refusals.push(
+                     new Error(
+                        `${name}=${given} is refused: ${name} is a switch, and its joined form takes only true or false.`,
+                     ),
+                  );
+               }
+               continue;
             }
          }
          if (!flag) {
@@ -533,6 +561,10 @@ class Loader {
    ): boolean {
       if (!retired.takesValue) {
          this.retiredFlags.push({ retired, name });
+         const next = this.argv[i + 1];
+         if (next !== undefined && readsAsBoolean(next) !== undefined) {
+            this.valuesAfterRetiredSwitches.push({ retired, name, next });
+         }
          return false;
       }
       const joined = name.indexOf("=");
@@ -569,6 +601,16 @@ class Loader {
       for (const { name, value } of this.flagsAsValues) {
          this.warnings.push({
             message: `${name} took '${value}' as its value, so ${value} is not read as a flag. If ${name} was meant to have a value of its own, write it after ${name}.`,
+         });
+      }
+      for (const { retired, name, next } of this.valuesAfterRetiredSwitches) {
+         const off = retired.flags.find((flag) => flag.startsWith("--no-"));
+         this.warnings.push({
+            message:
+               `${name} takes no value, so the "${next}" after it is ignored.` +
+               (retired.becomes && off
+                  ? ` To say false, write ${off}, or better --${retired.becomes.key} ${retired.becomes.value}: ${retired.key} is deprecated.`
+                  : ""),
          });
       }
       for (const { name, flag, next } of this.valuesAfterSwitches) {

@@ -663,6 +663,39 @@ describe("flags", () => {
          ).toMatchObject({ role: "build", errors: [] });
       });
 
+      it("starts as admin with the one deprecation warning when the old and new names are both set, so a rollback image that reads only the old one still runs admin", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+      });
+
+      it("warns that an old switch takes no value when a script writes `--serving-api-enabled false` with a space", () => {
+         const loaded = load({ argv: ["--serving-api-enabled", "false"] });
+         // Read as the switch alone, which is true: serve. The warning says what the script should write.
+         expect(loaded.role).toBe("serve");
+         expect(loaded.errors).toEqual([]);
+         expect(loaded.warned).toContain(
+            '--serving-api-enabled takes no value, so the "false" after it is ignored. To say false, write --no-serving-api-enabled, or better --role admin: servingApiEnabled is deprecated.',
+         );
+         // A switch given alone, or before another flag, says nothing of the kind.
+         expect(
+            load({
+               argv: ["--serving-api-enabled", "--port", "4000"],
+            }).warned.some((message) => message.includes("takes no value")),
+         ).toBe(false);
+      });
+
       it("reads a ${VAR} in the file as the config reads it, and refuses what is neither true nor false", () => {
          withConfig({ servingApiEnabled: "${SERVE}" }, (dir, file) => {
             const named = `"servingApiEnabled" in ${file}`;
@@ -1744,6 +1777,38 @@ describe("step 2: the derived names", () => {
          }
          expect(message).not.toContain("Kubernetes");
       });
+   });
+
+   it("reads --switch=true and --switch=false for a live boolean switch, and refuses any other joined value", () => {
+      const load = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" });
+      const off = load(["--admin-api-enabled=false"]);
+      expect(off.errors()).toEqual([]);
+      expect(off.get("adminApiEnabled")).toBe(false);
+      expect(
+         off.warnings.filter((warning) => /Unknown flag/.test(warning.message)),
+      ).toEqual([]);
+      const on = load(["--no-admin-api-enabled", "--admin-api-enabled=true"]);
+      expect(on.errors()).toEqual([]);
+      expect(on.get("adminApiEnabled")).toBe(true);
+      // The last one wins, as it does for a switch written without a value.
+      expect(
+         load(["--admin-api-enabled=true", "--no-admin-api-enabled"]).get(
+            "adminApiEnabled",
+         ),
+      ).toBe(false);
+      for (const argv of [
+         ["--admin-api-enabled=yes"],
+         ["--admin-api-enabled="],
+         ["--no-admin-api-enabled=false"],
+      ]) {
+         const refused = load(argv)
+            .errors()
+            .map((error) => error.message);
+         expect(refused).toHaveLength(1);
+         expect(refused[0]).toContain(argv[0].split("=")[0]);
+         expect(refused[0]).toContain("true or false");
+      }
    });
 
    it("warns that a boolean flag takes no value, and names the flag that turns it off", () => {
