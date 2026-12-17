@@ -252,7 +252,7 @@ export function sliceRange(
  * package whose last reload failed (`stale: true`), or an unreloaded edit,
  * has disk ahead of the model, and slicing post-edit bytes at pre-edit
  * coordinates yields confident text that is not the view. A model with no
- * snapshot (a `.malloynb`, a compile failure) yields no view code.
+ * snapshot (a compile failure) yields no view code.
  */
 export function makeSourceTextReader(
    pkg: Package,

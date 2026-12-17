@@ -2601,14 +2601,14 @@ describe("package workflows", () => {
             write("nb.malloynb", NOTEBOOK);
          });
 
-         it("hashes into the source pin without joining the digests that keep a last good model serving", async () => {
+         it("is left out of the source pin, so an edit to it moves nothing", async () => {
             const pkg = await load();
             expect(
                Object.keys(outcome!.fileDigests!).some((url) =>
                   url.endsWith("nb.malloynb"),
                ),
             ).toBe(false);
-            // The worker ships the one hash, over the model and the notebook, which declare nothing else.
+            // The worker ships the one hash, over the model alone: a notebook is not read.
             expect(outcome!.sourceContentSha).toBe(
                computeSourceContentSha(
                   new Map([
@@ -2621,7 +2621,6 @@ describe("package workflows", () => {
                            ),
                         ),
                      ],
-                     ["nb.malloynb", sha(NOTEBOOK)],
                   ]),
                ),
             );
@@ -2632,7 +2631,7 @@ describe("package workflows", () => {
             expect(compiledFrom.has("model.malloy")).toBe(true);
             const before = pkg.getSourceContentSha();
             write("nb.malloynb", `${NOTEBOOK}\n`);
-            expect((await load()).getSourceContentSha()).not.toBe(before);
+            expect((await load()).getSourceContentSha()).toBe(before);
          });
       });
 

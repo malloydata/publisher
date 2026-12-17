@@ -603,8 +603,10 @@ describe("a model or notebook file that is itself a link out of the package", ()
       return dir;
    }
 
-   it("refuses a notebook that links out, leaking none of its text", async () => {
-      const refused = await publishing(
+   it("ignores a .malloynb that links out, leaking none of its text", async () => {
+      // A `.malloynb` is not read, so a link out is never followed: the
+      // package publishes, and names the file only as ignored.
+      const published = await publishing(
          "nblink",
          linkedPackage(
             "nblink",
@@ -612,28 +614,14 @@ describe("a model or notebook file that is itself a link out of the package", ()
             path.join(secrets, "notes.malloynb"),
          ),
       );
-      expectRefusedImport(refused);
-      expect(refused.text).not.toContain(MARKER);
-      // Nothing was installed to read it back through.
+      expect(published.status).toBe(200);
+      expect(published.text).not.toContain(MARKER);
+      const pkg = await fetch(api("/nblink"));
+      const pkgText = await pkg.text();
+      expect(pkgText).toContain("malloynb-ignored");
+      expect(pkgText).not.toContain(MARKER);
       const reports = await fetch(api("/nblink/reports"));
       expect(await reports.text()).not.toContain(MARKER);
-   });
-
-   it("refuses a dangling notebook link out exactly as one whose target exists", async () => {
-      // `nopes` is spelled with as many characters as `notes`.
-      const texts: string[] = [];
-      for (const [folder, target] of [
-         ["nbone1", "notes.malloynb"],
-         ["nbone2", "nopes.malloynb"],
-      ]) {
-         const refused = await publishing(
-            folder,
-            linkedPackage(folder, "leak.malloynb", path.join(secrets, target)),
-         );
-         expectRefusedImport(refused);
-         texts.push(refused.text.replaceAll(folder, "<pkg>"));
-      }
-      expect(texts[0]).toBe(texts[1]);
    });
 
    it("refuses a .malloy model that links out with the import refusal, not a 500", async () => {

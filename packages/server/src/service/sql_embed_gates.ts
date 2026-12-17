@@ -28,8 +28,7 @@
  * the model, or a gate walk that throws refuses the load.
  *
  * Worker-safe (no logging). Runs on both load paths: inside
- * `extractCheckedModel` for a model's sources and `run:` statements, and in
- * `compileNotebookCells` for each notebook cell's own `run:` statements.
+ * `extractCheckedModel` for a model's sources and `run:` statements.
  */
 import type { ModelDef } from "@malloydata/malloy";
 import {
@@ -50,7 +49,7 @@ export interface SqlEmbedFinding {
     * query) by name, or a `run:` statement by position.
     */
    embeddingSource: string;
-   /** `run` for a `run:` statement (a model's, or a notebook cell's). */
+   /** `run` for a `run:` statement. */
    embeddingKind: "source" | "run";
    /** The `sql()` source the embed is written in, when it is not `embeddingSource` itself. */
    via?: string;
@@ -62,17 +61,6 @@ export interface SqlEmbedFinding {
    unreadable?: string;
 }
 
-/** Where to look: every model entry, or only a notebook cell's own `run:`s. */
-export interface SqlEmbedScope {
-   /**
-    * A notebook cell's 1-based position. Only that cell's `run:` statements
-    * (its `modelDef.queryList`, which an extended model does not accumulate)
-    * are read: the sources every cell declares land in the notebook's final
-    * model, which the load checks as a whole.
-    */
-   notebookCell?: number;
-}
-
 interface EmbedRoot {
    label: string;
    kind: SqlEmbedFinding["embeddingKind"];
@@ -80,7 +68,7 @@ interface EmbedRoot {
 }
 
 /** A `run:` statement, named by where it is written. */
-function runLabel(query: unknown, index: number, cell?: number): string {
+function runLabel(query: unknown, index: number): string {
    const line = isObj(query)
       ? (
            query.location as
@@ -90,18 +78,15 @@ function runLabel(query: unknown, index: number, cell?: number): string {
       : undefined;
    const at = typeof line === "number" ? `line ${line + 1}` : `#${index + 1}`;
    // malloy-text: a run label for messages, not Malloy that is compiled
-   return cell === undefined
-      ? `run: statement at ${at}`
-      : `run: statement in notebook cell ${cell} (${at})`;
+   return `run: statement at ${at}`;
 }
 
-function rootsOf(modelDef: ModelDef, scope: SqlEmbedScope): EmbedRoot[] {
+function rootsOf(modelDef: ModelDef): EmbedRoot[] {
    const runs: EmbedRoot[] = (modelDef.queryList ?? []).map((query, i) => ({
-      label: runLabel(query, i, scope.notebookCell),
+      label: runLabel(query, i),
       kind: "run",
       node: query,
    }));
-   if (scope.notebookCell !== undefined) return runs;
    const entries: EmbedRoot[] = Object.entries(modelDef.contents).map(
       ([name, entry]) => ({ label: name, kind: "source", node: entry }),
    );
@@ -116,7 +101,6 @@ function rootsOf(modelDef: ModelDef, scope: SqlEmbedScope): EmbedRoot[] {
  */
 export function findSqlEmbedsOfGatedSources(
    modelDef: ModelDef,
-   scope: SqlEmbedScope = {},
 ): SqlEmbedFinding[] {
    const findings: SqlEmbedFinding[] = [];
    const reported = new Set<string>();
@@ -130,7 +114,7 @@ export function findSqlEmbedsOfGatedSources(
    // and the per-root walks below would otherwise re-traverse every shared
    // struct once per entry.
    if (sqlSelectsWithin(modelDef).length === 0) return findings;
-   for (const root of rootsOf(modelDef, scope)) {
+   for (const root of rootsOf(modelDef)) {
       const entryName = root.label;
       const embeddingKind = root.kind;
       for (const sqlSelect of sqlSelectsWithin(root.node)) {
@@ -223,11 +207,8 @@ function describeFinding(finding: SqlEmbedFinding): string {
  * (and so the same status and `loadErrors` entry) as a gate that does not
  * parse.
  */
-export function assertNoSqlEmbedsOfGatedSources(
-   modelDef: ModelDef,
-   scope: SqlEmbedScope = {},
-): void {
-   const findings = findSqlEmbedsOfGatedSources(modelDef, scope);
+export function assertNoSqlEmbedsOfGatedSources(modelDef: ModelDef): void {
+   const findings = findSqlEmbedsOfGatedSources(modelDef);
    if (findings.length === 0) return;
    throw new ModelCompilationError({
       message:

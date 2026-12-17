@@ -86,7 +86,7 @@ One query per tile, and remember a chart renders only the **first** aggregate in
 
 ## Existing `.malloynb` files
 
-A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated format. **Do not create one.** To change one, rewrite it as a `.malloy` linear report beside it: each query cell a query tile, each markdown cell a text tile.
+Publisher no longer reads a `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`). The package loads without it and warns `malloynb-ignored`: it is not compiled, listed or served. **Do not create one.** To keep one's story, rewrite it as a `.malloy` linear report: each query cell a query tile, each markdown cell a text tile. Then delete the `.malloynb`.
 
 ## Common mistakes
 

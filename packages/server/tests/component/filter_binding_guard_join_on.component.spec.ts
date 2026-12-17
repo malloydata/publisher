@@ -583,47 +583,4 @@ source: gated_min is duckdb.table('orgtable') extend {
 `,
       );
    });
-
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("a notebook cell over a gated source whose joined source has its own where:", async () => {
-         const { model, cleanup } = await seededModel(
-            {
-               "nb.malloynb": `>>>malloy
-##! experimental.givens
-
-#(secure)
-given:
-  GROUPS :: number[]
-
-source: child_active is duckdb.table('childtable') extend {
-   primary_key: id
-   where: active
-}
-
-#(access_filter) child.org_id in $GROUPS
-source: gated_active is duckdb.table('orgtable') extend {
-   join_one: child is child_active on id = child.id
-   measure: n is count()
-}
-
->>>malloy
-run: gated_active -> { group_by: id, child.org_id; order_by: id }
-`,
-            },
-            "nb.malloynb",
-         );
-         try {
-            // Cell 1's query, run on the notebook's own path.
-            const result = await model.runQuery(unrecordedAudit(), {
-               query: "run: gated_active -> { group_by: id, child.org_id; order_by: id }",
-               givens: { GROUPS: [1, 2] },
-            });
-            expect((result.compactResult as unknown[]).length).toBe(2);
-         } finally {
-            await cleanup();
-         }
-      });
-   });
 });

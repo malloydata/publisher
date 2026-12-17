@@ -29,7 +29,6 @@ import { makeLegs, PersistedQueryServe } from "./materialization/serve/leg";
 import { SourceMap } from "./materialization/text/source_map";
 import {
    ModelServing,
-   settledCompileError,
    type ModelQueryResults,
    type ModelServingHost,
 } from "./model_serving";
@@ -38,14 +37,9 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { components } from "../api";
 import { getQueryMetadataMode } from "../config";
-import {
-   GIVENS_DOCS_URL,
-   INDEX_MODEL_NAME,
-   NOTEBOOK_FILE_SUFFIX,
-} from "../constants";
+import { GIVENS_DOCS_URL, INDEX_MODEL_NAME } from "../constants";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import {
-   BadRequestError,
    ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -82,11 +76,7 @@ import { compileServedCopyOnWorker } from "../package_load/served_copy_compile";
 import type { SerializedModel } from "../package_load/protocol";
 import { decodeSerializedModel } from "../package_load/protocol_decode";
 import { BuildManifest } from "./materialization/domain/types";
-import {
-   ownModelAnnotations,
-   ownModelNoteObjects,
-   ownModelNotes,
-} from "./annotations";
+import { ownModelAnnotations, ownModelNoteObjects } from "./annotations";
 import {
    composeDeclaredQueryMetadata,
    type ReadableTag,
@@ -121,29 +111,15 @@ import {
    docCommentTitleAndDescription,
    motlyTag,
    parseRouteTag,
-   readAutorun,
-   readStartingGivens,
    tagText,
 } from "./motly";
-import { onlyParseFailures, restrictedRejections } from "./compile_restriction";
-import { isMalloynbPath } from "./deprecated/malloynb";
-import {
-   assertNoCallerAuthorizeAnnotation,
-   assertNoCallerClassificationAnnotation,
-   hasCallerAuthorizeAnnotation,
-} from "./authorize";
-import { buildFilterClause, FilterValidationError } from "./filter";
-import { compileErrorOf } from "./model_query_compile";
-import {
-   createEventLoopYielder,
-   type EventLoopYielder,
-} from "./event_loop_yield";
+import { onlyParseFailures } from "./compile_restriction";
+import { createEventLoopYielder } from "./event_loop_yield";
 import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
    extractRunTargets,
-   lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
 } from "./query_text";
@@ -166,17 +142,11 @@ import { translatorMalloyError } from "./translator_error";
 import {
    createModelMaterializer,
    createModelRuntime,
-   hydrateMarkdownOnlyCells,
-   hydrateNotebookCells,
    makeHydrationRuntime,
    type HydrationRuntime,
    type ModelConnectionInput,
-   type ModelType,
 } from "./model_runtime";
-import {
-   tileQueryInfo,
-   type RunnableNotebookCell,
-} from "./model_notebook_cell";
+import { type RunnableNotebookCell } from "./model_notebook_cell";
 import { quotedIdentifier } from "./malloy_text";
 import { runReadsPublished, scrubHiddenIds } from "./model_projection";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
@@ -200,7 +170,7 @@ import { PersistedViewServe } from "./materialization/serve/view_variants";
 import { sourceChain } from "./materialization/text/source_map";
 import type { PersistedResultOf } from "./materialization/serve/serve_verdict";
 
-export type { ModelConnectionInput, ModelType } from "./model_runtime";
+export type { ModelConnectionInput } from "./model_runtime";
 export type { ModelQueryResults } from "./model_serving";
 export type { RunnableNotebookCell } from "./model_notebook_cell";
 
@@ -212,10 +182,7 @@ import {
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
 import { type QueryTarget, queryTargetOf } from "./query_target";
-import {
-   atFileLine,
-   modelAnnotationFindings,
-} from "./model_annotation_findings";
+import { modelAnnotationFindings } from "./model_annotation_findings";
 import {
    authorSqlInventory,
    type AuthorSqlInventory,
@@ -250,38 +217,9 @@ export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
 type ApiCompiledModel = components["schemas"]["CompiledModel"];
-type ApiNotebookCell = components["schemas"]["NotebookCell"];
-type ApiReportCells = components["schemas"]["ReportCells"];
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];
 type ApiQuery = components["schemas"]["Query"];
-/**
- * Why the query route refuses a query for every caller that sends it as the
- * Console sends a `.malloynb` cell ({@link Model.consoleCellRefusal}):
- * `off_surface` is the boundary's 404; `caller_annotation` an annotation only
- * the model author may write (400); `required_filter` a required `#(filter)`
- * with no value (400); `restricted_mode` a construct restricted mode refuses
- * (400); and `compile_error` any other compile failure of the text on its own
- * (400).
- */
-export interface QueryTextRefusal {
-   status: 400 | 404;
-   reason:
-      | "off_surface"
-      | "caller_annotation"
-      | "required_filter"
-      | "restricted_mode"
-      | "compile_error";
-   /** The compiler's message; on a 404, restricted mode's, when it also refused the text. */
-   problem?: string;
-   /** The refused source, only where the query route's refusal names it. */
-   source?: string;
-   /** Whether a `.malloynb`'s own cells declare {@link source}. */
-   declared?: boolean;
-   /** The named query the text runs, when the refused source is the one it reads. */
-   via?: string;
-}
-
 export type ApiConnection = components["schemas"]["Connection"];
 export type SnowflakeConnection = components["schemas"]["SnowflakeConnection"];
 export type PostgresConnection = components["schemas"]["PostgresConnection"];
@@ -322,8 +260,7 @@ export const RENDER_TAG_CODE = "render-tag";
 /**
  * The `code` on the finding that says a model's render-tag check did not
  * finish (the model would not hydrate, or the validator threw), so its
- * render-tag findings are unknown rather than clean. Named after
- * `malloynb-cell-check-failed`, the other check that can fail to run.
+ * render-tag findings are unknown rather than clean.
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
@@ -357,7 +294,6 @@ export interface ModelState {
    packageName: string;
    modelPath: string;
    dataStyles: DataStyles;
-   modelType: ModelType;
    modelMaterializer?: ModelMaterializer;
    modelDef?: ModelDef;
    sources?: ApiSource[];
@@ -420,7 +356,6 @@ export class Model {
    private packageName: string;
    private modelPath: string;
    private dataStyles: DataStyles;
-   private modelType: ModelType;
    private modelMaterializer: ModelMaterializer | undefined;
    private modelDef: ModelDef | undefined;
    /** See {@link ModelState.modelFile}. */
@@ -643,9 +578,6 @@ export class Model {
       discoveryCuration: boolean;
       ownCuratedSourceNames: ReadonlySet<string>;
       curatedBasesOf: Map<string, ReadonlySet<string> | undefined>;
-      /** {@link showsCellQueryInfo}'s verdict per notebook cell, which a
-       *  `.malloynb` reaches through a compile of the cell's `run:`. */
-      cellQueryInfoShown: WeakMap<RunnableNotebookCell, Promise<boolean>>;
    };
    /** Whether discovery accessors curate to the `export {}` closure: true
     *  only when the owning package declares `explores` in publisher.json. */
@@ -693,7 +625,6 @@ export class Model {
          discoveryCuration,
          ownCuratedSourceNames,
          curatedBasesOf: new Map(),
-         cellQueryInfoShown: new WeakMap(),
       };
       return this.curationMemo;
    }
@@ -715,7 +646,6 @@ export class Model {
       this.packageName = state.packageName;
       this.modelPath = state.modelPath;
       this.dataStyles = state.dataStyles;
-      this.modelType = state.modelType;
       this.modelDef = state.modelDef;
       this.modelFile = state.modelFile;
       this.modelMaterializer = state.modelMaterializer;
@@ -759,7 +689,7 @@ export class Model {
 
    /**
     * The sources THIS file declares deprecated `#(filter)` annotations on: the
-    * annotation is written in this file (a `.malloynb`'s cells included), on
+    * annotation is written in this file, on
     * the source's own statement. Unlike
     * `filterMap`, which also holds every source that inherits a filter (an
     * `extend` of a filtered source) and every filtered source an import brings
@@ -821,8 +751,8 @@ export class Model {
 
    /**
     * Whether a note at `url` is this file's own: written in the file, or in
-    * one of its `.malloynb` cells, each compiled as an `internal://`
-    * document, as the annotation scan reads it (`authoredNotes`).
+    * text compiled inline as an `internal://` document, as the annotation
+    * scan reads it (`authoredNotes`).
     */
    private declaresNote(url: string): boolean {
       return this.declaredHere(url) || url.startsWith("internal://");
@@ -1028,7 +958,6 @@ export class Model {
          modelURL,
          importBaseURL,
          dataStyles,
-         modelType,
          compiledTextFor,
          rerootedTextFor,
       } = await Model.getModelRuntime(
@@ -1046,7 +975,6 @@ export class Model {
             modelPath,
          );
          const modelMaterializer = loadedModel.modelMaterializer;
-         const runnableNotebookCells = loadedModel.runnableNotebookCells;
          const compiled = await modelMaterializer?.getModel();
          const checked =
             modelMaterializer && compiled
@@ -1079,14 +1007,12 @@ export class Model {
             packageName,
             modelPath,
             dataStyles,
-            modelType,
             modelMaterializer,
             modelDef,
             modelFile: path.resolve(packagePath, modelPath),
             sources,
             queries,
             sourceInfos,
-            runnableNotebookCells,
             filterMap,
             givens,
             policy,
@@ -1118,7 +1044,6 @@ export class Model {
             packageName,
             modelPath,
             dataStyles,
-            modelType,
             compilationError: computedError as Error,
             policy,
          });
@@ -1128,8 +1053,8 @@ export class Model {
    /**
     * Construct a `Model` from a worker-compiled `SerializedModel`.
     *
-    * Hydrates materializers (and notebook cell runnables) eagerly: the wraps
-    * are constant-time over pre-compiled IR, and eager hydration keeps the
+    * Hydrates the materializer eagerly: the wrap
+    * is constant-time over pre-compiled IR, and eager hydration keeps the
     * result interchangeable with `Model.create` (no lazy-init branches).
     */
    public static fromSerialized(
@@ -1173,22 +1098,16 @@ export class Model {
          });
       }
 
-      // No modelDef: an empty notebook or a corrupt payload. Queries throw a
-      // clean BadRequestError downstream; markdown cells are kept so
-      // `getNotebook()` can serve them.
+      // No modelDef: a corrupt payload. Queries throw a clean
+      // BadRequestError downstream.
       if (!modelDef) {
          return new Model({
             packageName,
             modelPath: data.modelPath,
             dataStyles,
-            modelType: data.modelType,
             sources,
             queries,
             sourceInfos,
-            runnableNotebookCells:
-               data.modelType === "notebook"
-                  ? hydrateMarkdownOnlyCells(data.notebookCells)
-                  : undefined,
             filterMap,
             givens,
             modelInfo,
@@ -1202,23 +1121,17 @@ export class Model {
          options.buildManifest,
       );
       const modelMaterializer = runtime._loadModelFromModelDef(modelDef);
-      const runnableNotebookCells =
-         data.modelType === "notebook"
-            ? hydrateNotebookCells(runtime, data.notebookCells)
-            : undefined;
 
       const model = new Model({
          packageName,
          modelPath: data.modelPath,
          dataStyles,
-         modelType: data.modelType,
          modelMaterializer,
          modelDef,
          modelFile: path.resolve(packagePath, data.modelPath),
          sources,
          queries,
          sourceInfos,
-         runnableNotebookCells,
          filterMap,
          givens,
          modelInfo,
@@ -1291,7 +1204,6 @@ export class Model {
    public static fromCompilationError(
       packageName: string,
       modelPath: string,
-      modelType: ModelType,
       error: Error,
       options: {
          /** The owning Package's view for this model. */
@@ -1306,7 +1218,6 @@ export class Model {
          packageName,
          modelPath,
          dataStyles: {} as DataStyles,
-         modelType,
          compilationError: error,
          policy: options.policy,
       });
@@ -1319,10 +1230,6 @@ export class Model {
 
    public getPath(): string {
       return this.modelPath;
-   }
-
-   public getType(): ModelType {
-      return this.modelType;
    }
 
    /** The givens this model surfaces, as `CompiledModel.givens` reports them. */
@@ -1482,14 +1389,8 @@ export class Model {
       if (this.nearMissFindings === undefined) {
          const findings =
             this.workerAnnotationFindings ??
-            (this.modelDef
-               ? modelAnnotationFindings(this.modelDef, {
-                    notebook: this.isNotebook(),
-                 })
-               : []);
-         this.nearMissFindings = findings.map((finding) =>
-            atFileLine(finding, this.runnableNotebookCells),
-         );
+            (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
+         this.nearMissFindings = [...findings];
       }
       return this.nearMissFindings;
    }
@@ -1537,7 +1438,7 @@ export class Model {
 
    /**
     * The model file's text as this model's compile read it, or undefined when there is
-    * none (a `.malloynb`, a compile failure, or an unreadable file). A compile
+    * none (a compile failure, or an unreadable file). A compile
     * failure does carry text when it is a package compile's what-if
     * replacement, because that text is not on disk to fall back to.
     *
@@ -1653,7 +1554,7 @@ export class Model {
    public hasEmptyDiscoverySurface(): boolean {
       // No curation (no `explores`) ⇒ legacy listings include imported sources.
       if (!this.discoveryCurationEnabled) return false;
-      if (this.modelType !== "model" || this.isNotebook() || !this.modelDef) {
+      if (this.isNotebook() || !this.modelDef) {
          return false;
       }
       return (
@@ -2199,7 +2100,7 @@ export class Model {
     * {@link derivesFromCurated}, so naming it is the same read. It inherits
     * its base's `#(authorize)` and access filters, which the authorize gate
     * applies after the boundary. False for every other file: an ordinary model
-    * curates by its export closure, and a `.malloynb` has no report text.
+    * curates by its export closure.
     */
    private isReportSourceOnSurface(name: string): boolean {
       return (
@@ -2331,138 +2232,6 @@ export class Model {
    }
 
    /**
-    * The query boundary for one notebook cell, as the query route would
-    * decide it. A `.malloynb` cell runs as its `runQuery` alone, the text
-    * the reports read serves and the SDK sends, so that text is put through
-    * the route's boundary checks: see {@link assertMalloynbRunOnSurface}.
-    * Inert with no surface and under `"all"`.
-    */
-   private async assertNotebookCellOnSurface(cellIndex: number): Promise<void> {
-      const { mode, exploresDeclared } = this.queryBoundary;
-      if (mode === "all" || !exploresDeclared) return;
-      const cells = this.runnableNotebookCells ?? [];
-      await this.assertMalloynbRunOnSurface(malloynbRunQuery(cells[cellIndex]));
-   }
-
-   /**
-    * The boundary checks the query route runs on a `.malloynb` cell's `run:`
-    * sent as `query` on the notebook's path: the early check on its text, the
-    * boundary for the joins it writes, then, on its restricted compile, the
-    * compiled run target and those joins again. So a source the cells declare
-    * is not on the surface, and neither is a run that joins a hidden source,
-    * in its source or in its own `-> { … }`. A run that does not compile there
-    * is refused, since the route does not run it either. The stages are
-    * {@link malloynbRunStages}, which the load-time cell check shares.
-    */
-   private async assertMalloynbRunOnSurface(
-      query: string | undefined,
-   ): Promise<void> {
-      const refusal = () =>
-         this.notQueryable("Query target is not queryable.", true, "source");
-      if (!query || !this.modelMaterializer) throw refusal();
-      const outcome = await this.malloynbRunStages(
-         this.modelMaterializer,
-         query,
-      );
-      if (outcome.stage === "boundary") throw outcome.error;
-      if (outcome.stage === "compile") {
-         if (
-            outcome.error instanceof MalloyError ||
-            outcome.error instanceof ModelCompilationError
-         ) {
-            throw refusal();
-         }
-         throw outcome.error;
-      }
-   }
-
-   /**
-    * DEPRECATED (`.malloynb` only; deleted with the format). The query
-    * route's stages for a `.malloynb` cell's `run:` sent as `query` on this
-    * file, in the route's order (`ModelServing.run`), stopping at the first
-    * that refuses: the boundary on the text and the joins it writes, the
-    * joins skipped as the route skips them for text with an `authorize`
-    * spelling when `beforeCompile` models the stage that refuses it; then
-    * `beforeCompile`, the route's prepare-stage checks for a caller that wants
-    * them; then the restricted compile; then, when the early check deferred,
-    * the boundary on the compiled run target and those joins again. A
-    * boundary refusal comes back as its error, with the compiled run target
-    * when that check refused it. Shared by the reports read
-    * ({@link assertMalloynbRunOnSurface}) and the load-time cell check
-    * ({@link consoleCellRefusal}), so the two ask in one order. With
-    * `shareQueryModel`, the compile builds the materializer's shared
-    * QueryModel first ({@link ensureSharedQueryModel}), which the model then
-    * keeps; the load-time check passes false, so a notebook nobody opens
-    * keeps none. A compile without it still reuses one already built.
-    */
-   private async malloynbRunStages<T>(
-      materializer: ModelMaterializer,
-      query: string,
-      beforeCompile?: () => T | undefined,
-      shareQueryModel = true,
-   ): Promise<
-      | { stage: "boundary"; error: NotQueryableError; compiledSource?: string }
-      | { stage: "prepare"; value: T }
-      | {
-           stage: "compile";
-           error: unknown;
-           runnable: QueryMaterializer;
-           boundary: "cleared" | "deferred";
-        }
-      | { stage: "admitted" }
-   > {
-      let boundary: "cleared" | "deferred";
-      try {
-         boundary = this.assertQueryBoundaryEarly(undefined, undefined, query);
-         // The route reads the joins of text that carries an `authorize`
-         // spelling only after the prepare stage has refused it
-         // (`OracleGuard.beforeQueryCompile`), so a caller modeling that stage
-         // skips them here, and hears the annotation's 400 as the route does.
-         if (!(beforeCompile && hasCallerAuthorizeAnnotation(query))) {
-            await this.governor.assertDocumentJoinsQueryable(query);
-         }
-      } catch (error) {
-         if (error instanceof NotQueryableError) {
-            return { stage: "boundary", error };
-         }
-         throw error;
-      }
-      const prepared = beforeCompile?.();
-      if (prepared !== undefined) return { stage: "prepare", value: prepared };
-      const surface = await surfaceOf(materializer, this.surfaceRule());
-      if (shareQueryModel) await this.ensureSharedQueryModel(surface);
-      const runnable = surface.loadRestrictedQuery("\n" + query);
-      try {
-         await runnable.getPreparedQuery();
-      } catch (error) {
-         return { stage: "compile", error, runnable, boundary };
-      }
-      if (boundary !== "deferred") return { stage: "admitted" };
-      const compiledSource =
-         await this.governor.resolveAuthorizeSourceFromRunnable(runnable);
-      try {
-         this.assertQueryBoundaryCompiled(compiledSource, query);
-         await this.governor.assertHiddenBasesReadOnlyThroughAuthoredStages(
-            runnable,
-         );
-      } catch (error) {
-         if (error instanceof NotQueryableError) {
-            return { stage: "boundary", error, compiledSource };
-         }
-         throw error;
-      }
-      try {
-         await this.governor.assertDocumentJoinsQueryable(query, runnable);
-      } catch (error) {
-         if (error instanceof NotQueryableError) {
-            return { stage: "boundary", error };
-         }
-         throw error;
-      }
-      return { stage: "admitted" };
-   }
-
-   /**
     * Whether the query route would refuse this request for being off the
     * surface, for the load-time dashboard lint. Runs the same two checks as
     * {@link runQuery}, so the lint and the query cannot disagree.
@@ -2541,201 +2310,6 @@ export class Model {
    }
 
    /**
-    * DEPRECATED (`.malloynb` only; deleted with the format). Each code cell
-    * the query route refuses for every reader in the Console, sent as the
-    * SDK's `Report` sends it, the `runQuery` the reports read serves
-    * ({@link malloynbRunQuery}): its 1-based
-    * position among the notebook's cells, markdown included, and the refusal
-    * ({@link consoleCellRefusal}). Empty for any other file, and for a
-    * notebook with no compiled model. Hands the event loop a turn between
-    * cells through `yielder`, which a caller checking several notebooks
-    * shares.
-    */
-   public async malloynbCellRefusals(
-      yielder: EventLoopYielder = createEventLoopYielder(),
-   ): Promise<({ cell: number } & QueryTextRefusal)[]> {
-      if (!isMalloynbPath(this.modelPath)) return [];
-      const refusals: ({ cell: number } & QueryTextRefusal)[] = [];
-      let declared: ReadonlySet<string> | undefined;
-      const declaredNames = () => (declared ??= this.notebookDeclaredNames());
-      for (const [index, cell] of (
-         this.runnableNotebookCells ?? []
-      ).entries()) {
-         // The Console runs code cells only (the SDK's `cellRuns`); a markdown
-         // cell keeps its place in the count, and has no `runQuery`.
-         const query = malloynbRunQuery(cell);
-         if (query === undefined) continue;
-         await yielder.maybeYield();
-         const refusal = await this.consoleCellRefusal(query, declaredNames);
-         if (refusal) refusals.push({ cell: index + 1, ...refusal });
-      }
-      return refusals;
-   }
-
-   /**
-    * How the query route answers ad-hoc `query` on this file for every caller
-    * that sends it as the Console sends a `.malloynb` cell: no privilege such
-    * as `includeHiddenFilesAndSources`, and no `filterParams`. Undefined when
-    * some such caller could get rows. It runs the route's checks that read
-    * only the text and the model, in the route's order (`ModelServing.run`),
-    * through the stages the reports read shares ({@link malloynbRunStages}):
-    * the boundary on the text and its joins (404); the caller-annotation
-    * guards (400); a required `#(filter)` left without a value (400); the
-    * restricted compile, settled by the route's own
-    * {@link settledCompileError} (400, or the boundary's 404); then the
-    * boundary on the compiled run target and its joins (404). The checks that
-    * read a caller's givens (`#(authorize)`, row-level gates) are left out:
-    * their answer is the caller's. Undefined, too, for a file with no
-    * compiled model. `declaredNames` gives the sources the notebook's cells
-    * declare, which a caller checking every cell builds once.
-    */
-   public async consoleCellRefusal(
-      query: string,
-      declaredNames: () => ReadonlySet<string> = () =>
-         this.notebookDeclaredNames(),
-   ): Promise<QueryTextRefusal | undefined> {
-      const materializer = this.modelMaterializer;
-      if (this.compilationError || !materializer || !this.modelDef) {
-         return undefined;
-      }
-      const outcome = await this.malloynbRunStages(
-         materializer,
-         query,
-         () => this.preparedRefusal(query),
-         false,
-      );
-      if (outcome.stage === "boundary") {
-         return this.offSurfaceRefusal(
-            outcome.error,
-            query,
-            declaredNames,
-            outcome.compiledSource,
-         );
-      }
-      if (outcome.stage === "prepare") return outcome.value;
-      if (outcome.stage === "admitted") return undefined;
-      const settled = await settledCompileError(
-         outcome.runnable,
-         query,
-         outcome.boundary,
-         (text, compileError) =>
-            this.unqueryableTextRefusal(text, compileError),
-      );
-      if (!settled) {
-         // An unbound given is the run path's, and so the reader's. Anything
-         // that is not a compile failure at all is not this check's to judge.
-         if (await compileErrorOf(outcome.runnable)) return undefined;
-         throw outcome.error;
-      }
-      const errors = settled.compileError.problems.filter(
-         (problem) => problem.severity === "error",
-      );
-      const restricted = restrictedRejections(errors);
-      if (settled.offSurface) {
-         return {
-            ...this.offSurfaceRefusal(settled.refusal, query, declaredNames),
-            ...(restricted.length > 0
-               ? { problem: restricted[0].message }
-               : {}),
-         };
-      }
-      return {
-         status: 400,
-         reason: restricted.length > 0 ? "restricted_mode" : "compile_error",
-         problem:
-            (restricted[0] ?? errors[0])?.message ??
-            firstLine(settled.compileError.message),
-      };
-   }
-
-   /**
-    * `ModelServing.prepare`'s refusals of `query` before it compiles: the
-    * guards `assertNoCallerAnnotations` runs on query text, then `#(filter)`
-    * injection with no `filterParams`, as the Console sends a cell.
-    */
-   private preparedRefusal(query: string): QueryTextRefusal | undefined {
-      try {
-         assertNoCallerAuthorizeAnnotation(query);
-         assertNoCallerClassificationAnnotation(query);
-      } catch (error) {
-         if (!(error instanceof BadRequestError)) throw error;
-         return {
-            status: 400,
-            reason: "caller_annotation",
-            problem: firstSentence(error.message),
-         };
-      }
-      const filterSource = this.governor.resolveFilterSource(query);
-      if (!filterSource) return undefined;
-      try {
-         buildFilterClause(this.getFilters(filterSource), {});
-      } catch (error) {
-         if (!(error instanceof FilterValidationError)) throw error;
-         return {
-            status: 400,
-            reason: "required_filter",
-            problem: error.message,
-         };
-      }
-      return undefined;
-   }
-
-   /** Every source a `source:` statement in one of the notebook's code cells declares. */
-   private notebookDeclaredNames(): ReadonlySet<string> {
-      const names = new Set<string>();
-      for (const cell of this.runnableNotebookCells ?? []) {
-         if (cell.type !== "code") continue;
-         for (const name of buildDerivationBaseMap(cell.text).keys()) {
-            names.add(name);
-         }
-      }
-      return names;
-   }
-
-   /**
-    * A boundary refusal as a {@link QueryTextRefusal}, naming the source only
-    * where the query route's own refusal does (an {@link OffSurfaceError}),
-    * so a gated model's 404 gives nothing away here either. `compiledSource`
-    * is the run target the compiled check refused, which a named query
-    * reaches through its own name: then that query is `via`. Rethrows
-    * anything else.
-    */
-   private offSurfaceRefusal(
-      error: unknown,
-      query: string,
-      declaredNames: () => ReadonlySet<string>,
-      compiledSource?: string,
-   ): QueryTextRefusal {
-      if (!(error instanceof NotQueryableError)) throw error;
-      if (!(error instanceof OffSurfaceError)) {
-         return { status: 404, reason: "off_surface" };
-      }
-      const named = extractRunTargetSourceNames(query).find(
-         (name) =>
-            !this.isCuratedSource(name) &&
-            !this.derivesFromCurated(name, query),
-      );
-      const source = compiledSource ?? named;
-      if (source === undefined) return { status: 404, reason: "off_surface" };
-      const declared = declaredNames().has(source);
-      const target = extractRunTargetSourceNames(query)[0];
-      const via =
-         compiledSource !== undefined &&
-         target !== undefined &&
-         target !== compiledSource &&
-         !this.declaresSource(target)
-            ? target
-            : undefined;
-      return {
-         status: 404,
-         reason: "off_surface",
-         source,
-         declared,
-         ...(via ? { via } : {}),
-      };
-   }
-
-   /**
     * The source to name in a refusal's fix. For a source this dashboard
     * declares (`source: staged is orders_staging extend {...}`), exporting it
     * from index.malloy is impossible, so follow its declared bases to the one
@@ -2756,12 +2330,9 @@ export class Model {
       return current;
    }
 
-   /** A `.malloynb`, or a linear `.malloy` report. */
+   /** A linear `.malloy` report. */
    public isNotebook(): boolean {
-      return (
-         this.modelPath.endsWith(NOTEBOOK_FILE_SUFFIX) ||
-         this.queryBoundary.layout === "linear"
-      );
+      return this.queryBoundary.layout === "linear";
    }
 
    /**
@@ -3049,13 +2620,7 @@ export class Model {
          throw this.compilationError;
       }
 
-      if (this.modelType === "model") {
-         return this.getStandardModel(parts);
-      } else {
-         throw new ModelNotFoundError(
-            `${this.modelPath} is not a valid model name.  Model files must end in .malloy.`,
-         );
-      }
+      return this.getStandardModel(parts);
    }
 
    /**
@@ -3072,29 +2637,13 @@ export class Model {
    }
 
    /**
-    * A notebook's listing title and description: `## title="…"`, then the
-    * `#"` doc comment (the dashboard's chain), then the notebook's first
-    * markdown heading. No title when nothing resolves (the caller shows the
-    * filename).
+    * A linear report's listing title and description; see
+    * {@link getServedNotebookListing}. No title when nothing resolves (the
+    * caller shows the filename).
     */
    public getNotebookListing(): { title?: string; description?: string } {
       if (!this.isNotebook()) return {};
-      if (!this.modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return this.getServedNotebookListing();
-      }
-      // This notebook's own `##` only: a title belongs to one document, so an
-      // imported model's `## title=` or `#"` doc comment must not become it.
-      const annotations = this.modelDef ? ownModelNotes(this.modelDef) : [];
-      // Both fields together, so the line the title falls back to is not also
-      // printed as the description; see `docCommentTitleAndDescription`.
-      const doc = docCommentTitleAndDescription(
-         annotations,
-         tagText(motlyTag(annotations), "title"),
-      );
-      return {
-         title: doc.title ?? this.firstMarkdownHeading(),
-         description: doc.description,
-      };
+      return this.getServedNotebookListing();
    }
 
    /**
@@ -3198,7 +2747,6 @@ export class Model {
             }
             // malloy-text: a report tile's query, the author's Malloy, run as written
             const text = `run: ${tile.query}`;
-            let queryInfo: Promise<Malloy.QueryInfo | undefined> | undefined;
             cells.push({
                type: "code",
                kind: "query",
@@ -3206,8 +2754,6 @@ export class Model {
                proseLines: [],
                runnable: materializer.loadQuery(text),
                modelDef,
-               deriveQueryInfo: () =>
-                  (queryInfo ??= tileQueryInfo(materializer, text)),
             });
          }
       }
@@ -3257,22 +2803,6 @@ export class Model {
          }
       }
       return undefined;
-   }
-
-   /**
-    * A `.malloynb` read as cells, for the reports read. Anything else is
-    * refused: a `.malloy` report's tiles are in its manifest.
-    */
-   public async getNotebook(): Promise<ApiReportCells> {
-      if (!this.modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         throw new ModelNotFoundError(
-            `${this.modelPath} is not a .malloynb. Only a .malloynb is read as cells; a .malloy report's tiles are in its manifest.`,
-         );
-      }
-      if (this.compilationError) {
-         throw this.compilationError;
-      }
-      return this.getNotebookModel();
    }
 
    /** The served copy reading this model's state, over the tables `pinned` gives. */
@@ -3390,11 +2920,7 @@ export class Model {
     * persisted view on a source it sees.
     */
    private persistedViewsEnabled(): boolean {
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         this.persistedViews.hasPlans()
-      );
+      return !this.isNotebook() && this.persistedViews.hasPlans();
    }
 
    /**
@@ -3402,11 +2928,7 @@ export class Model {
     * a persisted named query this model sees.
     */
    private persistedQueriesEnabled(): boolean {
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         this.persistedQueries.hasPlans()
-      );
+      return !this.isNotebook() && this.persistedQueries.hasPlans();
    }
 
    /**
@@ -3443,7 +2965,7 @@ export class Model {
       // A notebook or report is not a model file the served copy can load.
       // A model an extract target is re-rooted in is: the copy starts from
       // each such file as the package's compile reads it.
-      return this.modelType === "model" && !this.isNotebook();
+      return !this.isNotebook();
    }
 
    /**
@@ -3451,11 +2973,7 @@ export class Model {
     * and a rollup declared on a source it sees.
     */
    private rollupVariantsEnabled(): boolean {
-      return (
-         this.modelType === "model" &&
-         !this.isNotebook() &&
-         this.rollupVariants.hasRollups()
-      );
+      return !this.isNotebook() && this.rollupVariants.hasRollups();
    }
 
    /**
@@ -3497,7 +3015,7 @@ export class Model {
       const refresh = this.stringCapabilityReader;
       const materializer = this.modelMaterializer;
       const load =
-         this.modelType === "model" && !this.isNotebook() && materializer
+         !this.isNotebook() && materializer
             ? (query: string) => materializer.loadQuery(query)
             : undefined;
       const modelDef = this.modelDef;
@@ -3546,7 +3064,7 @@ export class Model {
       )?.runtime;
       const modelDef = this.modelDef;
       const record = this.scopeFactsRecorder;
-      if (!record || !runtime || !modelDef || this.modelType !== "model") {
+      if (!record || !runtime || !modelDef) {
          return;
       }
       try {
@@ -3727,7 +3245,6 @@ export class Model {
       | undefined
    > {
       if (
-         this.modelType !== "model" ||
          this.isNotebook() ||
          !this.modelDef ||
          !this.servedCopyContext ||
@@ -3763,11 +3280,7 @@ export class Model {
       queryString: string,
       snapshot: Snapshot,
    ): ReturnType<ModelServing["compileStoredRoute"]> {
-      if (
-         this.modelType !== "model" ||
-         this.isNotebook() ||
-         !this.servedCopyContext
-      ) {
+      if (this.isNotebook() || !this.servedCopyContext) {
          return { notAnswered: `${this.modelPath} has no served model` };
       }
       const pinned = pin(snapshot, new Date());
@@ -4450,30 +3963,6 @@ export class Model {
    }
 
    /**
-    * Serialize a notebook cell's `newSources` to JSON strings, embedding the
-    * model-level `givens` on each SourceInfo (as `Source.givens` in the API
-    * spec) so a client can render given inputs without a second round trip.
-    * No `givens` key when the model declares none.
-    */
-   private serializeNewSources(
-      newSources: Malloy.SourceInfo[] | undefined,
-      cellIndex: number,
-   ): string[] | undefined {
-      // An import cell reports every source it brings in, schema and all, so
-      // under a surface only the ones a query on this notebook may name are shown.
-      const readable = this.notebookQueryable(cellIndex);
-      return newSources
-         ?.filter((source) => !readable || readable(source.name))
-         .map((source) =>
-            JSON.stringify(
-               this.givens && this.givens.length > 0
-                  ? { ...source, givens: this.givens }
-                  : source,
-            ),
-         );
-   }
-
-   /**
     * Under an active surface, a predicate for the source names a notebook may
     * read and so show: what the surface publishes, and what the code cells up
     * to `cellIndex` (every cell when omitted) derive from it. Undefined when
@@ -4492,179 +3981,6 @@ export class Model {
       return (name) =>
          this.isCuratedSource(name) ||
          this.derivesFromCurated(name, undefined, context);
-   }
-
-   /**
-    * Under an active surface, a predicate for the source names the reports
-    * read lists with their schema for a `.malloynb`: the ones a query on its
-    * path may name. A cell runs as its `run:` statement alone, which the query
-    * route admits only over what the surface publishes, so a source its cells
-    * declare is withheld, as a hidden one is. Undefined when nothing is
-    * curated.
-    */
-   private notebookQueryable(
-      cellIndex?: number,
-   ): ((name: string) => boolean) | undefined {
-      const readable = this.notebookReadable(cellIndex);
-      if (!readable) return readable;
-      return (name) => this.admitsSourceByName(name);
-   }
-
-   /**
-    * Whether the reports read may show a `.malloynb` cell's `queryInfo`. Its
-    * schema lists every column the cell's query returns, so a cell the query
-    * route would refuse (`run: secret -> { select: * }`) would otherwise
-    * describe the hidden source here. Asks {@link assertNotebookCellOnSurface},
-    * which runs the query route's own boundary checks on the cell's `run:`,
-    * its joins included. Decided once per cell for the boundary in force,
-    * since the cells and the model are fixed for this Model's life; a read
-    * that fails is not remembered.
-    */
-   private showsCellQueryInfo(
-      cellIndex: number,
-      cell: RunnableNotebookCell,
-   ): Promise<boolean> {
-      const memo = this.curation.cellQueryInfoShown;
-      const known = memo.get(cell);
-      if (known) return known;
-      const shown = this.decideCellQueryInfo(cellIndex, cell);
-      memo.set(cell, shown);
-      shown.catch(() => {
-         if (memo.get(cell) === shown) memo.delete(cell);
-      });
-      return shown;
-   }
-
-   /** {@link showsCellQueryInfo}, decided afresh. */
-   private async decideCellQueryInfo(
-      cellIndex: number,
-      cell: RunnableNotebookCell,
-   ): Promise<boolean> {
-      // Nothing to check an unhydrated cell against, so under a surface it shows nothing.
-      if (!cell.runnable) return this.notebookReadable(cellIndex) === undefined;
-      try {
-         await this.assertNotebookCellOnSurface(cellIndex);
-         return true;
-      } catch (error) {
-         if (error instanceof NotQueryableError) return false;
-         throw error;
-      }
-   }
-
-   /**
-    * Which of `modelInfo.anonymous_queries` a cell whose `queryInfo` is shown
-    * describes. A `.malloynb`'s model info is its last code cell's compile,
-    * whose final run is that cell's `queryInfo`. A run no shown cell
-    * describes is withheld.
-    */
-   private shownRunIndexes(
-      cells: readonly RunnableNotebookCell[],
-      shownCells: ReadonlySet<number>,
-   ): Set<number> {
-      const shown = new Set<number>();
-      const last = cells.findLastIndex(
-         (cell) => cell.type === "code" && cell.modelDef !== undefined,
-      );
-      const runs = cells[last]?.modelDef?.queryList.length ?? 0;
-      if (
-         last >= 0 &&
-         shownCells.has(last) &&
-         runs > 0 &&
-         runs === (this.modelInfo?.anonymous_queries?.length ?? 0)
-      ) {
-         shown.add(runs - 1);
-      }
-      return shown;
-   }
-
-   private async getNotebookModel(): Promise<ApiReportCells> {
-      // Return raw cell contents without executing them
-      const cells = this.runnableNotebookCells ?? [];
-      const notebookCells: ApiNotebookCell[] = [];
-      const shownCells = new Set<number>();
-      for (const [index, cell] of cells.entries()) {
-         const shown =
-            (cell.queryInfo !== undefined ||
-               cell.deriveQueryInfo !== undefined) &&
-            (await this.showsCellQueryInfo(index, cell));
-         if (shown) shownCells.add(index);
-         const queryInfo = shown
-            ? (cell.queryInfo ?? (await cell.deriveQueryInfo?.()))
-            : undefined;
-         notebookCells.push({
-            type: cell.type,
-            kind: cell.kind,
-            text: cell.text,
-            markdown: cell.markdown,
-            proseLines: cell.proseLines,
-            codeLine: cell.codeLine,
-            caption: cell.caption,
-            newSources: this.serializeNewSources(cell.newSources, index),
-            queryInfo: queryInfo ? JSON.stringify(queryInfo) : undefined,
-            runQuery: isMalloynbPath(this.modelPath)
-               ? malloynbRunQuery(cell)
-               : undefined,
-         } as ApiNotebookCell);
-      }
-
-      // The notebook's own `##` tags, not its imports' (a shared include must
-      // not configure every importer).
-      const allAnnotations = this.modelDef ? ownModelNotes(this.modelDef) : [];
-
-      const notebookTag = motlyTag(allAnnotations);
-
-      // No `as` cast, so a field rename in `api-doc.yaml` fails to typecheck.
-      // Not export-curated (a notebook cannot be imported), but under a surface
-      // it shows only what a query on it may name.
-      const readable = this.notebookQueryable(notebookCells.length - 1);
-      const shownSource = (name: string | undefined) =>
-         !readable || (name !== undefined && readable(name));
-      const shownRuns = readable
-         ? this.shownRunIndexes(cells, shownCells)
-         : undefined;
-      const notebook: ApiReportCells = {
-         type: "notebook",
-         format: "malloynb",
-         packageName: this.packageName,
-         modelPath: this.modelPath,
-         malloyVersion: MALLOY_VERSION,
-         modelInfo: JSON.stringify(
-            this.modelInfo
-               ? {
-                    ...this.modelInfo,
-                    entries: this.modelInfo.entries?.filter((entry) =>
-                       entry.kind === "source" ? shownSource(entry.name) : true,
-                    ),
-                    // The same surface filter each cell's `queryInfo` gets.
-                    anonymous_queries: shownRuns
-                       ? this.modelInfo.anonymous_queries?.filter((_, k) =>
-                            shownRuns.has(k),
-                         )
-                       : this.modelInfo.anonymous_queries,
-                 }
-               : {},
-         ),
-         sources:
-            this.modelDef &&
-            this.sources?.filter((source) => shownSource(source.name)),
-         queries:
-            this.modelDef &&
-            this.queries?.filter(
-               (query) => !readable || shownSource(query.sourceName),
-            ),
-         annotations: allAnnotations,
-         // Derived here so notebook `##` and dashboard artifact tags arrive as
-         // the same fields with the same defaults. Known gap: a malformed `##`
-         // line (including an `@env.` on the same line) silently falls back to
-         // defaults in a `.malloynb`, which has no lint channel.
-         autorun: readAutorun(notebookTag),
-         startingGivens: readStartingGivens(
-            notebookTag,
-            (name) => (this.givens ?? []).find((g) => g.name === name)?.type,
-         ),
-         notebookCells,
-      };
-      return notebook;
    }
 
    /** See {@link createModelRuntime}. */
@@ -4710,30 +4026,6 @@ function placeholderGivens(
       out[given.name] = /^filter\b/i.test(given.type ?? "") ? "" : null;
    }
    return out;
-}
-
-/** The first sentence of a message, up to its first ". ". */
-function firstSentence(message: string): string {
-   const end = message.indexOf(". ");
-   return end < 0 ? message : message.slice(0, end + 1);
-}
-
-/** The first line of an error message, which is where Malloy says what failed. */
-function firstLine(message: string): string {
-   return message.split("\n")[0].trim();
-}
-
-/**
- * What a `.malloynb` code cell runs: the `runQuery` the reports read serves,
- * which the SDK sends as `query` on the notebook's path, and the text the
- * cell's `queryInfo` screen and the load-time cell check
- * ({@link Model.malloynbCellRefusals}) check. Undefined for a markdown cell
- * and for a code cell with no `run:`.
- */
-function malloynbRunQuery(
-   cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
-): string | undefined {
-   return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
 }
 
 /** `info` without the entries the extracts compile generates. */

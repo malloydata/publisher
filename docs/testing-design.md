@@ -678,7 +678,7 @@ Probed on Malloy 0.0.442, the version main pins, by compiling each note and read
   notes too: a `#(test) not_null` above `rename: rc2 is region_code` reads back on `rc2` merged with
   `region_code`'s `accepted_values`.
 
-**Test files and the loader today.** Publisher compiles every `.malloy` and `.malloynb` file in a
+**Test files and the loader today.** Publisher compiles every `.malloy` file in a
 package at load (it walks the whole package tree, skipping only dot-files and dot-directories), and
 with no `index.malloy` and no `explores` every one of them is published, listed and queryable. A
 `*.test.malloy` file would be compiled on every load, so one that does not compile would fail the

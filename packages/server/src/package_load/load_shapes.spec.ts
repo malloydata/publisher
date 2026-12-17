@@ -7,8 +7,7 @@
  * a diamond whose importers refine the same source differently, a six-level
  * chain, imports three folders deep with `../`, a file in a dot-folder that two
  * models import, a model at `my models/bäse.malloy` imported as written and
- * percent-encoded, data styles, selective and upper-case imports, and a
- * notebook importing across folders.
+ * percent-encoded, data styles, and selective and upper-case imports.
  *
  * Each shape ends in a `check_*` query whose answer the fixture's data fixes,
  * so an import resolved to the wrong file, one importer's refinement reaching
@@ -17,7 +16,7 @@
  * (an import the load's scan misses still answers right, and only costs
  * reuse), which models report the dot-folder file's warning (each importer,
  * since it is not a package model) and the data styles merged in the order
- * Malloy reads imports. The notebook's two query cells are run as well.
+ * Malloy reads imports.
  *
  * The package is also small and self-contained (DuckDB over inline values), so
  * it can be published as-is to a deployed server and its `check_*` queries run
@@ -78,13 +77,6 @@ const CHECKS: [model: string, query: string, row: Record<string, number>][] = [
    ["styles/root.malloy", "check_styles", { n: 1 }],
    ["selective/pick.malloy", "check_selective", { row_count: 6, v_total: 210 }],
    ["selective/upper.malloy", "check_upper", { row_count: 6, v_total: 210 }],
-];
-
-/** The notebook's query cells, by cell index, and the row each must return. */
-const NOTEBOOK = "notebooks/shapes.malloynb";
-const NOTEBOOK_CELLS: [query: string, row: Record<string, number>][] = [
-   ["check_diamond", { row_count: 6, left_total: 420, right_total: 1050 }],
-   ["check_nested", { order_count: 3, amount_total: 600 }],
 ];
 
 /** A query result's rows, with DuckDB's bigints as numbers. */
@@ -150,7 +142,7 @@ describe("the load-shapes fixture", () => {
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
-   it("compiles every model and the notebook, and no file in the dot-folder", () => {
+   it("compiles every model, and no file in the dot-folder", () => {
       expect([...models.keys()].sort()).toEqual([
          "chain/c0.malloy",
          "chain/c1.malloy",
@@ -170,7 +162,6 @@ describe("the load-shapes fixture", () => {
          "nested/index.malloy",
          "nested/mapping/joined.malloy",
          "nested/marts/deep/report.malloy",
-         "notebooks/shapes.malloynb",
          "selective/pick.malloy",
          "selective/upper.malloy",
          "spelled/my models/bäse.malloy",
@@ -199,8 +190,7 @@ describe("the load-shapes fixture", () => {
       // from`, `IMPORT`, `../`, a percent-encoded path).
       //
       // Every model waits for the package models it imports, so each of its
-      // imports comes from the cache: 30 across the package. (The notebook
-      // compiles outside the cache.)
+      // imports comes from the cache: 30 across the package.
       expect(outcome.timings.translationsReused).toBe(30);
       // Stored: the 18 package models another model imports under the path
       // the load lists them by, plus `spelled/my models/bäse.malloy`, whose
@@ -251,16 +241,6 @@ describe("the load-shapes fixture", () => {
             .getModel(model)!
             .runQuery(unrecordedAudit(), { query: `run: ${query}` });
          expect(rowsOf(result.compactResult)).toEqual([row]);
-      },
-   );
-
-   it.each(NOTEBOOK_CELLS)(
-      "the notebook's cell running %s returns its fixed answer",
-      async (query, row) => {
-         const ran = await pkg
-            .getModel(NOTEBOOK)!
-            .runQuery(unrecordedAudit(), { query: `run: ${query}` });
-         expect(rowsOf(ran.compactResult)).toEqual([row]);
       },
    );
 });

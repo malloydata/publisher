@@ -227,7 +227,7 @@ Callers use this metadata to render input widgets without out-of-band knowledge 
 }
 ```
 
-**Execute a report cell** — a report's tile, or a legacy `.malloynb`'s code cell, runs through the query endpoint above: its `run:` statement as the `query`, which for a `.malloynb` cell is the `runQuery` the reports read serves on it, and the report's path as the model, with `givens` in the body. Every cell of a `.malloynb` compiles into that one model, so every cell takes the notebook's givens. That works over REST and in the report panel MCP `show_report` draws; the MCP `execute_query` tool does not take a `.malloynb` path.
+**Execute a report cell** — a report's tile runs through the query endpoint above: its `run:` statement as the `query`, and the report's path as the model, with `givens` in the body. That works over REST and in the report panel MCP `show_report` draws.
 
 ### MCP Tool
 
@@ -249,13 +249,13 @@ The `execute_query` tool accepts a `givens` parameter on the same wire shape:
 
 This is the **interactive-filters** application of givens: each given is a typed input that becomes a control, chosen automatically from its Malloy type. Declare the parameters once on the model and the UI gives your users the controls for them, with no per-notebook wiring. When a notebook's model declares givens, the Publisher UI automatically renders a Parameters panel above the notebook content, one widget per given:
 
-![A notebook Parameters panel with REGION and MIN_AMOUNT controls generated from the model's givens](screenshots/givens-parameters-panel.png)
+![A report's filter control, generated from the CATEGORY given its tiles read](screenshots/givens-parameters-panel.png)
 
 Change a control and every cell re-runs with the new value, no reload and no rewiring:
 
-![Typing into the Parameters panel re-runs the notebook's dashboard live](screenshots/givens-live.gif)
+![Changing the control re-runs the report's tiles live](screenshots/givens-live.gif)
 
-The example above ships in Publisher's default `examples` environment — open [`examples/governed-analytics`](../examples/governed-analytics/) to try it.
+The example above ships in Publisher's default `examples` environment: open the `category-review` report in [`examples/storefront`](../examples/storefront/) to try it.
 
 The model Explorer shows the same Filters panel whenever the model it opens declares givens, and sends the values with every Run, so a source gated on a given can be explored from the Console. See [Explorer: filters](explorer.md#filters).
 
@@ -333,9 +333,8 @@ below. Existing `#(filter)` models still run, and this section is for migrating
 them.
 
 A package with a source that declares `#(filter)` lists that source in its
-package `warnings` (one warning per source, `deprecated-filter`), as
-it lists each `.malloynb` notebook, so a client can say on the package what is
-left to migrate.
+package `warnings` (one warning per source, `deprecated-filter`), so a
+client can say on the package what is left to migrate.
 
 `#(filter)` is read by the route registry ([annotation-reference.md](annotation-reference.md)):
 written above a `source:` statement, with the keys `name`, `dimension`, `type`,

@@ -79,7 +79,6 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["queries", "array"],
    ["filterMap", "array"],
    ["givens", "array"],
-   ["notebookCells", "array"],
    ["modelSourceText", "string"],
    ["modelCompiledText", "string"],
    ["dataStyles", "object"],
@@ -185,11 +184,6 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
       );
    }
    const where = `serialized model "${raw.modelPath}"`;
-   if (raw.modelType !== "model" && raw.modelType !== "notebook") {
-      throw new PackageLoadProtocolError(
-         `${where} has modelType ${JSON.stringify(raw.modelType) ?? "undefined"}; expected "model" or "notebook"`,
-      );
-   }
    for (const [field, expect] of OPTIONAL_MODEL_FIELDS) {
       const value = raw[field];
       if (value !== undefined && !matches(value, expect)) {
@@ -208,19 +202,6 @@ export function decodeSerializedModel(raw: unknown): SerializedModel {
          ) {
             throw new PackageLoadProtocolError(
                `${where} has a filterMap entry that is not a [sourceName, filters[]] pair`,
-            );
-         }
-      }
-   }
-   if (Array.isArray(raw.notebookCells)) {
-      for (const cell of raw.notebookCells) {
-         if (
-            !isRecord(cell) ||
-            (cell.type !== "code" && cell.type !== "markdown") ||
-            typeof cell.text !== "string"
-         ) {
-            throw new PackageLoadProtocolError(
-               `${where} has a notebook cell without a code/markdown type and text`,
             );
          }
       }
@@ -349,14 +330,14 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
       );
    }
    if (
-      raw.notebookDigests !== undefined &&
+      raw.ignoredNotebookPaths !== undefined &&
       !(
-         isRecord(raw.notebookDigests) &&
-         Object.values(raw.notebookDigests).every((d) => typeof d === "string")
+         Array.isArray(raw.ignoredNotebookPaths) &&
+         raw.ignoredNotebookPaths.every((path) => typeof path === "string")
       )
    ) {
       throw new PackageLoadProtocolError(
-         `a load-package-result has notebookDigests that are not strings`,
+         `a load-package-result has ignoredNotebookPaths that are not strings`,
       );
    }
    if (

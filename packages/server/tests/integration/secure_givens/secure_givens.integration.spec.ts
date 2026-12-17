@@ -43,7 +43,7 @@ source: orders is base extend { dimension: tagged is concat(role, $REGION) }
 `;
 import { parseEnvironmentName } from "../../../src/service/identity";
 
-/** A notebook whose cells declare a secure given no model declares. */
+/** A `.malloynb` whose cells declare a secure given no model declares. */
 const NOTEBOOK_ONLY = `>>>malloy
 ##! experimental.givens
 #(secure)
@@ -151,18 +151,13 @@ describe("secureGivens on the package responses", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 
+   // The `.malloynb` files below are not read, so neither surfaces a given.
    const EXPECTED: SecureGiven[] = [
-      // Declared only by a notebook's cells, and still the host's to set.
-      {
-         name: "NB_TENANT",
-         type: "string[]",
-         modelPaths: ["nb_only.malloynb"],
-      },
       {
          name: "ROLES",
          type: "string[]",
-         // The importer surfaces the given too, and so does a notebook.
-         modelPaths: ["nb.malloynb", "orders.malloy", "shared.malloy"],
+         // The importer surfaces the given too.
+         modelPaths: ["orders.malloy", "shared.malloy"],
       },
    ];
 

@@ -64,7 +64,6 @@ function walkerFor(modelDef: ModelDef): GateWalker {
       packageName: "test-pkg",
       modelPath: "synthetic.malloy",
       dataStyles: {},
-      modelType: "model",
       modelDef,
       // Supplied so the constructor does not derive it from this partial def.
       modelInfo: {} as never,

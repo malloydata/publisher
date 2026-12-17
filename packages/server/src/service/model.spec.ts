@@ -27,7 +27,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { Model, ModelType, NO_MODEL_READ_PARTS } from "./model";
+import { Model, NO_MODEL_READ_PARTS } from "./model";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
@@ -74,14 +74,12 @@ describe("service/model", () => {
          modelURL: new URL("file://mockModelPath"),
          importBaseURL: new URL("file://mockBaseURL/"),
          dataStyles: {},
-         modelType: "model",
          compiledTextFor: () => undefined,
          rerootedTextFor: () => undefined,
       });
 
       sinon.stub(Model, "getModelMaterializer").resolves({
          modelMaterializer: undefined,
-         runnableNotebookCells: undefined,
       });
 
       const model = await Model.create(
@@ -116,26 +114,9 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
             });
 
             expect(model.getPath()).toBe(mockModelPath);
-
-            sinon.restore();
-         });
-      });
-
-      describe("getType", () => {
-         it("should return the correct modelType", async () => {
-            const modelType = "model";
-            const model = new Model({
-               packageName,
-               modelPath: mockModelPath,
-               dataStyles: {},
-               modelType,
-            });
-
-            expect(model.getType()).toBe(modelType);
 
             sinon.restore();
          });
@@ -147,7 +128,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                compilationError: new MalloyError("Compilation error"),
             });
 
@@ -158,27 +138,11 @@ describe("service/model", () => {
             sinon.restore();
          });
 
-         it("should throw ModelNotFoundError for invalid modelType", async () => {
-            const model = new Model({
-               packageName,
-               modelPath: mockModelPath,
-               dataStyles: {},
-               modelType: "notebook" as ModelType,
-            });
-
-            await expect(async () => {
-               await model.getModel();
-            }).toThrowError(ModelNotFoundError);
-
-            sinon.restore();
-         });
-
          it("builds only the larger parts a read names, and every part when it names none", async () => {
             const model = new Model({
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                modelDef: {
                   name: mockModelPath,
                   exports: ["orders"],
@@ -218,7 +182,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
             });
 
             const compiled = await model.getModel();
@@ -229,106 +192,6 @@ describe("service/model", () => {
          });
       });
 
-      describe("getNotebook", () => {
-         it("should throw a .malloynb's compilation error", async () => {
-            const model = new Model({
-               packageName,
-               modelPath: "mockNotebook.malloynb",
-               dataStyles: {},
-               modelType: "notebook",
-               compilationError: new Error("Compilation error"),
-            });
-
-            await expect(model.getNotebook()).rejects.toThrow(
-               "Compilation error",
-            );
-
-            sinon.restore();
-         });
-
-         it("should throw ModelNotFoundError for invalid modelType", async () => {
-            const model = new Model({
-               packageName,
-               modelPath: mockModelPath,
-               dataStyles: {},
-               modelType: "model" as ModelType,
-            });
-
-            await expect(async () => {
-               await model.getNotebook();
-            }).toThrowError(ModelNotFoundError);
-
-            sinon.restore();
-         });
-
-         // DEPRECATED FEATURE COVERAGE — delete together with
-         // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-         describe("deprecated: .malloynb notebooks", () => {
-            it("embeds model-level givens in each newSources SourceInfo", async () => {
-               const sourceInfo = {
-                  name: "carriers",
-                  schema: { fields: [] },
-               };
-               const givens = [
-                  {
-                     name: "region",
-                     type: "string",
-                     annotations: ["#(doc) Region"],
-                  },
-               ];
-               const model = new Model({
-                  packageName,
-                  modelPath: "test.malloynb",
-                  dataStyles: {},
-                  modelType: "notebook",
-                  runnableNotebookCells: [
-                     {
-                        type: "code",
-                        text: "import 'carriers.malloy'",
-                        newSources: [sourceInfo],
-                     },
-                  ],
-                  givens,
-               });
-
-               const notebook = await model.getNotebook();
-               expect(notebook.notebookCells).toHaveLength(1);
-               const parsed = JSON.parse(
-                  notebook.notebookCells![0].newSources![0],
-               );
-               expect(parsed.name).toBe("carriers");
-               // SourceInfo fields are preserved untouched.
-               expect(parsed.schema).toEqual({ fields: [] });
-               // Givens ride along verbatim — no second getModel round-trip needed.
-               expect(parsed.givens).toEqual(givens);
-            });
-
-            it("omits givens from newSources when the model declares none", async () => {
-               const sourceInfo = { name: "carriers", schema: { fields: [] } };
-               const model = new Model({
-                  packageName,
-                  modelPath: "test.malloynb",
-                  dataStyles: {},
-                  modelType: "notebook",
-                  runnableNotebookCells: [
-                     {
-                        type: "code",
-                        text: "import 'carriers.malloy'",
-                        newSources: [sourceInfo],
-                     },
-                  ],
-               });
-
-               const notebook = await model.getNotebook();
-               const parsed = JSON.parse(
-                  notebook.notebookCells![0].newSources![0],
-               );
-               expect(parsed.name).toBe("carriers");
-               expect(parsed).not.toHaveProperty("givens");
-            });
-         });
-      });
-
       describe("runQuery", () => {
          it("should throw BadRequestError if a non-MalloyError compilation error exists", async () => {
             const error = new Error("Compilation error");
@@ -336,7 +199,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                compilationError: error,
             });
 
@@ -352,7 +214,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
             });
 
             await expect(async () => {
@@ -389,7 +250,6 @@ describe("service/model", () => {
                   packageName,
                   modelPath: mockModelPath,
                   dataStyles: {},
-                  modelType: "model",
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   modelMaterializer: modelMaterializer as any,
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -451,7 +311,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
                modelMaterializer: modelMaterializer as any,
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -506,7 +365,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
                modelMaterializer: modelMaterializer as any,
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -540,7 +398,6 @@ describe("service/model", () => {
                packageName,
                modelPath: mockModelPath,
                dataStyles: {},
-               modelType: "model",
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
                modelMaterializer: modelMaterializer as any,
                // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -616,7 +473,6 @@ describe("service/model", () => {
                   packageName,
                   modelPath: mockModelPath,
                   dataStyles: {},
-                  modelType: "model",
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
                   modelMaterializer: modelMaterializer as any,
                   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1058,7 +914,6 @@ describe("service/model", () => {
             packageName,
             modelPath: mockModelPath,
             dataStyles: {},
-            modelType: "model",
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             modelMaterializer: modelMaterializer as any,
             modelDef: {
@@ -1613,7 +1468,6 @@ describe("service/model", () => {
             packageName,
             modelPath: mockModelPath,
             dataStyles: {},
-            modelType: "model",
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             modelMaterializer: (() => {
                const runnable = {

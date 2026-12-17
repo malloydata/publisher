@@ -782,12 +782,6 @@ query: q is g -> { where: t != $T; select: id }
 `,
          ],
          [
-            "a gate in a notebook cell, which the scan does not read",
-            `#(materialize) storage="lake"
-source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
-`,
-         ],
-         [
             "a gate on a source two imports away",
             `#(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
@@ -795,13 +789,6 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
          ],
       ] as const) {
          const files: Record<string, string> = { "m.malloy": text };
-         if (label.includes("notebook")) {
-            files["n.malloynb"] = `>>>malloy
-import "m.malloy"
-#(access_filter) t != 'blocked'
-source: nb is orders extend { dimension: t is tenant }
-`;
-         }
          if (label.includes("two imports")) {
             files["r1.malloy"] = `import "m.malloy"
 source: mid is orders extend { }
@@ -837,9 +824,7 @@ query: mine is mid -> { where: tenant = $T; select: id }
                [
                   "extract-collation-unacknowledged",
                   expect.stringContaining(
-                     label.includes("notebook")
-                        ? "orders's access gates, or those of a source that reads it, cannot be resolved to the columns they read, and tenant may be one of them"
-                        : "orders's access gate, or one on a source that reads it, reads tenant",
+                     "orders's access gate, or one on a source that reads it, reads tenant",
                   ),
                ],
             ],
@@ -1256,10 +1241,9 @@ source: report is activity extend { }
             );
       };
       expect(await stateOf(text())).toBe("served");
-      // A notebook that imports any model, the target's or another, with a
-      // gate or none: its cells are not read, so no generated extract in
-      // the package keeps a hold beside it. The guard is the notebook
-      // itself, not the decision digest, which it leaves as it was.
+      // A `.malloynb` that imports any model, the target's or another, with
+      // a gate or none: a load ignores the file, so the hold stands and the
+      // decision digest is as it was.
       fs.writeFileSync(
          path.join(dir, "other.malloy"),
          "source: o is pg.table('x')\n",
@@ -1280,12 +1264,7 @@ source: report is activity extend { }
             label,
             (await withNotebook.scan()).declarations[0].decisionDigest,
          ]).toEqual([label, decided.declarations[0].decisionDigest]);
-         expect([label, await stateOf(text(), true)]).toEqual([
-            label,
-            expect.stringContaining(
-               "is not held: a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation",
-            ),
-         ]);
+         expect([label, await stateOf(text())]).toEqual([label, "served"]);
       }
       fs.rmSync(path.join(dir, "n.malloynb"));
       fs.rmSync(path.join(dir, "other.malloy"));

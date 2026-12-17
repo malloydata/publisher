@@ -108,9 +108,9 @@ test.describe("builder affordances", () => {
          {},
          [
             "dashboards",
-            "brands.malloynb",
-            "orders-since.malloynb",
-            "orders-start.malloynb",
+            "brands.malloy",
+            "orders-since.malloy",
+            "orders-start.malloy",
          ],
       );
       await page.goto(`/${pe.env}/${pe.pkg}`);

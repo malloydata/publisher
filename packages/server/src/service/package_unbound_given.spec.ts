@@ -56,12 +56,6 @@ source: orders is ${ROWS} extend { measure: c is count() }
 query: tile is orders -> { where: org_id = $ORG; aggregate: c }
 `;
 
-const LEGACY_NOTEBOOK = `>>>markdown
-# Unbound
->>>malloy
-${GIVEN_AND_SOURCE}
-run: orders -> { where: org_id = $ORG; aggregate: c }`;
-
 const DASHBOARD = `##! experimental.givens
 ## artifact { layout="grid" title="Unbound" tiles=["tile"] } dashboard {columns=12}
 given: ORG :: number
@@ -99,7 +93,6 @@ const SHAPES: Shape[] = [
       file: "notebooks/nb.malloy",
       text: LAYOUT_NOTEBOOK,
    },
-   { name: "a legacy .malloynb", file: "nb.malloynb", text: LEGACY_NOTEBOOK },
    { name: "a dashboard", file: "dashboards/d.malloy", text: DASHBOARD },
    {
       name: "an #(access_filter) source",
@@ -190,30 +183,6 @@ describe("a query that bakes a default-less given loads", () => {
       });
    }
 
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("lists the legacy notebook's cell and runs it with the given", async () => {
-         write(SHAPES[2]);
-         const pkg = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig(),
-         );
-         const model = pkg.getModel("nb.malloynb")!;
-         const notebook = await model.getNotebook();
-         expect(notebook.notebookCells?.some((c) => c.type === "code")).toBe(
-            true,
-         );
-         const run = await model.runQuery(unrecordedAudit(), {
-            query: "run: orders -> { where: org_id = $ORG; aggregate: c }",
-            givens: { ORG: 2 },
-         });
-         expect(count(run.result)).toBe(2);
-      });
-   });
-
    it("lists the layout notebook's query tile", async () => {
       write(SHAPES[1]);
       const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
@@ -236,7 +205,7 @@ describe("a query that bakes a default-less given loads", () => {
    });
 
    it("still applies #(access_filter) with the caller's given", async () => {
-      write(SHAPES[4]);
+      write(SHAPES[3]);
       const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
       const model = pkg.getModel("m.malloy")!;
       const run = await model.runQuery(unrecordedAudit(), {
@@ -247,7 +216,7 @@ describe("a query that bakes a default-less given loads", () => {
    });
 
    it("still surfaces the #(authorize) gate", async () => {
-      write(SHAPES[5]);
+      write(SHAPES[4]);
       const pkg = await Package.create("env", "pkg", tempDir, malloyConfig());
       expect(pkg.getModel("m.malloy")!.getAuthorize("gated")).toEqual([
          "'analyst' = $ROLE",

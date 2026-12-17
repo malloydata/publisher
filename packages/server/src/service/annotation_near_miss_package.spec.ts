@@ -229,34 +229,6 @@ source: orders is raw extend {
    );
 
    it(
-      "places a notebook cell's finding at its line in the file",
-      async () => {
-         let error: unknown;
-         try {
-            await loadPackage({
-               "model.malloy": BASE,
-               "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "model.malloy"
->>>malloy
-#(secure)
-source: orders is raw
-`,
-            });
-         } catch (e) {
-            error = e;
-         }
-         expect(error).toBeInstanceOf(BadRequestError);
-         const message = (error as Error).message;
-         expect(message).toContain(
-            "book.malloynb line 6: `#(secure)` is misplaced: it is on a source",
-         );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
       "reads no annotation in a notebook's markdown prose",
       async () => {
          const pkg = await loadPackage({

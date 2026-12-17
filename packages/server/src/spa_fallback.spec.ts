@@ -32,11 +32,8 @@ describe("classifySpaFallback", () => {
          });
       }
 
-      it("keeps model and notebook URLs, the most-used routes in the product", () => {
+      it("keeps model URLs, the most-used routes in the product", () => {
          expect(classify("/examples/storefront/storefront.malloy")).toEqual({
-            kind: "spa",
-         });
-         expect(classify("/examples/storefront/storefront.malloynb")).toEqual({
             kind: "spa",
          });
          expect(

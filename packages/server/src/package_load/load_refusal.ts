@@ -27,10 +27,7 @@ import {
    nearMissGateLines,
 } from "../service/materialization/plan/load_gate_text";
 import { persistNameProblems } from "../service/materialization/plan/persist_annotation_validation";
-import {
-   atFileLine,
-   modelAnnotationFindings,
-} from "../service/model_annotation_findings";
+import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import type {
    LoadPackageRequest,
    LoadRefusal,
@@ -99,15 +96,6 @@ function nearMissLines(model: SerializedModel): string[] {
    if (!modelDef) return [];
    const findings =
       (model.annotationFindings as AnnotationFinding[] | undefined) ??
-      modelAnnotationFindings(modelDef, {
-         notebook: model.modelType === "notebook",
-      });
-   const cells = model.notebookCells?.map((cell) => ({
-      line: cell.line,
-      modelDef: cell.cellModelDef as ModelDef | undefined,
-   }));
-   return nearMissGateLines(
-      model.modelPath,
-      findings.map((finding) => atFileLine(finding, cells)),
-   );
+      modelAnnotationFindings(modelDef);
+   return nearMissGateLines(model.modelPath, findings);
 }

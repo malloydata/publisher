@@ -1288,7 +1288,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
-      // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
+      // Read in any case (plan/rollup_plan.ts), which names
       // the exact `name=` for the rollup's grain.
       retiredKeys: {
          namespace: `write name="<namespace>.by_<grain>" in its place; ${RENAMED_TABLE_RECLAIM}`,

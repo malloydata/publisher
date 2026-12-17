@@ -375,7 +375,7 @@ describe("compileOrder", () => {
       }
    }
 
-   it("puts every file a model imports in an earlier level, and notebooks last", async () => {
+   it("puts every file a model imports in an earlier level", async () => {
       write("base.malloy", "source: base is duckdb.sql('select 1 as a')\n");
       write("a.malloy", 'import "base.malloy"\nsource: a is base\n');
       write(
@@ -386,10 +386,8 @@ describe("compileOrder", () => {
          "index.malloy",
          '// import "nothing.malloy"\nimport "a.malloy"\nimport "sub/b.malloy"\nimport "https://example.com/x.malloy"\nimport "missing.malloy"\n',
       );
-      write("nb.malloynb", '>>>malloy\nimport "index.malloy"\n');
       const modelPaths = [
          "index.malloy",
-         "nb.malloynb",
          "sub/b.malloy",
          "a.malloy",
          "base.malloy",
@@ -400,12 +398,9 @@ describe("compileOrder", () => {
          ["a.malloy"],
          ["sub/b.malloy"],
          ["index.malloy"],
-         ["nb.malloynb"],
       ]);
       expect(waitsOn.get("index.malloy")).toEqual(["a.malloy", "sub/b.malloy"]);
       expect(waitsOn.get("sub/b.malloy")).toEqual(["a.malloy", "base.malloy"]);
-      // A notebook compiles without the cache, so it waits for nothing.
-      expect(waitsOn.get("nb.malloynb")).toEqual([]);
    });
 
    it("compiles every model of an import cycle or an unreadable file once", async () => {

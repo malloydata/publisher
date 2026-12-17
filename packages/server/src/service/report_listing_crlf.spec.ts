@@ -4,9 +4,8 @@
 /**
  * A report saved with CRLF line endings (a Windows checkout, an editor set to
  * CRLF) lists the same title and description as one saved with LF: no `\r`
- * reaches the listing from any step of the title chain (`title=`, the doc
- * comment's first line and the rest of it, and a `.malloynb`'s first markdown
- * heading).
+ * reaches the listing from any step of the title chain (`title=`, and the doc
+ * comment's first line and the rest of it).
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
@@ -32,9 +31,6 @@ const FILES: Record<string, string> = {
    "doc.malloy":
       `##" Carrier volumes\n##" Shipments per carrier,\n##" refreshed nightly.\n` +
       `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
-   "heading.malloynb":
-      `>>>markdown\n# Brands\nProse.\n` +
-      `>>>malloy\nimport "base.malloy"\nrun: s -> v\n`,
    "grid.malloy":
       `##" Grid title\n##" Grid description.\n` +
       `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
@@ -93,7 +89,6 @@ describe("report listing over CRLF text", () => {
             title: "Grid title",
             description: "Grid description.",
          },
-         "heading.malloynb": { title: "Brands", description: undefined },
       });
       expect(fromCrlf).toEqual(fromLf);
       expect(JSON.stringify(fromCrlf)).not.toContain("\\r");

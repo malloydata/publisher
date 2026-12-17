@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Old key forms (#2315): lists every annotation in .malloy / .malloynb files
+// Old key forms (#2315): lists every annotation in .malloy files
 // that the key/value style rule refuses at load (`annotation-old-key-form`),
 // with file, line and the exact rewrite. Text only: no server, no compile, no
 // data. The rules are the server's own (packages/server/src/service/
@@ -105,12 +105,8 @@ for (const file of files(roots)) {
     });
   }
   // A key in `#@ persist { … }` on a view or a named query is reported by
-  // the server as persist-retired-key, in place of an old key form. A
-  // `.malloynb` notebook builds no table, so a load reads no persist there.
-  const builds = !file.endsWith(".malloynb");
-  for (const declaration of byTarget(
-    notes.filter((n) => builds && !n.output),
-  )) {
+  // the server as persist-retired-key, in place of an old key form.
+  for (const declaration of byTarget(notes.filter((n) => !n.output))) {
     for (const f of persistKeyFindings(declaration)) {
       if (f.code !== "persist-retired-key") continue;
       found.push({

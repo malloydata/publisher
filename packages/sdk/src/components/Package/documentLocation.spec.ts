@@ -21,11 +21,6 @@ describe("documentSlug", () => {
       expect(documentSlug("sales/2024/q3.malloy")).toBe("q3");
    });
 
-   it("drops a .malloynb suffix too", () => {
-      expect(documentSlug("README.malloynb")).toBe("README");
-      expect(documentSlug("old/orders.malloynb")).toBe("orders");
-   });
-
    it("is undefined for no path", () => {
       expect(documentSlug(undefined)).toBeUndefined();
       expect(documentSlug("")).toBeUndefined();
@@ -50,10 +45,6 @@ describe("reportRoute", () => {
       expect(reportEditRoute("env", "pkg", "sales/edit.malloy")).toBe(
          "/env/pkg/sales/edit?edit",
       );
-   });
-
-   it("keeps a .malloynb suffix, which opens by path", () => {
-      expect(reportRoutePath("old.malloynb")).toBe("old.malloynb");
    });
 
    it("encodes the environment and package too, so no caller encodes again", () => {

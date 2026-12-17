@@ -152,12 +152,12 @@ describe("a package with no extract, and text that looks like one", () => {
       ]);
    });
 
-   it("fails the load on an unreadable #(column) in a notebook cell", async () => {
-      const message = await loadError({
+   it("loads past an unreadable #(column) in a .malloynb, which a load ignores", async () => {
+      const pkg = await install({
          "m.malloy": MODEL,
          "n.malloynb": `>>>malloy\nimport "m.malloy"\nquery: q is t -> {\n  select:\n    #(column) compare="exact\n    a\n}\n`,
       });
-      expect(message).toContain("[column-unparseable]");
+      expect(pkg.getModel("n.malloynb")).toBeUndefined();
    });
 
    it('loads a valid #(column) compare="exact" on a field that is not an extract\'s, where it does nothing', async () => {

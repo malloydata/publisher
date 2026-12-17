@@ -132,11 +132,7 @@ const COLON_STATEMENTS = ["run", "source", "query", "given", "sql", "type"];
  * top-level statement or `;`, with the `#` render tags written above it, or
  * undefined when there is none. The tags are the `#` lines and `#|` … `|#`
  * blocks between the statement before it and the `run:`, with any comment
- * among them; a `##` line or `##|` block ends them, being the notebook's own.
- *
- * The reports read serves it as a `.malloynb` code cell's `runQuery`, which
- * the SDK's `Report` sends as `query` unchanged, and the cell's `queryInfo`
- * screen checks the same text.
+ * among them; a `##` line or `##|` block ends them, being the file's own.
  */
 export function lastRunStatementText(text: string): string | undefined {
    const tokens = tokenize(stripMalloyCommentsAndLiterals(text));

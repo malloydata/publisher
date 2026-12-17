@@ -208,6 +208,18 @@ async function scan(checkout: string, root: string) {
       ),
     );
   }
+  for (const file of notebookFiles(root)) {
+    findings.push(
+      finding(
+        "run",
+        file,
+        1,
+        "malloynb-ignored",
+        "a .malloynb notebook, a format Publisher no longer reads: the package loads without it. Rewrite it as a linear .malloy report, or delete it.",
+        "warn",
+      ),
+    );
+  }
   const unparsed = Math.max(
     statementReport.unreadableFiles,
     placementReport.unreadableFiles,
@@ -263,6 +275,18 @@ function dedupe(findings: Finding[]): Finding[] {
 }
 
 const SKIP_DIRS = new Set(["node_modules", "publisher_data"]);
+
+/** Every `.malloynb` under `dir`, in any case: a load ignores each one with a `malloynb-ignored` warning. */
+function notebookFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...notebookFiles(full));
+    else if (entry.isFile() && /\.malloynb$/i.test(entry.name)) out.push(full);
+  }
+  return out;
+}
 const PACKAGE_FILE = /\.malloy(nb)?$|^publisher\.json$/;
 
 function hasPackageFile(dir: string): boolean {

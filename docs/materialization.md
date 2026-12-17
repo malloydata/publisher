@@ -403,8 +403,7 @@ answered live), where a table as of its build is unsafe:
   **At read, independently of that check,** a query that carries a gate or reads a given (in the
   model, or in the caller's own text, such as an ad-hoc join that filters by a given) never reads a
   table stored as of its build: such an answer is declined and the query
-  answers live, on every serving path (the served copy, a rollup, a persisted view or query). A
-  legacy `.malloynb` notebook cell never reads one.
+  answers live, on every serving path (the served copy, a rollup, a persisted view or query).
 - **`refresh="incremental"`:** a delta reads only rows past its watermark, so a window over the
   clock would never drop the rows it has passed.
 - **A rollup:** a `#(rollup)` whose base, measure or grain reads the
@@ -540,7 +539,7 @@ given `#(secure)` changes nothing about who can send what.
 A host learns which givens it must set from `GET …/packages/{pkg}/entities`: each model's
 `givens` lists every given the model surfaces, with `secure: true` on the ones declared
 `#(secure)`. It is computed when the package loads, so the host does not compile the package
-again. It covers `.malloy` models only, not `.malloynb` notebooks, and a model that failed to
+again. It covers `.malloy` models, and a model that failed to
 compile has an entry with `error` and no `givens`: read that model's givens as unknown, never as
 none. An older server instead lists them as `secureGivens` on the package that
 `POST …/packages` and `GET …/packages/{pkg}` return (notebooks included, absent while any file

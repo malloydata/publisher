@@ -208,11 +208,8 @@ export function fileSegment(modelPath: string | undefined): string {
    base = base.slice(
       Math.max(base.lastIndexOf("/"), base.lastIndexOf("\\")) + 1,
    );
-   for (const ext of [".malloynb", ".malloy"]) {
-      if (base.endsWith(ext)) {
-         base = base.slice(0, base.length - ext.length);
-         break;
-      }
+   if (base.endsWith(".malloy")) {
+      base = base.slice(0, base.length - ".malloy".length);
    }
    return readableSegment(base);
 }

@@ -16,7 +16,7 @@
  *
  * It scans a package tree, a directory of packages, or single files:
  *
- *  - `.malloy` / `.malloynb`: the `freshness` group a declaration's notes
+ *  - `.malloy`: the `freshness` group a declaration's notes
  *    set on `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`,
  *    `#(preaggregate)` or `#(index)`, and the model file's
  *    `## freshness` and `## materialization.freshness`. Each route is read as
@@ -86,14 +86,10 @@ function scanMalloy(path: string, text: string, out: Finding[]): void {
     failOnly
       ? group.text("fallback") === "fail"
       : freshness.freshnessValueProblem(group) !== undefined;
-  // Publisher builds no table from a `.malloynb` notebook: of these, a load
-  // reads only `#(index)` there.
-  const notebook = path.endsWith(".malloynb");
   for (const declaration of byTarget(notes.filter((n) => !n.output))) {
     const model = declaration[0].placement === "model";
     const routes = model ? { "": "model file ##" } : FRESHNESS_ROUTES;
     for (const [route, label] of Object.entries(routes)) {
-      if (notebook && route !== "index") continue;
       const notesOnRoute = declaration.filter(
         (n) => reader.routeOfNote(n.text) === route,
       );
@@ -185,7 +181,7 @@ function scanJson(path: string, text: string, out: Finding[]): void {
 
 function scanFile(path: string, out: Finding[]): void {
   const ext = extname(path);
-  if (ext !== ".malloy" && ext !== ".malloynb" && ext !== ".json") return;
+  if (ext !== ".malloy" && ext !== ".json") return;
   let text: string;
   try {
     text = readFileSync(path, "utf8");

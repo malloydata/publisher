@@ -21,7 +21,7 @@ port.on(
          requestId: message.requestId,
          protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
          packageMetadata: { name: message.packageName },
-         models: [{ modelPath: "m.malloy", modelType: "model" }],
+         models: [{ modelPath: "m.malloy" }],
          loadDurationMs: 1,
          timings: {
             compileDurationMs: 0,
@@ -37,9 +37,7 @@ port.on(
             delete result.protocolVersion;
             break;
          case "bad-model":
-            result.models = [
-               { modelPath: "m.malloy", modelType: "model", sources: "nope" },
-            ];
+            result.models = [{ modelPath: "m.malloy", sources: "nope" }];
             break;
       }
       port.postMessage(result);

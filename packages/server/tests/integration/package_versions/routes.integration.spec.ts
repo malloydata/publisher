@@ -95,11 +95,6 @@ function writePackage(
          `import { numbers } from '../model.malloy'\n`,
    );
    fs.writeFileSync(
-      path.join(dir, "notes.malloynb"),
-      `>>>markdown\n# Notes v${answer}\n>>>malloy\nimport "model.malloy"\n` +
-         `>>>malloy\nrun: numbers -> which_version\n`,
-   );
-   fs.writeFileSync(
       path.join(dir, "public", "index.html"),
       `<!doctype html><html><head><title>App v${answer}</title></head>` +
          `<body>page v${answer}</body></html>`,
@@ -259,7 +254,6 @@ describe("package-scoped routes of a versioned package", () => {
       ).json()) as { path?: string; title?: string }[];
       expect(list.map((r) => [r.path, r.title])).toEqual([
          ["dashboards/overview.malloy", "Overview v1"],
-         ["notes.malloynb", "Notes v1"],
       ]);
       const report = (path: string) =>
          fetch(api(`${PKG}/reports/dashboards/overview.malloy${path}`)).then(
@@ -267,31 +261,6 @@ describe("package-scoped routes of a versioned package", () => {
          );
       expect((await report("?versionId=1.0.0")).title).toBe("Overview v1");
       expect((await report("")).title).toBe("Overview v2");
-   });
-
-   it("a notebook, and a notebook cell's query, are the named version's", async () => {
-      const nb = JSON.stringify(
-         await json(
-            await fetch(api(`${PKG}/reports/notes.malloynb?versionId=1.0.0`)),
-         ),
-      );
-      expect(nb).toContain("Notes v1");
-      const cell = await fetch(
-         api(`${PKG}/models/notes.malloynb/query?versionId=1.0.0`),
-         {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-               query: "run: numbers -> which_version",
-               compactJson: true,
-            }),
-         },
-      );
-      expect(cell.status).toBe(200);
-      const rows = JSON.parse(String((await json(cell)).result)) as {
-         answer: number;
-      }[];
-      expect(Number(rows[0].answer)).toBe(1);
    });
 
    it("databases, data apps and events take the version", async () => {

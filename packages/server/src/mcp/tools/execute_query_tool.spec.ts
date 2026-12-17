@@ -139,7 +139,6 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                // least-specific author layer.
                getDeclaredQueryMetadata: () => null,
                getModel: () => ({
-                  getType: () => "model",
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
@@ -192,7 +191,6 @@ function storeCapturingMetadata(
                getVersionId: () => versionId,
                getDeclaredQueryMetadata: () => null,
                getModel: () => ({
-                  getType: () => "model",
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
@@ -727,7 +725,6 @@ describe("execute_query on a package with published versions", () => {
                      getVersionId: () => options.versionId,
                      getDeclaredQueryMetadata: () => null,
                      getModel: () => ({
-                        getType: () => "model",
                         getCompilationError: () => undefined,
                         isFileOnSurface: () => true,
                         carriesReportTag: () => false,

@@ -21,7 +21,7 @@ const compileShape = {
    modelPath: z
       .string()
       .describe(
-         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source). A .malloynb notebook is taken at scope append, against its code cells.",
+         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source).",
       ),
    source: z
       .string()
@@ -33,7 +33,7 @@ const compileShape = {
       .enum(["append", "file", "package"])
       .optional()
       .describe(
-         'What source means. "append" (default): append to modelPath. "file": compile AS modelPath to validate an edit. "package": dry-run a reload over all .malloy/.malloynb files without serving the result, including its render-tag and report checks; an optional source replaces modelPath.',
+         'What source means. "append" (default): append to modelPath. "file": compile AS modelPath to validate an edit. "package": dry-run a reload over all .malloy files without serving the result, including its render-tag and report checks; an optional source replaces modelPath.',
       ),
    includeSql: z
       .boolean()
@@ -54,7 +54,7 @@ const COMPILE_DESCRIPTION = `Compile-check Malloy without running a query; use i
 ## Scopes (the scope parameter)
 - "append" (default): append source to modelPath. Use for NEW definitions; existing definitions report "Cannot redefine". Positions refer to the concatenated file (a ## artifact document reads only your text, and no document is returned). Refused (400): import, connection.table(...), connection.sql(...), raw-SQL functions, given: declarations (reading a given as $NAME is fine), ##! flags, and text that does not stand alone as top-level Malloy — a bare view:/dimension:/measure:, or text that only continues the model's last statement. A ## artifact document also refuses # image, # link and @env.; plain text keeps them. Wrap a view body in a top-level query:, a field in a throwaway source: check is <source> extend { … }; use "file" or "package" for a model that declares data roots.
 - "file": compile source AS modelPath, to validate an EDIT before saving (positions match the submitted file). If it names a materialization annotation, also reports what the load would refuse or leave unbuilt.
-- "package": dry-run a reload of every .malloy/.malloynb file, unserved: render-tag and report checks (no position), plus what the load would refuse (errors) or leave unbuilt (warnings); no other warnings. A source replaces modelPath so importers see it; an unmatched path is treated as new. May name hidden files; no rows or SQL; authorize gates apply to caller text. Save, then reload_package to serve it.
+- "package": dry-run a reload of every .malloy file, unserved: render-tag and report checks (no position), plus what the load would refuse (errors) or leave unbuilt (warnings); no other warnings. A source replaces modelPath so importers see it; an unmatched path is treated as new. May name hidden files; no rows or SQL; authorize gates apply to caller text. Save, then reload_package to serve it.
 
 ## Parameters
 - environmentName, packageName, modelPath: required. source: required at append/file, optional at package. Caller source may not declare #(authorize) or #(access_filter) outside prose.
@@ -111,7 +111,7 @@ export function registerCompileTool(
       name: "compile_model",
       description: COMPILE_DESCRIPTION,
       inputSchema: compileShape,
-      // A thrown failure: not found, a notebook, an authorize denial, an
+      // A thrown failure: not found, an authorize denial, an
       // unloadable model (a modelPath typo lands here at append scope), or a
       // system error.
       op: "compile",

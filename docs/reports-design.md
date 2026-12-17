@@ -19,10 +19,11 @@ are no open questions.
   resolved, the `report-name-ambiguous` warning, and the SDK `Dashboard` wrapper; then the
   `…/notebooks*` routes with their cell route, `routes/deprecated.ts`,
   `controller/legacy_report.controller.ts` and the SDK `Notebook` wrapper, once Credible had moved.
-  `Report` renders a `.malloynb` cell by cell through the query endpoint.
+  Then `.malloynb` read support: a `.malloynb` is ignored, with a `malloynb-ignored` package
+  warning.
 - **Deferred** (Delivery step 5, the rest): removing what stays deprecated behind its own seam — the
   Console `/dashboards/<name>` and `/notebooks/<name>` alias (`service/legacy_report_views.ts`), the
-  kind-typed props (`components/legacy/`); and `.malloynb`, `explores`, `queryableSources` and
+  kind-typed props (`components/legacy/`); and `explores`, `queryableSources` and
   `#(filter)` (`service/deprecated/`).
 
 [Where the split lives today](#where-the-split-lives-today) records the code as it stood before
@@ -123,7 +124,7 @@ A file is a **report** when all of these hold:
   read off its parse tree (`modelNotesOfText`), so the two cannot disagree;
 - it is not the package's root `index.malloy` (§6).
 
-A legacy `.malloynb` is also a report (linear, read-only), as it is a notebook today, wherever it is.
+A `.malloynb` is not a report: Publisher no longer reads the format and ignores the file.
 
 Everything else is an ordinary model, which a report may import. There is no "candidate" or
 "shared include" state tied to a directory any more.
@@ -206,9 +207,9 @@ One resource replaces two.
 
 | Route                                              | Change                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **new** `GET …/reports`                            | Every report in the package: `path`, `name` (label), `layout`, `title`, `description`, `editable` (false for `.malloynb` and `run:`-cell reports), and the load `error` for one that does not compile.                                                                                                                                                          |
-| **new** `GET …/reports/{path}`                     | One report's manifest, where `{path}` is the package path including `.malloy` (or `.malloynb`), exactly as `GET …/reports` returns it: the `DashboardManifest` fields with `layout` in place of `kind`; for a `run:`-cell or `.malloynb` report, its cells.          |
-| (no cell route)                                    | A `.malloy` report's tiles and a `.malloynb`'s code cells run through `POST …/models/{path}/query`. A `…/reports/{path}/cells/{i}` route was built and removed before release: the query endpoint already applies the same surface, `#(authorize)` and row-level gates. The deprecated `…/notebooks/{path}/cells/{i}` was removed in Delivery step 5 (`malloynb_query_route.integration.spec.ts` pins a `.malloynb` on the query endpoint). |
+| **new** `GET …/reports`                            | Every report in the package: `path`, `name` (label), `layout`, `title`, `description`, `editable` (false for `run:`-cell reports), and the load `error` for one that does not compile.                                                                                                                                                          |
+| **new** `GET …/reports/{path}`                     | One report's manifest, where `{path}` is the package path including `.malloy`, exactly as `GET …/reports` returns it: the `DashboardManifest` fields with `layout` in place of `kind`; for a `run:`-cell report, its cells.          |
+| (no cell route)                                    | A `.malloy` report's tiles run through `POST …/models/{path}/query`. A `…/reports/{path}/cells/{i}` route was built and removed before release: the query endpoint already applies the same surface, `#(authorize)` and row-level gates. The deprecated `…/notebooks/{path}/cells/{i}` was removed in Delivery step 5. |
 | `GET …/dashboards`, `GET …/dashboards/{name}`      | **Removed** (Delivery step 5). They were deprecated aliases: the listing returned the grid reports; the item resolved a unique basename and answered 409 naming every match when it was ambiguous.                                                                                                                                                              |
 | `GET …/notebooks`, `…/notebooks/{path}`, `…/cells` | **Removed** (Delivery step 5). They were deprecated aliases for the linear reports, already path-addressed, and the cell route ran a `.malloynb` one cell at a time.                                                                                                                                                                                           |
 | `PUT …/models/{path}`                              | Any location; one rule for both layouts (§7).                                                                                                                                                                                                                                                                                                                   |
@@ -305,7 +306,7 @@ Every existing URL keeps working, because a file at `dashboards/overview.malloy`
 
 **One page.** `DashboardPage` and `NotebookPage` merge into a `ReportPage` that fetches
 `GET …/reports/{path}` and renders by layout. `ModelPage` stops deciding "is this a report?" by
-prefix: for a splat with no `.malloy` / `.malloynb` extension it asks the report listing for
+prefix: for a splat with no `.malloy` extension it asks the report listing for
 `<splat>.malloy`. If there is none and the splat is exactly `dashboards/<x>` or `notebooks/<x>`, it
 tries the basename `<x>` (a grid report preferred for `dashboards/`, a linear one for `notebooks/`)
 and redirects to the report's path route. That
@@ -330,8 +331,7 @@ and its old by-name link, and gives back a package's own `public/dashboards/` an
 - **One component.** A new `Report` export renders a `.malloy` report by layout from
   `GET …/reports/{path}`. `Dashboard` and `Notebook` stay exported as thin wrappers over the same
   renderers (`components/legacy/`), because Credible's app imports both today; they are deprecated,
-  not removed, until Credible has moved. Both have since been removed (Delivery step 5), and
-  `Report` renders a `.malloynb` cell by cell, each code cell through the query endpoint.
+  not removed, until Credible has moved. Both have since been removed (Delivery step 5).
 - **Location resolution** (`documentLocation.ts`, `useDocumentLocation.ts`): one listing, resolved
   by exact path. The basename lookup survives only behind the compatibility alias and reports
   ambiguity rather than taking the first match.
