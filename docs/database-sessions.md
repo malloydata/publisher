@@ -299,6 +299,12 @@ environment, so every test through it is such a draft test, a saved connection's
 once are bounded by `sessions.total`, not by a bucket, and count against the database beside the
 pools (§9).
 
+**Tests are headroom, by decision.** Publisher gives connection tests no budget of their own: no
+per-connection allowance and no setting. They are headroom inside `sessions.total`, and a host that
+sizes a database leaves room for the tests it lets run at once. Matching a test to a saved
+connection, so that it takes that connection's login token, needs a test that names its environment;
+that is for `/api/v1` to revisit, not 0.27.
+
 ## 5. Admission, the queue and refusal
 
 **The queue.** A caller that cannot be served waits in its pool's queue (§3). When the queue is full,

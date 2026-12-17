@@ -913,7 +913,8 @@ A database's total follows from its connections, the servers that run them and t
 for each connection that reaches the database, per server:
     query + build + query (its catalog connection's; it opens no build sessions)
 summed over connections and servers, plus build runners, the uncounted sessions above,
-connection tests in flight (each a fresh login outside every pool), and headroom
+connection tests in flight (each a fresh login outside every pool, with no budget of its own:
+headroom inside sessions.total), and headroom
     <=  max_connections  (and each role's CONNECTION LIMIT)
 ```
 
