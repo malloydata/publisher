@@ -1129,6 +1129,12 @@ function sourceFiles(): Map<string, string> {
       const text = readFileSync(path.join(__dirname, file), "utf8")
          .split("\n")
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         // A deprecation register row's id (`id: "persist-origin"`) names the
+         // row, not a finding code; its warning codes are still read.
+         .filter(
+            (line) =>
+               file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
+         )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
          .join("\n");
       out.set(file, text);
