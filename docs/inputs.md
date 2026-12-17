@@ -177,7 +177,12 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   host keeps: a contract this server captured for it (as 0.25.x did on a host's cold placement) is
   not read. Either way every load of it (a placement, a reload, a load after an eviction, a
   restart) reports the warning `load-contract-absent` on `/status`, `detail.reason` `no_location`
-  or `capture_set_aside`, until the host names a `contractLocation`.
+  or `capture_set_aside`, until the host names a `contractLocation`. A manifest bind that names
+  no `contractLocation`, on a version whose copy is held to a contract this server captured (one
+  published standalone, then bound), makes it the host's at once: the bind loads it again, live,
+  and serves that copy, so `capture_set_aside` is reported when the bind answers. The stored
+  capture is kept. A load that fails there (refused for memory, a model that no longer compiles)
+  leaves the copy bound in place, as before, until its next load, and the bind still answers.
   A `contractLocation` must be under the environment's package storage or a
   `contractLocationRoots` root ([configuration](configuration.md)); one that is not answers
   `400 CONTRACT_LOCATION_NOT_ALLOWED` and nothing is read. A read that fails for now (a timeout,
