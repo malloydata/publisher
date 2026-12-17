@@ -52,7 +52,8 @@ export class PackageNode {
 }
 
 /**
- * An environment's registry of its packages, keyed by {@link packageKeyOf}.
+ * An environment's registry of its packages, keyed by {@link packageKeyOf},
+ * the folded name (SD-A6): one node per package, whatever the case.
  * A package is in it exactly while the environment's lifecycle has it
  * registered (Environment.transition keeps the two in step); a package that
  * leaves is marked dead and never revived, so registering the name again
@@ -61,7 +62,10 @@ export class PackageNode {
 export class PackageRegistry {
    private readonly nodes = new Map<PackageKey, PackageNode>();
 
-   /** The live node for `name`, or undefined when none is registered. */
+   /**
+    * The live node under `name`'s folded key, or undefined when none is
+    * registered. Its `name` may be another spelling (SD-A6).
+    */
    get(name: string): PackageNode | undefined {
       return this.nodes.get(packageKeyOf(name));
    }
@@ -77,11 +81,15 @@ export class PackageRegistry {
       return node;
    }
 
-   /** Let `name`'s node go, marking it dead. A no-op when there is none. */
+   /**
+    * Let `name`'s node go, marking it dead. A no-op when there is none, or
+    * when the node under the folded key is another spelling's (SD-A6): that
+    * package is not this name's to end.
+    */
    remove(name: string): void {
       const key = packageKeyOf(name);
       const node = this.nodes.get(key);
-      if (!node) return;
+      if (!node || node.name !== name) return;
       this.nodes.delete(key);
       node.markDead();
    }

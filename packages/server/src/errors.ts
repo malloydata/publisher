@@ -344,7 +344,11 @@ export type PackageVersionErrorReason =
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
-   | "VERSION_ARCHIVED";
+   | "VERSION_ARCHIVED"
+   // A publish whose package name differs only in letter case from a
+   // package the environment holds (SD-A6): the two would share a folder on
+   // a case-insensitive file system.
+   | "PACKAGE_NAME_CASE_CONFLICT";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -360,6 +364,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
+      PACKAGE_NAME_CASE_CONFLICT: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */

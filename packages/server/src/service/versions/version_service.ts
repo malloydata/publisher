@@ -158,6 +158,14 @@ export interface VersionHost<P> {
     */
    notePackageScope(packageName: string, scope: PackageScope): void;
    /**
+    * Refuse a package new to the environment whose name differs only in
+    * letter case from one it holds (SD-A6, 409
+    * `PACKAGE_NAME_CASE_CONFLICT`). Called under the package's lock, which
+    * is keyed by the folded name, so two first publishes of `Sales` and
+    * `sales` cannot both pass.
+    */
+   assertNoPackageCaseConflict(packageName: string): Promise<void>;
+   /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
     */
@@ -848,11 +856,14 @@ export class VersionService<P = unknown> {
       try {
          await this.refuseWatchMounted(packageName);
          const published = !(await this.isVersioned(packageName))
-            ? await host.withPackageLock(packageName, () =>
-                 host.holdingUnversionedReads(packageName, () =>
+            ? await host.withPackageLock(packageName, async () => {
+                 // A package new to the environment (SD-A6): refused under
+                 // the folded-name lock beside another spelling.
+                 await host.assertNoPackageCaseConflict(packageName);
+                 return host.holdingUnversionedReads(packageName, () =>
                     this.publishStaged(staged, options, true),
-                 ),
-              )
+                 );
+              })
             : (await this.latestOf(packageName)) === null
               ? // No `latest` (explicit promotion, before the first): the
                 // scope check reads the other versions, so two publishes of

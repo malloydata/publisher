@@ -431,6 +431,42 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_NAME_CASE_CONFLICT": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+        "reason": "PACKAGE_NAME_CASE_CONFLICT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageScopeConflictError": {
     "class": "PackageScopeConflictError",
     "http": {

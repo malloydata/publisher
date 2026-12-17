@@ -3,10 +3,11 @@
 
 /**
  * SD-P1 (docs/design/server-domain.md §1.1, §1.2, §5.2): the registry keys and
- * the package registry. Both codecs keep the name as spelled in 0.27.0 (SD-Q1,
- * SD-Q2); a package has one node while it is registered, updated in place, and
- * a node that leaves is dead for good. Its `scope` is its latest version's,
- * set at publish and when latest moves (SD-K-D5); a bare node has none.
+ * the package registry. The environment codec keeps the name as spelled in
+ * 0.27.0 (SD-Q1); the package codec folds it (SD-A6, switching SD-Q2's); a
+ * package has one node while it is registered, updated in place, and a node
+ * that leaves is dead for good. Its `scope` is its latest version's, set at
+ * publish and when latest moves (SD-K-D5); a bare node has none.
  */
 
 import fs from "fs";
@@ -26,11 +27,11 @@ afterEach(async () => {
 });
 
 describe("the registry keys", () => {
-   it("keep environment and package names as spelled", () => {
+   it("keep environment names as spelled and fold package names (SD-A6)", () => {
       expect(environmentKeyOf("Org") as string).toBe("Org");
       expect(environmentKeyOf("Org")).not.toBe(environmentKeyOf("org"));
-      expect(packageKeyOf("Sales") as string).toBe("Sales");
-      expect(packageKeyOf("Sales")).not.toBe(packageKeyOf("sales"));
+      expect(packageKeyOf("Sales") as string).toBe("sales");
+      expect(packageKeyOf("Sales")).toBe(packageKeyOf("sales"));
    });
 });
 
@@ -43,8 +44,13 @@ describe("the package registry", () => {
       expect(node.life).toBe("live");
       expect(node.name).toBe("sales");
       expect(node.scope).toBeUndefined();
-      // Keyed as spelled: a case variant is another entry.
-      expect(registry.get("Sales")).toBeUndefined();
+      // Keyed by the folded name (SD-A6): a case variant meets this node,
+      // which keeps its spelling, and cannot end it.
+      expect(registry.get("Sales")).toBe(node);
+      expect(registry.ensure("Sales")).toBe(node);
+      registry.remove("Sales");
+      expect(node.life).toBe("live");
+      expect(registry.get("sales")).toBe(node);
 
       registry.remove("sales");
       expect(node.life).toBe("dead");
