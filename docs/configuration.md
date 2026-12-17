@@ -21,7 +21,7 @@ Pass `--config <path>` to point the server at a specific `publisher.config.json`
 hold, at its key, with its default, or `null` where it has none, so a copy of it changes nothing; keep
 the keys you change. It leaves out the launch settings, which decide which file is read, and
 `materialize.simulate`, which a file must not carry: a config file travels between servers, so that
-setting is a variable or a flag only, and startup ignores it in the file and says so. The
+setting is a variable or a flag only, and startup fails when the file carries it. The
 `retrieval` block's keys are all `null` there: the block is checked as one object and supplies its own
 defaults (see [Providers and the retrieval settings](#providers-and-the-retrieval-settings)). It is generated from
 the settings registry by `bun run generate-settings-reference`, and CI fails when it falls behind.
@@ -122,6 +122,28 @@ and this table is generated from it. Each dot in a key is one level of nesting i
 key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
 a name that shipped before that is listed under "Deprecated names", still read, with a startup
 warning.
+
+Startup fails, with a message saying what to change, on any of these:
+
+- a value that does not parse;
+- an unknown flag, an unknown key in the file, a dotted key in the file (nest it instead), or a
+  section of the file that is not an object;
+- a flag with no value after it or an empty one (`--watch-env "$UNSET"`), a value flag followed by
+  another flag where its value belongs, a switch followed by a word that is not a flag (write
+  `--no-x` to turn `x` off), or any other argument that is neither a flag nor a flag's value;
+- a launch setting (`root`, `config`, `useBundledDefault`, `initializeStorage`, `watchEnvironments`)
+  in the file, or a setting that is never read from it (`materialize.simulate`,
+  `snowflake.applicationName`);
+- an old name and a new one given different values;
+- a deprecated boolean name given a value it has always read differently from every other boolean,
+  such as `INITIALIZE_STORAGE=1`, which it read as off. Write the value it was read as
+  (`INITIALIZE_STORAGE=false`), not the same text under the derived name, where it reads the other
+  way.
+
+A removed setting's name is not one of them: it is ignored with a warning, so a deployment can keep
+it set while it may still roll back (`servingApiEnabled`, whose `false` is read as `role: admin`,
+still refuses a value neither true nor false). A key in the file that starts with `$`, such as `$schema`, is
+left to editors and never read.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->
 
@@ -1474,10 +1496,9 @@ variable or a flag can also set it. The one with more to say is `includeHiddenFi
   the parameter from the tool's schema, so an agent is never offered it. The REST parameter of the
   same name does not depend on this setting.
 - The value is read once, at startup. Restart the server after changing it.
-- Write `true` or `false`. A string another boolean setting reads as on, such as `"yes"`, is read as off
-  here, as it always has been, with a warning; a later release refuses it. A value no boolean reader
-  accepts fails startup.
-- An `mcp` that is not an object is warned about and ignored.
+- Write `true` or `false`. Any other value fails startup, a string included: `"yes"`, which another
+  boolean setting reads as on, was read as off here.
+- An `mcp` that is not an object fails startup.
 
 ## Theming
 

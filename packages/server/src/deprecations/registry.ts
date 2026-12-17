@@ -440,7 +440,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "setting",
       oldForm:
-         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the 11 `today:` readings",
+         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the `today:` readings of 9 settings",
       replacement:
          "the derived `PUBLISHER_*` variable, `--kebab` flag and file key",
       stage: "warns",
@@ -474,7 +474,7 @@ export const DEPRECATIONS = [
       removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
-         "read by nothing: startup warns about each one set, and a retired flag fails startup",
+         "read by nothing: startup warns about each one set, a flag with or without its value, and never fails on one, but for `servingApiEnabled` set to neither true nor false",
       docs: "docs/configuration.md",
    },
    {
