@@ -8390,7 +8390,9 @@ class ServedGuardTest(Base):
             # Asked again while the server still serves the model before: its reload fails to compile.
             self.reload_answer = ValueError("HTTP 424: the save does not compile")
             said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
-        self.assertEqual(len(reloads), 1, "the files already hold the model: R asks the server to read them")
+        # One reload when the server stayed on the load before the write, one when asked again: the files
+        # already hold the model, so R asks the server to read them.
+        self.assertEqual(len(reloads), 2)
         self.assertIn("not served: the reload of", said)
         self.assertEqual(st["unconfirmed_write"], {"tree": "t2"})
         # Once the server reads them, the model is served and the write is confirmed.
@@ -8536,6 +8538,34 @@ class ServedGuardTest(Base):
         self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r3"}]
         self.watch = {"enabled": False, "environmentName": ""}
         self.assertIn("model tree t-readme was served as c-base", record.reload_target(a, st, "t-readme", None))
+
+    def test_a_tree_that_changes_only_a_data_file_is_read_with_a_reload_on_a_watched_server(self):
+        """A write that changes only a data file makes a watching server announce the file but load nothing,
+        so it went on serving the load from before the write. R waited the whole minute and refused, as if
+        the save did not compile. Now, once the server has stayed on that load a short while, R sends a reload
+        of its own and takes the content it reads: here the same hash, as nothing the server hashes changed."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        before = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        record.served_shas(st)["t-base"] = "c-base"
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
+        self.loads = [before]  # the watcher never loads again
+        clock = itertools.count(0, 1)
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=lambda: next(clock)):
+            self.assertIsNone(record.reload_target(a, st, "t-data", before))
+            self.assertLess(next(clock), record.WATCH_ADOPT_S, "R does not wait out the whole minute")
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st)["t-data"], "c-base")
+        # A reload that fails (a save that does not compile) is refused as before.
+        self.reload_answer = ValueError("HTTP 424: the save does not compile")
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 1)):
+            why = record.reload_target(a, st, "t-other", before)
+        self.assertIn("still serves the load it had before", why)
+        self.assertIn("HTTP 424", why)
+        self.assertNotIn("t-other", record.served_shas(st))
 
     def err_of(self, f) -> str:
         err = io.StringIO()

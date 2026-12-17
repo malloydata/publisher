@@ -11846,6 +11846,9 @@ WATCH_ADOPT_PAUSE_S = 0.25
 # A load R has not seen this tree served as before must hold this long before R takes it: a burst of saves
 # makes a watching server load twice, and the first load may have read the files half written.
 WATCH_SETTLE_S = 1.0
+# How long a watching server may go on serving the load from before R wrote before R asks it to reload: a
+# write that changes no file the server recompiles for (a data file) never makes a new load.
+WATCH_QUIET_S = 5.0
 
 
 def served_load(a, st: State) -> dict | None:
@@ -11932,14 +11935,18 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
     content: the hash covers only the files the server serves (models, skills, the manifest's
     declarations), and the tree every file of the model's folder, so two trees that differ in a data file
     share one hash. R cannot tell which from the hash, so it asks the server to reload (reload_read), which
-    reads the files as they are now and says what it read: the rule of a server that does not watch."""
+    reads the files as they are now and says what it read: the rule of a server that does not watch. The
+    same reload is sent when the server still serves the load from before the write after WATCH_QUIET_S:
+    a write that changes only a file the server does not recompile for (a data file) makes no new load, and
+    a save that does not compile makes the reload fail, which R refuses on."""
     target = st.get("target")
     shas = served_shas(st)
     known = shas.get(tree) if tree else None
     if was is None and not known:
         return None  # nothing written, and nothing known to check what is served against
     others = {v for k, v in shas.items() if k != tree}
-    deadline = time.monotonic() + WATCH_ADOPT_S
+    start = time.monotonic()
+    deadline = start + WATCH_ADOPT_S
     held = since = None
     last = None
     while True:
@@ -11964,6 +11971,14 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
             # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
             # only looks in a row that each saw the same new load.
             held = since = None
+            if was is not None and now == was and time.monotonic() - start >= WATCH_QUIET_S:
+                try:
+                    return reload_read(st, base, env, tree)
+                except Exception as exc:  # noqa: BLE001
+                    return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                            f"({WATCH_QUIET_S:.0f} s), and R's own reload of it failed ({exc}): a save that "
+                            f"does not compile keeps the earlier model. GET {base.rstrip('/')}/api/v0/status "
+                            f"names it under loadErrors")
         if time.monotonic() >= deadline:
             break
         time.sleep(WATCH_ADOPT_PAUSE_S)
