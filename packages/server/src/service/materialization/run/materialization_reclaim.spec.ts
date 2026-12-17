@@ -624,31 +624,34 @@ describe("reclaiming an archived version's tables", () => {
          },
          "refuseScopeChange",
       ).mockResolvedValue(undefined);
-      await publish("1.0.0", 1, "package");
-      const shared = await build({});
-      expect(shared.metadata).toMatchObject({
-         versionId: "1.0.0",
-         scope: "package",
-      });
-      await publish("2.0.0", 2, "version");
-      const owned = await build({});
-      expect(owned.metadata).toMatchObject({
-         versionId: "2.0.0",
-         scope: "version",
-      });
+      try {
+         await publish("1.0.0", 1, "package");
+         const shared = await build({});
+         expect(shared.metadata).toMatchObject({
+            versionId: "1.0.0",
+            scope: "package",
+         });
+         await publish("2.0.0", 2, "version");
+         const owned = await build({});
+         expect(owned.metadata).toMatchObject({
+            versionId: "2.0.0",
+            scope: "version",
+         });
 
-      await archive("1.0.0");
-      // Nor does the startup sweep.
-      await service.reclaimer.reclaimArchivedVersions();
+         await archive("1.0.0");
+         // Nor does the startup sweep.
+         await service.reclaimer.reclaimArchivedVersions();
 
-      expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
-      expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
-      expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
-      // Back in service, 1.0.0 still reads the shared table its run built.
-      await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
-      await tamper("summary", 101);
-      expect(await answerOf("1.0.0")).toBe(101);
-      refusal.mockRestore();
+         expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
+         expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
+         expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
+         // Back in service, 1.0.0 still reads the shared table its run built.
+         await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
+         await tamper("summary", 101);
+         expect(await answerOf("1.0.0")).toBe(101);
+      } finally {
+         refusal.mockRestore();
+      }
    });
 
    it("a retired run's drop keeps a table a sibling version's committed run serves, and drops one only it wrote", async () => {
