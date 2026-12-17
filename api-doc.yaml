@@ -3928,6 +3928,7 @@ paths:
       tags:
         - packages
       operationId: get-package-entities
+      x-audience: host
       summary: Read what every model of a loaded package declares, for an indexer
       description: |
         What every `.malloy` model of the package declares, in the form an

@@ -19,8 +19,11 @@ import { BUILD_ROUTES } from "./role_guard";
 const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 const VERBS = ["get", "post", "put", "patch", "delete"] as const;
 
-/** `{name}` and `:name` both become `{}`, so only the shape compares. */
-const shape = (path: string) => path.replace(/\{\w+\}|:\w+/g, "{}");
+/**
+ * `{name}` and a whole `:name` segment both become `{}`, so only the shape
+ * compares; a v1 custom method (`{versionId}:load`) keeps its verb.
+ */
+const shape = (path: string) => path.replace(/\{\w+\}|(?<=\/):\w+/g, "{}");
 
 type Spec = { paths: Record<string, Record<string, Record<string, unknown>>> };
 
@@ -72,6 +75,8 @@ const HOST_NOT_BUILD = [
    "PUT /environments/{}/packages/{}/versions/{}/inputs",
    // The per-package confirmation of a version missing from /status.
    "GET /environments/{}/packages/{}/status",
+   // The entities a control plane reads from a serving copy at publish.
+   "GET /environments/{}/packages/{}/entities",
 ];
 
 const buildRoutes = BUILD_ROUTES.map(
@@ -112,7 +117,7 @@ describe("x-audience: host and the build route list", () => {
       },
    );
 
-   it("marks the v1 status, environment push, publish, bind and runs", () => {
+   it("marks the v1 host slice: status, environment push, publish, bind, load, entities and runs", () => {
       expect(hostOperations(readSpec("api-doc.v1.yaml"))).toEqual(
          [
             "GET /status",
@@ -122,7 +127,11 @@ describe("x-audience: host and the build route list", () => {
             "POST /environments/{}/packages/{}/versions",
             "PATCH /environments/{}/packages/{}/versions/{}",
             "GET /environments/{}/packages/{}/versions/{}/status",
+            "POST /environments/{}/packages/{}/versions/{}:load",
+            "POST /environments/{}/packages/{}/versions/{}:unload",
+            "GET /environments/{}/packages/{}/versions/{}/entities",
             "GET /environments/{}/packages/{}/versions/{}/build-plan",
+            "GET /environments/{}/packages/{}/runs",
             "POST /environments/{}/packages/{}/runs",
             "GET /environments/{}/packages/{}/runs/{}",
             "PATCH /environments/{}/packages/{}/runs/{}",

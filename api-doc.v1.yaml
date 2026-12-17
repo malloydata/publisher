@@ -1470,6 +1470,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: load-version
+      x-audience: host
       tags:
         - versions
       summary: Load a version on this server, and wait
@@ -1524,6 +1525,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: unload-version
+      x-audience: host
       tags:
         - versions
       summary: Unload a version from this server
@@ -2678,6 +2680,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: list-entities
+      x-audience: host
       tags:
         - discovery
       summary: List what each model declares, for an indexer
@@ -3007,6 +3010,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: list-runs
+      x-audience: host
       tags:
         - materialization
       summary: List the package's materialization runs
