@@ -9154,6 +9154,14 @@ components:
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
             bounded reason.
+            `deprecated-persist`: a positive `#@ persist` that writes no
+            other key, on a source, a view or a named query, still read
+            as the `#(materialize)` line it means and planned the same
+            way; 0.28.0 fails the load (`persist-retired`), and the
+            rewrite is `#(materialize)` in its place (`#@ -persist` stays
+            valid) (`subject` the source, `<source> -> <view>`, or the
+            query; `warn`). A `#@ persist` source line that writes a key
+            warns `deprecated-persist-keys` instead.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no

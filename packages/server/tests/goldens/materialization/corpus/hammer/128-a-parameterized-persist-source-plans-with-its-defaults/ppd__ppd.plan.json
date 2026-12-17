@@ -16,6 +16,19 @@
         "subject": "by_region_unbound"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 32,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/ppd/ppd.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"by_region\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -26,6 +39,19 @@
         "subject": "by_region"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 27,
+              "line": 10
+            },
+            "start": {
+              "character": 0,
+              "line": 10
+            }
+          },
+          "url": "<hammer>/ppd/ppd.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"by_region_lake\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -36,6 +62,19 @@
         "subject": "by_region_lake"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 16
+            },
+            "start": {
+              "character": 0,
+              "line": 16
+            }
+          },
+          "url": "<hammer>/ppd/ppd.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"by_region_unbound\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",

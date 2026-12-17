@@ -35,7 +35,12 @@ import {
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
-import { declares, readNotes, readNotesIfAny } from "./declaration";
+import {
+   declares,
+   persistNoteAt,
+   readNotes,
+   readNotesIfAny,
+} from "./declaration";
 import { spellingText } from "./refusal";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
@@ -211,7 +216,10 @@ export function persistQueryKeyFindings(
       findings.length === 0 &&
       readNotesIfAny(query.notes, "@")?.has("persist")
    ) {
-      const finding = persistDirectiveDeprecated("query");
+      const finding = persistDirectiveDeprecated(
+         "query",
+         persistNoteAt(query.notes),
+      );
       findings.push({
          ...finding,
          message: `#@ persist query "${query.name}": ${finding.message}`,

@@ -1823,6 +1823,8 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
  */
 export function persistDirectiveDeprecated(
    position: "source" | "view" | "query",
+   /** The `#@ persist` line's location, when the note carries one. */
+   at?: DocumentLocation,
 ): AnnotationFinding {
    const { code, text } = deprecationWarning("persist_directive", {
       position:
@@ -1841,6 +1843,7 @@ export function persistDirectiveDeprecated(
          position === "source"
             ? "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild"
             : "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+      ...(at ? { at } : {}),
    };
 }
 

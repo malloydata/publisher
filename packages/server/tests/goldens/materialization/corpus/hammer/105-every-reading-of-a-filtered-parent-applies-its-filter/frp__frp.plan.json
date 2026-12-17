@@ -2,6 +2,19 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -12,6 +25,19 @@
         "subject": "deals"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 12
+            },
+            "start": {
+              "character": 0,
+              "line": 12
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -22,6 +48,19 @@
         "subject": "x"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 15
+            },
+            "start": {
+              "character": 0,
+              "line": 15
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"y\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -32,6 +71,19 @@
         "subject": "y"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 18
+            },
+            "start": {
+              "character": 0,
+              "line": 18
+            }
+          },
+          "url": "<hammer>/frp/frp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"z\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",

@@ -30,6 +30,7 @@ import { refusalKey } from "./refusal";
 import {
    materializeNotes,
    notesDeclarePersist,
+   persistNoteAt,
    readNotes,
    readNotesIfAny,
    readRouteIfAny,
@@ -95,12 +96,20 @@ export function persistLineFindings(
                ),
             },
          );
-         findings.push(...keyFindings);
+         // A deprecation points at the `#@ persist` line it is about.
+         const at = persistNoteAt(own);
+         findings.push(
+            ...keyFindings.map((f) =>
+               f.code === "deprecated-persist-keys" && !f.at && at
+                  ? { ...f, at }
+                  : f,
+            ),
+         );
          // Its own bare positive `#@ persist`, deprecated. A line that writes
          // another key says so with its own code (deprecated-persist-keys),
          // or fails the load.
          if (notesDeclarePersist(own) && writesOnlyPersist(own)) {
-            const finding = persistDirectiveDeprecated("source");
+            const finding = persistDirectiveDeprecated("source", at);
             findings.push({
                ...finding,
                message: `#@ persist source "${name}": ${finding.message}`,

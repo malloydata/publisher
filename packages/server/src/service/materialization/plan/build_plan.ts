@@ -1726,7 +1726,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    for (const view of persistDirectiveViews(authorDef, (url) =>
       sameFile(url, href),
    )) {
-      const finding = persistDirectiveDeprecated("view");
+      const finding = persistDirectiveDeprecated("view", view.at);
       addAnnotationFinding(parts, {
          ...finding,
          message: `#@ persist view "${view.sourceName} -> ${view.viewName}": ${finding.message}`,

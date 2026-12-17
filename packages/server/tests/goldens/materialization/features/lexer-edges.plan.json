@@ -2,6 +2,19 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
         "code": "deprecated-persist",
         "message": "#@ persist source \"café\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
         "model": "m.malloy",
@@ -11,6 +24,19 @@
         "subject": "café"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 14
+            },
+            "start": {
+              "character": 0,
+              "line": 14
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
         "code": "deprecated-persist",
         "message": "#@ persist source \"via_sql\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
         "model": "m.malloy",

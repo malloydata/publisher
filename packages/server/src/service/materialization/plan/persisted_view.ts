@@ -103,8 +103,8 @@ import {
    type NotedSourceDef,
    type SourceScope,
 } from "../../governance/ir/declared_notes";
-import { Annotations } from "@malloydata/malloy";
-import { placementOf, readNotesIfAny } from "./declaration";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
+import { persistNoteAt, placementOf, readNotesIfAny } from "./declaration";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import { SourceMap, type SourceNode } from "../text/source_map";
 import { persistedViewCompanionHref } from "../text/read_text";
@@ -354,8 +354,12 @@ export function planModelPersistedViews(
 export function persistDirectiveViews(
    modelDef: unknown,
    declaredHere: (declaringURL: string) => boolean,
-): { sourceName: string; viewName: string }[] {
-   const out: { sourceName: string; viewName: string }[] = [];
+): { sourceName: string; viewName: string; at?: DocumentLocation }[] {
+   const out: {
+      sourceName: string;
+      viewName: string;
+      at?: DocumentLocation;
+   }[] = [];
    const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
       byCodepoint(a.sourceID, b.sourceID),
    );
@@ -383,7 +387,12 @@ export function persistDirectiveViews(
          ) {
             continue;
          }
-         out.push({ sourceName: declared.name, viewName });
+         const at = persistNoteAt(notes);
+         out.push({
+            sourceName: declared.name,
+            viewName,
+            ...(at ? { at } : {}),
+         });
       }
    }
    return out;

@@ -16,6 +16,19 @@
         "subject": "q"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/uxp/uxp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"q\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -26,6 +39,19 @@
         "subject": "q"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 24,
+              "line": 7
+            },
+            "start": {
+              "character": 0,
+              "line": 7
+            }
+          },
+          "url": "<hammer>/uxp/uxp.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"r\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",

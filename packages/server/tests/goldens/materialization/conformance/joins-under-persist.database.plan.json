@@ -2,6 +2,19 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 30,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"line_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -12,6 +25,19 @@
         "subject": "line_totals"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 11
+            },
+            "start": {
+              "character": 0,
+              "line": 11
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"segment_totals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
@@ -22,6 +48,19 @@
         "subject": "segment_totals"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 19
+            },
+            "start": {
+              "character": 0,
+              "line": 19
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
         "message": "#@ persist source \"with_lines\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",

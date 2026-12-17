@@ -280,6 +280,37 @@ query: q is raw -> { group_by: c }
       ]);
    });
 
+   it("points each deprecation at its #@ persist line", async () => {
+      const text = `${RAW}#@ persist name="k"
+source: keyed is raw -> { group_by: id, c }
+#@ persist
+source: base is raw -> { group_by: id, c }
+source: t is raw extend {
+  #@ persist
+  view: v is { group_by: c }
+}
+#@ persist
+query: q is raw -> { group_by: c }
+`;
+      const c = await compiled(text);
+      const lines = text.split("\n");
+      // The 0-based line of the `#@ persist` note just above `declaring`.
+      const lineAbove = (declaring: string) =>
+         lines.findIndex((l) => l.trimStart().startsWith(declaring)) - 1;
+      const at = (c.annotationFindings ?? [])
+         .filter((f) => f.code.startsWith("deprecated-persist"))
+         .map((f) => [f.subject, f.code, f.at?.range.start.line])
+         .sort();
+      expect(at).toEqual([
+         ["base", "deprecated-persist", lineAbove("source: base")],
+         ["keyed", "deprecated-persist-keys", lineAbove("source: keyed")],
+         ["q", "deprecated-persist", lineAbove("query: q")],
+         ["t -> v", "deprecated-persist", lineAbove("view: v")],
+      ]);
+      for (const [, , line] of at)
+         expect(lines[line as number]).toContain("#@ persist");
+   });
+
    it("reports a keyed source line once, as deprecated-persist-keys, and never #@ -persist or an inherited #@ persist", async () => {
       const c = await compiled(`${RAW}#@ persist name="k"
 source: keyed is raw -> { group_by: id, c }

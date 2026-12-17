@@ -2,6 +2,19 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/a.malloy"
+        },
         "code": "deprecated-persist",
         "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
         "model": "a.malloy",
@@ -11,6 +24,19 @@
         "subject": "summary"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/b.malloy"
+        },
         "code": "deprecated-persist",
         "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
         "model": "b.malloy",
