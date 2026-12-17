@@ -264,7 +264,7 @@ names:
 | Cause | The fix (habit) | Kind of edit |
 |---|---|---|
 | `asked_other_kind` | The field of the kind people ask for: a measure for an aggregate they name, and keep the dimension (9) | structure |
-| `never_asked` | A dimension that means the whole thing people name (10). Or name the second field in the first sentence of the description of the field they search for, which only an answer run tests | structure, or describe |
+| `never_asked` | The words people ask with in the field's description or its source's, so their searches reach it. A dimension that means the whole thing people name (10). Or name the second field in the first sentence of the description of the field they search for, which only an answer run tests. A concept with no field takes a note in a package skill | describe, or structure |
 | `needs_absence` | A yes/no dimension for the match (11) | structure |
 | `outside_data` | Say on the source which period and which things the data holds (12). The search check cannot see it: it is held for the answer phase | describe |
 | `ranked_below_cut`, `no_trace` | The words people search with, in the first sentence (13); `#(index)` when a value names the field (5) | describe, or index |

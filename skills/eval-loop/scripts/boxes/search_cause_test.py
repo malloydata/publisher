@@ -93,7 +93,11 @@ class TheRealCases(unittest.TestCase):
         # The species was written into a measure target: no dimension target asked for its name.
         got = cause("blujay-pct-2023", "species.common_name")
         self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
-        self.assertEqual(d.search_owner("never_asked", "run", got["with"]), "agent-skill")
+        # The model owns it all the same (the owner's ruling, 2026-12-17: a miss is the documentation's to fix
+        # first), so the search phase tries a model edit for it rather than leaving it.
+        self.assertEqual(d.search_owner("never_asked", "run", got["with"]), "model")
+        self.assertEqual(d.search_owner("never_asked", "set", got["with"]), "model")
+        self.assertEqual(d.search_fixable("never_asked", d.search_owner("never_asked", "run", "")), "")
         self.assertEqual(d.search_owner("never_asked", "run", "dimension:observations:state_province"), "model")
 
 
@@ -405,10 +409,10 @@ class Boundaries(unittest.TestCase):
         rows = [row(0, 1, self.STATE), {**row(0, 3, country, "not_picked"), "keyword_rank": None},
                 row(1, 1, self.SEASON), row(1, 12, country, "not_picked")]
         self.assertEqual(self.cause(country, t, rows)["with"], self.SEASON)
-        # Low, and nothing of its source served: it goes with nothing, and whoever chose the searches owns it.
+        # Low, and nothing of its source served: it goes with nothing, and the model owns it all the same.
         got = self.cause(country, t, [row(0, 1, "dimension:checklists:state_province"), row(0, 15, country, "not_picked")])
         self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
-        self.assertEqual(d.search_owner("never_asked", "set", got["with"]), "dataset")
+        self.assertEqual(d.search_owner("never_asked", "set", got["with"]), "model")
 
     def test_no_trace_is_only_what_the_calls_alone_cannot_tell(self):
         """Wrong rule: the check holds no trace, so that is the cause. The calls alone still tell some."""
@@ -462,7 +466,7 @@ class TheList(unittest.TestCase):
         ok = [n for n in d.SEARCH_CAUSES if not d.search_fixable(n)]
         self.assertEqual(sorted(ok), sorted(set(d.SEARCH_CAUSES) - {"server_cut", "outside_data"}))
         self.assertIn("no cause of the list", d.search_fixable("ranked low"))
-        # A field no search asked for, with nothing served that it goes with, is the agent's or the set's.
+        # A finding some other owner was given is not one a search edit acts on.
         self.assertIn("not the model's to fix", d.search_fixable("never_asked", "agent-skill"))
         self.assertEqual(d.search_fixable("never_asked", "model"), "")
 

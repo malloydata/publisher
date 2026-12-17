@@ -59,7 +59,9 @@ REPORTED_ONLY = ("platform",)
 # (eval-answer/scripts/score_retrieval.py what_happened). A cause with no
 # owner here ("") is one this run cannot pin on anyone: the diagnosing agent
 # decides it, sufficiency first.
-#   never_asked      no search of the missing kind was sent: the agent's skills
+#   never_asked      no search of the missing kind was sent: the agent's skills (in an answer
+#                    run's score a target kind never sent is a hard filter on the server; the
+#                    search check's cause of the same name is the model's, SEARCH_CAUSES)
 #   no_coverage      the model has no such field: the model
 #   not_declined     answered a question the model cannot answer: the agent's skills
 #   not_returned     a search of its kind was sent and it did not come back: the
@@ -159,8 +161,10 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
                 "above it. When a field of its source was served for the target it ranked best under, it "
                 "goes with that field (the finding says which)",
         "code": "NEVER-ASKED", "owner": "model", "edits": ("structure", "describe"),
-        "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; "
-               "or name the second field in the first sentence of the #(doc) of the field people search for",
+        "fix": "the words people ask with in the field's #(doc) or its source's, so their searches reach it; "
+               "a dimension that means the whole thing people name, so nobody has to know the second field; "
+               "or name the second field in the first sentence of the #(doc) of the field people search for. "
+               "A concept the model has no field for takes a note in a package skill",
         "search_check": True,
         "judge": "whether the two fields always go together is a judgement: the script sees only which field "
                  "the search returned in its place"},
@@ -183,10 +187,6 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
 # The cause of a field that came back only on a copy where the route's own query gives another value
 # (score_search.hazards): read from the try's reading, not from the trace.
 SEARCH_HAZARD_CAUSE = "copy_gives_another_answer"
-# Who owns a field no search asked for when nothing that was served goes with it: whoever chose the
-# searches (boxes/chain.searched_workload). An answerer's own searches in a run mean the agent did not ask
-# (its skills); searches authored in the set mean the set is missing one (dataset).
-NEVER_ASKED_OWNER = {"run": "agent-skill", "set": "dataset"}
 # The owners whose findings an edit to the model's repository can close (propose_rules.ACTIONABLE_OWNERS
 # is the same list, kept there for Propose; a test holds the two equal).
 _MODEL_OWNERS = ("model", "package-skill")
@@ -209,13 +209,6 @@ SEARCH_CUT_SAID = {"top_hits": "below the top hits a server with no model serves
 WARNING_QUOTED_CHARS = 300
 _WORD = re.compile(r"[a-z0-9]+")
 _SMALL_WORDS = frozenset("a an and at by for in is of on or per the to with".split())
-
-
-def never_asked_owner(searches_from: str | None, goes_with: str = "") -> str:
-    """The owner of a field no search asked for. The model's when a served field goes with it (`goes_with`):
-    a dimension that means the whole thing fixes it. Else whoever chose the searches: the agent's skills
-    for a run's, the set for its own; a workload that does not say is the set's."""
-    return "model" if goes_with else NEVER_ASKED_OWNER.get(searches_from or "set", "dataset")
 
 
 def search_words(text: str | None) -> set[str]:
@@ -463,9 +456,11 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
 
 
 def search_owner(cause: str | None, searches_from: str | None = None, goes_with: str = "") -> str:
-    """Who owns a search finding of this cause (OWNERS)."""
-    if cause == "never_asked":
-        return never_asked_owner(searches_from, goes_with)
+    """Who owns a search finding of this cause (OWNERS): the cause's own owner, the model for every cause
+    but server_cut. A field no search asked for is the model's too, whoever chose the searches and whether
+    or not a served field goes with it (the owner's ruling, 2026-12-17): its documentation is what the
+    words people ask with must reach. `searches_from` and `goes_with` are kept for the callers that pass
+    them; neither changes the owner now."""
     return (SEARCH_CAUSES.get(cause or "") or {}).get("owner") or "model"
 
 
@@ -482,8 +477,7 @@ SEARCH_UNFIXABLE_WORDS = {
 
 def search_fixable(cause: str | None, owner: str | None = None) -> str:
     """"" when a search edit can act on a search finding of this cause and the search check can see
-    it; else why not, and what would. `owner` is the finding's own (search_owner): a field no search asked
-    for, with nothing served that it goes with, is the agent's or the set's."""
+    it; else why not, and what would. `owner` is the finding's own (search_owner)."""
     c = SEARCH_CAUSES.get(cause or "")
     if c is None:
         return SEARCH_UNFIXABLE_WORDS["unknown"].format(cause=cause or "no cause")

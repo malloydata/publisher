@@ -268,7 +268,7 @@ trace row. The first row that holds decides.
 | `ranked_below_cut` | a target asked for it, and the response cut it: the row gives its fused, cosine and keyword ranks and the cut, or says the server did not keep it | model |
 | `outside_data` | the route only runs (the data does not hold what was asked), and no target asked for the field | model |
 | `asked_other_kind` | no target of its kind asked for it, and a target of the other kind (a measure, for a dimension) whose words share its name returned nothing the route reads | model |
-| `never_asked` | no target asked for it. When a field of its source was served for the target it ranked best under, it goes with that field, and the model owns it. With none, whoever chose the searches does | model, else agent-skill or dataset |
+| `never_asked` | no target asked for it. When a field of its source was served for the target it ranked best under, it goes with that field. The model owns it either way: its documentation is what the words people ask with must reach | model |
 | `no_trace` | the server sent no trace: a target of its kind was sent and it did not come back | model |
 
 "A target asked for it" means its words hold every word of the field's name

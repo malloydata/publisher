@@ -4305,22 +4305,26 @@ class SearchFirstTest(Base):
             return got
         run_baseline.mcp_call = mcp_call
 
-    def test_a_finding_no_answerer_searched_for_does_not_hold_the_search_phase_open(self):
+    def test_a_finding_no_answerer_searched_for_is_the_models_and_holds_the_search_phase_open(self):
+        # The owner's ruling, 2026-12-17: a field no search asked for is the model's documentation to fix
+        # first, so the search phase tries a model edit for it before it stalls. (Before, it was the agent's,
+        # left, and local run 1 stalled the phase before trying anything.)
         self.unsearched_field()
         self.baseline()
         self.R("measure", "--search")
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
         self.served = "good"
         self.R("measure", "--search")
-        # The region's edit was kept. q3's finding is listed, with why search cannot fix it, and holds nothing open.
+        # The region's edit was kept. q3's finding is listed as the model's, and search can act on it.
         shown = self.R("show")[1]
         # A field named only in a description is not found (SC2), and no answerer asked for its kind.
         self.assertIn("never_asked: dimension:s:home_city", shown)
-        self.assertIn("search cannot fix this: it is not the model's to fix (The agent’s guidance (a skill))", shown)
-        # So it does not hold the search phase open, and nothing else does: the kept edit made the first
-        # search return the region for its three questions, and a field found is no finding.
+        self.assertNotIn("search cannot fix this: it is not the model's to fix", shown)
+        # So it holds the search phase open, with q4's (a dimension no search asks for, never asked too):
+        # the kept edit made the first search return the region for its three questions, and a field found
+        # is no finding.
         ph = self.phase()
-        self.assertEqual((ph["phase"], len(ph["open"])), ("answer", 0))
+        self.assertEqual((ph["phase"], ph["open"]), ("search", ["q3", "q4"]))
         self.assertNotIn("dimension:s:region", "\n".join(x for x in shown.splitlines() if x.startswith("  fd-")))
 
     def test_an_edit_a_confirm_check_of_several_dropped_is_confirmed_again_on_its_own(self):

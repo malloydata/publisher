@@ -112,19 +112,20 @@ class Findings(unittest.TestCase):
 
 
 class NeverAskedOwner(unittest.TestCase):
-    """The first search sent no target of the field's kind. Who chose the searches owns that."""
+    """The first search sent no target of the field's kind. The model owns that, whoever chose the
+    searches: its documentation is what an agent's words must reach (the owner's ruling, 2026-12-17)."""
 
     def never_asked(self, searches_from):
         _, _, [f] = checked({"q": [[call(("dimension", "spend"))]]}, {"spend": []},
                             {"q": [route("customers", [SPEND])]}, searches_from=searches_from)
         return f
 
-    def test_searches_an_answerer_sent_make_it_the_agents_skills(self):
+    def test_searches_an_answerer_sent_make_it_the_models(self):
         f = self.never_asked("run")
-        self.assertEqual((f.cause, f.code, f.owner), ("never_asked", "NEVER-ASKED", "agent-skill"))
+        self.assertEqual((f.cause, f.code, f.owner), ("never_asked", "NEVER-ASKED", "model"))
 
-    def test_searches_authored_in_the_set_make_it_the_sets(self):
-        self.assertEqual(self.never_asked("set").owner, "dataset")
+    def test_searches_authored_in_the_set_make_it_the_models_too(self):
+        self.assertEqual(self.never_asked("set").owner, "model")
 
 
 def traced(payload, picking, targets, **more):

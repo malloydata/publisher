@@ -247,10 +247,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         edit kept at search aimed at, and writes a finding `R candidate`
         accepts for each. It stays good until an edit is kept. A narrower
         call (`--only <qid>`) adds the finding for its question.
-      - Route by cause, by phase (above). A field no search asked for,
-        with nothing served that it goes with (the agent's or the set's to
-        fix), a fix the stored searches cannot show, or a wrong answer
-        built from every field it needed, waits for the answer phase.
+      - Route by cause, by phase (above). A field no search asked for is
+        the model's: try the words people ask with in its description, or
+        its source's, in the search phase. A fix the stored searches cannot
+        show, or a wrong answer built from every field it needed, waits for
+        the answer phase.
       - Choose from clusters owned by `model` or `package-skill`, and from
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's

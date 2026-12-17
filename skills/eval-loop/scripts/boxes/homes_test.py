@@ -78,7 +78,7 @@ HOMES = {
                     "WILSON_VERSION", "WILSON_Z", "wilson",
                     "RECENTLY_ASKED_VERSION", "RECENT_DAYS", "recently_asked"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
-                       "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
+                       "answer_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
                        "table_miss", "TABLE_MISS_ORDER", "SEARCH_CAUSES", "search_cause", "search_owner",
                        "SEARCH_TOP_RANKS", "RESPONSE_CUTS", "SEARCH_CUT_SAID", "names_field", "sibling_field",

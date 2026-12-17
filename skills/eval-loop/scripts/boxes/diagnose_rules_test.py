@@ -70,8 +70,6 @@ class Codes(unittest.TestCase):
         for cause, (code, owner) in diagnose_search.CAUSES.items():
             self.assertIn(owner, dr.OWNERS_BY_KIND["quality"], cause)
             self.assertTrue(code == "" or dr.code_legal(code, "quality"), cause)
-        for owner in dr.NEVER_ASKED_OWNER.values():
-            self.assertIn(owner, dr.OWNERS_BY_KIND["quality"])
 
     def test_the_search_check_s_causes_are_the_one_list(self):
         from boxes import diagnose_search
@@ -81,13 +79,13 @@ class Codes(unittest.TestCase):
     def test_a_search_edit_acts_on_a_cause_the_model_owns_and_the_search_check_can_see(self):
         self.assertEqual(dr.search_fixable("no_trace"), "")
         self.assertEqual(dr.search_fixable("sibling_won"), "")
-        # A field no search asked for: the model's when a served field goes with it, else whoever chose
-        # the searches (paid run 4: customer_id, and no answerer sent a dimension search).
+        # A field no search asked for is the model's, whoever chose the searches and whether or not a
+        # served field goes with it (the owner's ruling, 2026-12-17; local run 1 stalled the search phase
+        # before it started when this was the agent's). A search edit may act on it.
         self.assertEqual(dr.search_owner("never_asked", "run", "dimension:s:name"), "model")
-        why = dr.search_fixable("never_asked", dr.search_owner("never_asked", "run"))
-        self.assertIn("not the model's to fix", why)
-        self.assertIn("an answer run tests", why)
-        self.assertEqual(dr.search_owner("never_asked", "set"), "dataset")
+        self.assertEqual(dr.search_owner("never_asked", "run"), "model")
+        self.assertEqual(dr.search_owner("never_asked", "set"), "model")
+        self.assertEqual(dr.search_fixable("never_asked", dr.search_owner("never_asked", "run")), "")
         # Paid run 7, item 9: the finding named as next is one a description can move. A field served
         # only under another source is not, and the words say what would move it.
         order = sorted(["sibling_won", "no_trace"], key=dr.search_edit_order)

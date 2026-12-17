@@ -560,7 +560,7 @@
     "words": "the answer tests for no match through a join"
    },
    "never_asked": {
-    "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; or name the second field in the first sentence of the #(doc) of the field people search for",
+    "fix": "the words people ask with in the field's #(doc) or its source's, so their searches reach it; a dimension that means the whole thing people name, so nobody has to know the second field; or name the second field in the first sentence of the #(doc) of the field people search for. A concept the model has no field for takes a note in a package skill",
     "owner": "model",
     "words": "no search asked for it"
    },
