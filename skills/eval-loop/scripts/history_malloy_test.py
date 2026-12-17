@@ -1618,9 +1618,6 @@ class PageMore(Served):
         (run,) = self.run_view("void_run", "workflows", "run_row", "workflow_run_id = 't_2612100000'", "t")
         (kind,) = run["kinds"]
         self.assertEqual((kind["kind"], kind["status"], kind["reason"]), ("improve_quality", "stopped", "golden_read"))
-        self.assertEqual(kind["reason_label"], record.STEP_REASON_LABEL["golden_read"])
-        self.assertEqual(kind["reason_label"], "the golden audit found a call that names a place a held-out golden "
-                                               "is kept")
         self.assertEqual(kind["reason_why"], AUDIT_FOUND)
 
     def test_answers_right_is_the_questions_right_on_every_try_never_an_average(self):

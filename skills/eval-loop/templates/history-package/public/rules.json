@@ -9,6 +9,13 @@
   "unscored": "too many answers had no verdict",
   "voided": "an answer had no verdict because its run failed, ran out of turns or was contaminated"
  },
+ "fallbacks": {
+  "base_kept_on_all": "the candidate it builds on was measured on every question",
+  "few_targets": "the candidate names fewer than 3 targets",
+  "no_holdout": "No holdout: this set has one group, so every question is answered",
+  "no_holdout_stable_pass": "no holdout question passed both runs of the baseline check",
+  "small_set": "the set has fewer than 30 questions"
+ },
  "flip_classes": {
   "answerer_slip": "the answerer ignored what the model says",
   "golden_wrong": "the golden is wrong",
@@ -734,6 +741,11 @@
    }
   }
  },
+ "selections": {
+  "all": "every question in the set",
+  "focus": "the targets of a candidate, and a guard of questions that passed the baseline",
+  "rerun": "the questions the keep rule asked to rerun"
+ },
  "status_words": {
   "done": "done",
   "dropped": "tried, not kept",
@@ -763,6 +775,15 @@
   "nothing_to_do": "there was nothing to do",
   "refused": "a command refused to run",
   "turn_limit": "the turn limit was reached"
+ },
+ "tasks": {
+  "build-history-app": "Rebuild the history app",
+  "improve-latency": "Improve latency",
+  "improve-quality": "Improve quality",
+  "measure-latency": "Measure latency",
+  "measure-quality": "Measure quality",
+  "review-set": "Review the set",
+  "sample-logs": "Sample questions from the logs"
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

@@ -222,11 +222,9 @@ class PlainWords(unittest.TestCase):
         self.assertGreater(len(texts), 2000)
         self.assertTrue(any("What the words mean" in s for s in texts))
         self.assertTrue(any("left out of the rate" in s for s in texts))
-        # The model's pick chains are read too (history_model_test.WordsInTheModel holds them to their Python home).
-        from boxes.decide_rules import REASON_WORDS
+        # The model's own words are read too; a code's words are rules.json's (history_model_test.WordsInOnePlace).
         model = [s for w, s in shown() if ".malloy" in w]
-        self.assertIn(REASON_WORDS["slower"], model)
-        self.assertGreater(len(model), 300)  # the word lists moved to rules.json (R5)
+        self.assertGreater(len(model), 100)  # the word lists moved to rules.json (R5)
         self.assertIn("Runs that stopped early and were not run again", model)
 
     def test_no_internal_word_is_shown_unexplained(self):

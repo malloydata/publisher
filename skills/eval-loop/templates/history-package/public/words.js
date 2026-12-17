@@ -894,11 +894,66 @@ export function candidateWords(c) {
     : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
       : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
         : status_words
-  const kind_label = c?.kind === 'quality' ? 'Improve quality' : c?.kind === 'latency' ? 'Improve latency' : c?.kind ? `improve_${c.kind}` : null
-  const stop = c?.stop_reason || ''
-  const stop_reason_label = !undecided || !stop ? null : /^exit /.test(stop) ? `its command failed (${stop})`
-    : RULES?.stop_reasons?.[stop] ?? stop.replace(/_/g, ' ')
+  const kind_label = c?.kind ? kindWords(`improve_${c.kind}`) : null
+  const stop_reason_label = undecided ? stopReasonWords(c?.stop_reason) : null
   return { status_words, reason_words, status_label, kind_label, stop_reason_label }
+}
+
+// ---- A step's, a kind's, a run's, a measurement's and a timeline row's words ----
+// The model returns codes; these say them in rules.json's words, the lists' one home beside record.py (R5).
+/** A step's status, or a candidate event, in words (rules.json status_words). A step a person voided is not counted. */
+export const statusWords = (code) => (code === null || code === undefined ? null : code === 'voided' ? 'voided, not counted' : RULES?.status_words?.[code] ?? code)
+/** Why a step stopped, in words (rules.json stop_reasons), or a command's exit; null for none. A code rules.json does
+ * not name reads with its underscores as spaces. */
+export const stopReasonWords = (code) => (!code ? null : /^exit /.test(code) ? `its command failed (${code})` : RULES?.stop_reasons?.[code] ?? String(code).replace(/_/g, ' '))
+/** A kind of work in words ("Improve quality", rules.json kinds); the code itself when rules.json has none. */
+export const kindWords = (kind) => (kind ? RULES?.kinds?.find((k) => k.kind === kind)?.kind_label ?? kind : null)
+/** A workflow's task in words ("Measure quality", rules.json tasks). */
+export const taskWords = (task) => (task ? RULES?.tasks?.[task] ?? task : null)
+/** What a run is called, from its tasks in order (comma-joined codes): "Improve quality, then measure latency". */
+export function runTitle(tasks) {
+  const said = String(tasks ?? '').split(',').filter(Boolean).map(taskWords)
+  return said.length ? said.map((w, i) => (i ? w.toLowerCase() : w)).join(', then ') : 'Run'
+}
+/** A run's kind of work (its `kinds` row: kind, status, reason) in words: kind_label, status_label, reason_label. */
+export const kindStatusWords = (k) => ({ kind_label: kindWords(k?.kind), status_label: statusWords(k?.status), reason_label: stopReasonWords(k?.reason) })
+/** Which questions a measurement answered and why its selection fell back, in words (rules.json selections,
+ * fallbacks). */
+export const selectionWords = (m) => ({
+  selection_label: m?.selection ? RULES?.selections?.[m.selection] ?? m.selection : null,
+  selection_reason_label: m?.selection_reason ? RULES?.fallbacks?.[m.selection_reason] ?? m.selection_reason : null,
+})
+/** A candidate event as a timeline row says it: "Quality change 1 kept by the keep rule", "kept at first; set aside
+ * at 16:23 when a later check said ...". `e` carries the event's codes (timeline -> by_time). */
+function candidateEventLabel(e) {
+  const own = e.reason_code ? reasonWords(e.reason_code) ?? e.reason_code : null
+  const said = e.event === 'open' ? 'opened' : e.event === 'predicted' ? 'predicted' : e.event === 'pr_opened' ? 'in a pull request'
+    : e.event === 'merged' || e.event === 'published' ? e.event
+      : e.event === 'kept' ? (isTrue(e.overturned) ? `kept at first; set aside at ${e.next_hhmm} when a later check said ${e.next_reason ? reasonWords(e.next_reason) ?? e.next_reason : 'not kept'}`
+        : e.candidate_kind === 'latency' ? 'kept, built and checked by a replay'
+          // What kept it is the reason its decision stored (decide_rules.KEPT_REASON): the search rule at the search
+          // check, or an answer check that lost no question of an edit kept at search.
+          : e.reason_code === 'search_rule_held' ? 'kept at the search check'
+            : e.reason_code === 'search_gain_held' ? 'kept: it was kept at search and its answer check lost no question'
+              : 'kept by the keep rule')
+        : e.event === 'dropped' ? `${e.prev_outcome === 'kept' ? 'set aside, not kept' : statusWords('dropped')}${own ? `: ${own}` : ''}`
+          : e.event === 'undecided' ? `undecided: ${own ?? 'it settled nothing'}`
+            : e.event === 'reopened' ? 'reopened: what it was decided on changed' : e.event
+  return `${e.name ?? 'A change'} ${said}`
+}
+/**
+ * A timeline row (timeline -> by_time) in words, from its codes: its `label` when the model left it to the app (a
+ * workflow step says its task, a candidate event its sentence), `status_label`, `reason` (why a step stopped, or why
+ * a person voided it), and a check's `detail` with why it is not a valid number.
+ */
+export function timelineWords(r) {
+  if (r.what === 'check') return { status_label: r.status, reason: null, detail: r.failed_test ? `${r.detail}; not a valid number: ${testWords(r.failed_test)}` : r.detail }
+  if (r.what === 'candidate') {
+    const set = isTrue(r.overturned) && r.status === 'kept' ? 'kept at first, then set aside' : r.prev_outcome === 'kept' && r.status === 'dropped' ? 'set aside, not kept' : statusWords(r.status)
+    return { label: candidateEventLabel({ ...r, event: r.status }), status_label: set, reason: null }
+  }
+  return { label: r.label ?? (r.what === 'stage' ? taskWords(r.task) : null), status_label: statusWords(r.status),
+    reason: r.status === 'voided' ? r.void_why ?? 'no reason was given' : stopReasonWords(r.reason_code) }
 }
 
 // ---- Why a candidate was dropped, from the keep rule's evidence ----

@@ -1202,8 +1202,9 @@ class ImproveQualityTest(Base):
             self.assertTrue(record.STEP_REASON.fullmatch(code), code)
 
     def test_the_app_says_why_a_step_stopped_in_words(self):
-        """record.STEP_REASON_LABEL's words, a command's exit, and a code R does not know, through the model; the
-        timeline and a run's kinds carry them (history_model_test.WordsInTheModel holds every word equal)."""
+        """A step's reason code, a command's exit, and a code R does not know, through the model; the timeline and
+        a run's kinds carry the code, and the app says it from rules.json (words.test.mjs; history_model_test.
+        WordsInOnePlace holds the list in one place)."""
         wf = "w_reasons"
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.out, "step", "reasons", [
@@ -1212,11 +1213,11 @@ class ImproveQualityTest(Base):
                  "status": "stopped" if e == "ended" else "", "reason": reason if e == "ended" else ""}
                 for n, reason in enumerate(("logs_unreadable", "exit 2", "warehouse_down", ""), 1)
                 for e in ("started", "ended")])
-        got = [r["reason_label"] for r in self.model(f"run: steps -> {{ where: workflow_run_id = '{wf}'; "
-                                                         "select: seq, reason_label; order_by: seq }")]
-        self.assertEqual(got, ["the logs could not be read", "its command failed (exit 2)", "warehouse down", None])
-        for name, carries in (("runs.malloy", "status, status_label, reason is reason_label"),
-                              ("runs.malloy", "kind_status.reason, kind_status.reason_label")):
+        got = [r["reason"] or None for r in self.model(f"run: steps -> {{ where: workflow_run_id = '{wf}'; "
+                                                  "select: seq, reason; order_by: seq }")]
+        self.assertEqual(got, ["logs_unreadable", "exit 2", "warehouse_down", None])
+        for name, carries in (("runs.malloy", "status, reason_code is reason, void_why"),
+                              ("runs.malloy", "kind_status.status, kind_status.reason, kind_status.reason_why")):
             self.assertIn(carries, (history_model.PACKAGE_TEMPLATE / name).read_text())
         self.assertEqual(record.STATUS_LABEL["lost"], "no end recorded")
 
@@ -5625,10 +5626,10 @@ class SelectionHistoryTest(SelectionBase):
         self.R("candidate", "--targets", "s00,s01", "--title", "t")
         self.R("measure", "--select", "focus")
         got = {r["run_id"]: r for r in self.sql("measurement_totals", "run_id, selection, selection_requested, "
-                                                "selection_reason, selection_reason_label, selection_members")}
+                                                "selection_reason, selection_members")}
         self.assertEqual({k: v for k, v in got[f"q-{wf}-2a"].items() if k != "run_id"},
                          {"selection": "all", "selection_requested": "focus", "selection_reason": "few_targets",
-                          "selection_reason_label": record.FALLBACK_LABEL["few_targets"], "selection_members": 40})
+                          "selection_members": 40})
         self.assertEqual((got[f"q-{wf}-1a"]["selection_requested"], got[f"q-{wf}-1a"]["selection_reason"]), ("all", None))
 
     def test_a_candidates_effect_is_right_of_every_question_asked(self):
@@ -5663,7 +5664,7 @@ class SelectionHistoryTest(SelectionBase):
         self.assertIn("focus questions", label[f"q-{wf}-2a-f"])
         sel = {r["check_n"]: r["selection"] for r in self.sql("checks", "check_n, selection")}
         self.assertEqual(sel, {1: "all", 2: "focus", 3: "all"})  # a run's quality range reads the `all` checks
-        tl = [r["label"] for r in self.sql("timeline", "label") if r["label"].startswith("Compared")]
+        tl = [r["label"] for r in self.sql("timeline", "label") if (r["label"] or "").startswith("Compared")]
         self.assertIn("Compared the two tries on every question, with the kept changes", tl)
 
     def test_the_set_page_counts_the_asks_of_each_window(self):
@@ -10389,7 +10390,7 @@ class HistoryModelTest(unittest.TestCase):
             step("a", 1, "improve-quality", "ended", status="done")
         steps, kinds, timeline, attention = history_server.model_views(d, [
             "run: steps -> { select: workflow_run_id, seq, status; order_by: workflow_run_id, seq }",
-            "run: kind_status -> { select: workflow_run_id, status, reason_label; order_by: workflow_run_id }",
+            "run: kind_status -> { select: workflow_run_id, status, reason; order_by: workflow_run_id }",
             "run: timeline -> by_time + { where: workflow_run_id = 'r' and what != 'candidate' }",
             "run: attention -> { where: what = 'stopped'; select: n }"])
         self.assertEqual([f"{r['workflow_run_id']}{r['seq']}={r['status']}" for r in steps],
@@ -10399,11 +10400,12 @@ class HistoryModelTest(unittest.TestCase):
                           "s1=stopped", "s2=stopped"])
         # A kind takes its workflow step's status: a command that failed inside a workflow that ended done is
         # not a stop, whether it was run again or not.
-        self.assertEqual([f"{r['workflow_run_id']}={r['status']}:{r['reason_label'] or ''}" for r in kinds],
-                         ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:the budget was reached"])
+        self.assertEqual([f"{r['workflow_run_id']}={r['status']}:{r['reason'] or ''}" for r in kinds],
+                         ["a=done:", "b=done:", "f=done:", "o=done:", "r=done:", "s=stopped:budget_reached"])
         # The timeline says which try measured, which was the first attempt, and keeps a diagnosis its own label.
-        self.assertEqual([f"{r['label']}|{r['status']}" for r in sorted(timeline, key=lambda r: r["seq"])],
-                         ["Improve quality|done", "Baseline, run a of check 1|retried",
+        # A workflow step with no label carries its task, which the app says (words.js timelineWords).
+        self.assertEqual([f"{r['label'] or r['task']}|{r['status']}" for r in sorted(timeline, key=lambda r: r["seq"])],
+                         ["improve-quality|done", "Baseline, run a of check 1|retried",
                           "Baseline, run a of check 1|done", "Diagnose the failures|done"])
         self.assertEqual(record.STATUS_LABEL["retried"], "failed once, then passed when it was run again")
         # Only a workflow that stopped needs a person.

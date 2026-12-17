@@ -140,8 +140,8 @@ source: measurements is measurement_totals extend {
   }
   #(doc) One measurement, filtered by run_id.
   view: one is {
-    select: run_id, label, workflow_run_id, kind, kind_label, role, candidate_id, check_n, side, slice, part,
-      parts, rerun, selection, selection_label, selection_requested, selection_reason, selection_reason_label,
+    select: run_id, label, workflow_run_id, kind, role, candidate_id, check_n, side, slice, part,
+      parts, rerun, selection, selection_requested, selection_reason,
       selection_members, confirms_kept,
       base_version, draft, content_hash, retrieval_mode, started_at, ended_at, `seconds`, status,
       answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, unsure, try_passed,
@@ -152,9 +152,9 @@ source: measurements is measurement_totals extend {
   }
   #(doc) One workflow run's measurements, filtered by workflow_run_id.
   view: in_run is {
-    select: run_id, label, seq, kind, kind_label, role, candidate_id, check_n, side, slice, part, parts, draft,
-      base_version, started_at, status, rerun, selection, selection_label, selection_requested,
-      selection_reason_label, selection_members, confirms_kept,
+    select: run_id, label, seq, kind, role, candidate_id, check_n, side, slice, part, parts, draft,
+      base_version, started_at, status, rerun, selection, selection_requested,
+      selection_reason, selection_members, confirms_kept,
       passed, decided, unsure, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
       total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay,
       voided, void_why

@@ -496,10 +496,10 @@ test('a candidate status never reads Rejected, Void or Refused', async () => {
   assert.match(block, /\*\*decide_rules\.OUTCOME_WORDS/)
   const outcomes = read('../../../scripts/boxes/decide_rules.py').match(/^OUTCOME_WORDS = (\{.*\})$/m)?.[1]
   assert.equal(outcomes, '{"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}')
-  // The run timeline (runs.malloy): "Quality change 1 tried, not kept".
-  const timeline = read('../runs.malloy').match(/label is concat\(cn\.name \?\? 'A change', ' ',[\s\S]*?else event\)/)?.[0]
-  assert.ok(timeline, 'runs.malloy writes a candidate line into the run timeline')
-  for (const m of timeline.matchAll(/pick '([^']*)'/g)) assert.doesNotMatch(m[1], banned, `timeline: ${m[1]}`)
+  // The run timeline (words.js candidateEventLabel): "Quality change 1 tried, not kept".
+  const timeline = read('words.js').match(/^function candidateEventLabel\(e\) \{[\s\S]*?^\}$/m)?.[0]
+  assert.ok(timeline, 'words.js writes a candidate line into the run timeline')
+  for (const m of timeline.replace(/\/\/.*$/gm, '').matchAll(/'([^']*)'|`([^`]*)`/g)) assert.doesNotMatch(m[1] ?? m[2], banned, `timeline: ${m[1] ?? m[2]}`)
   // The app's own words: a word shown, capitalised, as a status or the start of a sentence.
   for (const file of ['app.js', 'words.js', 'guide.js']) {
     const shown = [...read(file).replace(/\/\/.*$/gm, '').matchAll(/'([^'\n]*)'|`([^`]*)`/g)].map((m) => m[1] ?? m[2])
@@ -2703,4 +2703,27 @@ test("a change's status, reason, kind and stop are said from its stored codes, i
   assert.equal(stopped.stop_reason_label, RULES_FILE.stop_reasons.check_invalid)
   assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'exit 2' }).stop_reason_label, 'its command failed (exit 2)')
   assert.equal(candidateWords({ status: 'open', kind: 'quality', undecided: true, stop_reason: 'new_code' }).stop_reason_label, 'new code')
+})
+
+test("a step, a run's kinds, its title, a measurement's selection and a timeline row are said from their codes", async () => {
+  const { kindStatusWords, runTitle, selectionWords, timelineWords } = await import('./words.js')
+  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'budget_reached' }),
+    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.budget_reached })
+  assert.equal(kindStatusWords({ kind: 'report', status: 'stopped', reason: 'exit 3' }).reason_label, 'its command failed (exit 3)')
+  assert.equal(runTitle('improve-quality,measure-latency'), 'Improve quality, then measure latency')
+  assert.equal(runTitle(null), 'Run')
+  assert.deepEqual(selectionWords({ selection: 'all', selection_reason: 'few_targets' }),
+    { selection_label: RULES_FILE.selections.all, selection_reason_label: RULES_FILE.fallbacks.few_targets })
+  // A workflow step with no label says its task; a voided step says why it was voided.
+  assert.deepEqual(timelineWords({ what: 'stage', label: null, task: 'review-set', status: 'stopped', reason_code: 'needs_person' }),
+    { label: 'Review the set', status_label: 'stopped', reason: RULES_FILE.stop_reasons.needs_person })
+  assert.equal(timelineWords({ what: 'step', label: 'x', status: 'voided', void_why: null }).reason, 'no reason was given')
+  assert.equal(timelineWords({ what: 'check', status: 'INVALID', detail: '3 and 4 of 9 right', failed_test: 'unscored,quick' }).detail,
+    `3 and 4 of 9 right; not a valid number: ${RULES_FILE.check_tests.unscored}; ${RULES_FILE.check_tests.quick}`)
+  const over = timelineWords({ what: 'candidate', status: 'kept', name: 'Quality change 1', overturned: true, next_hhmm: '16:23', next_reason: 'lost_at_confirm' })
+  assert.equal(over.label, `Quality change 1 kept at first; set aside at 16:23 when a later check said ${RULES_FILE.reasons.lost_at_confirm.words}`)
+  assert.equal(over.status_label, 'kept at first, then set aside')
+  const set = timelineWords({ what: 'candidate', status: 'dropped', name: null, prev_outcome: 'kept', reason_code: 'score_rises' })
+  assert.equal(set.label, `A change set aside, not kept: ${RULES_FILE.reasons.score_rises.words}`)
+  assert.equal(timelineWords({ what: 'candidate', status: 'kept', name: 'Latency change 1', candidate_kind: 'latency' }).label, 'Latency change 1 kept, built and checked by a replay')
 })

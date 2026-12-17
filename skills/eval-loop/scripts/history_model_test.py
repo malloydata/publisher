@@ -363,16 +363,16 @@ class Voided(unittest.TestCase):
         (m,) = model_rows(d, f"run: measurement_totals -> {{ where: run_id = 'q-{wf}-2b'; select: label, voided, void_why }}")
         self.assertEqual((m["label"], m["voided"], m["void_why"]),
                          ("with Quality change 1 · try 2 of 2 · voided", True, "ran on the wrong model"))
-        # A voided step reads voided, with its reason.
-        (st,) = model_rows(d, "run: steps -> { select: status, status_label, reason_label }")
-        self.assertEqual((st["status"], st["status_label"], st["reason_label"]),
-                         ("voided", "voided, not counted", "redone under a new label"))
+        # A voided step reads voided, with its reason (the app says the status in words: words.js statusWords).
+        (st,) = model_rows(d, "run: steps -> { select: status, void_why }")
+        self.assertEqual((st["status"], st["void_why"]), ("voided", "redone under a new label"))
 
 
 class Timeline(unittest.TestCase):
     def test_a_keep_a_later_check_overturned_says_so(self):
         """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
-        then "not kept" with nothing between. Its status stays the latest outcome; the timeline says both."""
+        then "not kept" with nothing between. Its status stays the latest outcome; the timeline carries both, and
+        the app says them (words.test.mjs pins the words)."""
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         wf = "t_2612100000"
@@ -384,10 +384,11 @@ class Timeline(unittest.TestCase):
             {"candidate_id": f"{wf}_c2", "workflow_run_id": wf, "at": "2026-12-10T16:17:09+00:00", "event": "kept"},
             {"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "at": "2026-12-10T16:23:29+00:00", "event": "dropped", "reason": "slower"}])
         got = model_rows(d, "run: timeline -> by_time + { where: what = 'candidate' }")
-        self.assertEqual([(r["status"], r["status_label"]) for r in got],
-                         [("kept", "kept at first, then set aside"), ("kept", "kept"), ("dropped", "set aside, not kept")])
-        self.assertIn("kept at first; set aside at 16:23 when a later check said a call the change could touch was "
-                      "slower with its tables by more than the band", got[0]["label"])
+        self.assertEqual([(r["status"], r["overturned"], r["next_hhmm"], r["next_reason"], r["prev_outcome"], r["name"])
+                          for r in got],
+                         [("kept", True, "16:23", "slower", None, "Latency change 1"),
+                          ("kept", False, None, None, None, "Latency change 2"),
+                          ("dropped", False, None, None, "kept", "Latency change 1")])
         (c1,) = model_rows(d, f"run: candidate_status -> {{ where: candidate_id = '{wf}_c1'; select: status }}")
         self.assertEqual(c1["status"], "dropped")
 
@@ -625,48 +626,47 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class WordsInTheModel(unittest.TestCase):
-    """The words the static Malloy files say for a code are record.py's and decide_rules', word for word: the app
-    reads them as columns, so the model writes them; each list keeps its one home in Python."""
+class WordsInOnePlace(unittest.TestCase):
+    """Each list of words for a code lives in one place: its Python home (record.py, decide_rules), which rules.json
+    carries whole for the app. The model returns codes; the app says them (words.js). No model file holds a second
+    copy of a list."""
 
-    def test_every_code_reads_as_its_home_says(self):
+    LISTS = (("status_words", "STATUS_LABEL"), ("stop_reasons", "STEP_REASON_LABEL"), ("tasks", "TASK_LABEL"),
+             ("selections", "SELECTION_LABEL"), ("fallbacks", "FALLBACK_LABEL"), ("check_tests", "TEST_LABEL"),
+             ("flip_classes", "FLIP_LABEL"))
+
+    def homes(self) -> dict[str, dict[str, str]]:
         from boxes.decide_rules import REASON_WORDS
-        q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"  # noqa: E731
-        # A change's status, reason and why its run stopped are said by the app (words.js candidateWords) from
-        # rules.json, which carries record.py's lists whole.
+        return {**{key: getattr(record, name) for key, name in self.LISTS}, "reasons": REASON_WORDS,
+                "kinds": record.KIND_LABEL}
+
+    def test_rules_json_carries_each_list_as_its_home_states_it(self):
         rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
-        self.assertEqual(rules["status_words"], record.STATUS_LABEL)
-        self.assertEqual(rules["stop_reasons"], record.STEP_REASON_LABEL)
-        self.assertNotIn("orr.outcome_reason", (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())
-        lists = [("steps.malloy", "reason", record.STEP_REASON_LABEL),
-                 ("steps.malloy", "kind", record.KIND_LABEL),
-                 ("measured.malloy", "selection", record.SELECTION_LABEL),
-                 ("measured.malloy", "selection_reason", record.FALLBACK_LABEL)]
-        for name, col, words in lists:
-            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
-            for code, said in words.items():
-                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", text, f"{name}: {col} {code}")
-        steps = (history_model.PACKAGE_TEMPLATE / "steps.malloy").read_text()
-        for code in ("done", "stopped", "skipped", "running", "retried", "lost"):
-            self.assertIn(f"pick {q(record.STATUS_LABEL[code])} when status = {q(code)}", steps)
-        for name, prefix in (("measured.malloy", "measure_"),):
-            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
-            for kind in ("quality", "latency"):
-                self.assertIn(f"pick {q(record.KIND_LABEL[prefix + kind])} when kind = {q(kind)}", text)
-        from boxes.decide_rules import KEPT_REPLAYED_WORDS
+        for key, name in self.LISTS:
+            self.assertEqual(rules[key], getattr(record, name), f"rules.json {key} is not record.{name}")
+        from boxes.decide_rules import KEPT_REPLAYED_WORDS, REASON_WORDS
+        self.assertEqual({k: v["words"] for k, v in rules["reasons"].items()}, REASON_WORDS)
+        self.assertEqual({k["kind"]: k["kind_label"] for k in rules["kinds"]}, record.KIND_LABEL)
         self.assertEqual(rules["kept_replayed"], KEPT_REPLAYED_WORDS)
-        # runs.malloy: a run's title, a kind's status and reason, a candidate event, and why a check failed
-        runs = (history_model.PACKAGE_TEMPLATE / "runs.malloy").read_text()
-        for col, words in (("task", record.TASK_LABEL), ("event", record.STATUS_LABEL),
-                           ("reason", record.STEP_REASON_LABEL), ("reason", REASON_WORDS),
-                           ("status", {k: record.STATUS_LABEL[k] for k in ("done", "stopped", "skipped", "running",
-                                                                            "lost")})):
+
+    def test_no_model_file_holds_a_second_copy_of_a_list(self):
+        # A word that says more than its code (not "done" for done, nor "Report" for report) is a copy wherever a
+        # model file has it as a string.
+        files = {f.name: f.read_text() for f in history_model.PACKAGE_TEMPLATE.glob("*.malloy*")}
+        found = []
+        for key, words in self.homes().items():
             for code, said in words.items():
-                self.assertIn(f"pick {q(said)} when {col} = {q(code)}", runs, f"runs.malloy: {col} {code}")
-        for code, said in record.TEST_LABEL.items():
-            self.assertIn(f"{q(code)}, {q(said)})", runs, f"runs.malloy: failed test {code}")
-        # boxes.malloy: the list prices a target with no price card is priced at (costmodel.LIST_PRICES)
+                if said.lower().replace(" ", "_") == code.lower():
+                    continue
+                lit = "'" + said.replace("\\", "\\\\").replace("'", "\\'") + "'"
+                found += [f"{name}: {key}.{code}" for name, text in files.items() if lit in text]
+        self.assertEqual(found, [], "say these in the app from rules.json; the model returns the code")
+
+    def test_the_list_prices_the_model_falls_back_to_are_costmodels(self):
+        # boxes.malloy: the list prices a target with no price card is priced at (costmodel.LIST_PRICES), numbers
+        # cost.malloy reads in the model, held equal here.
         import costmodel
+        q = lambda x: "'" + x + "'"  # noqa: E731
         boxes = (history_model.PACKAGE_TEMPLATE / "boxes.malloy").read_text()
         for k, v in costmodel.LIST_PRICES.items():
             self.assertIn(f"{k} is pick c.{k} when slot = 1 else {q(v) if isinstance(v, str) else repr(v)}\n", boxes, k)

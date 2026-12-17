@@ -751,7 +751,8 @@ def _gate_words() -> dict[str, str]:
 
 def _record_words(name: str) -> dict[str, str]:
     """A code's words record.py keeps: why a check is not a quality number
-    (TEST_LABEL), a flip's class (FLIP_LABEL)."""
+    (TEST_LABEL), a flip's class (FLIP_LABEL), a status, why a step stopped,
+    a workflow's task, a measurement's selection and why it fell back."""
     import record  # here: record imports this module
     return dict(getattr(record, name))
 
@@ -873,6 +874,9 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "flip_classes": _record_words("FLIP_LABEL"),
         "status_words": _record_words("STATUS_LABEL"),
         "stop_reasons": _record_words("STEP_REASON_LABEL"),
+        "tasks": _record_words("TASK_LABEL"),
+        "selections": _record_words("SELECTION_LABEL"),
+        "fallbacks": _record_words("FALLBACK_LABEL"),
         "kinds": _kinds(),
         "score_line": _score_line(),
         "search": _search_rules(),

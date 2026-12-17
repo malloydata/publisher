@@ -42,26 +42,6 @@ source: measurement_totals is measurement_as_stored extend {
   dimension:
     #(doc) Which questions it answered: `all` for a row that stored none.
     selection is pick stored_selection when (stored_selection ?? '') != '' else 'all'
-    #(doc) Its kind in words (record.KIND_LABEL).
-    kind_label is
-      pick 'Measure quality' when kind = 'quality'
-      pick 'Measure latency' when kind = 'latency'
-      else concat('measure_', kind)
-    #(doc) Which questions it answered, in words (record.SELECTION_LABEL).
-    selection_label is
-      pick 'every question in the set' when selection = 'all'
-      pick 'the targets of a candidate, and a guard of questions that passed the baseline' when selection = 'focus'
-      pick 'the questions the keep rule asked to rerun' when selection = 'rerun'
-      else selection
-    #(doc) Why its selection fell back, in words (record.FALLBACK_LABEL).
-    selection_reason_label is
-      pick null when (selection_reason ?? '') = ''
-      pick 'the set has fewer than 30 questions' when selection_reason = 'small_set'
-      pick 'the candidate names fewer than 3 targets' when selection_reason = 'few_targets'
-      pick 'no holdout question passed both runs of the baseline check' when selection_reason = 'no_holdout_stable_pass'
-      pick 'No holdout: this set has one group, so every question is answered' when selection_reason = 'no_holdout'
-      pick 'the candidate it builds on was measured on every question' when selection_reason = 'base_kept_on_all'
-      else selection_reason
     #(doc) A measurement of a package other than its target (a candidate published as a test package beside the untouched one), in words; null otherwise.
     test_package_words is pick concat('test package ', `package`,
         pick concat(' ', base_version) when (base_version ?? '') != '' else '')

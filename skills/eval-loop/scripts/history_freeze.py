@@ -952,6 +952,35 @@ RULED = RULED + (
 )
 
 
+# R5, the word-list group (the coordinator, 2026-12-17): a step's status and reason, a run's kinds of work, a run's
+# title, a measurement's selection and each timeline row are said by the app (words.js) from codes the rows carry;
+# the model's second copies of record.STATUS_LABEL, STEP_REASON_LABEL, KIND_LABEL, TASK_LABEL, TEST_LABEL,
+# SELECTION_LABEL, FALLBACK_LABEL and decide_rules.REASON_WORDS are gone. Every page reads the same.
+KIND_WORDS = ("kind_label", "status_label", "reason_label")
+SELECTION_WORDS = ("kind_label", "selection_label", "selection_reason_label")
+TIMELINE_CODES = ("task", "reason_code", "void_why", "failed_test", "name", "candidate_kind", "next_reason", "next_hhmm",
+                  "overturned", "prev_outcome")
+RULED = RULED + (
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.runs", r"Q\.run(\[\d+\])?\(.*\)"), texts=RUN_ROW_DOC,
+          removed=("title", *SELECTION_WORDS, *(f"kinds.{c}" for c in KIND_WORDS)), added=("tasks", "selection_reason"),
+          why="A run is called by its tasks and its kinds of work are said from their codes (words.js runTitle, "
+              "kindStatusWords); a measurement's selection likewise (selectionWords)."),
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.measurement\(.*\)",), removed=SELECTION_WORDS,
+          texts=(r"run: measurements -> in_run \+ \{ where: [^}]* \}",), added=("selection_reason",),
+          why="A measurement's kind and selection are said by the app from their codes (words.js selectionWords)."),
+    Ruled(ruling=8, facts=(), target="*", texts=(r"run: workflows -> work_by_kind \+ \{ where: [^}]* \}",),
+          removed=("kind_label",), why="A kind of work is said by the app from its code (words.js kindWords)."),
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.names",), added=("tasks",), columns=("label",),
+          why="A run's name is its tasks, said by the app (words.js runTitle); its label is left empty."),
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.timeline\(.*\)",), removed=("status_label", "reason"),
+          texts=(r"run: timeline -> by_time \+ \{ where: [^}]* \}",),
+          added=TIMELINE_CODES, columns=("label", "detail"),
+          why="A timeline row carries codes (a step's task and reason, a check's failed tests, a candidate event's "
+              "name, reason and what overturned it); the app writes its label, status, reason and a check's detail "
+              "in words (words.js timelineWords)."),
+)
+
+
 # Step S5 (record shape 2, the owner's table plan): rows of several kinds share a stored table, told apart by
 # from_table. A script's read of a kind's old table (`run: stored_step -> ...`) is now a read of its shared table
 # (`run: stored_workflow_event -> ...`), so each is sent on one side only; and a script's read of the workflow table

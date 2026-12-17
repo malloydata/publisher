@@ -40,7 +40,7 @@
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
-  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
+  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
@@ -212,7 +212,7 @@ function useNames(rows) {
   if (named || !Array.isArray(rows) || !rows.length || !rows.every((r) => r && 'what' in r && 'id' in r)) return
   named = true
   for (const r of rows) {
-    if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: r.label, started_at: r.at, target: r.target })
+    if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: runTitle(r.tasks), started_at: r.at, target: r.target })
     else if (r.what === 'measurement') names.measurement.set(r.id, { run_id: r.id, label: r.label, workflow_run_id: r.workflow_run_id, kind: r.kind, started_at: r.at })
     // A held-out question's name holds no text of its own (the model's `names`), and says so (`held`).
     else if (r.what === 'question') names.question.set(r.id, { qid: r.id, question: r.label, held: r.kind === 'held_out' })
@@ -245,6 +245,12 @@ function withWords(rows) {
     if (!r || typeof r !== 'object') continue
     for (const v of Object.values(r)) if (Array.isArray(v)) withWords(v)
     if (r.candidate_id && 'status' in r && ROW_OF_CHANGE.includes(r.kind) && ('undecided' in r || 'change_n' in r) && !('status_label' in r)) Object.assign(r, candidateWords(r))
+    // A run's kinds of work, its title, a measurement's selection and a timeline row: codes the model returns, said
+    // here once (words.js).
+    if (Array.isArray(r.kinds)) for (const k of r.kinds) if (k && 'kind' in k && 'status' in k && !('status_label' in k)) Object.assign(k, kindStatusWords(k))
+    if (r.workflow_run_id && 'tasks' in r && !('title' in r)) r.title = runTitle(r.tasks)
+    if (r.run_id && 'selection' in r && !('selection_label' in r)) Object.assign(r, selectionWords(r))
+    if ('what' in r && 'opens_id' in r && 'row_id' in r && !('status_label' in r)) Object.assign(r, timelineWords(r))
   }
   return rows
 }
