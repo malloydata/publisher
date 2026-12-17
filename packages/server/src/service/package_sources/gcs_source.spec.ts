@@ -7,8 +7,44 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { internalErrorToHttpError } from "../../errors";
+import { logger } from "../../logger";
 import { storedZip } from "../../test_helpers/stored_zip";
 import { GcsPackageSource } from "./gcs_source";
+
+describe("GcsPackageSource logging", () => {
+   it("logs a location without a query or fragment", async () => {
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [
+                     {
+                        name: "pkg/a.malloy",
+                        download: async () => [Buffer.from("x")],
+                     },
+                  ],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         await new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkg?token=s3cr3t#frag",
+            path.join(dir, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         const logged = JSON.stringify(info.mock.calls);
+         expect(logged).toContain("gs://bucket/pkg");
+         expect(logged).not.toContain("s3cr3t");
+      } finally {
+         info.mockRestore();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
 
 describe("GcsPackageSource cancellation", () => {
    it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {

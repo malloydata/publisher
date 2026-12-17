@@ -12,6 +12,7 @@ import {
 } from "../../path_safety";
 import {
    asFetchFailure,
+   loggedLocation,
    nothingAt,
    settledOrThrow,
    unlessAborted,
@@ -75,7 +76,9 @@ export class S3PackageSource implements PackageSource {
             // Stops the extract too, as it stops the download.
             signal,
          );
-         logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
+         logger.info(
+            `Downloaded S3 zip file ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+         );
          return;
       }
 
@@ -133,6 +136,8 @@ export class S3PackageSource implements PackageSource {
          }
          await writeBody(item.Body, absoluteFilePath).catch(failedIn);
       });
-      logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
+      logger.info(
+         `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+      );
    }
 }

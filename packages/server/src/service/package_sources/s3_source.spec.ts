@@ -311,6 +311,33 @@ describe("S3PackageSource", () => {
    });
 });
 
+describe("S3PackageSource logging", () => {
+   it("logs a location without a query or fragment", async () => {
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/model.malloy" }],
+            }),
+            send: async () => ({ Body: body("source: x\n", false) }),
+         }) as unknown as S3;
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         await new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg?token=s3cr3t#frag",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         const logged = JSON.stringify(info.mock.calls);
+         expect(logged).toContain("s3://bucket/pkg");
+         expect(logged).not.toContain("s3cr3t");
+      } finally {
+         info.mockRestore();
+      }
+   });
+});
+
 describe("S3PackageSource cancellation", () => {
    it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {
       const controller = new AbortController();

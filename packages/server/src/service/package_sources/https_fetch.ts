@@ -113,7 +113,10 @@ export function classifyFetchFailure(
       if (
          current.$retryable ||
          (typeof current.name === "string" &&
-            TRANSIENT_S3_NAMES.has(current.name))
+            TRANSIENT_S3_NAMES.has(current.name)) ||
+         // @azure/storage-blob's body stream, after its five retries of a cut transfer: a plain Error with no code.
+         (typeof current.message === "string" &&
+            current.message.startsWith("Data corruption failure"))
       ) {
          return "unreachable";
       }

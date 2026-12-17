@@ -13,6 +13,7 @@ import {
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
    asFetchFailure,
+   loggedLocation,
    nothingAt,
    settledOrThrow,
    unlessAborted,
@@ -80,7 +81,7 @@ export class GcsPackageSource implements PackageSource {
             signal,
          );
          logger.info(
-            `Downloaded GCS zip file ${gcsPath} to ${absoluteDirPath}`,
+            `Downloaded GCS zip file ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
          );
          return;
       }
@@ -116,6 +117,8 @@ export class GcsPackageSource implements PackageSource {
             await unlessAborted(file.download(), group).catch(failed),
          );
       });
-      logger.info(`Downloaded GCS directory ${gcsPath} to ${absoluteDirPath}`);
+      logger.info(
+         `Downloaded GCS directory ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
+      );
    }
 }

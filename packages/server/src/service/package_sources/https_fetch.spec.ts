@@ -623,6 +623,12 @@ describe("classifyFetchFailure", () => {
       ["a wrapped reset", new Error("x", { cause: { code: "ECONNRESET" } })],
       ["a gaxios 502", { response: { status: 502 } }],
       ["an S3 SlowDown with no status", { name: "SlowDown" }],
+      [
+         "an Azure download cut short past its five retries (a plain Error)",
+         new Error(
+            "Data corruption failure: received less data than required and reached maxRetires limitation. Received data offset: 5, data needed offset: 10, retries: 5, max retries: 5",
+         ),
+      ],
       ["an SDK error marked retryable", { $retryable: { throttling: true } }],
       [
          "an S3 RequestTimeout, answered 400",

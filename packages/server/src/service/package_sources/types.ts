@@ -188,6 +188,11 @@ export function asFetchFailure(
    };
 }
 
+/** An object-store location as a log line names it: a bucket and key carry no credential, but a query or fragment appended to one might. */
+export function loggedLocation(location: string): string {
+   return redactLocation(location.split(/[?#]/)[0]);
+}
+
 /** A location with nothing under it: refused, as an object store that answers 404 is. */
 export function nothingAt(location: string): PackageFetchFailedError {
    return new PackageFetchFailedError(
