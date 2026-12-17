@@ -30,6 +30,7 @@ import {
    PackageNotFoundError,
 } from "../errors";
 import { logger } from "../logger";
+import { registerExecuteQueryTool } from "../mcp/tools/execute_query_tool";
 import { QuerySlots } from "../query_concurrency";
 import type { AccessRecord } from "../service/access_record";
 import type {
@@ -347,5 +348,136 @@ describe("under load, the pool admits exactly the cap", () => {
       expect(model.peak).toBe(CAP);
       expect(slots.active).toBe(0);
       expect(slots.running).toBe(0);
+   });
+});
+
+/**
+ * A driver call that never settles, whatever its abort signal says (db-mysql
+ * and db-trino read none; a dead connection answers nothing): the query use
+ * case lets its slot and running count go at twice the query's own timeout
+ * (the request's `timeoutMs`, else query.timeoutMs), with the warning a held
+ * request slot logs, and never when timeouts are off.
+ */
+describe("a query whose driver call never settles gives its slot back at the bound", () => {
+   const NEVER = {
+      // What MCP's eager compile reads: a model that compiled.
+      getType: () => "model",
+      isFileOnSurface: () => true,
+      getCompilationError: () => undefined,
+      carriesReportTag: () => false,
+      runQuery: () => new Promise<never>(() => undefined),
+   };
+
+   function installBound(timeoutMs = "50"): void {
+      restoreSettings?.();
+      // The bound is twice the query's timeout: 100 ms at the server's 50.
+      restoreSettings = installSettings({
+         env: {
+            PUBLISHER_MAX_CONCURRENT_QUERIES: "2",
+            PUBLISHER_QUERY_TIMEOUT_MS: timeoutMs,
+            PUBLISHER_QUERY_MAX_TIMEOUT_MS: "1000",
+         },
+      }).restore;
+   }
+
+   function letGoWarnings(): unknown[][] {
+      return (quiet[0].mock.calls as unknown[][]).filter(
+         ([message]) =>
+            typeof message === "string" &&
+            message.startsWith("Releasing a query slot"),
+      );
+   }
+
+   for (const [name, prefix] of ROUTES) {
+      it(`on ${name}`, async () => {
+         installBound();
+         const slots = new QuerySlots();
+         const app = appOver(storeOf(NEVER), slots);
+         // Never answered: the query never settles.
+         request(app)
+            .post(queryPath(prefix))
+            .send(BODY)
+            .end(() => undefined);
+         expect(await until(() => slots.active === 1)).toBe(true);
+         expect(slots.running).toBe(1);
+         expect(await until(() => slots.active === 0, 3000)).toBe(true);
+         expect(slots.running).toBe(0);
+         expect(letGoWarnings()).toMatchObject([
+            [expect.any(String), { boundMs: 100, route: expect.any(String) }],
+         ]);
+      });
+   }
+
+   it("at twice the request's own timeout, not the server's, when it asked for a longer one", async () => {
+      installBound();
+      const slots = new QuerySlots();
+      const app = appOver(storeOf(NEVER), slots);
+      request(app)
+         .post(queryPath("/api/v0/environments"))
+         .send({ ...BODY, timeoutMs: 300 })
+         .end(() => undefined);
+      expect(await until(() => slots.active === 1)).toBe(true);
+      // Well past twice the server's 50 ms, inside twice the request's 300.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(slots.active, "the query is inside its own timeout").toBe(1);
+      expect(letGoWarnings()).toEqual([]);
+      expect(await until(() => slots.active === 0, 3000)).toBe(true);
+      expect(letGoWarnings()).toMatchObject([
+         [expect.any(String), { boundMs: 600 }],
+      ]);
+   });
+
+   it("never, when query timeouts are off", async () => {
+      installBound("0");
+      const slots = new QuerySlots();
+      const app = appOver(storeOf(NEVER), slots);
+      // Any long timer set for the query would be a backstop under another
+      // bound (a fallback to the default timeout, say).
+      const timers = spyOn(globalThis, "setTimeout");
+      request(app)
+         .post(queryPath("/api/v0/environments"))
+         .send(BODY)
+         .end(() => undefined);
+      expect(await until(() => slots.active === 1)).toBe(true);
+      const longTimers = timers.mock.calls.filter(
+         ([, ms]) => typeof ms === "number" && ms >= 60_000,
+      );
+      timers.mockRestore();
+      expect(longTimers).toEqual([]);
+      // Past the old fallback's scale for this test: nothing lets it go.
+      await new Promise((r) => setTimeout(r, 400));
+      expect(slots.active, "a query with no timeout may run on").toBe(1);
+      expect(slots.running).toBe(1);
+      expect(letGoWarnings()).toEqual([]);
+   });
+
+   it("on MCP execute_query", async () => {
+      installBound();
+      const slots = new QuerySlots();
+      const store = storeOf(NEVER);
+      let handler:
+         | ((params: Record<string, unknown>) => Promise<unknown>)
+         | undefined;
+      registerExecuteQueryTool(
+         {
+            registerTool: (_n: string, _s: unknown, h: typeof handler) => {
+               handler = h;
+            },
+         } as never,
+         store,
+         new QueryUseCase(store, slots),
+      );
+      void handler!({
+         environmentName: "env",
+         packageName: "pkg",
+         modelPath: "m.malloy",
+         query: BODY.query,
+      }).catch(() => undefined);
+      expect(await until(() => slots.active === 1)).toBe(true);
+      expect(await until(() => slots.active === 0, 3000)).toBe(true);
+      expect(slots.running).toBe(0);
+      expect(letGoWarnings()).toMatchObject([
+         [expect.any(String), { boundMs: 100, route: "mcp:executeQuery" }],
+      ]);
    });
 });

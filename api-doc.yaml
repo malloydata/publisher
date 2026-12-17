@@ -3386,7 +3386,9 @@ paths:
         400, and an unknown environment, package or model its 404, even at the cap, and only a
         request whose model resolves is refused 503 `ADMISSION_REFUSED` there. Memory back-pressure
         is checked first, before anything is looked up. The slot is held while the query runs, a
-        query cancelled by its client's disconnect included, until it settles; resolving the model
+        query cancelled by its client's disconnect included, until it settles or twice the query's
+        own timeout passes (a driver call that never settles; no bound with timeouts off);
+        resolving the model
         (a package load included) holds none. Before 0.27.0 the cap was checked before anything else,
         so a request at the cap answered 503 whatever it named.
       parameters:

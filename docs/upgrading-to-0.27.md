@@ -34,7 +34,8 @@ the full note for each change.
 
 | Configured | 0.26.x | 0.27.0 | What to do |
 | ---------- | ------ | ------ | ---------- |
-| `query.maxConcurrent` (`PUBLISHER_QUERY_MAX_CONCURRENT`), on REST model queries | a REST query held a slot from arrival, through its package lookup and a cold package load | a REST query holds a slot only while it runs, from the moment its model resolves, as MCP queries already did; a request naming no model holds none | Size the cap for running queries alone. Package loads are bounded by the load worker and memory back-pressure, not by this cap |
+| `query.maxConcurrent` (`PUBLISHER_QUERY_MAX_CONCURRENT`), on REST model queries | a REST query held a slot from arrival, through its package lookup and a cold package load | a REST query holds a slot only while it runs, from the moment its model resolves, as MCP queries already did; a request whose model does not resolve holds none | Size the cap for running queries alone. Package loads are bounded by the load worker and memory back-pressure, not by this cap |
+| `query.maxConcurrent` (`PUBLISHER_QUERY_MAX_CONCURRENT`), a query whose driver call never settles (MySQL and Trino ignore the cancel; a dead connection answers nothing) | a REST query's slot was given back when its client disconnected; an MCP query's slot was held until the call settled, with no bound | a model query, REST or MCP, holds its slot until the call settles, at most twice its own timeout (the request's `timeoutMs`, else `query.timeoutMs`: 600000 ms, 10 minutes, at the default 300000), then lets it go with the warning `Releasing a query slot whose database call has not settled`. With `query.timeoutMs: 0` and no request timeout there is no bound, and such a query holds its slot until the call settles | On MySQL or Trino, or with connections that can die silently, expect slots held up to that bound; keep a query timeout set there, lower it to shorten the bound, and watch for the warning |
 
 ### Metrics
 

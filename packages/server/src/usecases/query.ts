@@ -20,13 +20,18 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
+import { getQueryTimeoutMs } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
    modelNotQueryable,
    StorageAccessDeniedError,
 } from "../errors";
-import type { QuerySlotHandle, QuerySlots } from "../query_concurrency";
+import {
+   boundSlotHold,
+   type QuerySlotHandle,
+   type QuerySlots,
+} from "../query_concurrency";
 import {
    type AccessIdentity,
    type AccessRecordBase,
@@ -333,7 +338,14 @@ export class QueryUseCase {
          let querySlot: QuerySlotHandle | null = null;
          try {
             if (options.querySlotLabel !== undefined) {
-               querySlot = this.querySlots.tryAcquire(options.querySlotLabel);
+               // Let go at twice the query's own timeout if it never
+               // settles: a driver that ignores its abort would otherwise
+               // keep it for good. No timeout, no bound.
+               querySlot = boundSlotHold(
+                  this.querySlots.tryAcquire(options.querySlotLabel),
+                  options.querySlotLabel,
+                  command.timeoutMs ?? getQueryTimeoutMs(),
+               );
             }
             const queryMetadataInput = buildQueryMetadataInput({
                environmentName: command.environmentName,
