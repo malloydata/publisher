@@ -62,7 +62,7 @@ import type {
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import { isManagedCatalog } from "./managed_build";
 import type { ApiConnection } from "../../model";
-import { noteDeprecated } from "../../../deprecations/notes";
+import { noteDeprecated } from "../../../deprecation_notes";
 import {
    BuildInstruction,
    BuildPlan,

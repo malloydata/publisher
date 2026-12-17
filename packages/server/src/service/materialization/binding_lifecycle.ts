@@ -54,7 +54,7 @@ import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
-import { noteDeprecated } from "../../deprecations/notes";
+import { noteDeprecated } from "../../deprecation_notes";
 import {
    recordIncompatibleDetected,
    recordReadRetry,
