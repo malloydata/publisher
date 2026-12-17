@@ -651,6 +651,19 @@ def stale_routes(routes: dict[str, Any] | None) -> list[str]:
 # returns only the field that was missing, so a card is the fields one source
 # returned over the calls read so far, never one response alone.
 #
+# A FIELD ON A JOINED SOURCE'S OWN CARD (the owner's follow-up, 2026-12-16). A
+# route reads `species.common_name` on `observations`. The field also counts
+# as found when three things hold: the `observations` card lists the join
+# `species`; the served model says that join reads the source `species`
+# (`joins`, from the fields Pin stored: `joins_of`); and the `species` source's
+# own card holds `common_name`. The answerer then has the field and the way to
+# reach it. The model's word decides which source a join reads, never a name:
+# a join renamed (`bird is species`) is found the same way, and a source that
+# only shares the join's name is not the field. With no `joins` (a model
+# version Pin stored no fields for) nothing is found this way. A reading says
+# which needs were found so (`by_join`), and each need which card held it
+# (`found_on`: FOUND_ON).
+#
 # HOW THE TRY GOT ITS FIELDS, best first (SEARCH_OUTCOMES):
 SEARCH_OUTCOMES = ("first_search", "later_search", "listing", "never")
 # The question has no route on this model version: its routes line names
@@ -717,6 +730,9 @@ SEARCH_SENTENCE_NEVER = "{never} never got it"
 SEARCH_SENTENCE_NEVER_NAMED = ("{never} never got it from a search or a listing ({named} of them read the "
                                "field's name in a description or a package guide that came back)")
 SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
+# Said only when some question was found so (`found_on`): the field was on the own card of a joined source.
+SEARCH_SENTENCE_BY_JOIN = (" For {by_join} of the {first_search}, a field was on the card of a source the route "
+                           "joins, and the route's own source listed the join.")
 # Said beside the sentence of a check convert_record.py made from one stored before this measure.
 SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
                     "search or a listing")
@@ -772,29 +788,92 @@ def source_cards(ids: Iterable[str]) -> dict[str, list[str]]:
     return out
 
 
-def _lacking(route: dict[str, Any], cards: dict[str, list[str]]) -> list[str]:
-    """The needs of a route its own source's card does not hold."""
-    have = cards.get(route.get("source") or "") or []
-    return [n for n in route.get("needs") or [] if not any(same_field(n, x) for x in have)]
+# Which card held a need (a `search_need` row's `found_on`): the route's own source's, or the own card of
+# a source the route's source joins.
+FOUND_ON = ("route_source", "joined_source")
 
 
-def _complete(calls: list[tuple[int, dict[str, Any]]], routes: list[tuple[int, dict[str, Any]]]
-              ) -> tuple[int, int, int] | None:
+def joins_of(fields: Iterable[dict[str, Any]] | None) -> dict[str, dict[str, str]] | None:
+    """What the served model says each join reads, from the fields Pin stored for a model version
+    (check_findable.field_facts): {source: {join name: the source it reads}}. A field reached through a
+    join carries the source its first join reads (`joined_source`); a join that reads no named source (a
+    table, a source declared inside the join) says none and is left out. None when nothing is known of the
+    model's joins, which is not the same as "it has none": no fields are stored, or no stored field says
+    the joins were read (`joins_read`; Pin could not read the entities route, or the rows were stored
+    before a row said) and none names a joined source."""
+    fields = list(fields or [])
+    if not any(f.get("joins_read") or f.get("joined_source") for f in fields):
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for f in fields:
+        if f.get("joined_source") and "." in str(f.get("name") or ""):
+            out.setdefault(f["source"], {})[str(f["name"]).split(".", 1)[0]] = f["joined_source"]
+    return out
+
+
+def _seen(calls: Iterable[dict[str, Any]]) -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+    """What a list of calls returned, pooled: each source's card ({source: entity ids}), and the joins each
+    source's card listed ({source: join names}; a call says them in `joins`)."""
+    cards: dict[str, list[str]] = {}
+    listed: dict[str, set[str]] = {}
+    for c in calls:
+        for src, ids in source_cards(c.get("ids")).items():
+            cards.setdefault(src, []).extend(ids)
+        for src, names in (c.get("joins") or {}).items():
+            listed.setdefault(src, set()).update(names or [])
+    return cards, listed
+
+
+def found_on(need: str, source: str, seen: tuple[dict[str, list[str]], dict[str, set[str]]],
+             joins: dict[str, dict[str, str]] | None = None) -> str:
+    """Which card holds a need of a route on `source` (FOUND_ON), or "" when none does. `route_source`: the
+    source's own card holds it. `joined_source`: the need is read through a join the source's card lists,
+    the model says which source that join reads (`joins`), and that source's own card holds the rest of
+    the path."""
+    cards, listed = seen
+    if any(same_field(need, x) for x in cards.get(source) or []):
+        return FOUND_ON[0]
+    kind, _, path = split_id(need)
+    if "." not in path:
+        return ""
+    join, rest = path.split(".", 1)
+    home = ((joins or {}).get(source) or {}).get(join)
+    if home and join in (listed.get(source) or ()) \
+            and any(same_field(f"{kind}:{home}:{rest}", x) for x in cards.get(home) or []):
+        return FOUND_ON[1]
+    return ""
+
+
+def _lacking(route: dict[str, Any], seen: tuple[dict[str, list[str]], dict[str, set[str]]],
+             joins: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """The needs of a route no card holds (`found_on`)."""
+    return [n for n in route.get("needs") or [] if not found_on(n, route.get("source") or "", seen, joins)]
+
+
+def _by_join(route: dict[str, Any], seen: tuple[dict[str, list[str]], dict[str, set[str]]],
+             joins: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """The needs of a route held only by the own card of a source it joins."""
+    return [n for n in route.get("needs") or []
+            if found_on(n, route.get("source") or "", seen, joins) == FOUND_ON[1]]
+
+
+def _complete(calls: list[tuple[int, dict[str, Any]]], routes: list[tuple[int, dict[str, Any]]],
+              joins: dict[str, dict[str, str]] | None = None) -> tuple[int, int, int] | None:
     """(position of the completing call, the source's rank in it, the route's
     index) for the first of `calls`, read in order with each source's fields
-    pooled, after which one source holds every need of one route. Among routes
-    completed by the same call: the highest-ranked source, then the first
-    route. None when no route is ever complete."""
-    pooled: dict[str, list[str]] = {}
+    pooled, after which the cards hold every need of one route. Among routes
+    completed by the same call: one whose needs are all on its own source's
+    card before one that reads a joined source's card, then the highest-ranked
+    source, then the first route. None when no route is ever complete."""
+    read: list[dict[str, Any]] = []
     for at, c in calls:
-        cards = source_cards(c.get("ids"))
-        for src, ids in cards.items():
-            pooled.setdefault(src, []).extend(ids)
-        order = list(cards)
-        done = [(order.index(r["source"]) + 1 if r["source"] in order else len(order) + 1, i)
-                for i, r in routes if not _lacking(r, pooled)]
+        read.append(c)
+        seen = _seen(read)
+        order = list(source_cards(c.get("ids")))
+        done = [(bool(_by_join(r, seen, joins)), order.index(r["source"]) + 1 if r["source"] in order else len(order) + 1, i)
+                for i, r in routes if not _lacking(r, seen, joins)]
         if done:
-            rank, i = min(done)
+            _, rank, i = min(done)
             return at, rank, i
     return None
 
@@ -819,40 +898,48 @@ def picked_by(calls: Iterable[dict[str, Any]]) -> str:
     return "" if not said else said.pop() if len(said) == 1 else "degraded"
 
 
-def _read(calls: list[dict[str, Any]], routes: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
+def _read(calls: list[dict[str, Any]], routes: list[tuple[int, dict[str, Any]]],
+          joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """`search_outcome` over one list of routes."""
     numbered = list(enumerate(calls))
     ranked = [(k, c) for k, c in numbered if c.get("mode") == RANKED_CALL]
-    first = ranked[0][1] if ranked else None
+    first = _seen([ranked[0][1]]) if ranked else None
     by = dict(routes)
     for outcome, subset in (("first_search", ranked[:1]), ("later_search", ranked), ("listing", numbered)):
-        got = _complete(subset, routes)
+        got = _complete(subset, routes, joins)
         if got is None:
             continue
         at, rank, i = got
-        lacked = _lacking(by[i], source_cards(first.get("ids"))) if first else list(by[i].get("needs") or [])
-        every = source_cards(x for _, c in ranked for x in c.get("ids") or [])
+        lacked = _lacking(by[i], first, joins) if first else list(by[i].get("needs") or [])
+        every = _seen(c for _, c in ranked)
         return {"search_outcome": outcome, "route": i, "source": by[i]["source"], "rank": rank, "call": at,
                 "needs": list(by[i].get("needs") or []), "missing": [], "first_missing": lacked,
-                "by_listing": _lacking(by[i], every) if outcome == "listing" else []}
+                "by_listing": _lacking(by[i], every, joins) if outcome == "listing" else [],
+                # The needs held by the own card of a source the route joins, over the calls up to the one
+                # that completed the route.
+                "by_join": _by_join(by[i], _seen(c for k, c in subset if k <= at), joins)}
     # Never: the route the calls came closest to, and what it still lacks.
-    every = source_cards(x for c in calls for x in c.get("ids") or [])
-    i, r = min(routes, key=lambda ir: (len(_lacking(ir[1], every)), ir[0]))
+    every = _seen(calls)
+    i, r = min(routes, key=lambda ir: (len(_lacking(ir[1], every, joins)), ir[0]))
     return {"search_outcome": "never", "route": i, "source": r["source"], "rank": None, "call": None,
-            "needs": list(r.get("needs") or []), "missing": _lacking(r, every),
-            "first_missing": _lacking(r, source_cards(first.get("ids"))) if first else list(r.get("needs") or []),
-            "by_listing": []}
+            "needs": list(r.get("needs") or []), "missing": _lacking(r, every, joins),
+            "first_missing": _lacking(r, first, joins) if first else list(r.get("needs") or []),
+            "by_listing": [], "by_join": _by_join(r, every, joins)}
 
 
-def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None) -> dict[str, Any]:
+def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None,
+                   joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """How one try of one question got the fields a right answer reads.
 
     `calls` are the try's get_context calls in the order it made them, each
     {"mode": how it asked (search_rows.mode: ranked, enumerated or listing),
-    "ids": the entity ids it returned, in order, "retrieval_mode": how the
+    "ids": the entity ids it returned, in order, "joins": the joins each
+    source's card listed ({source: [join names]}), "retrieval_mode": how the
     server ranked it, "unmeasured": its response was not recorded}. `routes`
     is the question's item of the Routes value for the model version the
-    calls were answered on (None: it has none).
+    calls were answered on (None: it has none). `joins` is what that model
+    version says each join reads (`joins_of`; None: not known, so no field
+    is found on a joined source's card).
 
     `search_outcome` is one of SEARCH_OUTCOMES, NO_ROUTE or SEARCH_UNDECIDED:
 
@@ -869,7 +956,8 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     source's place among the sources the completing call returned (1 is
     first), `needs` its needs, `missing` the needs no call returned on it,
     `first_missing` the needs the first search did not put on it,
-    `by_listing` the needs only a listing returned, `ranked_by` how the
+    `by_listing` the needs only a listing returned, `by_join` the needs
+    held by the own card of a source the route joins, `ranked_by` how the
     searches were ranked, `searches` and `listings` how many calls of each
     kind the try made, and, for `no_route`, `lacks`: `definition` (a gap in
     the model, which a define edit fixes) or `data` (no table holds it)."""
@@ -877,7 +965,8 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     kinds = {"searches": sum(1 for c in calls if c.get("mode") == RANKED_CALL),
              "listings": sum(1 for c in calls if c.get("mode") != RANKED_CALL)}
     base = {"route": None, "source": "", "rank": None, "call": None, "needs": [], "missing": [],
-            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), "picked_by": picked_by(calls),
+            "first_missing": [], "by_listing": [], "by_join": [], "ranked_by": ranked_by(calls),
+            "picked_by": picked_by(calls),
             # A ranked answer of the try came back with its sources in search's order.
             "search_ordered": any(c.get("ranking") == "search" for c in calls if c.get("mode") == RANKED_CALL),
             **kinds, "note": "",
@@ -895,13 +984,13 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
                 "note": "no route gives the golden's value on this model version: " + NO_ROUTES}
     if not calls:
         return {**base, "search_outcome": SEARCH_UNDECIDED, "note": "the try sent no search"}
-    got = _read(calls, usable)
+    got = _read(calls, usable, joins)
     if got["search_outcome"] != "first_search" and any(c.get("unmeasured") for c in calls):
         return {**base, "search_outcome": SEARCH_UNDECIDED,
                 "note": "a search's response was not recorded, so what it returned is unknown"}
     wider = usable_routes(routes, unchecked=True)
     if len(wider) > len(usable):
-        other = _read(calls, wider)
+        other = _read(calls, wider, joins)
         if SEARCH_OUTCOMES.index(other["search_outcome"]) < SEARCH_OUTCOMES.index(got["search_outcome"]):
             return {**base, "search_outcome": SEARCH_UNDECIDED,
                     "note": f"its fields came back on {other['source']}, where the route's query could not be "
@@ -946,6 +1035,8 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
             # A stored try convert_record.py made from a check stored before this measure (SEARCH_CONVERTED).
             "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("rank") == 1),
+            # Of the `first_search`: those with a field on the own card of a source the route joins (`by_join`).
+            "by_join": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("by_join")),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
             "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
 
@@ -956,6 +1047,8 @@ def search_sentence(counts: dict[str, Any]) -> str:
     never = (SEARCH_SENTENCE_NEVER_NAMED if c.get("named") else SEARCH_SENTENCE_NEVER).format(**c)
     out = SEARCH_SENTENCE.format(**c, s="" if c["of"] == 1 else "s", s_no="" if c[NO_ROUTE] == 1 else "s",
                                  have="has" if c[NO_ROUTE] == 1 else "have", never_said=never)
+    if c.get("by_join"):
+        out += SEARCH_SENTENCE_BY_JOIN.format(**c)
     if c.get(SEARCH_UNDECIDED):
         out += SEARCH_SENTENCE_UNDECIDED.format(**c)
     who = SEARCH_PICKED_WORDS.get(c.get("picked_by") or "", "")
@@ -964,30 +1057,37 @@ def search_sentence(counts: dict[str, Any]) -> str:
     return out + (f" {SEARCH_CONVERTED[0].upper()}{SEARCH_CONVERTED[1:]}." if c.get("converted") else "")
 
 
-def need_delivery(calls: Iterable[dict[str, Any]], needs: Iterable[str]) -> list[dict[str, Any]]:
+def need_delivery(calls: Iterable[dict[str, Any]], needs: Iterable[str],
+                  joins: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
     """Which call first delivered each need (an entity id, `kind:source:path`,
     on the source its query enters): per need {"need", "delivery":
     first_search, later_search, listing or no_call, "call": the call's
-    position or None}. The same reading as the search outcome, one field at a time."""
+    position or None, "found_on": which card held it (FOUND_ON), or ""}. The
+    same reading as the search outcome, one field at a time: a need is
+    delivered by the first call after which the cards read so far hold it
+    (`found_on`)."""
     calls = list(calls)
     first = next((k for k, c in enumerate(calls) if c.get("mode") == RANKED_CALL), None)
     out = []
     for need in needs:
         src = split_id(need)[1]
-        hit = next(((k, c) for k, c in enumerate(calls)
-                    if any(same_field(need, x) for x in source_cards(c.get("ids")).get(src, []))), None)
-        how = "no_call" if hit is None else "listing" if hit[1].get("mode") != RANKED_CALL else \
+        hit = next(((k, how) for k in range(len(calls))
+                    for how in [found_on(need, src, _seen(calls[:k + 1]), joins)] if how), None)
+        how = "no_call" if hit is None else "listing" if calls[hit[0]].get("mode") != RANKED_CALL else \
             "first_search" if hit[0] == first else "later_search"
-        out.append({"need": need, "delivery": how, "call": hit[0] if hit else None})
+        out.append({"need": need, "delivery": how, "call": hit[0] if hit else None,
+                    "found_on": hit[1] if hit else ""})
     return out
 
 
-def field_delivery(calls: Iterable[dict[str, Any]], source: str, fields: Iterable[str]) -> list[dict[str, Any]]:
+def field_delivery(calls: Iterable[dict[str, Any]], source: str, fields: Iterable[str],
+                   joins: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
     """`need_delivery` for the fields a query read on `source`: per field
-    {"field", "delivery", "call"}."""
+    {"field", "delivery", "call", "found_on"}."""
     fields = list(fields)
-    got = need_delivery(calls, [f"field:{source}:{f}" for f in fields])
-    return [{"field": f, "delivery": g["delivery"], "call": g["call"]} for f, g in zip(fields, got)]
+    got = need_delivery(calls, [f"field:{source}:{f}" for f in fields], joins)
+    return [{"field": f, "delivery": g["delivery"], "call": g["call"], "found_on": g["found_on"]}
+            for f, g in zip(fields, got)]
 
 
 # The search split: each answer with a verdict, by whether search delivered

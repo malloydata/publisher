@@ -173,7 +173,7 @@ describe("--help", () => {
          }
       }
       // The API switches were missing before the text was generated.
-      expect(help).toContain("--serving-api-enabled, --no-serving-api-enabled");
+      expect(help).toContain("--role <value>");
       expect(help).toContain("--admin-api-enabled, --no-admin-api-enabled");
       expect(help).toMatch(
          /--port <n> +Port of the REST API and the web app\. \(default: 4000\)/,
