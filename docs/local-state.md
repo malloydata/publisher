@@ -164,8 +164,16 @@ Ordinary writes are ordered so that a crash part way through one never reads as 
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
 An environment created through the API mounts its packages under `publisher_data/.creating/` until
 its row is written. A delete of an environment or a versioned package moves its folder aside
-(`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. An environment delete cut before
-its row's delete is put back at the next boot. The check never reads a dot-named folder. A check that
+(`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
+folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
+and so is the package of an environment create cut after its row was written. A package delete that
+a further version's publish raced also removes that version's folder.
+
+On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
+remove in place, after the rows, that earlier releases did. That keeps these crash windows open:
+a crash or a failed remove there can still leave a folder no row names, and the next boot is then
+refused. The fallback is safe, since a refused boot changes nothing, but recovery is by hand (see
+below). The check never reads a dot-named folder. A check that
 cannot read the store does not refuse the boot, which may be a passing failure: it logs
 `store_rows_check_failed` at warn and skips the crash cleanup of folders no row names for that
 process, so none is removed.
