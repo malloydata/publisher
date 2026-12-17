@@ -284,6 +284,18 @@ describe("the locks each operation takes", () => {
       ).toEqual(["L3'(sales@1.1.0)", "L3(sales@1.1.0)"]);
    });
 
+   // SD-P2c: the re-check still loads under SD-L2 then SD-L3 (out of
+   // SD-P2c's scope), but its load no longer takes the folder's SD-L3': the
+   // folder is in place, and a load takes SD-L3' only to place a folder it
+   // fetched again. Until SD-P2c this entry also held
+   // "L2(sales) > L3(sales@1.0.0) > L3'(sales@1.0.0)".
+   it("a re-check of a version's inputs takes SD-L3 under SD-L2, and no SD-L3' for a folder in place", () => {
+      expect(trace["re-check a version's inputs"]).toEqual([
+         "L2(sales)",
+         "L2(sales) > L3(sales@1.0.0)",
+      ]);
+   });
+
    // Composite 3 (environment -> connections -> package) is a legal nest; the
    // reverse, SD-L1 under SD-L2, never happens.
    it("no operation takes SD-L1 while holding SD-L2", () => {
