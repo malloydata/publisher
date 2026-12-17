@@ -709,9 +709,17 @@ export class CatalogAdmin {
                session,
                name,
                this.ducklake(name, owner, dataPath),
-               { encrypted, dataInliningRowLimit: limit },
+               {
+                  encrypted,
+                  dataInliningRowLimit: limit,
+                  // Set by the ATTACH statement itself: a failure in the setup
+                  // after it (the storage secret) is this create's own, on the
+                  // catalog it just made, and is surfaced as it is.
+                  onAttached: () => {
+                     attached = true;
+                  },
+               },
             );
-            attached = true;
             // Whatever made a catalog in the window the lock cannot close (a
             // creator outside this API, between the check and the attach) is
             // refused before anything is written into it, when it says so.

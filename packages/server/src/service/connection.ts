@@ -344,13 +344,18 @@ export async function attachDuckLakeForCreate(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   settings: { encrypted: boolean; dataInliningRowLimit?: number },
+   settings: {
+      encrypted: boolean;
+      dataInliningRowLimit?: number;
+      onAttached?: () => void;
+   },
 ): Promise<void> {
    await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
       readOnly: false,
       origin: "storage-destination",
       encrypted: settings.encrypted,
       dataInliningRowLimit: settings.dataInliningRowLimit,
+      onAttached: settings.onAttached,
    });
 }
 

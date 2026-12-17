@@ -31,6 +31,7 @@ import {
    recordedCatalogSettings,
    recordedSchemaPaths,
 } from "../../../src/service/dialects/ducklake_catalog";
+import { IsolatedSessionConnection } from "../../../src/service/materialization/run/materialization_build_session";
 import { listStorageTables } from "../../../src/service/materialization/run/storage_admin";
 import { ownedTableComment } from "../../../src/service/materialization/run/table_ownership";
 import type { components } from "../../../src/api";
@@ -1152,6 +1153,55 @@ describe.skipIf(!SUPERUSER)(
             expect((await admin.getCatalog(name)).encrypted).toBe(first);
          });
       }
+
+      it("surfaces a storage failure after its own ATTACH as that failure, not as the catalog existing", async () => {
+         // The ATTACH creates the catalog; the storage secret after it fails.
+         // The catalog then exists, but it is this create's own.
+         const name = "ds_storage_fails";
+         const s3Admin = new CatalogAdmin({
+            catalogDatabase,
+            storage: {
+               s3Connection: {
+                  provider: "config",
+                  accessKeyId: "AKID",
+                  secretAccessKey: "SECRET",
+               },
+            },
+         });
+         const proto = IsolatedSessionConnection.prototype as unknown as {
+            runSQL: (sql: string, ...rest: unknown[]) => Promise<unknown>;
+         };
+         const real = proto.runSQL;
+         // The storage secret only, not the catalog database's, made before
+         // the ATTACH.
+         proto.runSQL = function (this: unknown, sql: string, ...rest) {
+            if (/CREATE OR REPLACE SECRET\s+\S*_storage\b/i.test(sql)) {
+               return Promise.reject(
+                  new Error("injected: storage secret failed"),
+               );
+            }
+            return real.call(this, sql, ...rest);
+         };
+         let error: unknown;
+         try {
+            await s3Admin
+               .createCatalog({
+                  name,
+                  dataPath: `s3://no-such-bucket/${name}/`,
+                  encrypted: false,
+               })
+               .catch((e) => (error = e));
+         } finally {
+            proto.runSQL = real;
+         }
+         expect(String(error)).toContain("injected: storage secret failed");
+         expect(error).not.toBeInstanceOf(CatalogAdminError);
+         // The ATTACH did make it: what the check found was this create's.
+         const found = await superuserQuery(
+            `select 1 from information_schema.tables where table_schema = '${name}' and table_name = 'ducklake_metadata'`,
+         );
+         expect(found.length).toBe(1);
+      });
 
       describe("schemas", () => {
          const catalog = "ds_schemas";
