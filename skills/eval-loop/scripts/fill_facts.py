@@ -6,7 +6,7 @@
 A fact is a number or a state worked out from other stored rows: where a
 change stands, which Scorecard counts for a run, a check's questions right on
 every try, a run's numbers (boxes/facts.py lists each with the rule that
-makes it). The loop fills them when a run ends. Run this after a rule
+makes it). R fills them after every command that stores a row. Run this after a rule
 changed, or on a record stored before the facts were: every fact is worked
 out again by today's rule, and each row's `fact_rules` says the rules and
 versions that made it.

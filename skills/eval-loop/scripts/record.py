@@ -1471,7 +1471,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
 
 # The stored facts (boxes/facts.py): each a column on the row of the box that owns it, worked out by one
 # rule of that box, and `fact_rules` naming each rule and version that made the row's facts. `check_item`
-# is one row a question of a check. fill_facts writes them; the loop fills them when a run ends.
+# is one row a question of a check. fill_facts writes them, after every command that stores a row (write_facts).
 for _table, _cols in fact_columns.COLUMNS.items():
     SCHEMA[_table][1].extend([*((c, t, V) for c, t, _, _ in _cols), (fact_columns.FACT_RULES, "varchar", V)])
 SCHEMA[fact_columns.CHECK_ITEM[0]] = (fact_columns.CHECK_ITEM[1], [

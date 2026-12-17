@@ -2,9 +2,9 @@
 
 Each fact is a column on the row of the box that owns it (COLUMNS), worked out by one rule of that box
 (RULES names the rule and its version, and each row says so in `fact_rules`). `derive` makes all of them
-from a record's stored rows and changes nothing; record.py's `fill_facts` writes them. The loop fills
-them when a run ends, and `R facts` fills them for a stored record: a rule that changed is run again
-from what is stored, and the row then says the new version.
+from a record's stored rows and changes nothing; record.py's `fill_facts` writes them. R fills them after
+every command that stores a row (record.write_facts), and fill_facts.py fills them for a stored record: a
+rule that changed is run again from what is stored, and the row then says the new version.
 
 A fact is keyed on names the run gave (a run's label, a check's number, a candidate's id), never on a
 Measurement's id: that id holds the time the run was recorded, so it changes when R records the same
