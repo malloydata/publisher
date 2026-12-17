@@ -5,8 +5,10 @@
  * How much each deprecated feature is still used: the evidence for deleting
  * it, or for not deleting it yet.
  *
- * Each feature is counted inside the seam that keeps it alive, so deleting the
- * seam deletes its counting, and its value here goes with it:
+ * Each feature is a counted use of the deprecation register
+ * (deprecations/registry.ts; docs/deprecations.md lists them all), counted
+ * inside the seam that keeps it alive, so deleting the seam deletes its
+ * counting. Among them:
  *
  * - A request: a Console page load on a `dashboards/<name>` or
  *   `notebooks/<name>` alias of a report, counted by the server's app
@@ -31,25 +33,15 @@
  * Lazily created for the same reason as {@link ./query_cap_metrics}.
  */
 
+import type { DeprecatedFeature } from "./deprecations/registry";
 import { lazyCounter, resetInstrumentsForTesting } from "./telemetry";
 import { assertTestSeam } from "./test_seam";
 
-export type DeprecatedFeature =
-   | "console_alias"
-   | "malloynb"
-   | "explores"
-   | "queryable_sources"
-   | "agents"
-   | "skills_dir"
-   | "filter_annotation"
-   | "filter_params"
-   | "bypass_filters"
-   | "package_patch"
-   | "environment_reload"
-   | "build_instruction_destination"
-   | "extract_generation"
-   | "extract_generation_entry"
-   | `config:${string}`;
+/**
+ * A feature label: a counted use of the deprecation register
+ * (deprecations/registry.ts), so a label nothing registers does not compile.
+ */
+export type { DeprecatedFeature };
 
 const counter = lazyCounter(
    "publisher_deprecated_usage_total",

@@ -179,9 +179,15 @@ describe("every extract code is classified", () => {
                !entry.name.endsWith(".spec.ts") &&
                entry.name !== "api.ts"
             ) {
-               for (const m of fs
-                  .readFileSync(full, "utf8")
-                  .matchAll(/"(extract-[a-z]+(?:-[a-z]+)*)"/g)) {
+               let text = fs.readFileSync(full, "utf8");
+               // A deprecation register row's id (`id: "extract-generation"`)
+               // names the row, not a code.
+               if (full.endsWith(path.join("deprecations", "registry.ts"))) {
+                  text = text.replace(/^\s*id: ".*$/gm, "");
+               }
+               for (const m of text.matchAll(
+                  /"(extract-[a-z]+(?:-[a-z]+)*)"/g,
+               )) {
                   found.add(m[1]);
                }
             }
