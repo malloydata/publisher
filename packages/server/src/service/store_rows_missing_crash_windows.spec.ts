@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
+import { parseEnvironmentName } from "./identity";
 import { VersionStore } from "./versions/version_store";
 import { EnvironmentRepository } from "../storage/duckdb/EnvironmentRepository";
 import { PackageRepository } from "../storage/duckdb/PackageRepository";
@@ -437,5 +438,16 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(
          fs.existsSync(path.join(environmentDir(), "sales", "publisher.json")),
       ).toBe(true);
+      // And listed, with a row of its own, so it is served after any boot.
+      const listed = async () =>
+         (
+            await (
+               await store!.getEnvironment(parseEnvironmentName(ENV))
+            ).listPackages()
+         ).map((p) => p.name);
+      expect(await listed()).toEqual(["sales"]);
+      await closeStore();
+      await boot();
+      expect(await listed()).toEqual(["sales"]);
    }, 60_000);
 });

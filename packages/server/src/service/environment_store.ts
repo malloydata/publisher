@@ -502,7 +502,8 @@ async function moveStagedPackages(
    environmentPath: string,
    /** Leave an entry already in the environment, rather than replace it. */
    options: { keepExisting?: boolean } = {},
-): Promise<void> {
+): Promise<string[]> {
+   const moved: string[] = [];
    for (const entry of await fs.promises.readdir(staged)) {
       if (entry.startsWith(".")) continue;
       const target = safeJoinUnderRoot(environmentPath, entry);
@@ -515,8 +516,10 @@ async function moveStagedPackages(
       }
       await clearMountTarget(target);
       await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
+      moved.push(entry);
    }
    await removeSetAside(staged);
+   return moved;
 }
 
 /** `0.0.0.0`/`::` bind every interface; a script needs a host it can dial. */
@@ -3507,15 +3510,18 @@ export class EnvironmentStore
          .readdir(creating)
          .catch(() => [] as string[]);
       if (entries.length > 0) {
-         const stored = new Set(
-            (await this.storageManager.getRepository().listEnvironments()).map(
-               (row) => row.name,
-            ),
+         const repository = this.storageManager.getRepository();
+         const stored = new Map(
+            (await repository.listEnvironments()).map((row) => [
+               row.name,
+               row.id,
+            ]),
          );
          for (const entry of entries) {
             // `<name>-<uuid>`: a UUID is 36 characters.
             const name = entry.slice(0, -37);
-            if (!name || !stored.has(name)) continue;
+            const environmentId = name ? stored.get(name) : undefined;
+            if (!name || environmentId === undefined) continue;
             try {
                assertSafePackageName(name);
                const environmentPath = path.join(
@@ -3524,11 +3530,17 @@ export class EnvironmentStore
                   name,
                );
                await fs.promises.mkdir(environmentPath, { recursive: true });
-               await moveStagedPackages(
+               const moved = await moveStagedPackages(
                   path.join(creating, entry),
                   environmentPath,
                   { keepExisting: true },
                );
+               // Their rows, which the cut create never wrote (as
+               // writePackageRows would have): the restore below registers
+               // stored packages only, so without one a package is unlisted.
+               for (const packageName of moved) {
+                  await repository.ensurePackage(environmentId, packageName);
+               }
                logger.warn(
                   "Moved in the packages of an environment whose create did not finish",
                   { environmentName: name },
