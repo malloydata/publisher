@@ -755,7 +755,14 @@ when the broken binding is upstream, the input a build reads:
     of them. A `refuse` rollup, persisted view or named query refuses
     the queries it covers the same way;
   - an **extract or ingest** source, whose data lives only in its copy, has no warehouse to fall
-    back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding.
+    back to, and is refused: `409 SOURCE_REFUSED` with `load-table-expired` or the finding;
+  - a **dbt-provided** source (a `#(pipeline) dbt=` injection point) is refused the same way, in
+    place and in generations mode alike: a pipeline output is never live, since it has no Malloy
+    query behind it, only the relation the pipeline wrote, and its fallback is `refuse`, fixed
+    (decided, planned; [freshness](freshness.md#5-open-decisions), Decision 13). In place this is
+    new: the source warns first, answering from the relation as it stands, and is refused with the
+    freshness load failures planned for 0.28.0. A warehouse-backed stored table over a dbt output
+    keeps its own fallback above, its own query reading the dbt relation.
 - **A rollup** follows the same rule for the queries it covers. A query the rollup cannot answer
   (a `select:` or `index:` stage, or a `having:` that aggregates, say) falls to its base source,
   which follows the same rule under its own fallback, whether or not the rollup's table is built:
@@ -764,7 +771,7 @@ when the broken binding is upstream, the input a build reads:
   dependents.
 - **During a dbt run,** [dbt roadmap S7](dbt-roadmap.md#the-open-source-primitives) applies: within
   the bound the last good table answers; past it, a warehouse-backed source under `live` answers
-  live, marked `upstream_rebuilding`, and an extract or ingest source is refused.
+  live, marked `upstream_rebuilding`, and an extract, ingest or dbt-provided source is refused.
 
 `refuse` changes only the case where no stored table satisfies the contract: within the bound,
 the table still answers, marked stale past the window ([freshness](freshness.md), Decision 6).
@@ -786,8 +793,8 @@ table and extract generation. A stored table that declares a freshness window an
 `freshness.max` takes a default bound of twice its declared window, unless the author sets one, and is
 treated past it exactly as past an explicit bound ([freshness](freshness.md), Decision 12). At that instant it removes the stored table's binding, with
 `load-table-expired`. A warehouse-backed source then answers live if `live` applies and its
-upstream is healthy, and is refused under `refuse`; an extract or ingest source is refused, `409 SOURCE_REFUSED` with
-`load-table-expired`. The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
+upstream is healthy, and is refused under `refuse`; an extract, ingest or dbt-provided source is refused, `409 SOURCE_REFUSED` with
+`load-table-expired` (a dbt-provided source: planned, freshness Decision 13). The binding heals when a new build lands and passes the check. Every replica computes the instant from the same
 binding record, so no replica answers differently and nothing is retried on another replica.
 Staleness stays separate: past the window and within the bound, the table still serves, marked
 stale on the path report's `servedBy` and in the access record (`stale: true`), and the handle stays bound ([§1](#1-the-rule-and-its-terms)). An

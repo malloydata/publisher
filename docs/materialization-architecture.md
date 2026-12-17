@@ -320,7 +320,10 @@ rollup or a persisted query may read a dbt output. In place, it is an ordinary s
 table input, rebuilt on "new data arrived". In the dbt child's opt-in generations mode, it is built
 in the same run as the generation it reads and bound with it in one manifest. A stored table over
 an extract's reader stays refused ([extracts](extracts.md#stored-tables-over-an-extract))
-([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
+([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)). Such a stored table keeps its own fallback, its own
+query reading the dbt relation under `live` ([freshness](freshness.md#5-open-decisions), Decision 6);
+a source over the dbt output itself is never live, and is refused past its bound, in place and in
+generations mode alike (decided, planned; Decision 13).
 
 **Decision 3 (decided for 0.25.0): the serve verdict in v1.** v1 status carries one verdict per
 planned table of every kind, extracts included, as `VersionStatus.serveVerdicts`, replacing the

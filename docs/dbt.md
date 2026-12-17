@@ -168,8 +168,17 @@ its handle to the relation the run actually wrote (`results[].relation_name` in
 `run_results.json`). Package versions share these relations, as they do today (relayed, to confirm). The contracts and generated files follow the layout the semantic-interop design sets out (its proposal 9): the contracts in `contracts/<connection>.malloy`, and the generated semantics in
 `generated/dbt/`.
 
-**What in place cannot promise.** dbt writes a relation before Publisher can check it. A live
-source over a dbt relation sees a changed shape from the moment dbt replaces the relation, until
+**Past its bound, a source over an in-place relation is refused** (decided, planned; freshness
+Decision 13). A dbt output is never live: it has no Malloy query behind it, only the relation dbt
+wrote. So a source over it serves the relation within its bound, and past its `freshness.max`
+(Decision 12's default of twice its window applies) it is refused, `409 SOURCE_REFUSED` with
+`load-table-expired`, as an extract or ingest source is, rather than answering from an old relation
+indefinitely. The enforcement follows the freshness schedule: a warning first, while the source
+keeps answering from the old relation, then refusal, with the load failures planned for 0.28.0.
+A stored table over the relation follows its own fallback ([§8](#8-freshness-and-scheduling)).
+
+**What in place cannot promise.** dbt writes a relation before Publisher can check it. A plain
+source over a dbt relation (one with no stored table of its own) sees a changed shape from the moment dbt replaces the relation, until
 Publisher's check refuses the handle. Stored tables over it are protected, since the run does not
 rebuild them over a relation that fails its contract ([inputs §4](inputs.md#4-the-binding-check)).
 Two things narrow the window:
@@ -223,8 +232,9 @@ alias views, which the swap repoints.
   over one answers as before a provider's first build. The same holds for any node, incremental
   included, that a later run selects and no bound generation holds: with nothing to clone, it is
   built in full in the new generation.
-- **A dependent reads only a bound generation.** What it answers past its bound is open
-  ([freshness](freshness.md#5-open-decisions), Decision 13).
+- **A dependent reads only a bound generation.** Past its bound, a source over a dbt relation is
+  refused rather than answering from that generation, as in place (decided, planned;
+  [freshness](freshness.md#5-open-decisions), Decision 13).
 
 How a generation's schema is named, and when an unbound generation is reclaimed, is open
 ([§11](#11-open-decisions)).
@@ -374,7 +384,17 @@ persisted query) may read a dbt output.
   planned freshness design v1 makes the cadence ([freshness](freshness.md#5-open-decisions),
   Decision 3). There is no `dbt.schedule` key.
 - **`dataAsOf` is the run's start** (freshness Decision 10; [§4](#4-plan-run-and-manifest)).
-- **Past the bound,** in either mode, is freshness Decision 13 (open).
+- **Past the bound, a dbt-provided source is refused, in either mode** (freshness Decision 13;
+  planned). A dbt output is never live, so past its `freshness.max`, or Decision 12's default of
+  twice its window, a source over it answers `409 SOURCE_REFUSED` with `load-table-expired`, as an
+  extract or ingest source does. `freshness.fallback` does not apply to it: a pipeline's fallback
+  is `refuse`, fixed. In place, enforcement warns first and refuses with the freshness load failures
+  planned for 0.28.0 ([§3](#3-where-the-data-lands)); in generations mode, a source past its bound
+  is refused rather than answering from its bound generation.
+- **A stored table over a dbt output keeps its own fallback** (freshness Decision 6). Past its own
+  bound, a warehouse-backed stored table over a dbt output answers live under `live`: its own query
+  reading the dbt relation (in generations mode, the bound generation's). That is the stored table's
+  fallback, not the dbt source's.
 
 On the external path, a cadence is the external scheduler's; the `freshness.*` keys still say how
 stale a dependent's answer may be.

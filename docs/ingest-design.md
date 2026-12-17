@@ -114,8 +114,8 @@ the load fails, `pipeline-landing-invalid`, naming what is missing. The note sit
 `freshness.window=`, resolved as an extract's, and `freshness.max=`, from the note; with no max, the bound is twice the
 window ([freshness](freshness.md#5-open-decisions), Decision 12). Every other key fails the load,
 `pipeline-unknown-key`: mode, key, cursor, lag and floor are the dlt resource's hints. A pipeline's fallback resolves
-to `refuse`, fixed, as an extract's does ([freshness](freshness.md#5-open-decisions), Decision 6), so `neverLive`
-derives from it, and `freshness.fallback` on the note is an unknown key.
+to `refuse`, fixed, as an extract's and a dbt output's do ([freshness](freshness.md#5-open-decisions), Decisions 6
+and 13): a pipeline output is never live. So `neverLive` derives from it, and `freshness.fallback` on the note is an unknown key.
 
 **The type is the declared contract and the field list.** Its columns become dlt's column hints under
 `data_type: "freeze"`, so a value that doesn't fit fails its range rather than landing in a variant column

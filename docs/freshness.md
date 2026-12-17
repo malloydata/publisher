@@ -220,8 +220,8 @@ source: orders_fact is duckdb.table('orders') extend { … }
 
 - **Fresh** (inside its window): the stored table answers.
 - **Stale** (past its window, inside its bound): the stored table answers, marked stale.
-- **Expired** (past its bound): live, or a refusal under `refuse`. An extract or ingested table
-  always refuses.
+- **Expired** (past its bound): live, or a refusal under `refuse`. An extract, an ingested table
+  or a dbt output always refuses (Decision 13).
 
 Age counts from the original data: a table built from another stored table is as old as that
 table's data. A table with no window is built once, at publish, and serves until the package is
@@ -420,12 +420,12 @@ where they differ.
 | 5 | schedule beside freshness | settled by v1: never both, and the load fails (§3.6, item 1) |
 | 6 | `live` survives, `refuse` opts out | decided, below; built in 0.25.0 |
 | 7 | a reader fresher than its input | settled by v1: the load fails (§3.4) |
-| 8 | a missed occurrence | open; today the standalone scheduler coalesces |
+| 8 | a missed occurrence | decided, below: coalesce, as the standalone scheduler already does |
 | 9 | crons on one shared table | settled by v1: one package schedule, no cron per table |
 | 10 | S6's `asOf` | decided, below |
 | 11 | adopt the `refresh.*` keys | settled by v1: not adopted |
 | 12 | a default bound | decided, below; built in 0.25.0 |
-| 13 | a dbt-provided source past its bound | open, below |
+| 13 | a dbt-provided source past its bound | decided, below: refused, in both dbt modes; planned |
 
 A rebuilt table swaps in only if its error-severity `#(test)`s pass: that is the
 [testing design](testing-design.md#decided)'s D8, unchanged by v1.
@@ -455,6 +455,19 @@ live, marked `upstream_rebuilding`; an extract or ingest source is refused
 `refuse` changes only the case past the bound: within it the table still answers. `refuse` is a
 new value, its name signed off; the retired `fail` stays retired.
 
+**Decision 8 (decided): a missed occurrence coalesces.** However many occurrences of a package
+schedule were missed, because the server was down, the previous fire was still running, or the
+stampede guard held it to a later sweep, the scheduler fires once, as soon as it can, never once per
+missed occurrence. This is what the standalone scheduler does
+(`service/materialization/run/materialization_scheduler.ts`): after a restart it takes the schedule
+up again from the newest recorded fire, so a schedule that came due during the downtime fires once;
+a fire that comes due while the previous one is still running is skipped and counted
+(`skippedFires` on the log line when that fire returns), and the schedule fires again once the long
+fire returns if an occurrence passed meanwhile; a schedule the stampede guard holds stays due and
+fires once on a later sweep. A host's scheduler is to behave the same, since status reports
+`nextDueAt` alike for both (§3.3): a missed fire shows as past due until the one fire that covers
+it.
+
 **Decision 10 (decided): S6's `asOf` is the run's start.** `dataAsOf` is the run's start, never a
 later time. A run of the [dbt child](dbt.md#4-plan-run-and-manifest) uses the time Publisher started
 the child process. The external route uses `metadata.invocation_started_at` from
@@ -467,16 +480,30 @@ later time. In the dbt child's generations mode, a relation carried forward by `
 `freshness.window` and no `freshness.max` is bound at twice its window. Past that bound it is treated
 exactly as past an explicit one, by Decision 6. The default applies to dbt-provided sources too.
 
-**Decision 13 (open): a dbt-provided source past its bound.** Its bound comes from the
-`freshness.*` keys on its `#(pipeline) dbt=` injection point, with Decision 12's default. In place
-there is no past-bound question: a plain source over an in-place dbt relation reads it live while
-its contract check passes, and is refused when the check fails
-([inputs §5](inputs.md#5-serving-and-refusal)); a stored table over it follows Decision 6. In the
-opt-in generations mode, a source over a dbt relation reads only a bound generation, so the question
-is what "live" means there. Decision 6 stands either way: a warehouse-backed stored table over a
-bound generation can still answer live, on that generation, under `live`. A plain source over a
-generation, past its bound, could:
-(a) keep answering from the bound generation, marked stale, since the generation is the data
-itself;
-(b) be refused, as an extract or ingest source is;
-(c) answer from the bound generation under `live`, and be refused under `refuse`.
+**Decision 13 (decided, planned): a dbt-provided source past its bound is refused, in both dbt
+modes.** Its bound comes from the `freshness.*` keys on its `#(pipeline) dbt=` injection point, with
+Decision 12's default. A `#(pipeline)` output is like an extract: it is never live. Live means
+running a source's own query against its upstream instead of reading a stored table, and a pipeline
+output has no Malloy query behind it, only the relation the pipeline wrote. So past its
+`freshness.max`, a source over a dbt output is refused, `409 SOURCE_REFUSED` with
+`load-table-expired`, as an extract or ingest source is.
+
+- **In generations mode** (opt-in), a source over a dbt relation reads only a bound generation, and
+  past its bound it is refused rather than answering from that generation.
+- **In place** (the default), a source over a dbt relation reads the relation dbt last wrote. It
+  gains bound enforcement: past its bound it is refused, where before this decision it had no
+  past-bound question and answered from an old relation indefinitely. In-place enforcement follows
+  the freshness enforcement schedule (§3.6): first a warning, while the source keeps answering from
+  the old relation, then refusal, with the load failures planned for 0.28.0. Before enforcement, a
+  source past its bound answers from the relation as it stands, and the warning names it.
+- **`freshness.fallback` does not decide it.** `fallback` applies only where a live answer exists
+  (Decision 1), and a pipeline output has none, so the option of answering under `live` and
+  refusing under `refuse` is rejected. As on `#(pipeline) dlt=`, a pipeline's fallback is `refuse`,
+  fixed.
+- **Decision 6 is unchanged.** A warehouse-backed stored table built over a dbt output
+  (`#(materialize)`, a rollup, a persisted query) can still answer live past its own bound under
+  `live`: its own query reading the dbt relation. That is the stored table's fallback, not the
+  pipeline source's, and it reads the relation as dbt last wrote it.
+
+None of this is built: `#(pipeline)` is reserved and read by nothing, so no dbt-provided source
+exists yet to refuse ([dbt §8](dbt.md#8-freshness-and-scheduling)).
