@@ -485,6 +485,8 @@ const CREATING_DIR_NAME = ".creating";
  * settled at boot (settleDeletedEnvironments).
  */
 const DELETING_DIR_NAME = ".deleting";
+/** In a `.deleting/` entry: written once the delete's row is gone. */
+const DELETE_COMMITTED = ".delete-committed";
 
 /** Remove a dot-named folder this store set aside; a failure is logged. */
 async function removeSetAside(dir: string): Promise<void> {
@@ -1739,6 +1741,9 @@ export class EnvironmentStore
             // documented way to discard them, which wipes them above.
             await this.checkStoreRowsMissing(
                existingEnvironments,
+               // A committed create's packages, which its replay registers
+               // after this check: theirs are rows it has yet to write.
+               await this.packagesOfCommittedCreates(existingEnvironments),
                configuredOnThisBoot(
                   environmentManifest.environments,
                   operatorRows.length > 0,
@@ -2028,6 +2033,7 @@ export class EnvironmentStore
     */
    private async checkStoreRowsMissing(
       existingEnvironments: DbEnvironment[],
+      creating: ReadonlyMap<string, readonly string[]>,
       configured: Map<string, Set<string>>,
    ): Promise<void> {
       if (!this.storageManager.catalogIsEmbedded()) return;
@@ -2038,7 +2044,13 @@ export class EnvironmentStore
          const storedVersions = new Map<string, Map<string, Set<string>>>();
          for (const row of existingEnvironments) {
             const packages = await repository.listPackages(row.id);
-            stored.set(row.name, new Set(packages.map((p) => p.name)));
+            stored.set(
+               row.name,
+               new Set([
+                  ...packages.map((p) => p.name),
+                  ...(creating.get(row.name) ?? []),
+               ]),
+            );
             const versions = new Map<string, Set<string>>();
             for (const version of await repository.listVersionsByEnvironment(
                row.id,
@@ -2070,6 +2082,45 @@ export class EnvironmentStore
       if (refusal) throw refusal;
    }
 
+   /** Each `.creating/` stage: its entry, the environment it is for, its path. */
+   private async creatingStages(): Promise<
+      { entry: string; name: string; stage: string }[]
+   > {
+      const creating = path.join(
+         this.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         CREATING_DIR_NAME,
+      );
+      const entries = await fs.promises
+         .readdir(creating)
+         .catch(() => [] as string[]);
+      // `<name>-<uuid>`: a UUID is 36 characters.
+      return entries.map((entry) => ({
+         entry,
+         name: entry.slice(0, -37),
+         stage: path.join(creating, entry),
+      }));
+   }
+
+   /**
+    * The packages each committed create (its environment has a row) records
+    * in its stage, by environment.
+    */
+   private async packagesOfCommittedCreates(
+      existingEnvironments: DbEnvironment[],
+   ): Promise<Map<string, string[]>> {
+      const stored = new Set(existingEnvironments.map((row) => row.name));
+      const packages = new Map<string, string[]>();
+      for (const { name, stage } of await this.creatingStages()) {
+         if (!stored.has(name)) continue;
+         const record = await readCreateRecord(stage);
+         if (record) {
+            packages.set(name, [...(packages.get(name) ?? []), ...record]);
+         }
+      }
+      return packages;
+   }
+
    /**
     * Settle what interrupted writes left aside (#2345), after the check for
     * lost rows: first decide, for every leftover, whether it can be settled
@@ -2084,6 +2135,15 @@ export class EnvironmentStore
     * are gone its folder goes, but only when the rows are authoritative
     * (rowsAreAuthoritative); otherwise the rows may be what the store lost
     * (refused).
+    *
+    * An environment create's stage (`.creating/`): with its environment's
+    * row, its packages move in and are registered, unless its record cannot
+    * be read or a package is both staged and in place (refused). With no row,
+    * it goes when it has no record (the create never reached its row) or the
+    * rows are authoritative; otherwise its row may be one the store lost
+    * (refused). An environment delete's folder (`.deleting/`): with its row,
+    * it goes back, unless its folder was made again (refused); with none, it
+    * goes when the rows are authoritative, and is refused otherwise.
     */
    private async settleInterruptedWrites(
       existingEnvironments: DbEnvironment[],
@@ -2152,8 +2212,74 @@ export class EnvironmentStore
             }
          }
       }
+      const storedEnvironments = new Set(
+         existingEnvironments.map((row) => row.name),
+      );
+      for (const { name, stage } of await this.creatingStages()) {
+         const record = await readCreateRecord(stage);
+         if (storedEnvironments.has(name)) {
+            if (record === undefined) {
+               unsettled.push({
+                  path: relative(stage),
+                  reason: `the packages of environment '${name}', whose create committed its row and did not finish, with a record (${CREATE_RECORD}) that cannot be read`,
+                  recovery: `Move each package folder in it to ${PUBLISHER_DATA_DIR}/${name}/, remove ${relative(stage)}, start, and publish any package that is not listed again.`,
+               });
+               continue;
+            }
+            const both: string[] = [];
+            for (const entry of await fs.promises
+               .readdir(stage)
+               .catch(() => [] as string[])) {
+               if (entry.startsWith(".")) continue;
+               if (await pathPresent(path.join(data, name, entry))) {
+                  both.push(entry);
+               }
+            }
+            if (both.length > 0) {
+               unsettled.push({
+                  path: relative(stage),
+                  reason: `the packages of environment '${name}', whose create did not finish, where ${both.map((b) => `'${b}'`).join(", ")} is both staged and already in ${PUBLISHER_DATA_DIR}/${name}/`,
+                  recovery: `Keep the copy to serve in ${PUBLISHER_DATA_DIR}/${name}/, move the other out of ${PUBLISHER_DATA_DIR}/, and start again.`,
+               });
+            }
+         } else if (record !== null && !authoritative) {
+            unsettled.push({
+               path: relative(stage),
+               reason: `the packages of environment '${name}', whose create reached its row, which publisher.db does not have; it opened with no write-ahead log, so the row may be one it lost`,
+               recovery: `If the create was not meant to stand, remove ${relative(stage)}. If it was, restore publisher.db with its publisher.db.wal from the same backup; or move the package folders out of ${PUBLISHER_DATA_DIR}/, remove ${relative(stage)}, start, create the environment, and publish them again. Then start again.`,
+            });
+         }
+      }
+      const deleting = path.join(data, DELETING_DIR_NAME);
+      for (const entry of await fs.promises
+         .readdir(deleting)
+         .catch(() => [] as string[])) {
+         // `<name>-<uuid>`: a UUID is 36 characters.
+         const name = entry.slice(0, -37);
+         const aside = path.join(deleting, entry);
+         if (storedEnvironments.has(name)) {
+            if (await pathPresent(path.join(data, name))) {
+               unsettled.push({
+                  path: relative(aside),
+                  reason: `the folder of environment '${name}', set aside by a delete that did not commit (its row remains), while ${PUBLISHER_DATA_DIR}/${name}/ was made again meanwhile`,
+                  recovery: `Keep the copy to serve at ${PUBLISHER_DATA_DIR}/${name}/, move the other out of ${PUBLISHER_DATA_DIR}/, and start again.`,
+               });
+            }
+         } else if (
+            !authoritative &&
+            !(await pathPresent(path.join(aside, DELETE_COMMITTED)))
+         ) {
+            unsettled.push({
+               path: relative(aside),
+               reason: `the folder of environment '${name}', set aside by a delete; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
+               recovery: `If the delete was meant, remove ${relative(aside)}. If not, restore publisher.db with its publisher.db.wal from the same backup; or move ${relative(aside)} out of ${PUBLISHER_DATA_DIR}/, start, create the environment, and publish its packages again. Then start again.`,
+            });
+         }
+      }
       if (unsettled.length > 0) throw new RecoveryUnsettledError(unsettled);
 
+      await this.settleCreatingEnvironments();
+      await this.settleDeletedEnvironments();
       for (const [environmentPath, packages] of environments) {
          await Environment.settlePackageDeletes(
             environmentPath,
@@ -2772,10 +2898,6 @@ export class EnvironmentStore
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
       await fs.promises.mkdir(uploadDocsPath, { recursive: true });
-      if (!reInit) {
-         await this.settleCreatingEnvironments();
-         await this.settleDeletedEnvironments();
-      }
    }
 
    public async listEnvironments(
@@ -3678,6 +3800,14 @@ export class EnvironmentStore
          }
          throw error;
       }
+      // Its row's delete committed: said in the folder set aside, so a boot
+      // that finds it left (a failed remove, a crash) removes it whatever
+      // the store's log (#2345).
+      if (aside) {
+         await fs.promises
+            .writeFile(path.join(aside, DELETE_COMMITTED), "")
+            .catch(() => {});
+      }
       const removing = aside ?? environmentPath;
       if (removing) {
          try {
@@ -3731,12 +3861,13 @@ export class EnvironmentStore
    }
 
    /**
-    * At boot, before the check for lost rows: each environment folder a
+    * At boot, after the check for lost rows: each environment folder a
     * delete moved aside. One whose row is still stored (the process stopped
     * before the row's delete) is put back; the rest are removed.
     */
    /**
-    * At boot, before the check for lost rows: each environment create a
+    * At boot, after the check for lost rows and settleInterruptedWrites
+    * decision: each environment create a
     * crash cut while its packages were still under `.creating/`. One whose
     * row was written (cut after the row, before the move) gets its packages
     * moved in, none replacing what is there; one with no row is removed.
@@ -3847,14 +3978,10 @@ export class EnvironmentStore
             PUBLISHER_DATA_DIR,
             name,
          );
-         if (
-            name &&
-            stored.has(name) &&
-            !(await fs.promises
-               .lstat(target)
-               .then(() => true)
-               .catch(() => false))
-         ) {
+         if (name && stored.has(name)) {
+            // Made again meanwhile: both are kept (the boot's check refuses
+            // before this runs).
+            if (await pathPresent(target)) continue;
             try {
                assertSafePackageName(name);
                await fs.promises.rename(path.join(deleting, entry), target);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it, spyOn, type Mock } from "bun:test";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -381,7 +382,82 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(mounted()).toBe(true);
       expect(cut).toBe(true);
 
-      await expectNextBootServes();
+      // A crash leaves the log, whose rows say the row never committed.
+      restoreSpies();
+      await closeStore();
+      nextOpenReplaysTheLog();
+      const again = await boot();
+      expect(again.recoveryUnsettled).toBeUndefined();
+      expect((await again.getStatus()).initialized).toBe(true);
+      expect(
+         fs.existsSync(path.join(serverRoot, "publisher_data", ".creating")),
+      ).toBe(false);
+   }, 60_000);
+
+   it("a boot refused for lost rows settles nothing first", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      await publish(environment, "sales", "2.0.0");
+      // The store loses the package's rows.
+      await s.deletePackageFromDatabase(ENV, "sales");
+      // And a committed environment delete left its folder aside.
+      const aside = path.join(
+         serverRoot,
+         "publisher_data",
+         ".deleting",
+         `other-${crypto.randomUUID()}`,
+      );
+      fs.mkdirSync(aside, { recursive: true });
+      fs.writeFileSync(path.join(aside, ".delete-committed"), "");
+
+      await expectNextBootRefused();
+      expect(fs.existsSync(aside)).toBe(true);
+   }, 60_000);
+
+   it("an environment create cut at its row, opened with no log, is refused before anything is settled", async () => {
+      const s = await emptyBoot();
+      // The crash: the row write never returns.
+      let cut = false;
+      spy(
+         spyOn(
+            EnvironmentRepository.prototype,
+            "createEnvironment",
+         ).mockImplementation(() => {
+            cut = true;
+            return new Promise(() => {});
+         }),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      for (let i = 0; i < 200 && !cut; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(cut).toBe(true);
+      // And an environment delete cut before its row went.
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      const deleting = path.join(serverRoot, "publisher_data", ".deleting");
+      fs.mkdirSync(path.join(deleting, `other-${crypto.randomUUID()}`), {
+         recursive: true,
+      });
+      const before = [fs.readdirSync(creating), fs.readdirSync(deleting)];
+
+      restoreSpies();
+      await closeStore();
+      const again = await boot();
+      // The row may be one a store with no log lost: refused, and neither
+      // the create's stage nor the delete's folder was settled.
+      expect(again.recoveryUnsettled).toBeDefined();
+      expect([fs.readdirSync(creating), fs.readdirSync(deleting)]).toEqual(
+         before,
+      );
+      expect(
+         fs.existsSync(
+            path.join(creating, before[0]![0]!, "sales", "publisher.json"),
+         ),
+      ).toBe(true);
    }, 60_000);
 
    async function environmentWithPackage(): Promise<EnvironmentStore> {

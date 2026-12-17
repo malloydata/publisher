@@ -148,8 +148,8 @@ crashed first publish (an environment folder with no row, more than one versione
 folder with more than one version, or any versioned one after an open with no `.wal`), it logs
 `store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders (the first ten,
 and how many more) and the ways to recover, and exits with code 1, without serving. It refuses before
-the crash cleanup runs, so no package folder is removed (an environment create or delete a crash cut
-part way is still settled first, under `.creating/` and `.deleting/`). `publisher.db` itself is opened,
+the crash cleanup runs and before anything an interrupted write left aside (under `.creating/`,
+`.deleting/`, `.retired/`) is settled, so no folder is removed or moved. `publisher.db` itself is opened,
 migrated and closed as on any boot, so the next boot is refused again until one of the fixes below is
 made, and a backup to restore is the one taken with its `.wal`, not what the refused boot left. A
 package folder in the layout before versions (a `publisher.json` at its top) is not counted unless its
@@ -175,7 +175,11 @@ and registers every package the record names that is in place, the ones the crea
 in too. A delete of an environment or a versioned package moves its folder aside
 (`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
 folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
-and so is the package of an environment create cut after its row was written. A package delete
+and so is the package of an environment create cut after its row was written. An environment delete marks its folder aside (`.delete-committed`) once
+its row is gone, so a folder a failed remove left is removed at the next boot whatever the log. A
+create's stage with a record and no row is removed only after an open that replayed a `.wal`; after
+one with no `.wal` the boot is refused (`recovery_unsettled`), and so is a delete's folder whose row is
+gone with no such mark. A package delete
 writes its intent (`<env>/.staging/.deleting/<pkg>`, naming its `.retired/` entry) before its folder
 goes aside, and removes it once its rows' delete commits or the folder is back; a boot settles each
 intent left by the rows, and the sweep keeps it and its entry until then. From the move aside to the

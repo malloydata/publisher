@@ -1505,8 +1505,9 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
   missing or torn, as a copy or restore that took `publisher.db` alone after a crash leaves it) prints
   `PUBLISHER_INIT_FAILED` naming the folders and the fix, logs `store_rows_missing` at error level, and
   exits with code 1 without serving, keeping every package folder: it refuses before the crash cleanup
-  that removes a folder with no row (a create or delete of an environment cut part way is still
-  settled first). See
+  that removes a folder with no row, and before anything an interrupted write left aside is settled.
+  A leftover the boot cannot prove uncommitted is refused the same way, logging `recovery_unsettled`
+  with each path and its recovery step. See
   [local-state.md](local-state.md#the-recovery-contract) for how to recover.
 - On a Node older than 24 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>`
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
