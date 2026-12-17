@@ -69,13 +69,15 @@ describe("isForbiddenAddress", () => {
       "::ffff:0:6464:64c8",
       "::6464:64c8",
       "64:ff9b::6464:64c8",
-      // Azure's WireServer, Oracle's metadata address and the local-use NAT64 prefix.
+      // Azure's WireServer and Oracle's metadata address.
       "168.63.129.16",
       "192.0.0.192",
       "::ffff:192.0.0.192",
       "::ffff:168.63.129.16",
-      "64:ff9b:1::1",
-      "64:ff9b:1:ffff::1",
+      // The local-use NAT64 prefix, judged by the IPv4 address it carries (RFC 6052's /48 layout, which skips bits 64-71).
+      "64:ff9b:1:a9fe:a9:fe00::",
+      "64:ff9b:1:6464:64:c800::",
+      "64:ff9b:1:a83f:81:1000::",
    ])("refuses %s", (address) => {
       expect(isForbiddenAddress(address)).toBe(true);
    });
@@ -96,6 +98,10 @@ describe("isForbiddenAddress", () => {
       "168.63.129.17",
       "192.0.0.193",
       "64:ff9b:2::1",
+      // The local-use NAT64 prefix in front of private IPv4: 10.0.0.5, 192.168.1.1 and 127.0.0.1.
+      "64:ff9b:1:a00:0:500::",
+      "64:ff9b:1:c0a8:1:100::",
+      "64:ff9b:1:7f00:0:100::",
       "::2",
       "::ffff:0:a00:1",
       "::ffff:0:7f00:1",
@@ -659,6 +665,44 @@ describe("classifyFetchFailure", () => {
       ["a non-error", "the transfer failed"],
    ])("reads %s as no transport failure", (_label, error) => {
       expect(classifyFetchFailure(error)).toBeUndefined();
+   });
+
+   it.each([
+      [
+         "an SDK error marked retryable, answered 404",
+         { $retryable: {}, $metadata: { httpStatusCode: 404 } },
+      ],
+      ["a NoSuchKey marked retryable", { name: "NoSuchKey", $retryable: {} }],
+      [
+         "a NoSuchBucket marked retryable",
+         { name: "NoSuchBucket", $retryable: {} },
+      ],
+   ])(
+      "reads %s as refused: nothing at the location is checked before a retry mark",
+      (_label, error) => {
+         expect(classifyFetchFailure(error)).toBe("refused");
+      },
+   );
+
+   it("leaves a TypeError raised inside the guarded fetch to be this server's 500, as it leaves any other", async () => {
+      const bug = new TypeError("headers.get is not a function");
+      const error = await httpsGet(
+         "https://h.example.test/x.zip",
+         "the package",
+         () => Promise.reject(bug),
+      ).catch((err: unknown) => err);
+      expect(error).toBe(bug);
+      expect(classifyFetchFailure(error)).toBeUndefined();
+      // The undici shape, a TypeError whose cause names the network failure, is still the location's.
+      const reset = await httpsGet(
+         "https://h.example.test/x.zip",
+         "the package",
+         () =>
+            Promise.reject(
+               new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }),
+            ),
+      ).catch((err: unknown) => err);
+      expect(classifyFetchFailure(reset)).toBe("unreachable");
    });
 
    it("reads a wrapped 404 as refused", () => {

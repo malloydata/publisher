@@ -108,6 +108,14 @@ export function classifyFetchFailure(
       current && typeof current === "object" && depth < 4;
       current = current.cause as Record<string, unknown> | undefined, depth++
    ) {
+      // Before the retry marks: nothing at the location is refused, however an SDK marks it.
+      if (
+         statusOf(current) === 404 ||
+         current.name === "NoSuchKey" ||
+         current.name === "NoSuchBucket"
+      ) {
+         return "refused";
+      }
       // Before the status: an SDK marks a throttle or a timeout retryable, or
       // names it, while answering it 400.
       if (
@@ -183,8 +191,7 @@ function hextets(address: string): number[] | undefined {
 /**
  * The addresses a download never reaches: link-local (169.254/16 holds the AWS,
  * GCP, Azure and EKS Pod Identity endpoints, fe80::/10 its IPv6 form), Alibaba's
- * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer, Oracle's metadata address and the
- * local-use NAT64 prefix (64:ff9b:1::/48, which no NAT64 check above reads).
+ * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer and Oracle's metadata address.
  */
 const METADATA_RANGES = [
    "169.254.0.0/16",
@@ -195,7 +202,6 @@ const METADATA_RANGES = [
    "fd20:ce::254/128",
    "168.63.129.16/32",
    "192.0.0.192/32",
-   "64:ff9b:1::/48",
 ] as const;
 
 /** An address as its integer value, or undefined when it is neither an IPv4 nor an IPv6 address. */
@@ -254,6 +260,14 @@ export function isForbiddenAddress(address: string): boolean {
       (h[0] === 0x64 && h[1] === 0xff9b && zeros(2, 6)); // NAT64
    if (carriesIPv4) {
       return inForbiddenRange(false, (BigInt(h[6]) << 16n) + BigInt(h[7]));
+   }
+   // Local-use NAT64 64:ff9b:1::/48 (RFC 6052's /48 layout): the IPv4 address is in groups 3 to 5, with bits 64-71 skipped.
+   if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 1) {
+      const embedded =
+         (BigInt(h[3]) << 16n) |
+         (BigInt(h[4] & 0xff) << 8n) |
+         BigInt(h[5] >> 8);
+      return inForbiddenRange(false, embedded);
    }
    // 6to4 2002:a.b.c.d::/48 carries its IPv4 address in the second and third groups.
    return (
@@ -417,14 +431,21 @@ export function createGuardedFetch(
 /** The fetch a download by location uses unless a test injects another. */
 export const guardedFetch: HttpsFetch = createGuardedFetch();
 
-/** A network error's code (`ECONNRESET`): its message can carry the URL. */
-export function transportCode(error: unknown): string {
+/** The code a network error carries, on its cause or itself. */
+function codeOf(error: unknown): string | undefined {
    const { code, cause } = error as {
       code?: unknown;
       cause?: { code?: unknown };
    };
    const found = cause?.code ?? code;
-   return typeof found === "string" ? found : "the transfer failed";
+   return typeof found === "string" ? found : undefined;
+}
+
+const namesTransportCode = (error: unknown) => codeOf(error) !== undefined;
+
+/** A network error's code (`ECONNRESET`): its message can carry the URL. */
+export function transportCode(error: unknown): string {
+   return codeOf(error) ?? "the transfer failed";
 }
 
 /** `redirect` resolved against `from`, or undefined when it is not https. */
@@ -466,9 +487,14 @@ export async function httpsGet(
          signal,
          startedAt,
       }).catch((error: unknown) => {
-         throw error instanceof UnrepresentableStatusError
-            ? failed(`HTTP ${error.status}`, error.status)
-            : failed(transportCode(error), undefined, transportCode(error));
+         if (error instanceof UnrepresentableStatusError) {
+            throw failed(`HTTP ${error.status}`, error.status);
+         }
+         // A TypeError that names no network code is this server's own fault, not the location's.
+         if (error instanceof TypeError && !namesTransportCode(error)) {
+            throw error;
+         }
+         throw failed(transportCode(error), undefined, transportCode(error));
       });
       const next = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && next) {
