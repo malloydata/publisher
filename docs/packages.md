@@ -361,12 +361,14 @@ recorded location is the bare blob URL, so a restore reads it through the server
 with access, and answers the files-missing `424` (no `reason`) when the fetch fails; a manifest read with no
 identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
-A `PATCH` that echoes the recorded `manifestLocation` of an `https://` or Azure SAS manifest whose bare URL cannot be
-read (the host refuses it or holds nothing there, or an Azure read finds no identity) is answered unchanged, on a
-versioned and an unversioned package alike, and every other failure answers as for a new location. One rule covers
-every route (the versioned and the unversioned `PATCH`, and `PUT …/manifest`): naming the recorded bare location
-of a manifest bound from a signed link is an echo. It binds the copy the server kept and reads nothing in process.
-To bind a rebuilt manifest, send a fresh signed link, or a different location.
+One rule covers every route (the versioned and the unversioned `PATCH`, and `PUT …/manifest`): naming the recorded
+`https://` `manifestLocation` of the package or version again is an echo, and asks for no change. When the manifest
+was bound from a signed link the server kept, it binds that copy and reads nothing in process. Any other echo reads
+the recorded URL, and when that read fails, whatever the failure (the host refuses it or holds nothing there, it
+cannot be reached or times out, an Azure read finds no identity, or the bytes are not a manifest), the request is
+answered unchanged, with its other fields applied, and the server logs one warning naming the failure's class and the
+redacted location. A bind that failed after it began to apply, and an echo of a `gs://`, `s3://` or local location,
+answer as for a new location. To bind a rebuilt manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 

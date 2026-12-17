@@ -4,12 +4,9 @@
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { BadRequestError, ManifestBindFailedError } from "../errors";
+import { logger } from "../logger";
 import { redactLocation } from "../redaction";
-import {
-   isAzureBlobObject,
-   isAzureBlobURL,
-   isAzureIdentityURL,
-} from "../service/azure_blob";
+import { isAzureBlobObject, isAzureIdentityURL } from "../service/azure_blob";
 import {
    fetchManifestEntries,
    type ManifestPreread,
@@ -100,36 +97,36 @@ export function versionManifestRequest(
 }
 
 /**
- * Whether `error` is a bind of `location`, which a PATCH echoed back from what
- * it stores, failing only because the bare URL cannot be read. An https link
- * (an Azure SAS one too) is stored without its signature, so after a restart
- * its echo reads the bare URL: the host refuses it, or an Azure one finds no
- * server identity. Such an echo changes nothing; every other failure is the
- * caller's to hear about.
+ * Whether `error` is the failed read of an https manifest a request named by the
+ * location the package records, so the request asks for no change and is
+ * answered unchanged, whatever the read's failure. An https link (an Azure SAS
+ * one too) is stored without its signature, so after a restart its echo reads
+ * the bare URL, which the host refuses, or which times out looking for a server
+ * identity. Said once at warn: the answer is silent otherwise. A bind that
+ * applied part of the manifest is the caller's to hear about.
  */
-export function isUnreadableEcho(location: string, error: unknown): boolean {
+export function isUnreadableEcho(
+   sent: string | null | undefined,
+   recorded: string | null | undefined,
+   error: unknown,
+   context: Record<string, unknown> = {},
+): boolean {
    if (
-      !/^https:/i.test(location) ||
-      !(error instanceof ManifestBindFailedError)
+      typeof sent !== "string" ||
+      sent !== recorded ||
+      !/^https:/i.test(sent) ||
+      !(error instanceof ManifestBindFailedError) ||
+      error.applied
    ) {
       return false;
    }
-   return (
-      error.fetchFailure === "refused" ||
-      error.problem === "not_found" ||
-      (isAzureBlobURL(location) && noServerIdentity(error.cause))
+   logger.warn(
+      "A manifest location echoed back could not be read; answered unchanged",
+      {
+         ...context,
+         manifestLocation: redactLocation(sent),
+         failure: error.fetchFailure ?? error.problem ?? "unclassified",
+      },
    );
-}
-
-/** DefaultAzureCredential is a chain: with no identity at all it throws an aggregate of its members' unavailable errors. */
-function noServerIdentity(cause: unknown): boolean {
-   const error = cause as { name?: string; errors?: unknown[] } | undefined;
-   if (error?.name === "AggregateAuthenticationError") {
-      return (
-         Array.isArray(error.errors) &&
-         error.errors.length > 0 &&
-         error.errors.every(noServerIdentity)
-      );
-   }
-   return error?.name === "CredentialUnavailableError";
+   return true;
 }

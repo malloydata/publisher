@@ -2345,7 +2345,8 @@ paths:
         refused the read, 422 when what is there is not a build manifest, 503 with `Retry-After: 5`
         when the location could not be reached or it failed on a transient database error (the
         database had no session to read the tables it binds, say; send it again shortly), and
-        otherwise 500. That holds on a
+        otherwise 500, except for an echo of the recorded `https://` location, which answers 200
+        unchanged whatever its read's failure. That holds on a
         versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
         they were, and it serves what it served before, the manifest it had bound or, with none,
         live (or this server's own store, where the server restores unversioned packages from it).
@@ -2954,6 +2955,9 @@ paths:
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
+        Naming the version's recorded `https://` location again is an echo, which asks for no
+        change: when its read fails, whatever the failure, it answers 200 with the version as it is
+        served, and the server logs one warning (docs/packages.md, "A signed link after a restart").
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.

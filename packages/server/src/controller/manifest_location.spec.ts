@@ -1,13 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import {
-   AggregateAuthenticationError,
-   AuthenticationError,
-   ChainedTokenCredential,
-   CredentialUnavailableError,
-   type TokenCredential,
-} from "@azure/identity";
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -207,118 +200,84 @@ describe("a signed https manifest location", () => {
    });
 });
 
-/** What DefaultAzureCredential throws, built by a real chain from the errors its members raise. */
-async function chainError(...errors: Error[]): Promise<Error> {
-   const member = (error: Error): TokenCredential => ({
-      getToken: async () => {
-         throw error;
-      },
-   });
-   return new ChainedTokenCredential(...errors.map(member))
-      .getToken("https://storage.azure.com/.default")
-      .then(
-         () => {
-            throw new Error("the chain answered a token");
-         },
-         (error: Error) => error,
-      );
-}
-
 describe("isUnreadableEcho", () => {
    const BARE = "https://h.example.com/m.json";
    const AZURE = "https://acct.blob.core.windows.net/c/m.json";
    const failed = (
       cause: unknown,
-      problem?: "not_found" | "invalid",
-      fetchFailure?: "refused" | "unreachable",
+      options: {
+         problem?: "not_found" | "invalid";
+         fetchFailure?: "refused" | "unreachable";
+         applied?: boolean;
+      } = {},
    ) =>
       new ManifestBindFailedError(
          BARE,
          cause,
+         options.applied ?? false,
+         options.problem,
          false,
-         problem,
-         false,
-         fetchFailure,
+         options.fetchFailure,
       );
 
    it.each([
       [
-         "an https location the host refuses",
+         "a host that refuses it",
          BARE,
-         failed(null, undefined, "refused"),
-      ],
-      ["an https location that holds nothing", BARE, failed(null, "not_found")],
-      [
-         "an Azure location the identity is refused",
-         AZURE,
-         failed(null, undefined, "refused"),
+         failed(null, { fetchFailure: "refused" }),
       ],
       [
-         "an Azure location with no server identity",
-         AZURE,
-         failed(new CredentialUnavailableError("no identity")),
+         "a host that cannot be reached",
+         BARE,
+         failed(null, { fetchFailure: "unreachable" }),
       ],
-   ])("is one for %s", (_label, location, error) => {
-      expect(isUnreadableEcho(location, error)).toBe(true);
-   });
-
-   it("is one for an Azure location whose whole identity chain is unavailable, as DefaultAzureCredential throws it", async () => {
-      const aggregate = await chainError(
-         new CredentialUnavailableError("no environment"),
-         new CredentialUnavailableError("no managed identity"),
-      );
-      expect(aggregate.name).toBe("AggregateAuthenticationError");
-      expect(isUnreadableEcho(AZURE, failed(aggregate))).toBe(true);
-   });
-
-   it("is not one when a member of the chain was available and failed, or off Azure", async () => {
-      // A chain stops at the first member that was available and failed.
-      const failedMember = await chainError(
-         new CredentialUnavailableError("no environment"),
-         new AuthenticationError(401, { error: "invalid_client" }),
-      );
-      expect(isUnreadableEcho(AZURE, failed(failedMember))).toBe(false);
-      expect(
-         isUnreadableEcho(
-            AZURE,
-            failed(
-               new AggregateAuthenticationError(
-                  [new CredentialUnavailableError("a"), new Error("b")],
-                  "mixed",
-               ),
-            ),
-         ),
-      ).toBe(false);
-      const unavailable = await chainError(
-         new CredentialUnavailableError("no environment"),
-      );
-      expect(isUnreadableEcho(BARE, failed(unavailable))).toBe(false);
+      [
+         "a location that holds nothing",
+         BARE,
+         failed(null, { problem: "not_found" }),
+      ],
+      [
+         "a manifest that is not valid",
+         BARE,
+         failed(null, { problem: "invalid" }),
+      ],
+      [
+         "an Azure location whose identity read failed in any way",
+         AZURE,
+         failed(new Error("the identity chain timed out")),
+      ],
+   ])("is one for an echo of %s", (_label, location, error) => {
+      expect(isUnreadableEcho(location, location, error)).toBe(true);
    });
 
    it.each([
-      ["an unreachable host", BARE, failed(null, undefined, "unreachable")],
-      ["a manifest that is not valid", BARE, failed(null, "invalid")],
       [
-         "a missing server identity on a location that is not Azure",
+         "a location that is not the recorded one",
          BARE,
-         failed(
-            Object.assign(new Error("x"), {
-               name: "CredentialUnavailableError",
-            }),
-         ),
+         `${BARE}x`,
+         failed(null),
+      ],
+      ["no location", undefined, BARE, failed(null)],
+      [
+         "a bind that applied part of the manifest",
+         BARE,
+         BARE,
+         failed(null, { applied: true }),
       ],
       [
          "a gs:// location the host refuses",
          "gs://b/m.json",
-         failed(null, undefined, "refused"),
+         "gs://b/m.json",
+         failed(null, { fetchFailure: "refused" }),
       ],
       [
          "a file:// location that has gone",
          fileUrl("/m.json"),
-         failed(null, "not_found"),
+         fileUrl("/m.json"),
+         failed(null, { problem: "not_found" }),
       ],
-      ["a failure that is no bind's", BARE, new Error("boom")],
-   ])("is not one for %s", (_label, location, error) => {
-      expect(isUnreadableEcho(location, error)).toBe(false);
+      ["a failure that is no bind's", BARE, BARE, new Error("boom")],
+   ])("is not one for %s", (_label, sent, recorded, error) => {
+      expect(isUnreadableEcho(sent, recorded, error)).toBe(false);
    });
 });

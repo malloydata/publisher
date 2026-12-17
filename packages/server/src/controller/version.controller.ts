@@ -5,12 +5,17 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
 import {
+   isUnreadableEcho,
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
-import { BadRequestError, PackageNotFoundError } from "../errors";
+import {
+   BadRequestError,
+   ManifestBindFailedError,
+   PackageNotFoundError,
+} from "../errors";
 import type {
    ConfigFreezeReader,
    PackageLookup,
@@ -18,7 +23,11 @@ import type {
 import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
-import { parseEnvironmentName } from "../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+   VersionRef,
+} from "../service/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
@@ -167,14 +176,33 @@ export class VersionController {
       const { versions, environment } = await this.service(environmentName);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
-      const loaded: Package = await versions.setManifest(
-         packageName,
-         version,
-         location as string | null,
-         contractLocation,
-         bindingRecord,
-         preread,
-      );
+      const loaded: Package = await versions
+         .setManifest(
+            packageName,
+            version,
+            location as string | null,
+            contractLocation,
+            bindingRecord,
+            preread,
+         )
+         .catch(async (error: unknown) => {
+            // Naming the recorded location again asks for no change: a read of
+            // it that failed answers the version as it is served now.
+            if (!(error instanceof ManifestBindFailedError)) throw error;
+            const row = await versions.getVersion(packageName, version);
+            if (
+               !isUnreadableEcho(location, row.manifestPath, error, {
+                  packageName,
+               })
+            ) {
+               throw error;
+            }
+            return environment.getPackage(
+               parsePackageName(packageName),
+               false,
+               { versionId: VersionRef.parse(row.versionId) },
+            );
+         });
       return environment.describePackage(loaded);
    }
 

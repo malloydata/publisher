@@ -1135,9 +1135,9 @@ export class PackageController {
       const result = await update(applied).catch((error: unknown) => {
          // An echo of the stored https manifest whose bare URL cannot be read (a signed link, after a restart): the refused bind changed nothing, so the other fields apply alone.
          if (
-            typeof body.manifestLocation === "string" &&
-            body.manifestLocation === storedManifest &&
-            isUnreadableEcho(body.manifestLocation, error)
+            isUnreadableEcho(body.manifestLocation, storedManifest, error, {
+               packageName,
+            })
          ) {
             return update(unechoed, undefined);
          }
@@ -1273,7 +1273,16 @@ export class PackageController {
             // Nothing in memory says the echo was signed (a restart, an archive
             // or an eviction forgot it), and the bare URL cannot be read: the
             // refused bind put the binding back, so the echo changes nothing.
-            if (!echoes || !isUnreadableEcho(manifestLocation, error)) {
+            if (
+               !isUnreadableEcho(
+                  manifestLocation,
+                  version.manifestPath,
+                  error,
+                  {
+                     packageName,
+                  },
+               )
+            ) {
                throw error;
             }
          }
