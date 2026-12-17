@@ -1,0 +1,28 @@
+SkillSummary:
+  type: object
+  readOnly: true
+  description: >-
+    One agent skill in force for a package, without its body. This is what
+    a caller reads to decide which skill to fetch.
+  properties:
+    name:
+      type: string
+      description: >-
+        The skill's name, and the identifier for fetching it.
+    description:
+      type: string
+      description: >-
+        One line saying when to read this skill. Empty when the package
+        author omitted it, which is also reported as a package warning.
+    origin:
+      type: string
+      enum:
+        - bundled
+        - package
+      description: >-
+        `bundled` = shipped with this server. `package` = shipped by the
+        package's `default` skill set. A `default` skill whose name matches
+        a bundled one replaces it for this package only when `default`'s
+        `overrides` lists that name; otherwise the bundled skill is served.
+        Present so a caller can tell a replaced skill from the original,
+        which is otherwise invisible.

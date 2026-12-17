@@ -1,0 +1,10 @@
+Location:
+  description: "The resource the write made, as a relative reference resolved against the request URI (RFC 9110
+    §10.2.2), so it is right behind any gateway prefix: on a create, the collection's last segment and the new id
+    (`connections/wh` on `POST …/environments/acme/connections`, `versions/1.4.0` on `POST
+    …/packages/sales/versions`). On the report write, the report in the version the write made, which on a stored
+    version is not the URL written to: `PUT …/versions/1.4.0/reports/dir/q3.malloy` that makes `1.4.0+edit.1`
+    answers `../../../1.4.0+edit.1/reports/dir/q3.malloy`. The body's `resource` names the same resource relative to
+    the API's base; it is the stable key, and `Location` is for following."
+  schema:
+    type: string

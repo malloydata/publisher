@@ -1,0 +1,94 @@
+RefusedSource:
+  type: object
+  description: One declared `#(materialize)`/`#(extract)` source (or a mechanism read as one) refused at compile time, and why. It is computed from the same tier-appropriate
+    eligibility check the build enforces, so a source reported refused is refused for the tier it would actually
+    build under. A refusal of a source whose `kind` is `rollup` can coexist with an entry for the same source
+    in `BuildPlan.sources`; for a `persist` source a refusal means it is absent from `sources`.
+  required:
+    - sourceName
+    - tier
+    - kind
+    - reason
+    - message
+  properties:
+    neverLive:
+      type: boolean
+      description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
+        policy and never from its kind - a source declared `refuse` (or the retired `stale_ok`), and an extract (`#(extract)
+        into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
+        Absent means false.
+      readOnly: true
+    extractFinding:
+      $ref: "#/components/schemas/ExtractFinding"
+      description: >-
+        Present exactly when the refused declaration is an extract:
+        the load finding that refused it, with its fix. Its readers fail
+        `SOURCE_REFUSED` (its own `extract-*` finding) (never live), and `neverLive` is true once
+        Publisher emits it.
+    modelPath:
+      type: string
+      description: Version-relative path of the `.malloy` model that declares this source, mirroring
+        `BuildPlanEntry.modelPath`. Absent if the model path could not be resolved.
+    tier:
+      type: string
+      enum:
+        - database
+        - extract
+      description: "The tier the source would have built in: `database`, the source's own connection; `extract`, an
+        extract's table in the storage destination over its `into=` catalog."
+    reason:
+      $ref: "#/components/schemas/RefusalReason"
+      description: "Why the source is refused, decided at compile time: `FREE_PARAMETER`; `AUTHORIZE`; `READS_GIVEN` (the stored
+        result would read a given the build cannot strip, in the query, a projection, a join, a joined `where:` or
+        the base a rollup is built over, so the table would hold one caller's slice; a given-reading `where:` of the
+        declaration's own over a stored field is applied per caller at read and admitted);
+        `INHERITED_WHERE_WITH_GIVEN` (a given-reading `where:` or dimension the declaration inherits from a source
+        it is built from rather than writing it itself: only its own terms are re-applied over the table at read, so
+        move the `where:` onto the persisted source); `GIVEN_WHERE_OVER_UNSTORED_FIELD` (a given-reading `where:`
+        of the declaration's own over a field its table does not store, such as one a rollup's grain drops, so it
+        cannot be re-applied at read); `MERGE_KEY_SCOPE_UNRESOLVED` (a
+        `merge_key=` whose caller scope cannot be expressed over the stored table's own columns);
+        `CONNECTION_CANNOT_HOLD_TABLE` (a `database` build on a connection that cannot create tables); `BOUND_INVOCATION_UNKEYABLE` (the
+        source extends a bound invocation of a source that reads the parameter it binds, `s(x is 50) extend { … }`,
+        whose build cannot be keyed: write it as a query source over the invocation, `s(x is 50) -> { select: * }
+        extend { … }`); and `ADDRESS_UNRESOLVED` (a run's own refusal of a source of any other shape whose build
+        Malloy could not key, so its content address could not be resolved: it alone is not built);
+        `ACCESS_FILTER` (a row filter, `#(access_filter)`, the table could not keep, as `AUTHORIZE` is for a lock);
+        `MANAGED_AUTHOR_SQL` (a source on a `managed` connection that carries author SQL, which the managed catalog
+        does not run); `ENV_REFERENCE` and `EMPTY_STORAGE` (invalid annotations, which fail the publish and the load,
+        refused by the plan as a backstop); `TABLE_NAME_COLLISION` (a declaration whose `name=` puts it on one table
+        with another, so neither is built); `CURRENT_TIME` (the build reads `now` or a moving cut-off, so its table
+        would hold the rows as of the build); `INCREMENTAL_UNSUPPORTED` (an incremental declaration this dialect or
+        destination cannot honour); `NEEDS_QUALIFIED_NAME` (a BigQuery table whose `name=` names no dataset);
+        `UPSTREAM_UNREAD` (a table the build reads could not be read from its warehouse's catalog, so its content
+        address is not known until a reload reads it); `UPSTREAM_TABLE_UNUSABLE` (an upstream's stored table the
+        build reads cannot be read where it is built); `CONTAINER_NOT_FOUND` (a `name=` places the table in a
+        dataset or schema its warehouse does not hold); `COLUMN_NAME_CASE_COLLISION` (an inherited dimension named
+        like a stored column but for case, on a dialect whose table cannot hold both names);
+        `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a run's own refusal: more than one destination is over a `managed`
+        connection's catalog and none is singled out). A persisted view or query: `MULTI_LINE_ANNOTATION` (its
+        `#@` line spans more than one line), `BUILD_NAME_COLLISION` (its generated build source's name is taken),
+        `RUN_TARGET_UNSUPPORTED` (its source is declared in another file or cannot be read), `NESTED_RESULT` (a
+        result that nests), `NO_STORED_COLUMNS` (nothing to store) and `GENERATED_BUILD_FAILED` (its build does
+        not compile on its own). A `#(materialize)` source: `INHERITED_PERSIST` (whether its own statement or a source it is built on
+        wrote its `#@ persist` cannot be told; a source that only inherits `#@ persist` is planned as an ordinary
+        extension, and `#(materialize)` on it gives it a table over its base's, unless it inherits a given-reading
+        `where:` from its base, which is refused as `INHERITED_WHERE_WITH_GIVEN`),
+        `INLINE_UNSUPPORTED` (an `inline=` join or pair-table layout the build cannot store), `NO_STORED_COLUMNS`,
+        `TIME_ZONE` (the source sets its own time zone, which its stored columns cannot follow) and
+        `GENERATED_BUILD_FAILED`. A rollup: `HIDDEN_FIELD` (a measure or grain dimension the published surface
+        hides), `TIME_ZONE`, `UNREADABLE_MEASURE` (a measure outside what a rollup reads), `JOIN_NOT_IN_GRAIN` (a
+        measure aggregating through a join the grain does not key, or a fan-out join) and `PARTIAL_NAME_COLLISION`
+        (a field already takes the name of a measure's stored partial). `message` says the specifics. The build-time
+        refusals are on the run's `SourceFailure.reason`."
+    message:
+      type: string
+      description: The full, human-readable refusal message the eligibility assert produced — the same text a build attempting
+        this source would fail with.
+    sourceName:
+      type: string
+      description: The source's declared name.
+    kind:
+      $ref: "#/components/schemas/StoredKind"
+      description: What declared the refused source, as on `BuildPlanEntry.kind`.
+  readOnly: true

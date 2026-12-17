@@ -1,0 +1,25 @@
+ConnectionTestResult:
+  type: object
+  description: What a connection's dry run found. Every failure is a 200 with `ok` false and `error` saying why.
+  required:
+    - ok
+  properties:
+    ok:
+      type: boolean
+    error:
+      description: Why the test failed, redacted against the connection. Absent when `ok`.
+      allOf:
+        - $ref: "#/components/schemas/EmbeddedError"
+        - type: object
+          properties:
+            reason:
+              type: string
+              enum:
+                - CONNECTION_FAILED
+                - CONNECTION_AUTH_FAILED
+                - CONNECTION_SETUP_CRASHED
+                - GATEWAY_TIMEOUT
+              description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
+                credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
+                it did not answer in time."
+  readOnly: true

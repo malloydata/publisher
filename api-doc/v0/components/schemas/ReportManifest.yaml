@@ -1,0 +1,55 @@
+ReportManifest:
+  description: |
+    A `Report` plus what a viewer needs to draw it. A `.malloy` report, of
+    either layout, carries `tiles`, `dashboardColumns`, `startingGivens`,
+    `autorun` and `givens`, whose tiles and suggest queries run through
+    `POST …/models/{path}/query` with `givens`. A `.malloynb` carries
+    `notebook` instead.
+  allOf:
+    - $ref: "#/components/schemas/Report"
+    - type: object
+      properties:
+        tiles:
+          type: array
+          description: >-
+            The report's tiles, each run as its own query (or shown as text),
+            in order. Absent on a `.malloynb`, and on a report that failed
+            to compile.
+          items:
+            $ref: "#/components/schemas/ReportTile"
+        dashboardColumns:
+          type: integer
+          description: >-
+            Grid width, from the `# dashboard {columns=N}` tag beside the
+            artifact tag. 1 on a linear report. Absent means the viewer's
+            default.
+        startingGivens:
+          allOf:
+            - $ref: "#/components/schemas/EncodedGivenValues"
+          description: >-
+            Starting values for controls, from the artifact tag. URL
+            parameters override these.
+        autorun:
+          type: boolean
+          description: >-
+            False batches control changes behind an Apply button instead of
+            re-running on every change. Defaults to true.
+        givens:
+          type: array
+          description: >-
+            The control row: one entry per given the report's tiles run with
+            (less a given only a source's gate reads, which a host injects),
+            widened to every given the entry file surfaces when a tile cannot be
+            resolved (see `ReportTile.givenNames`). `default` is the value the
+            query endpoint takes, not the Malloy literal: a `filter<…>` given
+            declared `f'West'` publishes `West`.
+          items:
+            $ref: "#/components/schemas/Given"
+        notebook:
+          allOf:
+            - $ref: "#/components/schemas/ReportCells"
+          description: >-
+            For a `.malloynb`: its cells and model, each code cell run
+            through `POST …/models/{path}/query` with `givens`, using the
+            report's `path` as the model. Absent on a `.malloy` report, and
+            on a `.malloynb` that failed to compile.

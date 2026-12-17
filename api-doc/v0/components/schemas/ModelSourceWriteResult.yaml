@@ -1,0 +1,19 @@
+ModelSourceWriteResult:
+  type: object
+  description: What a dashboard or notebook write left in the package
+  required:
+    - path
+    - contentHash
+  properties:
+    resource:
+      type: string
+      description: Resource path to the model file that was written
+    path:
+      type: string
+      description: The file written, relative to the package
+    contentHash:
+      type: string
+      description: SHA-256 (hex) of the text as written; the next write's `expectedHash`
+    created:
+      type: boolean
+      description: True when the file did not exist before

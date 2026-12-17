@@ -1,0 +1,105 @@
+Source:
+  type: object
+  description: A Malloy source defined in a model
+  properties:
+    name:
+      type: string
+      description: Name of the source
+    annotations:
+      type: array
+      description: Annotations attached to the source
+      items:
+        type: string
+    views:
+      type: array
+      description: Views defined in this source
+      items:
+        $ref: "#/components/schemas/View"
+    filters:
+      type: array
+      description: Filters declared on this source via #(filter) annotations
+      items:
+        $ref: "#/components/schemas/Filter"
+    givens:
+      type: array
+      description:
+        Model-level givens (runtime parameters) available to queries
+        on this source. Identical to `CompiledModel.givens`; repeated here
+        for SDK ergonomics so consumers iterating sources can render inputs
+        without a second lookup.
+      items:
+        $ref: "#/components/schemas/Given"
+    authorize:
+      type: array
+      description: >-
+        Effective `#(authorize)` expressions locking this source: a rule
+        about the CALLER (`'literal' <op> $GIVEN`), or a whole-body
+        `"true"`/`"false"` sentinel. It answers whether the caller may
+        reach the source at all, so **a caller it does not admit is
+        refused with HTTP 403** — not served zero rows. An empty or absent
+        list means no lock.
+
+        Reported whether the gate is declared on this source itself or
+        carried in from elsewhere (the source it extends, a query-source
+        base, a composite member). Where the gate registry cannot
+        attribute an expression to a declaring source it reports `"false"`
+        instead — a fail-closed placeholder, not something the author
+        wrote, and one more reason to read this list only as "locked"
+        rather than as a predicate.
+
+        IMPORTANT for anything re-implementing the decision: this flat
+        list is not a predicate you can evaluate, and it is not a count of
+        one. A source may declare more than one gate of its OWN — repeats
+        AND together — and the list also flattens every gate carried in,
+        so several elements are normal; a query source over a composite
+        reports the same authored gate twice, once from its base and once
+        from the resolved member. Expressions from different declaring
+        sources are likewise AND-ed rather than OR-ed. Treat the list as
+        "at least these constraints apply": use it to decide THAT a source
+        is locked, not to recompute WHETHER a given caller passes. Reading
+        it as a pure disjunction grants where Publisher denies.
+
+        Read the sentinels ELEMENT-WISE, never as a verdict on the list: a
+        list is unlocked only when `"true"` is its SOLE element, because
+        gates from different declaring sources are flattened in here and
+        AND together, so `["true", "'finance' in $GROUPS"]` is a real shape
+        and is locked. `"false"` needs no such care — anywhere in the list
+        it denies.
+
+        Givens are caller-asserted, so this is a boundary only behind a
+        trusted tier — see docs/authorize.md.
+      items:
+        type: string
+    accessFilter:
+      type: array
+      description: >-
+        Effective `#(access_filter)` expressions filtering this source's
+        rows: `field_path <op> $GIVEN`, grafted onto the source the query
+        enters through. It answers which rows the caller may see, so **a
+        caller it admits nowhere gets HTTP 200 with zero rows**, not a 403.
+        An empty or absent list means no row filter.
+
+        Do not read a 200 with zero rows as "no filter applied", and do not
+        read a non-empty result as proof rows got through: an ungrouped
+        aggregate is row-count-preserving over empty input, so `count()`
+        returns one row reading 0 even when the filter admitted nothing.
+
+        Same flattening, AND-not-OR and attribution caveats as `authorize`
+        apply — this is a signal that the source is filtered, not a
+        predicate to re-evaluate. There are no sentinels on this route:
+        `true` and `false` belong to `authorize`. Givens are
+        caller-asserted, so this is a boundary only behind a trusted tier —
+        see docs/authorize.md.
+      items:
+        type: string
+    materialization:
+      $ref: "#/components/schemas/SourceMaterialization"
+    annotatedFields:
+      type: array
+      description: >-
+        The source's fields with a fact Publisher reads from their
+        annotations, its joined sources' dimensions included by
+        join-qualified path. Absent when none has one. Reported on the
+        model that declares the source.
+      items:
+        $ref: "#/components/schemas/AnnotatedField"

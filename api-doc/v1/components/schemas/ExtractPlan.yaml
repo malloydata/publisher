@@ -1,0 +1,121 @@
+ExtractPlan:
+  type: object
+  description: >-
+    What a build plan says
+    of an extract: a query-shaped target annotated `#(extract) into=` (a
+    named query, a view, or a query-shaped source), whose rows are copied
+    into a table of a managed database's storage destination and read in
+    place of the origin, never live. The extract query is the target's
+    query: the named query, `<source> -> <view>`, or the source's own.
+    Carried on the target's `BuildPlanEntry` as `extract`. That entry's
+    mechanism (`origin` in v0, `kind` in v1) names the target's kind:
+    `query` for a named query, `view` for a view, `persist` for a
+    query-shaped source. What makes it an extract is this block, and what
+    makes it never live is `neverLive`, which a host must not infer from
+    either. `#(extract)` annotates only a query-shaped target, never a
+    table-shaped source: an extract copies an explicit column list, so
+    nothing is copied by accident. Running the target answers from its
+    stored copy, never live. A `storage=` declaration (`#(materialize)
+    storage=`, `#@ persist storage=`) is retired: at load it is rewritten
+    into a generated extract, which carries `generatedFrom`, and its
+    target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
+    The freshness window is the plan entry's own `freshness` window, a
+    signal that a refresh is due and never a refusal: optional, resolved
+    as a stored table's is (the tag's `freshness.window=`, else the
+    package's; a model file's `## freshness` is not read since 0.26.0),
+    and absent when neither sets one, so the extract is never late. Its
+    `freshness.max=`, read from the tag only and never inherited, is the
+    plan entry's own max (v0
+    `PersistSourcePlan.freshnessMaxSeconds`, v1
+    `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
+    live, so a `freshness.fallback=` written on `#(extract)` is refused
+    (`extract-unknown-key`, failing the load), and one in the package
+    default is ignored. The plan entry's
+    `sourceEntityId` is the extract's `address`, so its manifest and
+    `failures` entries are keyed by it. docs/extracts.md is the reference, and the source of truth for
+    these shapes and their wording.
+  required: [target, address, modelPath]
+  properties:
+    target:
+      type: string
+      description: >-
+        The logical name readers write, `<connection>.<name>` as `into=`
+        names it (`credible.orders`): `credible.table('orders')` in this
+        package reads the extract. One extract per target per package.
+        Each part matches `^[A-Za-z_][A-Za-z0-9_]*$`: a letter or
+        underscore, then letters, digits and underscores.
+    address:
+      type: string
+      pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
+      description: >-
+        The extract's content address, `<name>__x<16 lowercase hex>`,
+        `<name>` lower-cased. The hash covers the extract query's text and
+        the text of every definition it reads (its upstream sources and
+        queries, transitively), its `into=` target, the dataset identity
+        of each connection it reads (never a credential or a principal;
+        for a `.sql()` origin, its SQL text and its connection's
+        identity; for a `publisher` proxy, the remote's configured base
+        URL plus the remote environment and connection names, as written
+        in the proxy's connection config, read with no network call at
+        load), and the environment and package. It does not cover the package
+        version or the SQL Malloy emits, so a new version whose extract is
+        unchanged has the same address, and a host builds an address once
+        and binds its tables to every version of the package that plans
+        it; an edited query, or an edited definition it reads, has a new
+        one. Tables are reused only within one package. Each build writes
+        a new generation of the address: a full one in the table
+        `<address>__g<generation>`, an incremental one in `base.entry`'s
+        table, `<address>__g<k>` (`ExtractInstruction`).
+    queryName:
+      type: string
+      description: >-
+        The target, when it is a named query: its name. Exactly one target
+        form is present: `queryName` (a named query), `sourceName` and
+        `viewName` (a view), or `sourceName` alone (a query-shaped source).
+    sourceName:
+      type: string
+      description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+    viewName:
+      type: string
+      description: The target's view, when it is a view of `sourceName`.
+    modelPath:
+      type: string
+      description: Version-relative path of the `.malloy` file that declares it.
+    generatedFrom:
+      type: object
+      description: >-
+        Present exactly when the extract was generated at load from a
+        retired `storage=` declaration rather than written as
+        `#(extract)`: the declaration it was generated from. Its extract
+        query exists in no file; the build runs it from Publisher's
+        compiled model. A generated extract that cannot be derived fails
+        the package's load instead of being refused alone, so it is never
+        a `refusedSources` entry.
+      required: [modelPath, annotation]
+      properties:
+        modelPath:
+          type: string
+          description: Version-relative path of the file that declares it.
+        annotation:
+          type: string
+          enum: [materialize, persist]
+          description: The retired declaration, `#(materialize) storage=` or `#@ persist storage=`.
+        queryName:
+          type: string
+          description: The declaration's target, when it is a named query.
+        sourceName:
+          type: string
+          description: The declaration's source, alone or with `viewName`.
+        viewName:
+          type: string
+          description: The declaration's view, when it is a view of `sourceName`.
+    exactCompare:
+      type: array
+      description: >-
+        The extract query's output columns declared `#(column)
+        compare="exact"`: the author accepts that the stored copy
+        compares them exactly (case-, accent- and padding-sensitive, in
+        codepoint order), where the origin may not. On a record or array
+        column it covers every text value in it. Empty when none.
+      items:
+        type: string

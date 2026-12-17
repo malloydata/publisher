@@ -1,0 +1,23 @@
+MysqlConnection:
+  type: object
+  description: MySQL database connection configuration
+  properties:
+    host:
+      type: string
+      description: MySQL server hostname or IP address
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: MySQL server port number
+    database:
+      type: string
+      description: Name of the MySQL database
+    user:
+      type: string
+      description: MySQL username for authentication
+    password:
+      type: string
+      description: MySQL password for authentication
+      writeOnly: true
+  additionalProperties: false

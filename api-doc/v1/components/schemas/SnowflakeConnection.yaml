@@ -1,0 +1,50 @@
+SnowflakeConnection:
+  type: object
+  description: Snowflake database connection configuration
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - password
+        - private_key
+      default: password
+      description: "How the connection authenticates: `password`, or `private_key` with `privateKey` and, for an
+        encrypted key, `privateKeyPass`. A credential of the other method answers 400 `INVALID_REQUEST`; changing it
+        clears the other method's withheld fields."
+    account:
+      type: string
+      description: Snowflake account identifier
+    username:
+      type: string
+      description: Snowflake username for authentication
+    password:
+      type: string
+      description: Snowflake password for authentication
+      writeOnly: true
+    privateKey:
+      type: string
+      description: Snowflake private key for authentication
+      writeOnly: true
+    privateKeyPass:
+      type: string
+      description: Passphrase for the Snowflake private key
+      writeOnly: true
+    warehouse:
+      type: string
+      description: Snowflake warehouse name
+    database:
+      type: string
+      description: Snowflake database name. Absent connects with no current database, so names must be fully qualified as
+        DATABASE.SCHEMA.TABLE and schema discovery spans the account.
+    schema:
+      type: string
+      description: Snowflake schema name. Sets the session default schema and forms part of the connection's identity, so it
+        determines what a materialization build runs as. It does not restrict which schemas are discoverable.
+    role:
+      type: string
+      description: Snowflake role name
+    queryTimeoutMs:
+      type: integer
+      minimum: 1
+      description: Query response timeout in milliseconds
+  additionalProperties: false

@@ -1,0 +1,36 @@
+Error:
+  type: object
+  description: "The one error body every operation answers with. Branch on `status` and `reason`, never on `message`: the
+    message is for people, may change between releases, and is fixed text wherever the driver's own words could name
+    a host or a user. `details` is typed per reason where a client acts on it."
+  required:
+    - status
+    - reason
+    - message
+    - requestId
+  properties:
+    status:
+      type: integer
+      description: The HTTP status, repeated in the body.
+    requestId:
+      type: string
+      description: The request's id, as its `X-Request-Id` response header carries it. Quote it when reporting the error; it
+        names the server's log lines and access record for this request.
+    reason:
+      $ref: "#/components/schemas/ErrorReason"
+    message:
+      type: string
+      description: What went wrong, for a person.
+    details:
+      type: object
+      description: "Present for the reasons a client acts on, absent for the rest; its shape is the named component
+        for the `reason`, so a client reads `reason` first and then reads `details` as that component.
+        `COMPILE_ERROR`: `CompileErrorDetails`. `VERSION_LOAD_FAILED`: `VersionLoadFailedDetails`.
+        `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
+        `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `TABLE_IN_USE`: `TableInUseDetails`. `CONFLICT`: `InvalidRequestDetails`,
+        when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
+        `SOURCE_REFUSED` for an extract's reader, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`:
+        `ExtractUnavailableDetails`.
+        Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
+        object, not a union, so every generator reads it the same way."
+  readOnly: true

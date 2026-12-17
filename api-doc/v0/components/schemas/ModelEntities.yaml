@@ -1,0 +1,62 @@
+ModelEntities:
+  type: object
+  readOnly: true
+  description: >-
+    What one `.malloy` model file declares, in the form an indexer reads.
+    See `GET …/entities`.
+  required:
+    - modelPath
+  properties:
+    modelPath:
+      type: string
+      description: Package-relative path of the model file.
+    error:
+      type: string
+      description: >-
+        Why the model has no entities: its compile error, or the server's
+        failure to extract it (see `errorKind`). When present, every other
+        list is empty.
+    errorKind:
+      type: string
+      enum:
+        - compile
+        - extraction
+      description: >-
+        Present with `error`. `compile`: the model did not compile, which
+        its author fixes. `extraction`: it compiled but the server could
+        not extract its entities, a server fault an indexer should not
+        read as the model having none.
+    fields:
+      type: array
+      description: >-
+        Every public field of every source the model surfaces, its
+        imported sources included. A field reachable only through a join
+        (a joined source declared inline, or one the model's imports do
+        not surface on their own) is listed under the runnable source it
+        is reached from, its `name` the join-qualified path.
+      items:
+        $ref: "#/components/schemas/EntityField"
+    sources:
+      type: array
+      description: >-
+        The facts the model states about each of its sources: docs,
+        visibility, queryability, filters and access gates.
+        Includes a source reached only through a join, with
+        `joinOnly: true`, when the model gates or declares givens for it.
+      items:
+        $ref: "#/components/schemas/SourceEntities"
+    givens:
+      type: array
+      description: >-
+        Every given the model surfaces, those its imports surface included.
+        They apply to every source in `sources`.
+      items:
+        $ref: "#/components/schemas/Given"
+    sourceSchemas:
+      type: array
+      description: >-
+        The schema of each source the model surfaces, in declaration
+        order: its own annotations and its public fields, a join's fields
+        nested under it.
+      items:
+        $ref: "#/components/schemas/SourceSchema"

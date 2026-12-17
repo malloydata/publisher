@@ -1,0 +1,69 @@
+SkipReason:
+  type: string
+  enum:
+    - NOT_BUILT
+    - NOT_SERVED
+    - OPTED_OUT
+    - MISSING_FIELD
+    - SHAPE_MISMATCH
+    - ROW_LEVEL_GATE
+    - GRAIN_TOO_COARSE
+    - TIME_ZONE
+    - COUNT_SEMANTICS
+    - COMPARISON_SEMANTICS
+    - STALE
+    - READ_FAILED
+  description: >-
+    Why a table could not answer a query. `NOT_BUILT`, it is not bound to
+    this package yet; `NOT_SERVED`, either its serve verdict is `live`,
+    so it answers no query, and the candidate's `code` names the
+    verdict's reason, or the table otherwise serves and the served copy
+    declined this one query on it. A table only the served copy reads is
+    then `NOT_SERVED`: with `code` `served_copy` when the served copy
+    re-roots nothing the query reads or cannot graft a gate on the
+    queried source, and with a `detail` and no `code` when it declines
+    the query for that table: it would answer without a column a gate or the
+    result (through a wildcard) needs because it leaves that column out
+    of a stored table's type, would expose a field the compile of record
+    does not classify or carry, resolves a composite to another member
+    than live, or the source's ungated `where:` reads a column the table
+    does not hold exactly or does not compare as its source does (a
+    zoned timestamp, or a collation: on Postgres a database table's
+    stored collation that differs from its source's or cannot be read),
+    the caller's own filters or the result's string ordering or grouping
+    compare a string the table does not compare as its source does, or
+    an access decision (a gate, or a given) would read a table stored as
+    of its build. A query that itself
+    names a column a stored table leaves out is `MISSING_FIELD`, and a
+    gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+    `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
+    lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
+    the query is not the shape the stored result answers: it is not a
+    call of the persisted view or query, it refines the call, or its text
+    names beside the call a name the stored result's variant takes over;
+    `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
+    the queried source, or, from a rollup, persisted view or persisted
+    query, the source's ungated `where:` reads a column the table does
+    not hold exactly or does not compare as its source does, or an
+    access decision (a gate, or a given) would read a table stored as of
+    its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
+    persisted query, the caller's own filters, or the string the result
+    orders or groups by, compare a string the table does not compare as
+    the source does (a collation, or a zoned timestamp), or could not be
+    read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
+    these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
+    view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
+    cover the query's groups or filters; `TIME_ZONE`, it was built in
+    another time zone than the query's; `COUNT_SEMANTICS`,
+    an aggregate the table cannot reproduce as the live query computes
+    it; `STALE`, it is past its freshness bound (its `freshness.max`,
+    else twice its window; a table past only its window is read, and
+    the answer marked stale); `READ_FAILED`, it was
+    chosen but reading it failed at run time and the query was answered
+    live: its freshness fallback allowed live, or the failure answers live
+    whatever the fallback says (DECIMAL arithmetic past what the
+    destination holds, or a destination catalog missing on the worker).
+
+
+    A closed list to which codes may be added, so a client treats an
+    unknown one as a skip it cannot explain.

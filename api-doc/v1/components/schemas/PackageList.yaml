@@ -1,0 +1,12 @@
+PackageList:
+  type: object
+  required:
+    - items
+  properties:
+    items:
+      type: array
+      items:
+        $ref: "#/components/schemas/Package"
+    nextCursor:
+      $ref: "#/components/schemas/Cursor"
+  readOnly: true

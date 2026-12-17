@@ -1,0 +1,12 @@
+VersionList:
+  type: object
+  required:
+    - items
+  properties:
+    items:
+      type: array
+      items:
+        $ref: "#/components/schemas/Version"
+    nextCursor:
+      $ref: "#/components/schemas/Cursor"
+  readOnly: true

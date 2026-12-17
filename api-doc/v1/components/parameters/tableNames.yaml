@@ -1,0 +1,11 @@
+tableNames:
+  name: name
+  in: query
+  required: false
+  style: form
+  explode: false
+  schema:
+    type: array
+    items:
+      type: string
+  description: Only tables with one of these names.

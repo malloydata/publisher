@@ -1,0 +1,30 @@
+GivenSuggest:
+  type: object
+  description: |
+    Where a select or multiselect control gets its options: a named `query`,
+    a `source` + `dimension` pair, or a `query` with a `dimension` naming
+    which of its columns to read. All three run through the ordinary query
+    endpoint.
+
+    With `query` alone the first column of each row is used, so a
+    single-column `group_by` needs no `dimension`. Give `dimension`
+    alongside `query` when the query returns more than one column.
+  properties:
+    query:
+      type: string
+    source:
+      type: string
+    dimension:
+      type: string
+    givenNames:
+      type: array
+      items:
+        type: string
+      description: |
+        The givens the suggest query needs in its request to run: the ones
+        the source it reads is scoped by (a source-level `where: … ~ $X`)
+        or gated by (an authorize gate reading `$X`), plus, for the `query`
+        form, the named query's own. A client sends the current values of
+        exactly these, so a gated source's options load while the option
+        list still does not depend on the page's other filters. Absent
+        when the query needs none.

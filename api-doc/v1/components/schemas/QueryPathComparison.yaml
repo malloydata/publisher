@@ -1,0 +1,30 @@
+QueryPathComparison:
+  type: object
+  description: "For a skip a string comparison declined: the field of the queried source it compares, how that field
+    compares at its source, and why the stored table does not compare it the same way. Absent otherwise."
+  required:
+    - compare
+    - why
+  properties:
+    field:
+      type: string
+      description: "The field's dotted path from the queried source, as the query names it. Never a table, dataset,
+        project, connection or stored column name. Absent when the decline is not about one field."
+    compare:
+      type: string
+      enum:
+        - unread
+        - none
+        - equality
+      description: "How the field compares at its source: `unread`, not known; `none`, not byte for byte;
+        `equality`, byte for byte for equality only."
+    why:
+      type: string
+      enum:
+        - strings_unread
+        - collation_mismatch
+        - caller_collate
+      description: "`strings_unread`, how its source compares it could not be read; `collation_mismatch`, its source
+        compares it under a collation the stored table does not keep; `caller_collate`, the query's own text sets a
+        collation. A closed list."
+  readOnly: true

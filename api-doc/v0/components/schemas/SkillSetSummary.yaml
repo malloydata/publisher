@@ -1,0 +1,30 @@
+SkillSetSummary:
+  type: object
+  readOnly: true
+  description: One skill set a package serves, without its skills.
+  properties:
+    name:
+      type: string
+      description: >-
+        The set's key under `skillSets` in the manifest, which is what a
+        chat picks it by and what a workflow lists. The folder's own name
+        never matters.
+    description:
+      type: string
+      description: The set's description. Absent when the manifest sets none.
+    digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+      description: >-
+        `sha256:<hex>` over what the set serves: each served file's path and
+        as-written SHA-256, inline and listed files alike, and the set's
+        sorted `overrides`; a client recomputes it from a `SkillSet`, by
+        the preimage `docs/packages.md` gives under "The digest's
+        preimage". A `.skillignore` moves it only through the files it
+        leaves out. It
+        does not cover the set's name, path or description, so two sets with
+        the same content have the same digest and it is safe as a cache key.
+        A set read returns exactly what its digest covers.
+  required:
+    - name
+    - digest

@@ -1,0 +1,49 @@
+MaterializationFact:
+  type: object
+  description: >-
+    One fact about an item's table, and how it is known. `basis` is
+    `exact` for a fact read off a table that exists, or off column
+    metadata; `predicted` for one simulated materialization predicts
+    without building; `not_knowable_locally` for one that depends on what
+    only the host knows (its build times, limits, catalogs), for which
+    `value` says why.
+  required: [fact, value, basis]
+  properties:
+    fact:
+      type: string
+      description: >-
+        Which fact: `table` (the physical table a query reads, present
+        once built) or `builtAt` (when that table was built). Under
+        simulated materialization also `storedTypes`, `collation`,
+        `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
+        `sameCatalog`, `managed`, `buildCost` and `reuse`. An open string:
+        a client must skip a fact it does not know.
+    value:
+      type: string
+    basis:
+      type: string
+      enum: [exact, predicted, not_knowable_locally]
+    method:
+      type: string
+      description: >-
+        How the fact was obtained, where that is more than reading a
+        built table: `described` (the build SQL's output as the warehouse
+        describes it, never run), `declared` (the build source's declared
+        output), `catalog`, `estimated` or `counted` (the table stats
+        route's methods), `build_sql` (read off the build SQL without
+        running it), `aggregate` (one aggregate per key check: the
+        `COUNT(*)` of the rows the build's own check SQL finds; only
+        counts come back),
+        `address` (the content address).
+        Metadata is read with the author's own credentials. An open
+        string.
+    band:
+      type: object
+      description: >-
+        Where a fact is approximate, its spread; an upper bound sets
+        only `high`.
+      properties:
+        low:
+          type: string
+        high:
+          type: string

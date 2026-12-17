@@ -1,0 +1,43 @@
+ExtractDescribedColumn:
+  type: object
+  description: One output column, as the origin describes it.
+  required: [name, originType, strings]
+  properties:
+    name:
+      type: string
+    originType:
+      type: string
+      description: The column's type at the origin, as the origin names it.
+    duckdbType:
+      type: string
+      description: The DuckDB type the extract stores it as. Absent when no type holds it exactly.
+    strings:
+      type: array
+      description: Each text value in the column (the column itself, or a path into a record or array), and how it compares.
+      items:
+        type: object
+        required: [path, comparison, acknowledged]
+        properties:
+          path:
+            type: string
+            description: The column, or a path into it (`rec.field`, `tags[]`).
+          comparison:
+            type: object
+            required: [kind]
+            properties:
+              kind:
+                type: string
+                description: >-
+                  `bytewise` (compares as the copy does), `order` (equal
+                  as the copy, ordered otherwise), `equality` (equality
+                  differs), or `unknown`. An open set: read a value you do
+                  not know as `unknown`.
+              collation:
+                type: string
+                description: The origin's collation, when known.
+              reason:
+                type: string
+                description: Why the comparison is `unknown`.
+          acknowledged:
+            type: boolean
+            description: Whether `compare="exact"` declares this value's comparison.

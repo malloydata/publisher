@@ -1,0 +1,9 @@
+Gone:
+  description: The version is archived (`VERSION_ARCHIVED`).
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

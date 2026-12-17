@@ -1,0 +1,48 @@
+OmittedSource:
+  type: object
+  description: >-
+    One source a build plan left out because planning it failed, and a
+    code for the failure. Carries names and a code only: never the
+    failure's message, which could quote the source's SQL or a value.
+    The failure itself is logged at the Publisher, with the model it
+    was planned from.
+  required: [sourceID, reason]
+  properties:
+    sourceID:
+      type: string
+      description: >-
+        "sourceName@modelURL", the key the source would have had in
+        `sources`. Always a real sourceID, never a pattern.
+    reason:
+      type: string
+      description: >-
+        Why the source was left out, as a code. An OPEN set: a client must
+        accept a code it does not know (read it as a failure) rather than
+        reject the plan. Today's codes: `unkeyable` (Malloy could not key
+        the source's build: an unbound parameter or a given with no
+        value); `eligibility_check_failed` (an eligibility gate failed
+        with an error rather than a refusal); `projection_failed` (the
+        plan entry could not otherwise be computed, among others because
+        the source's connection did not resolve);
+        `address_shared_across_connections` (a source on another
+        connection compiles to the same content address, or to the key
+        the compiler files its table under, so no stored table at it is
+        told apart by connection: the source is neither built nor served,
+        and a host should not serve or bind what it holds at that
+        address); `upstream_address_shared_across_connections` (the
+        source reads such a source, or shares a table with one: likewise
+        neither built nor served); `upstream_check_incomplete` (this
+        server had no free database session to read the catalog of a
+        table the source, or a source it reads, reads, and holds no
+        earlier reading of it: a check that did not finish, never a
+        refusal, so a host keeps what it holds; Publisher reads it again on
+        its own timer, re-checking a published version or re-deriving an
+        unversioned package's plan, and plans the source once a read
+        succeeds);
+        `rollup_companion_failed` (the generated `#(rollup)` rollup
+        companion did not plan or compile); `rollup_companion_blanking_failed` (that companion was
+        not built because a `#@` line of the author's files could not be
+        set aside); `materialize_companion_failed` (the generated
+        `#(materialize)` companion did not plan or compile);
+        `persisted_view_companion_failed` (the persisted-view companion
+        did not plan or compile).

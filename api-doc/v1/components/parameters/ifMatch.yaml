@@ -1,0 +1,8 @@
+ifMatch:
+  name: If-Match
+  in: header
+  required: false
+  schema:
+    type: string
+  description: "The resource's `ETag` as last read (`\"<revision>\"`). The write is refused with 412 when it no longer
+    matches. Optional: a write without it is unconditional."

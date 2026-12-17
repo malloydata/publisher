@@ -1,0 +1,46 @@
+IncrementalBoundary:
+  type: object
+  description: For a table refreshed incrementally, the boundary in force (`coveredThrough`, where the next refresh
+    starts) and the `watermark` and `mergeKeys` it was measured with. A caller that owns the ledger stores it and
+    sends it back on the next run in `BuildInstructions.incrementalBoundaries`.
+  required:
+    - coveredThrough
+    - coveredThroughType
+    - watermark
+  properties:
+    coveredThrough:
+      type: string
+      description: Where the next delta starts from. For a number or string, the newest watermark the source held. For a date or timestamp, the newest at or below a cap twelve hours behind the run's UTC clock, which may be the cap itself, a value no row holds, and is never past the source's newest. As
+        canonical scalar text (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads from here, inclusive.
+    coveredThroughType:
+      type: string
+      enum:
+        - date
+        - timestamp
+        - number
+        - string
+      description: The Malloy type of `coveredThrough`.
+    markRule:
+      $ref: "#/components/schemas/MarkRule"
+      description: "Which rule placed `coveredThrough`. Set on every boundary this server reports. Optional on an
+        `IncrementalBoundaryInput`, where absent or a value this server does not know reads as `unknown`; a delta or
+        a rebuild records its own rule, and a refresh that applies nothing reports the rule of the boundary it keeps.
+        v0's `LedgerEntry.markRule`."
+    watermark:
+      type: string
+      description: The source's `watermark=` dimension, which the boundary measures.
+    mergeKeys:
+      type: array
+      items:
+        type: string
+      description: The source's `merge_key=` dimensions, in declared order. A delta merges on them when present, and replaces
+        the watermark range when absent (a keyless source).
+    advancedByRunId:
+      type: string
+      readOnly: true
+      description: The run that last moved the boundary.
+    advancedAt:
+      type: string
+      format: date-time
+      description: When the boundary last moved.
+      readOnly: true

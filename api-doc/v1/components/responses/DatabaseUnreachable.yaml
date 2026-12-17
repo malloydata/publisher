@@ -1,0 +1,9 @@
+DatabaseUnreachable:
+  description: The database could not be reached (`CONNECTION_FAILED`), so nothing ran. Retry once, then report it.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

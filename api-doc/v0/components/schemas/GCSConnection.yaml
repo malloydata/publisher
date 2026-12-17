@@ -1,0 +1,13 @@
+GCSConnection:
+  type: object
+  description: Google Cloud Storage connection configuration for DuckDB
+  properties:
+    keyId:
+      type: string
+      description: GCS HMAC access key ID
+    secret:
+      type: string
+      description: GCS HMAC secret key
+  required:
+    - keyId
+    - secret

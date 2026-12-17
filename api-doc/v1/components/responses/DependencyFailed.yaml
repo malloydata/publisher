@@ -1,0 +1,9 @@
+DependencyFailed:
+  description: Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

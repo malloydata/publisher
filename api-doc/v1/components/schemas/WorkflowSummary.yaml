@@ -1,0 +1,32 @@
+WorkflowSummary:
+  type: object
+  readOnly: true
+  description: One workflow a package declares, without its instructions or skill sets.
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      type: string
+      pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+      maxLength: 64
+      description: "The workflow's name (its key in `publisher.json`'s `workflows` object): lowercase letters and digits in
+        hyphen-separated words."
+    description:
+      type: string
+      description: The workflow's description. Absent when `publisher.json` sets none.
+    skillSetNames:
+      type: array
+      description: The names of the skill sets the workflow lists, in the order `publisher.json` lists them. Each is read
+        at `GET …/skill-sets/{skillSetName}`.
+      items:
+        type: string
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  required:
+    - resource
+    - name
+    - skillSetNames
+    - versionId

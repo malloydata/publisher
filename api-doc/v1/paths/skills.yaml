@@ -1,0 +1,133 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/skills:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: list-skills
+    tags:
+      - skills
+    summary: List the skills in force for the version
+    description: The bundled guides plus those of the version's `default` skill set, a package skill replacing a bundled one of
+      the same name only when the set's `overrides` lists it. Loads the version when it is not loaded (a hydrate when the
+      compiled-model store has an entry).
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of skill summaries, by name.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/skills/{skillName}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/skillName"
+  get:
+    operationId: get-skill
+    tags:
+      - skills
+    summary: Read a skill
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). Serves
+      the skill's `SKILL.md` as written, with every file the skill ships in `files`. A skill's other files are read at
+      `GET …/skill-sets/{skillSetName}/skills/{path}`, or, for a bundled skill, through MCP `get_skill`.
+    parameters:
+      - name: include
+        in: query
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+              - files
+        description: Larger parts to include. `files` includes the content of each file the skill ships.
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: The skill.
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/Skill"
+                - type: object
+                  required:
+                    - resource
+                    - versionId
+                  properties:
+                    resource:
+                      $ref: "#/components/schemas/ResourcePath"
+                      readOnly: true
+                    versionId:
+                      $ref: "#/components/schemas/VersionId"
+                      readOnly: true
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"

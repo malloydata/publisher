@@ -1,0 +1,144 @@
+ExtractInstruction:
+  type: object
+  description: >-
+    What a host adds to
+    the build instruction of an extract (`BuildInstruction.extract`): the
+    generation it chooses for this build. Required on an instruction
+    whose `sourceEntityId` is an extract's plan entry, and refused (400)
+    on any other. The instruction's `physicalTableName` must be
+    `<address>__g<generation>` for a full generation, and `base.entry`'s
+    table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
+    destination's `destinationSchema`), for
+    the plan's `ExtractPlan.address`, and its `destination` the storage
+    destination over the target connection's catalog; otherwise the
+    request answers 400. Generations are write-once: a build is refused
+    when generation N is already recorded, as a table or a snapshot, and
+    that source's build fails (reported in `failures`). The check is made
+    inside the commit, not only before it: each build of an address, full
+    or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (`extractFinding.code` `extract-build-conflict`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
+    address and generation; that commit is the generation's `snapshot`. A
+    build whose transaction committed but whose snapshot could not be
+    confirmed fails, never retryable (`extractFinding.code`
+    `extract-generation-unconfirmed`): the host moves on to the next
+    generation. In `auto` mode the run reports that failure and moves on:
+    the next build is generation N+1, and it is full. A failed extract build changes nothing that
+    serves: the previous generation keeps serving. A standalone run in
+    `auto` mode chooses 1 plus the highest generation of the address
+    found in its manifest store, in a listing of the destination schema,
+    or tagged on the address's snapshots in the catalog, whichever is
+    highest, so an unconfirmed generation, or one a crashed run wrote but
+    never recorded, is skipped rather than written again (an incremental
+    generation adds no table, so the tags find it). An incremental generation (`mode`
+    `incremental`) is the base generation's table plus one DuckLake
+    snapshot holding the delta: its table name is the base's, the table
+    of `base.entry`, `<address>__g<k>` where k is the full generation that
+    began the chain (never `__g<base.generation>` when the base is itself
+    incremental), and it takes the next generation number. The host passes the base generation's manifest entry in
+    `base.entry`, and a chained extract's upstream generations' entries in
+    `upstreams`, each as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out); an upstream built in the same run is
+    read at its new generation instead. These carry a snapshot and a
+    generation the build must read, which `referenceManifest` (v0) and
+    `upstreamTables` (v1) cannot hold, so they are a second way to pass
+    upstreams, for extracts only.
+
+
+    An incremental build always extends the table's head: DuckLake
+    commits land on a table's current head, so inside the commit's
+    transaction the build checks that the base table's latest snapshot
+    equals `base.entry.extract.snapshot` (every generation's entry carries
+    one, a full base's the snapshot that created the table). A head that
+    is not that snapshot, a base snapshot missing from the table, or a
+    failed merge-key check (with `merge_key=`, every key of the staged
+    delta must be non-null and unique within it) ends the incremental
+    build. Orchestrated, the build fails, reported in `failures` (a failed
+    merge-key check never retryable, `extractFinding.code`
+    `extract-merge-key-not-unique` or `extract-merge-key-null`), and the host reseeds with a full
+    generation; in `auto` mode Publisher builds a full generation in the
+    same run instead of failing (a head mismatch or a missing base
+    snapshot included). That reseed takes the same generation number N
+    the incremental never committed; its entry is a full one, with no
+    `base`, and the run logs a line saying the incremental build fell
+    back to a full one, and why. No finding code is reported for it. So the next build after a rollback to an
+    older generation is a full reseed. Two builds of one address never
+    both commit. The delta
+    starts from the boundary the base generation recorded in its
+    snapshot's tag, the newest watermark its copy held at or below
+    a cap on that build's clock for a date or timestamp (for a generation an
+    earlier release built, the same `max(<watermark column>)` read
+    `AT (VERSION => <base snapshot>)` at or below the cap on that
+    snapshot's commit time), less `lookback=`, and reads
+    through the origin's newest value; never from the echoed `watermark`,
+    which is informational. A
+    chained extract, or one over a stored table, never extends its base:
+    an incremental instruction for it builds a full generation of the
+    same number instead (`<address>__g<generation>`, its entry with no
+    `base`), and the run logs why (reason `chained`), because a delta from
+    its own mark would miss an upstream row restated, deleted or landed
+    late below that mark. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
+    a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
+    the same predicate's rows from the origin, and when the base's mark is
+    NULL the delta is the whole origin and the entry carries no
+    `watermark`.
+
+
+    Each echoed entry is checked. A `400` (v0 `reason`
+    `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
+    `InvalidRequestDetails` naming the field) answers: `base.entry` whose
+    generation (`generation`, or its deprecated alias
+    `extract.generation`) is not `base.generation`, whose `extract.address`
+    or `extract.target` is not this version's plan's, whose table name
+    does not follow the name rule for that generation and its `base`, or
+    whose destination is not the one over the target's catalog; and an
+    `upstreams` entry whose `extract.target` is not one this extract
+    reads, whose `extract.address` is not that upstream's plan address in
+    this version, or whose name or destination breaks the same rules. A
+    `failures` entry answers what only the catalog can tell: a
+    `base.entry` snapshot that does not exist on that table, and a head
+    that is not that snapshot.
+  properties:
+    generation:
+      type: integer
+      format: int64
+      minimum: 1
+      deprecated: true
+      description: >-
+        DEPRECATED: send `BuildInstruction.generation`. Read as its alias
+        (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
+    mode:
+      type: string
+      enum: [full, incremental]
+      default: full
+      description: >-
+        `full` writes a new table, `<address>__g<generation>`: the first
+        build, a reseed, a changed address, or in `auto` mode the fallback
+        from an incremental build that cannot extend its base. `incremental` commits the
+        delta of an extract declared `refresh="incremental"` onto the base
+        generation's table as a new DuckLake snapshot; a chained extract, or
+        one over a stored table, is built `full` whichever is asked.
+    base:
+      type: object
+      description: With `mode` `incremental`, the generation it extends. Refused (400) otherwise.
+      required: [generation, entry]
+      properties:
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The base generation, whose table the delta is committed onto.
+        entry:
+          $ref: "#/components/schemas/ManifestEntry"
+          description: >-
+            The base generation's manifest entry, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out): the
+            build reads the snapshot it extends, which must be the table's
+            head. Checked as the instruction's description says.
+    upstreams:
+      type: array
+      description: >-
+        For a chained extract: the manifest entry of each upstream
+        generation it reads, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out), which the build reads at
+        that generation (and snapshot). Checked as the instruction's
+        description says. An upstream built in the same run is
+        read at the generation just written and needs no entry here. The
+        build records each in its own entry's `extract.upstreams`.
+      items:
+        $ref: "#/components/schemas/ManifestEntry"

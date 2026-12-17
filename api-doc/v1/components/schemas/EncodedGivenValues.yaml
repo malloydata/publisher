@@ -1,0 +1,12 @@
+EncodedGivenValues:
+  type: object
+  description: "Given values encoded as strings, the form that survives a URL: a map of given name to value. Every
+    value is a string whatever the given's type: a scalar is its text (`2003`, `true`, `2024-01-01`, a `timestamp`
+    as ISO 8601 with no offset and a `timestamptz` as RFC 3339 with its offset, as in a query result); a `filter<…>`
+    value is the filter body (`WN`), not the `f'…'` literal (`f'WN'`); an array (`T[]`) or a record (`{name: T, …}`)
+    is its JSON text (`[\"a\",\"b\"]`, `{\"from\":\"2024-01-01\"}`); and `null` is the literal `null`, so a `string`
+    given whose value is the word null spells it quoted, `\"null\"`. `Given.default` is in this form too.
+    `Report.startingGivens` and `CompiledDocument.startingGivens` carry this shape, URL parameters override it, and
+    the result is decoded against the declarations into `GivenValues`."
+  additionalProperties:
+    type: string

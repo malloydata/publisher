@@ -1,0 +1,10 @@
+SimulationActive:
+  description: |
+    `reason: SIMULATION_ACTIVE`. The server runs simulated materialization
+    (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring mode that makes no
+    materialization write, and this request would make one. It fails the
+    same way until the server restarts without simulation.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

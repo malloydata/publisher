@@ -1,0 +1,31 @@
+CompiledDocument:
+  type: object
+  description: >-
+    The document a compiled source describes, in the shape the same text
+    serves once saved. Present only when the source carries a model-level
+    `## artifact` tag and compiled far enough to read.
+  properties:
+    layout:
+      type: string
+      enum: [grid, linear]
+      description: >-
+        The report's layout, by the one rule every report follows: the
+        tag's `layout=`, else grid when it lists `tiles` or carries a
+        `dashboard { … }` grid tag, else linear.
+    manifest:
+      allOf:
+        - $ref: "#/components/schemas/CompiledReportManifest"
+      description: >-
+        Shaped like a served dashboard's manifest, with two differences:
+        `path` is absent (the text runs on the model it was compiled on top
+        of, which is the model in the request URL) and `name` is that
+        model's file slug rather than a document name, which the host owns;
+        `title` is the heading.
+    cells:
+      type: array
+      description: >-
+        The file's own cells. A document laid out as tiles lists only its
+        definition cells, as a saved one does; its prose and queries are
+        `manifest.tiles`.
+      items:
+        $ref: "#/components/schemas/NotebookCell"

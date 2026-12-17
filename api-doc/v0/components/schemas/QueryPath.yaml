@@ -1,0 +1,52 @@
+QueryPath:
+  type: object
+  description: >-
+    The path report: what answered a query and why. Agents read it to learn
+    whether a materialized table answered, and if not, what would let one.
+    Tables are named by `tableId`, the source's content address
+    (`sourceEntityId` in the build plan and manifest), because a source name
+    alone is ambiguous across a package's models. `warnings` is always
+    present (empty when there are none). The join paths the query crossed
+    (`joins`, in the v1 API's path report) arrive in a later release, with
+    reference and inline joins; until then the report carries none.
+  required: [query, servedBy, considered, notConsidered]
+  properties:
+    query:
+      $ref: "#/components/schemas/QueryShape"
+    servedBy:
+      $ref: "#/components/schemas/QueryPathServer"
+    considered:
+      type: array
+      description: >-
+        Every materialized table on the queried source's chain, and every
+        rollup of a source on it, that could have answered this query: the
+        one that served it marked `used`, the rest `skipped` with a reason.
+        Listed as rollups, then database tables nearest first, which is not the order Publisher tries them
+        (a persisted view or query, then rollups coarsest first, then the
+        served copy). A table
+        that was not tried because an earlier one answered is left out.
+        Empty when the queried source has no materialized table.
+      items:
+        $ref: "#/components/schemas/QueryPathCandidate"
+    notConsidered:
+      type: array
+      description: >-
+        Materialized tables near the queried source that this query cannot
+        use: a sibling's (a source sharing an ancestor, off the queried
+        source's chain), or one on a source that extends the queried one.
+        Nearest first, at most ten. They say what the model has that this
+        query cannot use, and where moving the query, or an annotation, would
+        let a table answer.
+      items:
+        $ref: "#/components/schemas/QueryPathNearby"
+    warnings:
+      type: array
+      description: >-
+        The serve verdicts behind this query's `NOT_SERVED` skips: one per table
+        on the queried source's chain that no query can be answered from,
+        each with a code and a sentence for a person. A table whose source
+        the caller cannot list is left out, as in `notConsidered`. Empty
+        when there are none. The package's own warnings, and its status,
+        carry the full message and the fixes.
+      items:
+        $ref: "#/components/schemas/QueryPathWarning"

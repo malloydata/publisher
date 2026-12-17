@@ -1,0 +1,173 @@
+PackageEmbeddingIndex:
+  type: object
+  readOnly: true
+  description: >-
+    State of a package's semantic discovery index. The server builds the
+    index in the background when the package loads (and reloads), one
+    package at a time across the whole server, saving each batch of vectors
+    as it goes. Poll `status` until `ready` to know retrieval is warm.
+    While `indexing`, `embeddedRows` rises toward `totalRows`. A restart
+    starts every package's index again, but vectors already stored for
+    unchanged content are reused, so a restart over an unchanged package
+    embeds nothing new.
+    The counts are the search index's own: the vectors it holds in
+    `catalog_embeddings` under the embedding model currently configured,
+    so rows left behind by an earlier model are never counted. Every count
+    is 0 until the index build reaches its vectors step, and 0 again while
+    `status` is `error`. Read `status` for readiness and the counts for
+    progress: they answer different questions, and only `status` tracks
+    what the search path will do. A read is answered from memory and never
+    waits on a build, so polling is cheap.
+  properties:
+    status:
+      type: string
+      enum:
+        - lexical
+        - indexing
+        - ready
+        - error
+      description: >-
+        `lexical` = no embedding provider is configured, or the embedding
+        credential file says there is no key for now, so `get_context`
+        ranks by words only. That is a mode of the server, not a failure.
+        `indexing` = vectors for this package are being built or are
+        queued behind another package's; while this lasts and a provider is
+        configured, `get_context` answers a search with an "indexing"
+        message and no results, not a lexical ranking. The exception is an
+        index built before the credential file held a key, which answers
+        lexically (`retrieval_reason: vectors-rebuilding`) while its
+        vectors are built. `ready` = the index
+        is warm, so the next `get_context` question about this package is
+        ranked semantically. (It is a statement about the index, not a
+        promise about the next response: a question whose own query
+        embedding fails returns an error naming the provider failure.) It
+        is decided by the same completed sync the search path gates on, not
+        by whether cached rows happen to cover the current entity names.
+        `error` = the index cannot serve now; `reason` and `lastError` say
+        why. For an index built before the credential file held a key whose
+        vectors then failed to build, the status is `lexical` with
+        `reason: cooldown` until `lastError.retryAt`, since `get_context`
+        answers lexically from it meanwhile
+        (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
+        `ready` package back to `indexing`.
+    reason:
+      type: string
+      enum:
+        - cooldown
+        - credential-withheld
+      description: >-
+        `cooldown`, with `status: error`, or with `status: lexical` for an
+        index built before its credential file held a key: the provider
+        failed (after retries) and the package is waiting out a window
+        before the next try; `lastError.retryAt` says when.
+        `credential-withheld` comes with `status: lexical` while the
+        embedding credential file says there is no key for now; a `lexical`
+        with no `reason` means no embedding provider is configured. Absent
+        for other errors, such as an invalid embedding configuration, which
+        `lastError.message` describes.
+    keyphraseProgress:
+      type: object
+      description: >-
+        Present only when keyphrases are on: the package asks for them
+        (`retrieval.keyphrases` is `auto` or `always`, the default being
+        `auto`) and `retrieval.llm` is configured. Counts the entities whose
+        keyphrase comes from the LLM; an entity with a short description
+        uses it as its keyphrase and is not counted.
+      properties:
+        done:
+          type: integer
+          description: Entities that need an LLM keyphrase and have one stored.
+        total:
+          type: integer
+          description: Entities that need an LLM keyphrase.
+        capped:
+          type: boolean
+          description: >-
+            True when `retrieval.llm.maxCallsPerSync` stopped the step before
+            every entity had one. The status can be `ready` with `done` below
+            `total`; the next sync (a restart) continues from there.
+    sourceSummaryProgress:
+      type: object
+      description: >-
+        Present only when source summaries are on: the package does not turn
+        them off (`retrieval.sourceSummary.enabled` is `auto` or `true`, the
+        default being `auto`) and `retrieval.llm` is configured. Counts the
+        sources that get an LLM-written summary. A source with no fields is
+        not counted.
+      properties:
+        done:
+          type: integer
+          description: Sources that get a summary and have a current one stored.
+        total:
+          type: integer
+          description: Sources that get a summary.
+        capped:
+          type: boolean
+          description: >-
+            True when `retrieval.llm.maxCallsPerSync` stopped the step before
+            every source had one. The status can be `ready` with `done` below
+            `total`; the next sync (a restart) continues from there.
+    lastError:
+      type: object
+      description: Present when `status` is `error`.
+      properties:
+        message:
+          type: string
+          description: >-
+            What went wrong, with the fix where there is one. Never
+            contains the provider's URL or the API key; the full error
+            is in the server log.
+        retryAt:
+          type: string
+          format: date-time
+          description: >-
+            The earliest time a retry can start. Nothing retries on a
+            timer: the first `get_context` question about this package
+            after this time starts the retry, so a package nobody asks
+            about stays in `error` and a status poll alone never sees it
+            recover. Absent when no retry can start (for example an
+            invalid embedding configuration).
+    startedAt:
+      type: string
+      format: date-time
+      description: >-
+        When the sync now running began. Absent when none is running,
+        including while this package waits its turn in the queue.
+    embeddedRows:
+      type: integer
+      description: >-
+        Vectors the index holds for this package under the current
+        embedding model, reused or newly embedded; it rises batch by batch
+        while `indexing`. With the default `retrieval.representation` of
+        `single` an entity contributes one row, so this equals
+        `totalEntities` once indexed. With `facets` an entity contributes
+        one row for its name plus one per chunk of its documentation, so
+        this exceeds `totalEntities` on a documented model and is not a
+        count of entities. A vector stored under another embedding model or
+        `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS` is embedded again rather than counted.
+    totalRows:
+      type: integer
+      description: >-
+        Rows the index wants for this package: the denominator for
+        `embeddedRows`. `embeddedRows` of `totalRows` is the progress of a
+        build.
+    totalEntities:
+      type: integer
+      description: >-
+        Entities the package exposes to retrieval, each of which wants at
+        least one row.
+    embeddedEntities:
+      type: integer
+      description: >-
+        Of `totalEntities`, how many have at least one vector. Reported
+        because a row count cannot show a model edit that removes two
+        entities and adds two others: the row total is unchanged while the
+        new entities have no vector at all. Coverage by identity, so
+        equality does NOT imply `ready`. Read `status` for readiness and
+        this pair for how much of the package is covered.
+    lastSyncedAt:
+      type: string
+      format: date-time
+      description: >-
+        Most recent write to this package's vectors. Absent when nothing
+        has been embedded yet.

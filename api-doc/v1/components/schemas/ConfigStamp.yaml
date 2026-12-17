@@ -1,0 +1,10 @@
+ConfigStamp:
+  type: string
+  maxLength: 255
+  description: "An opaque stamp the caller sets with each configuration it pushes, credentials included, and changes
+    whenever any part of that configuration changes (a rotated password among them). The server stores it and
+    returns it on every read and on `/status` exactly as sent, and never interprets it, compares it or folds it into
+    a build id, so changing it alone rebuilds nothing. An orchestrator compares what a server echoes with what it
+    last pushed to find a server still holding an old configuration, whose credentials a read never shows. The one
+    exception to merge-patch: an update that leaves it out clears the stored stamp rather than keeping it, because
+    that update replaced the configuration the stamp described."

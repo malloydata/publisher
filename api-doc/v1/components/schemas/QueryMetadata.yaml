@@ -1,0 +1,43 @@
+QueryMetadata:
+  type: object
+  maxProperties: 20
+  propertyNames:
+    pattern: ^[A-Za-z0-9_]{1,128}$
+  additionalProperties:
+    type: string
+    maxLength: 256
+    pattern: '^[\x20\x21\x23-\x7E]*$'
+  description: >-
+    Per-query metadata: a flat bag of string properties attached to the statements a query issues, for the backend's
+    own reporting — cost attribution, workload classification, tracing. Each backend applies it through a per-query
+    mechanism: Snowflake a per-statement `QUERY_TAG` (the bag as JSON, so its properties are queryable in
+    `QUERY_HISTORY`), BigQuery
+    per-job `labels` (queryable in `INFORMATION_SCHEMA.JOBS`), and every other backend a leading SQL comment (`--
+    team="finance"`, visible in query history / `pg_stat_activity`). It never affects results, and it is excluded
+    from connection fingerprints and from build identity, so changing a property never re-addresses or rebuilds
+    anything.
+
+    The contract, which every backend can render and which the connector enforces at dispatch: property names are
+    ASCII alphanumerics and underscore (<=128 chars), values are printable ASCII without `"` (<=256 chars), and a
+    bag holds at most 20 properties. Declare a name starting with a LETTER: BigQuery drops a name it cannot fit to
+    its label grammar while other backends keep it.
+
+    Layers, most specific wins per property: connection default < package `queryMetadata` < model-file `##
+    query_metadata.*` < source `#@ query_metadata.*` < per-request `queryMetadata`, and over all of them the
+    connection's `queryMetadataEnforced`, which none can override. The package's `materialization.` spelling is
+    deprecated and still read; where it declares both, the canonical one wins per property. The publisher's own context (`class`, `environment`, `package`, `model`, `source`, `trigger`,
+    `run_id`, `query_id`, `version`) is applied on top and cannot be overwritten — it is what the server is actually
+    doing, and a caller must not be able to relabel it. Those names are also RESERVED against a MODEL-SIDE
+    declaration: a package block, a model file or a `#@ persist` annotation declaring one has it DROPPED rather than
+    attached. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or
+    `run_id` — so a declared one would otherwise ride interactive traffic and read, in the backend's own history,
+    exactly like a build. The server sets `class` from what it is doing, and no caller sets it: `interactive` for
+    `:query`, `materialize` for a run's build statements, `index` for a build or scan of a Malloy `#(index)`
+    dimension
+    index (not the discovery index), and `ops` for the SQL operations and platform maintenance, so a backend bill
+    separates traffic from builds. A connection default and a per-request bag are not covered by the reservation:
+    a per-request bag is a caller describing its own call, while a model-side declaration rides every query against
+    that source,
+    including ones its author never sees. Put no secrets or personal data here: a tag is visible to anyone who can
+    read the backend's query history, and on a backend with no native tag mechanism it is visible in the statement
+    text.

@@ -1,0 +1,24 @@
+UnreadReason:
+  type: string
+  enum:
+    - not_found
+    - ambiguous
+    - unparseable
+    - connection_failed
+    - timed_out
+    - catalog_query_failed
+    - not_read
+  description: >-
+    Why a table's columns could not be read: an upstream table a build
+    reads, at plan time (`UpstreamTableSchema.unread`), or a bound
+    table, at bind (`reason` on a `database-table-unreadable`
+    warning). What the catalog holds, which is stable: `not_found` (the
+    catalog holds no such table: a BigQuery wildcard table, a table not
+    created yet), `ambiguous` (an unqualified name the catalog holds in
+    more than one schema), `unparseable` (the name is not one the
+    catalog can read: an unqualified BigQuery name, a path the catalog
+    cannot parse). A failed read, which a later read may not repeat:
+    `connection_failed` (the connection could not be opened),
+    `timed_out` (the read took longer than its bound),
+    `catalog_query_failed` (the catalog query failed), `not_read` (the
+    table was not read).

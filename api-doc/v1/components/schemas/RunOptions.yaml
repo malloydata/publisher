@@ -1,0 +1,22 @@
+RunOptions:
+  type: object
+  description: How to run a build. Set on create; never changed.
+  properties:
+    forceRefresh:
+      type: boolean
+      default: false
+      description: Build even when a source's `sourceEntityId` is unchanged. A source whose plan entry has
+        `asOfBuild` is rebuilt on every run without it. Never re-seeds an incremental source; ask for that with
+        `reseed`.
+    reseed:
+      type: boolean
+      default: false
+      description: Rebuild every in-scope incremental source from scratch and re-derive its boundary. A build instruction's
+        own `reseed` reseeds its one source as well; a source is reseeded when either says so.
+    sourceEntityIds:
+      type: array
+      items:
+        type: string
+      description: "Only these sources, by the `sourceEntityId` the version's build plan keys them by. Only for a run with
+        `mode: auto`; an orchestrated run names its sources in `buildInstructions`. Absent builds every persisted
+        source."

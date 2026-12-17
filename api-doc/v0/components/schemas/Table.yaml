@@ -1,0 +1,126 @@
+Table:
+  type: object
+  properties:
+    resource:
+      type: string
+      description: Resource path to the table.
+    source:
+      type: string
+      description: Table source as a JSON string.
+    columns:
+      description: |
+        The table's columns. A record column (a BigQuery RECORD, a DuckDB
+        STRUCT, a Trino ROW, a Databricks STRUCT) is followed by its members, named by their
+        dotted path (`delivery.city`, `delivery.address.zip`). A member
+        that follows an `array` column belongs to a repeated record: it
+        has one value per element of the array, not one per row. A member
+        whose name is not a plain identifier (`a.b`, `two words`) is not
+        listed, nor anything under it, except as below.
+
+        Types: a member always has Malloy's type name (`string`,
+        `number`, `record`, `array`). A top-level column has the type the
+        database reports in a schema listing on a dialect read through
+        INFORMATION_SCHEMA (DuckDB, Trino, Postgres and others; on
+        Databricks a STRUCT or ARRAY column reports its full_data_type,
+        `struct<city:string>`), and
+        Malloy's type name in a BigQuery listing and from the single-table
+        route.
+
+        With `include=collations`, on a BigQuery table (`relationKind`
+        `table`): every field below a `STRUCT` column, or an array of
+        one, is listed by dotted path (`hits.page.pagePath`; an array
+        adds no segment), with its `nativeType` and its `collation`. A
+        field the listing above leaves out is listed too: a name that is
+        not a plain identifier, so a dot in a path does not always
+        separate two names, or a field nested deeper than the listing
+        goes. Such a field is typed as Malloy's schema read would type it
+        (`sql native` for a type Malloy does not know), follows its
+        record and the members listed under it, and may not be queryable
+        by its dotted path: it is listed for its collation. When the fields could not be read, a
+        table that has a `STRUCT` column answers `collationUnsupported`
+        rather than reporting it without them.
+      type: array
+      items:
+        $ref: "#/components/schemas/Column"
+    membersUnread:
+      type: boolean
+      description: >-
+        Present, and true, when the table has a record column (a DuckDB
+        STRUCT, a Trino ROW, a Databricks STRUCT) whose members this
+        listing did not add to `columns`: the table's schema read failed,
+        or had not finished within the listing's time limit. Either can
+        clear on a later listing. `columns` then holds the database's
+        top-level columns only, so a missing member is not a removed one.
+        Absent when every record's members are listed, and when they are
+        never listed: a column type that declares none (a plain array,
+        a Snowflake OBJECT), or a table name that needs quoting.
+        Never set on BigQuery, whose listing reads each table's whole
+        schema: a table whose read failed there is listed with no
+        columns.
+    method:
+      $ref: "#/components/schemas/MetadataMethod"
+    asOf:
+      type: string
+      format: date-time
+      description: With `include=collations`, when the collations were read.
+    relationKind:
+      type: string
+      enum:
+        - table
+        - partitioned_table
+        - materialized_view
+        - view
+        - foreign_table
+        - index
+        - partitioned_index
+        - sequence
+        - toast_table
+        - composite_type
+        - relation
+      description: |
+        With `include=collations`: what the catalog says the relation is,
+        in the catalog's own words (Postgres's `relkind` names). An open
+        set that grows with the catalogs read: a client treats a value it
+        does not know as `relation`, and branches only on the kinds it
+        needs. On BigQuery, read from the table's own metadata, `table` is a base
+        table, a snapshot or a clone, the only relations whose columns
+        carry their own collation, and `foreign_table` is an external
+        table. A view, a materialized view or an external table answers
+        `collationUnsupported` with its columns typed (`nativeType`) and
+        no `collation`.
+        `relation` is a kind the catalog names that this list does not; it
+        answers `collationUnsupported` with no columns.
+        Absent when it was not read: a dialect whose catalog is not asked,
+        or a BigQuery table whose own metadata did not read or named no
+        type. A caller that must know a column's collation is the
+        column's own, such as a `publisher` proxy's simulated
+        materialization, treats an absent kind as unproven.
+    collationRead:
+      type: string
+      enum:
+        - information_schema
+        - table_metadata
+      description: |
+        With `include=collations`, BigQuery only: where the collations
+        were read. `information_schema`: the dataset's
+        `INFORMATION_SCHEMA`, which a materialization build reads too.
+        `table_metadata`: the table's own metadata, read when the account
+        is refused the dataset's `INFORMATION_SCHEMA`; a build does not
+        read it, so a caller predicting a build, such as a `publisher`
+        proxy's simulated materialization, does not trust it.
+    defaultCollation:
+      type: ["string", "null"]
+      description: |
+        With `include=collations`: the collation a string compares under
+        when its column declares none, as a collation identity (`binary`
+        for byte order). Postgres: the database's default; DuckDB and
+        DuckLake: the session's `default_collation`; BigQuery: the table's
+        `default_collation_name`, which it took from its dataset. Null when
+        it could not be read. Absent when `collationUnsupported` is set.
+    collationUnsupported:
+      type: string
+      description: |
+        With `include=collations`: why collations are not reported (the
+        connection has no collation reader, the relation is not one the
+        catalog lists, or the read failed). Columns then carry no
+        `collation`; the rest of the table answers.

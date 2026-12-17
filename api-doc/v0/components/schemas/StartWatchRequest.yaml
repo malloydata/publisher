@@ -1,0 +1,9 @@
+StartWatchRequest:
+  type: object
+  description: Request to start file watching for an environment
+  properties:
+    environmentName:
+      type: string
+      description: Name of the environment to start watching for file changes
+  required:
+    - environmentName

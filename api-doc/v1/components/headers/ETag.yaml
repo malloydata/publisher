@@ -1,0 +1,6 @@
+ETag:
+  description: "A strong validator, quoted: the resource's revision on a mutable resource (send it back as `If-Match` on a
+    `PATCH` or `DELETE`), or a digest of the representation on any other read (send it back as `If-None-Match` to
+    revalidate)."
+  schema:
+    type: string

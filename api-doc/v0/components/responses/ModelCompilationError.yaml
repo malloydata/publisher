@@ -1,0 +1,6 @@
+ModelCompilationError:
+  description: Model compilation failed due to syntax or semantic errors
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

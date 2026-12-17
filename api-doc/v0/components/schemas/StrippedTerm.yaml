@@ -1,0 +1,20 @@
+StrippedTerm:
+  type: object
+  required: [code, givens]
+  description: >-
+    One `where:` conjunct a build leaves out of the artifact and the
+    read puts back. Its `code` is the author's verbatim expression, which is
+    what the served copy re-emits; `givens` are the names that expression
+    reads, which the served copy must declare for it to compile.
+  properties:
+    code:
+      type: string
+      description: The author's verbatim filter expression, e.g. `org_id = $ORG_ID`.
+    givens:
+      type: array
+      items:
+        type: string
+      description: >-
+        The given names this term reads, in first-seen order. A reader must
+        bind these for the term to apply; binding none applies each given's
+        declared default, as a live query would.

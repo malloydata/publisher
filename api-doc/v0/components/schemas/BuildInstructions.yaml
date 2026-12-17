@@ -1,0 +1,58 @@
+BuildInstructions:
+  type: object
+  description: Build input. Per-source instructions assigned by the caller.
+  required: [sources]
+  properties:
+    sources:
+      type: array
+      items:
+        $ref: "#/components/schemas/BuildInstruction"
+    referenceManifest:
+      type: array
+      description: >-
+        Already-materialized persist upstreams the built sources may
+        reference but which are NOT rebuilt in this run. The publisher seeds
+        the build Manifest with these so a downstream source's upstream
+        persist reference resolves to the existing physical table instead of
+        recomputing it live. Only consumed on the orchestrated
+        (buildInstructions) path; auto-run seeds its own reference set from
+        the most-recent manifest.
+      items:
+        $ref: "#/components/schemas/ManifestReference"
+    strictUpstreams:
+      type: boolean
+      default: false
+      deprecated: true
+      description: >-
+        Deprecated: accepted and ignored. Every build is strict: a persist
+        upstream that is neither built here nor present in
+        referenceManifest (nor carried by a standalone run, which builds
+        the upstreams a named source reads when it cannot carry them)
+        fails the build, and a downstream is never built by recomputing
+        its upstreams from raw.
+    ledger:
+      type: array
+      items:
+        $ref: "#/components/schemas/LedgerEntry"
+      description: >-
+        The incremental ledger for this run, supplied by the caller: each
+        entry is a `ManifestEntry.ledger` an earlier run reported, returned
+        unmodified.
+
+        Absent (or null), each boundary is read from the `ledger` on the
+        package's bound manifest entry for its source, so a host that
+        stores and binds the manifests it is sent needs no echo. Present
+        (even empty), it IS the ledger for this run: boundaries are read
+        only from here, never from the bound manifest, and an incremental
+        source with no entry here seeds. Omitting an entry is how a caller
+        forces its source to reseed. Two entries for one table, or an entry naming a
+        `storageDestinationName` (retired: a stored table builds only in
+        its source's own connection), are a 400. Any other entry that does
+        not fit this run is dropped with a logged warning: one whose own
+        shape is malformed, or a stale one, and its source seeds where it
+        must (see `LedgerEntry`); an entry for a source being `reseed`-ed
+        is ignored.
+
+        Publisher keeps no ledger of its own (from 0.27.0; before, an
+        absent ledger read a per-process store). The boundary reached
+        travels back only on each manifest entry's `ledger`.

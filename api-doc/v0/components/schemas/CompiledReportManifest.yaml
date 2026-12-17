@@ -1,0 +1,113 @@
+CompiledReportManifest:
+  type: object
+  description: |
+    The manifest a compiled report's text answers with
+    (`CompiledDocument.manifest`): a `ReportManifest`'s tiles and controls
+    without the identity of a saved file.
+    Everything a viewer needs to render one report: the artifact tag's
+    declarations plus the control contract derived from the givens its query
+    references. Running needs no report-specific endpoint — the query,
+    each tile, and each control's suggest query all run through
+    the ordinary model query endpoint with `givens`.
+  properties:
+    resource:
+      type: string
+      description: Resource path to the dashboard
+    packageName:
+      type: string
+      description: Name of the package containing this dashboard
+    name:
+      type: string
+      description: >-
+        The report's filename basename: a display label. Not an identity:
+        two reports may share it. A change since reports: it used to be
+        unique within the package (every dashboard was directly under
+        `dashboards/`), and a client that keyed a map on it must key on
+        `path` instead.
+    path:
+      type: string
+      description: |
+        Relative path to the report file within its package directory,
+        which is its identity. This is also the model to POST to:
+        `query`, each tile, and each control's suggest query all run through
+        `POST /environments/{environmentName}/packages/{packageName}/models/{path}/query`
+        with `givens`, which is why there is no dashboard-specific run
+        endpoint.
+    title:
+      type: string
+      description:
+        Human title from the artifact tag, falling back to the file's `#"`
+        doc comment and then to the slug
+    description:
+      type: string
+      description: >-
+        The file's unnamed `"` notes above the `## artifact` tag; when it
+        has none there, the ones below it (a legacy spot the lint flags). For
+        a dashboard whose tag sits on one query, that query's `#"` notes.
+    error:
+      type: string
+      description: Error message if the dashboard file failed to compile
+    layout:
+      type: string
+      enum: [grid, linear]
+      description: >-
+        The report's layout (see list-reports). A `linear` report is laid
+        out as one column: `dashboardColumns` is 1 whatever the file says.
+    tiles:
+      type: array
+      description: >-
+        The dashboard's tiles, each run as its own query and combined into one
+        grid. Absent on a dashboard listed with its compile `error`.
+      items:
+        $ref: "#/components/schemas/ReportTile"
+    dashboardColumns:
+      type: integer
+      description: >-
+        Grid width, from the `# dashboard {columns=N}` render tag beside the
+        artifact tag. One spelling wherever the artifact tag sits: Publisher
+        reads it at model level to lay out `tiles`, and `@malloydata/render`
+        reads the same tag off a tagged `query:`. Absent means the viewer's
+        default.
+    startingGivens:
+      allOf:
+        - $ref: "#/components/schemas/EncodedGivenValues"
+      description:
+        Per-dashboard starting values for controls, from the artifact tag.
+        URL parameters override these, which is why the two share a shape.
+    autorun:
+      type: boolean
+      description:
+        False batches control changes behind an Apply button instead of
+        re-running on every change. Defaults to true.
+    givens:
+      type: array
+      description: |
+        The control row. Normally one entry per given the dashboard runs
+        with: the union over `tiles` (less a given only a source's gate
+        reads, which a host injects rather than a viewer sets), or what `query` references when the tag
+        sits on a query, and which the entry file
+        can bind. The row widens to
+        every given the entry file surfaces when any tile is one discovery
+        cannot resolve, because that tile's givens are otherwise absent from
+        the row it filters by; see `ReportTile.givenNames`. So an entry
+        here is always bindable, but on a widened row it is not necessarily
+        referenced by any tile. A given reachable only
+        through an import chain the entry file does not import itself
+        cannot be bound at query time, so no control is offered for it and
+        it stays at its default; that case is reported in the package's
+        `warnings` rather than represented here by an unusable entry. Plain
+        `Given`s, because the presentation a control takes is declared on
+        the given itself, so a dashboard and a notebook render the same
+        control for the same given, `#(description=…)` helper text
+        included.
+
+        ONE DELIBERATE DIVERGENCE from `Given` as the model surface sends
+        it: `default` here is the value the QUERY ENDPOINT takes, not the
+        Malloy source literal. A `filter<…>` given declared `f'West'`
+        publishes `West`. As the literal it could not be used as a default
+        at all, since sending it back verbatim matches zero rows silently,
+        with no error to search for. Only filter-typed givens are unwrapped,
+        so a plain string default that merely reads like `f'x'` is
+        untouched. `startingGivens` uses the same shape for the same reason.
+      items:
+        $ref: "#/components/schemas/Given"

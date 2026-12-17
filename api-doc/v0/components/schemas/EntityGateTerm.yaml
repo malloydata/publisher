@@ -1,0 +1,15 @@
+EntityGateTerm:
+  type: object
+  readOnly: true
+  required:
+    - fieldPath
+    - given
+    - op
+  properties:
+    fieldPath:
+      type: string
+    given:
+      type: string
+    op:
+      type: string
+      description: "`=` or `in`."

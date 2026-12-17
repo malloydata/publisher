@@ -1,0 +1,44 @@
+Source:
+  type: object
+  description: A Malloy source defined in a model
+  properties:
+    name:
+      type: string
+      description: Name of the source
+    annotations:
+      type: array
+      description: Annotations attached to the source
+      items:
+        type: string
+    views:
+      type: array
+      description: Views defined in this source
+      items:
+        $ref: "#/components/schemas/View"
+    gates:
+      type: array
+      description: The source's effective access gates, `#(authorize)` and `#(access_filter)` alike, told apart by each gate's
+        `route`, in the one shape `SourceEntities.gates` uses. A gate states that the source is locked or filtered;
+        the server decides, per request, whether a caller passes. Absent when the source has no gate.
+      items:
+        $ref: "#/components/schemas/EntityGate"
+    exported:
+      type: boolean
+      default: false
+      description: True when the model file exports the source (its Malloy `export` list, or every source of a file
+        that declares none), so another file that imports the model, and a report over it, can name it. False for a
+        source the file only imports or keeps to itself.
+    materialization:
+      $ref: "#/components/schemas/SourceMaterialization"
+    annotatedFields:
+      type: array
+      description: >-
+        The source's fields with a fact Publisher reads from their
+        annotations, its joined sources' dimensions included by
+        join-qualified path. Absent when none has one. Reported on the
+        model that declares the source.
+      items:
+        $ref: "#/components/schemas/AnnotatedField"
+  required:
+    - name
+  readOnly: true

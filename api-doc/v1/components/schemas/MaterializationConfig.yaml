@@ -1,0 +1,21 @@
+MaterializationConfig:
+  type: object
+  description: The package's materialization policy from `publisher.json`'s `materialization` block, read verbatim so an
+    orchestrator can schedule re-materialization without reading the files. A field the block does not declare is
+    absent.
+  properties:
+    schedule:
+      type: string
+      description: The cron schedule the package declares for re-materialization.
+    freshness:
+      $ref: "#/components/schemas/Freshness"
+      description: The freshness objective `publisher.json` declares in `materialization.freshness`; absent when none is
+        declared.
+      readOnly: true
+    scope:
+      $ref: "#/components/schemas/SlotScope"
+      default: package
+      description: "`materialization.scope`: what one run at a time builds, the package (`package`) or each version
+        (`version`). Absent when `publisher.json` declares none, which means `package`. The deprecated root `scope`
+        is read into it too."
+  readOnly: true

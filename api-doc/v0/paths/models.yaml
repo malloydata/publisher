@@ -1,0 +1,573 @@
+/environments/{environmentName}/packages/{packageName}/models:
+  get:
+    tags:
+      - models
+    operationId: list-models
+    summary: List package models
+    description: |
+      Retrieves the Malloy models within the specified package. Each model entry includes
+      the relative path, package name, whether the package hides the file, and any
+      compilation errors.
+
+      On a package with a surface (a root `index.malloy`, or a legacy `explores`), only the
+      files on that surface are listed, unless `includeHiddenFilesAndSources` is true. With it, every
+      model file is listed, and `isHidden` marks the ones the package hides. Reports (any
+      `.malloy` outside `public/` carrying an artifact tag, other than the root `index.malloy`;
+      see list-reports) are listed by list-reports. A grid report is not a model here on a
+      package with a surface; a linear report is not a model here with or without one.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+      - $ref: "#/components/parameters/includeHiddenFilesAndSources"
+    responses:
+      "200":
+        description: A list of models in the package
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Model"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/models/{path}:
+  get:
+    tags:
+      - models
+    operationId: get-model
+    summary: Get compiled Malloy model
+    description: |
+      Retrieves a compiled Malloy model with its source information, queries, and metadata.
+      The model is compiled using the specified version of the Malloy compiler. This endpoint
+      provides access to the model's structure, sources, and named queries for use in applications.
+
+      On a package with a surface (a root `index.malloy`, or a legacy `explores`), a file off
+      that surface answers 404 with the same message a query to it gets, unless
+      `includeHiddenFilesAndSources` is true. With it, the file is returned with its `sourceText`, whatever
+      sources the text names. Reports (see list-reports), wherever they live in the package,
+      are always returned. A package with no surface, or with
+      `queryableSources: "all"`, returns every file. For a file it returns, `modelDef.contents` and `modelDef.exports`,
+      `modelInfo`, `sources` and `sourceInfos` are limited to the names the file publishes, so
+      the surface file does not carry the hidden sources it imports. A join to a hidden source
+      keeps only its name and the names and types of its fields. `sourceText` is left out
+      when the text names a source the file does not publish, unless
+      `includeHiddenFilesAndSources` is true; the text of a report is always returned.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description: Path to the model within the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/versionId"
+      - $ref: "#/components/parameters/includeHiddenFilesAndSources"
+      - name: givens
+        in: query
+        required: false
+        description: >-
+          The caller's givens as the trusted tier set them, one JSON object
+          (`{"ROLES":["clinician"]}`). A source whose `#(authorize)` lock
+          cannot admit the caller on the `#(secure)` givens supplied, or
+          reads a secure given not supplied, is omitted from `sources`,
+          `queries` and `sourceInfos`, as a source locked with `false` is.
+          Plain givens and `#(access_filter)` row filters hide nothing.
+          Discovery only: the query route's gates decide what is served
+          either way. Absent: every published source. Not a JSON object:
+          400.
+        schema:
+          type: string
+      - name: include
+        in: query
+        required: false
+        description: |
+          The larger parts of the model to build and return: `content` (the
+          file's text, as `sourceText`), `modelInfo` and `sourceInfos`.
+          Absent, the response is the one servers have always returned:
+          every part, and the model's full `modelDef` besides (a large
+          serialized field outside this schema that only the server's own
+          older SDK reads). Given, only the parts it names are built and
+          returned, `modelDef` never is, and the rest (`sources`, `queries`,
+          `givens`, `imports`) is returned as always. Empty (`include=`)
+          builds none of them. On a large model most of a read's time and
+          memory is `modelDef`, so a client that does not read it should send
+          `include`. A value that is not one of the listed parts is a 400; so
+          is a repeated parameter.
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum: [content, modelInfo, sourceInfos]
+    responses:
+      "200":
+        description: Compiled Malloy model
+        headers:
+          ETag:
+            description: >-
+              A weak tag of this response's body. It changes whenever the
+              body would: another version, another `include`, another
+              caller's givens, a reload. Send it back as the
+              `If-None-Match` request header (a browser's HTTP cache does)
+              to be answered 304 when nothing changed.
+            schema:
+              type: string
+          Cache-Control:
+            description: >-
+              `private, no-cache`: a client or cache may keep the response,
+              and asks again (with `If-None-Match`) before using it, since
+              the model under one version can change with a reload.
+            schema:
+              type: string
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/CompiledModel"
+      "304":
+        description: >-
+          Not modified: the response would be the one whose `ETag` the
+          request's `If-None-Match` names. No body. The server still builds
+          the response to compare it, so a 304 saves the transfer, not the
+          build.
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/ModelCompilationError"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+  put:
+    tags:
+      - models
+    operationId: update-model-source
+    summary: Write a report file into the package
+    description: |
+      Writes the Malloy text of a report into the package, and reloads the
+      package in place so it is served from the new text. This is the report
+      builder's save. A report is any `.malloy` file carrying an artifact tag
+      (see list-reports), of either layout, wherever it lives in the package.
+
+      What it accepts:
+
+      - CREATE (no `expectedHash`): any `.malloy` path in the package that
+        does not exist yet, outside `public/`, and never the root
+        `index.malloy`. Missing directories are created, inside the package
+        root only. The text must carry an artifact tag (`## artifact`, or the
+        deprecated query-level `# artifact`): an `artifact` property anywhere
+        on a tag line, outside a string. Text without one is refused with 400.
+      - REPLACE (with `expectedHash`): only a file the package currently reads
+        as an editable report: a tagged `.malloy` report of either layout,
+        including a tagged grid report that has no tiles yet, and a file
+        whose tag makes no report (a `kind=` tag, or the retired `run:`
+        cell format), so it can be rewritten as tiles. A model, an
+        untagged file, a `.malloynb`, the root `index.malloy` and anything in
+        `public/` cannot be overwritten, wherever they live, and answer 400.
+
+      Two reports may share a basename in different directories; a report is
+      identified by its path, so a taken basename is not refused.
+
+      The text is compiled first, as the file, and refused with its problems
+      when it does not compile, or when its tag makes no report (for
+      example a linear tag with no `tiles`, `report-cells-removed`);
+      nothing is written. The write is atomic (a
+      sibling temporary file renamed over the target). If the reload that
+      follows fails to compile the package, the previous text is restored (or
+      a new file removed) and the package reloaded again, so a save never
+      leaves the package serving less than it did.
+
+      `expectedHash` is the SHA-256 (hex) of the file's text as the caller
+      opened it, as `GET …/models/{path}` returned it in `sourceText`. On a
+      package with a surface, that GET withholds `sourceText` only when the
+      text names a source the file does not publish, and returns it anyway
+      with `includeHiddenFilesAndSources=true`. When the file on disk no
+      longer hashes to it, the write is refused with 409 and nothing is
+      merged: the caller re-opens and reapplies its change. Omit it to CREATE
+      the file: a file that already exists is then refused with 409 too,
+      `reason` `FILE_EXISTS`, so a caller choosing a name can try the next,
+      and an unconditional overwrite is not something a caller can ask for by
+      leaving a field out. A path over an existing file the package does not
+      read as a report answers 400 instead, with or without a hash, because
+      that check comes before the hash. The check, the write,
+      the reload and the restore all happen under one hold of the package
+      lock, so two saves racing on one file cannot both pass the check, and a
+      rollback cannot revert the other writer's text instead of its own.
+
+      A tag only inside a block comment passes the tag check but the compiled
+      model carries none, so it is rolled back and answers 500. A tagged grid
+      report with no tiles saves but is not served until it has one.
+
+      A create answers 201 and an update 200; `created` in the body says the
+      same thing.
+
+      Refused with 403 when `publisher.config.json` has `frozenConfig: true`.
+      Like every write on this server, it is unauthenticated and meant to sit
+      behind an authenticating gateway; see docs/security-posture.md.
+
+      A published version is immutable, so a package with versions refuses
+      this write with 409 (`reason` `PACKAGE_IS_VERSIONED`), whatever
+      `versionId` names: change the file in the package's source and publish
+      a new version. A `versionId` on a package with no versions answers 404
+      (`reason` `VERSION_NOT_FOUND`).
+
+      A package installed from a `location` is fetched again from there on
+      reload, which replaces its files, so it refuses this write with 409
+      (`reason` `PACKAGE_INSTALLED_FROM_LOCATION`): add the report to the
+      package's source and reload it, or publish it as a version.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description: The report file's path in the package, such as `sales/q3.malloy`
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ModelSourceWriteRequest"
+    responses:
+      "200":
+        description: The file was replaced and the package reloaded
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelSourceWriteResult"
+      "201":
+        description: The file did not exist and was created
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelSourceWriteResult"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description:
+          The file changed since the caller opened it; or it already exists
+          and no `expectedHash` was sent (`reason` `FILE_EXISTS`); or the
+          package cannot take the write in place (`reason`
+          `PACKAGE_IS_VERSIONED` or `PACKAGE_INSTALLED_FROM_LOCATION`)
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "500":
+        description: >-
+          The package did not reload with the new text, so the previous
+          text was put back (a rolled-back write), or another internal
+          error.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        description: >-
+          The reload with the new text ran out of time
+          (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or a compile past twice
+          PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS; `reason`
+          `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). The write was rolled
+          back: the previous text was put back (a created file removed),
+          and the previous report keeps serving. The rollback reloads the
+          previous text under a deadline of its own, so this can hold the
+          client for up to about twice PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+
+/environments/{environmentName}/packages/{packageName}/models/{path}/query:
+  post:
+    tags:
+      - models
+    operationId: execute-query-model
+    summary: Execute Malloy query
+    description: |
+      Executes a Malloy query against a model and returns the results. The query can be specified
+      as a raw Malloy query string or by referencing a named query within the model. This endpoint
+      supports both ad-hoc queries and predefined model queries, making it flexible for various
+      use cases including data exploration, reporting, and application integration.
+
+      Ad-hoc query text that does not compile is a 400 whose `problems` locate each error in the
+      submitted text. On a package with a discovery surface this holds when every `run:` in the
+      text targets a source on the surface, or one the text derives only from such sources; text
+      reaching any other source is answered with the 404 a hidden or missing source gets. Text that
+      fails only at the grammar and names no source to run (for example `run` with no colon) is also
+      a 400, because a grammar error says nothing about the model, unless the model carries any
+      `#(authorize)` or `#(access_filter)`, or the text joins a source off the surface.
+
+      The version queried may be named in the body (`QueryRequest.versionId`), in the URL
+      (`?versionId=`), or both. When both name a version and they differ, the request answers
+      400 with `reason` VERSION_ID_INVALID; an empty value in either names none.
+
+      A query with `queryClass: index` on a source that declares a stored table of its own
+      (`#(materialize)` on the source, or its own `#@ persist`; not one it only inherits) is
+      answered from that table or refused: with no ready table of it bound, it answers 409 with
+      `reason` INDEX_SOURCE_UNBUILT and an `unbuiltReason`, and is never run live against the
+      warehouse. The 404s and 403s of the published surface and the source's gates decide first.
+      Any other class, and a source with no declaration of its own, is answered as before.
+      This is a cost guard on the run target's own declaration, not a guarantee for every
+      spelling: an import rename is refused like the source, but a rename in a model file, an
+      inline `extend` in the query, and a `compose(…)` resolving to a stored member run live.
+
+      A query that reads an extract (a
+      `.table()` of a target the package declares with `#(extract) into=`) is answered only from the extract's own table, never from its origin
+      or from a same-named table of the managed database. When that table cannot answer, the
+      query answers 409 SOURCE_REFUSED, with a `finding` (`load-table-unbuilt` when no table
+      is built for the target here yet, the extract's own `extract-*` code when it was
+      refused when the package loaded, `load-table-expired` past its freshness bound). The message names the
+      target as the model writes it and the extract's target, never a physical table. A
+      query that calls an extract's target (`queryName` naming it, `run: <source> ->
+      <view>`, or any query on a query-shaped source) is answered from its stored copy,
+      never live. A refinement of the call that the copy cannot answer is refused 400
+      EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
+      an output that is not a plain projection of a same-named source field, or a nest of a
+      view target or the view called on an extension of its source.
+
+      The per-pod query concurrency cap (`PUBLISHER_QUERY_MAX_CONCURRENT`) is checked once the
+      model resolves, as the MCP `execute_query` tool checks it: a malformed request answers its
+      400, and an unknown environment, package or model its 404, even at the cap, and only a
+      request whose model resolves is refused 503 `ADMISSION_REFUSED` there. Memory back-pressure
+      is checked first, before anything is looked up. The slot is held while the query runs, a
+      query cancelled by its client's disconnect included, until it settles or twice the query's
+      own timeout passes (a driver call that never settles; no bound with timeouts off);
+      resolving the model
+      (a package load included) holds none. Before 0.27.0 the cap was checked before anything else,
+      so a request at the cap answered 503 whatever it named.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description: Path to the model within the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/includeHiddenFilesAndSources"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/QueryRequest"
+    responses:
+      "200":
+        description: Query execution results
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/QueryResult"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/models/{path}/compile:
+  post:
+    tags:
+      - models
+    operationId: compile-model-source
+    summary: Compile Malloy source code
+    description: |
+      Compiles Malloy source code in the context of a specific model file.
+      The submitted source is appended to the full model content, giving it
+      access to all sources, imports, and queries defined in the model.
+      Relative imports resolve correctly against sibling model files.
+      A notebook (`.malloynb`) path is accepted at scope `append`, where the
+      source extends the model the notebook's code cells compile to, each
+      cell extending the one before: the model `/query` runs text against on
+      that path. A problem in the source is placed at its line in the
+      source, counted from 0. A notebook whose cells do not compile is
+      refused with a 400. It is also accepted at scope `package` with no
+      source. Scope `file`, and scope `package` with a source, refuse it.
+      Returns compilation status and any problems (errors or warnings) found.
+
+      When the submitted source (scope `append`) carries a model-level
+      `## artifact` tag, it is read as a document and the response gains a
+      `document`: the cells and manifest the same text would serve once saved,
+      read from the submitted text alone so the model's own `run:` statements
+      and `##` notes never mix in. The compile runs nothing, including a
+      control's `suggest` query. A cell or tile whose source the caller may
+      not read is not compiled at all and comes back `restricted` with no
+      diagnostic; the rest of the document compiles. A tile expression that
+      uses a construct `append` refuses (a data root of its own, such as
+      `duckdb.table(...)`) is refused with 400, and a tile that does not parse
+      is reported as a `report-tile-compile-failed` problem. Submitted text that is a document (it carries the tag, at scope `append`) and writes a render tag turning a value
+      into a URL (`# image`, `# link`), or HTML in a `# label`, is refused with 400
+      before anything compiles, for a field, view or query alike, because other
+      viewers run it; plain `append` text without the tag, and a model file,
+      keep the tags they define themselves. The same refusal covers an annotation that
+      reads `@env.` (in a `##` note too), one the tag parser rejects or that exceeds 8,192 characters,
+      text that frees a column (`except:`, `rename:`) and declares one of the same name
+      in the same extend chain, and one with over 1,000 annotations or 64 KB of them.
+      This removes the author-written paths only: the renderer's other
+      value-to-HTML sinks are not covered by it. A cell that names a source
+      that is both gated and hidden from the caller answers 404 for the whole
+      request, as it does without a document. In a document, problem positions
+      are lines of the submitted text, problems carry no `model` tag, and
+      `includeSql` returns no `sql`. The document's `layout` follows the one
+      rule every report follows (see list-reports): the tag's `layout=`, else
+      its deprecated `kind=` (`dashboard` is grid, `notebook` is linear), else
+      grid when the tag lists `tiles` or carries a `dashboard { … }` grid tag,
+      else linear. Where a file lives never decides it.
+
+      At scope "file" or "package", `files` overlays package files for this
+      compile only: the model in the URL and everything it imports read the
+      overlaid text where one is given, and an overlaid file new to the
+      package is compiled with the rest at "package". A problem's `model`
+      names the package file it belongs to, overlaid or not, and its `at`
+      gives the position in that file's text, so an author's tool can show
+      each file's errors in place without saving any of them.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description:
+          Path to the model within the package (used to resolve relative
+          imports)
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CompileRequest"
+    responses:
+      "200":
+        description: Compilation result with status and any problems
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompileResult"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+      "424":
+        $ref: "#/components/responses/PackageManifestError"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        description: |
+          A `scope: "package"` compile ran its package-load worker past
+          twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+          `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the worker was stopped
+          and nothing was compiled. This compile has no request deadline of
+          its own (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS bounds publishes and
+          reloads); a worker pool that is unavailable still answers 503.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"

@@ -1,0 +1,43 @@
+S3Connection:
+  type: object
+  description: AWS S3 connection configuration for DuckDB
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - config
+        - credential_chain
+      default: config
+      description: How credentials are obtained; changing it clears the other method's withheld fields. `config`
+        uses the accessKeyId and secretAccessKey on this object, which are then required. `credential_chain`
+        resolves them from the host instead (an instance profile, a web-identity token, or the environment), so no
+        key is stored, and supplying one is rejected. Chain resolution happens when the connection is attached, so a
+        host that cannot supply credentials fails there rather than on first object access.
+    chain:
+      type: string
+      description: "Ordered list of credential providers to try, semicolon-separated, for `authMethod: credential_chain`
+        (DuckDB's CHAIN). Recognized providers are env, config, sts, instance, sso, process, and web_identity. Omit
+        to use Publisher's default order, which covers the environment, a web-identity token, and an instance
+        profile. Rejected under `authMethod: config`, where the key pair beside it is what grants access."
+    accessKeyId:
+      type: string
+      description: "AWS access key ID (required for `authMethod: config`)"
+    secretAccessKey:
+      type: string
+      description: "AWS secret access key (required for `authMethod: config`)"
+      writeOnly: true
+    region:
+      type: string
+      default: us-east-1
+      description: "AWS region (for example `us-east-1`). A bucket in another region must set it: leaving it out reaches
+        `us-east-1` and fails as a missing bucket rather than as a misconfiguration."
+    endpoint:
+      type: string
+      description: "Custom S3-compatible endpoint (optional, for MinIO, etc.): `host[:port]`, `https://host[:port]`,
+        or `http://host[:port]`, which is the one form that turns TLS off and is refused with `authMethod: credential_chain`,
+        whose requests carry the host's credentials. No userinfo, query, fragment or whitespace."
+    sessionToken:
+      type: string
+      description: AWS session token for temporary credentials (optional)
+      writeOnly: true
+  additionalProperties: false

@@ -1,0 +1,30 @@
+QueryPathWarning:
+  type: object
+  description: Why a table on the queried source's chain answers no query.
+  required: [code, tableId, message]
+  properties:
+    code:
+      type: string
+      description: >-
+        The serve verdict's reason (`ServeVerdict.reason`): `refused` (the
+        package refuses to serve it), `unreachable` (no published source reaches it), `row_level_gate`
+        (every published entry point over it carries a gate it cannot keep
+        yet), `stale` (past its freshness bound: its `freshness.max`,
+        else twice its window; past only the window it still serves,
+        marked stale), `connection_cannot_hold_table` (its connection creates no tables),
+        `materialization_off` (only the served copy reads it, and no
+        model file of the package has a served copy), `served_copy` (only the served copy reads
+        it, and the served copy does not re-root it), `incompatible` (the
+        table no longer matches the column contract its build recorded) or
+        `contract_missing` (its build recorded no usable contract). An
+        open set: treat a code you do not
+        know as a warning like any other.
+    tableId:
+      type: string
+      description: The table, as `considered` names it.
+    sourceName:
+      type: string
+      description: The source a query names to reach the table; for a rollup, the source it rolls up.
+    message:
+      type: string
+      description: What the code means, for a person. Never a refusal's own detail.

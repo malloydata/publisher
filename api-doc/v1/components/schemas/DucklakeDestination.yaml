@@ -1,0 +1,21 @@
+DucklakeDestination:
+  type: object
+  required:
+    - catalog
+  description: "A destination's DuckLake catalog: where its builds write and its tables are served from. A build session
+    attaches it read-write."
+  properties:
+    storage:
+      $ref: "#/components/schemas/DucklakeStorage"
+      description: Where the catalog's data files live, and how to reach them.
+    catalog:
+      $ref: "#/components/schemas/DucklakeCatalog"
+    destinationSchema:
+      type: string
+      x-immutable: true
+      description: "The schema a destination builds its extracts' tables into and binds them from, so an orchestrator can keep
+        the tables it owns apart from a catalog's `main` (where people put their own). Absent means `main`, the
+        pre-existing layout. The schema must already exist in the catalog: a build does not create it. Must be a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+        Set on create and never changed, since serving reads it to find every bound table: a write that changes it
+        answers 400 `INVALID_REQUEST`, and a new schema is a new destination."
+  additionalProperties: false

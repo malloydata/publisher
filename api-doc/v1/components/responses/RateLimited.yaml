@@ -1,0 +1,11 @@
+RateLimited:
+  description: Too many requests from this caller (`RATE_LIMITED`). Retry after `Retry-After` seconds.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"
+    Retry-After:
+      $ref: "#/components/headers/RetryAfter"

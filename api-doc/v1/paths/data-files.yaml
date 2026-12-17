@@ -1,0 +1,58 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/data-files:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: list-data-files
+    tags:
+      - data-files
+    summary: List the version's embedded data files
+    description: Under `profile=light`, the first list read starts the deferred row counts; a file not counted yet
+      says `rowCountStatus` `not_started` or `in_progress`, and the 200 carries `Retry-After`. Loads the version when
+      it is not loaded (a hydrate when the compiled-model store has an entry).
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of data files, by path.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataFileList"
+        headers:
+          Retry-After:
+            $ref: "#/components/headers/RetryAfter"
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"

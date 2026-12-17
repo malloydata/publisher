@@ -1,0 +1,16 @@
+StoredVersionContract:
+  description: >-
+    The input contract this server holds for a published version, in both
+    forms, with where it came from (`GET …/versions/{versionId}/contract`).
+  allOf:
+    - $ref: "#/components/schemas/ContractForms"
+    - type: object
+      required: [origin]
+      properties:
+        origin:
+          type: string
+          enum: [host, captured]
+          description: >-
+            `host`: read from the `contractLocation` a host recorded for
+            this content. `captured`: the version's own capture, stored by
+            this server, for a version no host owns.

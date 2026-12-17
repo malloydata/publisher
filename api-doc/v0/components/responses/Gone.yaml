@@ -1,0 +1,10 @@
+Gone:
+  description: |
+    The version the request names (by `versionId`, the path, or the
+    publisher.json of the tree being published) has been archived
+    (`reason` VERSION_ARCHIVED). It is out of service until it is
+    unarchived; the package's other versions are unaffected.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

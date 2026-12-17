@@ -1,0 +1,114 @@
+/status:
+  get:
+    tags:
+      - publisher
+    operationId: get-status
+    summary: Get server status and health information
+    description: |
+      Returns the current status of the Malloy Publisher server, including initialization state,
+      available environments, and server timestamp. This endpoint is useful for health checks and
+      monitoring server availability.
+    parameters:
+      - name: includeLoading
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+        description: >-
+          Also list, in each environment's `packages`, a package that is
+          loading here for the first time and so cannot serve yet, as its
+          `name` and `status` only. Off by default: a listed package has
+          always meant one that can serve here, and only a caller that reads
+          `Package.status` can tell the two apart. A package being reloaded
+          while it serves is listed either way. `true` or `false`; any other
+          value (`1`, `TRUE`) is a 400 quoting it.
+    responses:
+      "200":
+        description: Returns server status
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerStatus"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/theme:
+  get:
+    tags:
+      - publisher
+    operationId: get-theme
+    summary: Get the active instance theme
+    description: |
+      Returns the theme used by the Malloy renderer for charts/tables/dashboards.
+      Reflects edits made via the in-app Theme Editor (persisted to the
+      server's internal DuckDB metadata store via the shared StorageManager).
+      Empty object when no theme has been configured.
+    responses:
+      "200":
+        description: Active theme.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Theme"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  put:
+    tags:
+      - publisher
+    operationId: update-theme
+    summary: Save the instance theme
+    description: |
+      Persists the supplied theme as the new instance theme. Returns the saved
+      theme. Rejected with 403 when publisher.config.json has frozenConfig=true.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Theme"
+    responses:
+      "200":
+        description: Saved theme.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Theme"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  delete:
+    tags:
+      - publisher
+    operationId: delete-theme
+    summary: Reset the instance theme to the boot seed or default
+    description: |
+      Drops the saved theme from the server. The next GET returns either the
+      publisher.config.json boot seed (if present) or an empty object.
+      Rejected with 403 when publisher.config.json has frozenConfig=true.
+    responses:
+      "200":
+        description: Theme after reset (boot seed or empty).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Theme"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

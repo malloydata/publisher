@@ -1,0 +1,19 @@
+ClassificationSummary:
+  type: object
+  readOnly: true
+  required: [sources]
+  description: >-
+    Server-computed, read-only, as `GET …/packages/{packageName}/classification`
+    returns it: for each published entry point, the classes its
+    `#(carries)` declares and how many of its fields carry each class
+    (`#(classification)`, declared or inherited). Covers only the sources
+    discovery shows, so it reveals nothing curation hides; a source locked
+    to every caller is left out. A field's own classes, and what they were
+    inherited from, are on its `get_context` card. `sources` is empty when
+    no published field carries a class.
+  properties:
+    sources:
+      type: array
+      description: Sorted by model path, then name.
+      items:
+        $ref: "#/components/schemas/ClassificationSummarySource"

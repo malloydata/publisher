@@ -1,0 +1,11 @@
+# TODO: What is this?  Can we remove it?
+
+SqlSource:
+  type: object
+  properties:
+    resource:
+      type: string
+      description: Resource path to the sql source.
+    # Pass source as an opaque JSON string that is malloyVersion dependent.
+    source:
+      type: string

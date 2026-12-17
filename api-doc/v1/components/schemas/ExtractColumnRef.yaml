@@ -1,0 +1,16 @@
+ExtractColumnRef:
+  type: object
+  description: >-
+    A table column an
+    output column reads. Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown. A projection or an operand is read only when the SQL reads its table: on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way, and a `tablePath` segment that is neither a plain nor a quoted identifier is refused; on BigQuery when the dry run lists its table, a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder); on any other dialect never.
+  required: [kind]
+  properties:
+    kind:
+      type: string
+      description: "`table` today; an open set."
+    tablePath:
+      type: string
+      description: The table's path, as the model names it.
+    column:
+      type: string
+      description: The column read.

@@ -1,0 +1,22 @@
+QueryPathJoin:
+  type: object
+  description: How one join the query used was resolved.
+  required:
+    - join
+    - resolved
+  properties:
+    join:
+      type: string
+      description: The join's dotted path from the queried source.
+    resolved:
+      type: string
+      enum:
+        - inline
+        - table
+        - live
+      description: "`inline`, its fields were stored in the table that answered; `table`, it read the joined source's own
+        materialized table (or a rollup at the join key); `live`, it read the joined source live."
+    tableId:
+      type: string
+      description: The table the join read. Present exactly when `resolved` is `table`.
+  readOnly: true

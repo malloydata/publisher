@@ -1,0 +1,499 @@
+/environments/{environmentName}/packages/{packageName}/materializations:
+  post:
+    tags:
+      - materializations
+    operationId: create-materialization
+    summary: Create a materialization
+    description: |
+      Creates a materialization and starts building. Behavior depends on the request
+      body (see CreateMaterializationRequest):
+        * Orchestrated build — supply `buildInstructions`. The publisher builds directly
+          into the caller-assigned names derived from the package's already-compiled build
+          plan (read from `GET …/packages/{packageName}/build-plan` with the same
+          `versionId`). Returns the materialization already building.
+        * Auto-run (standalone, default) — omit `buildInstructions`; the publisher
+          self-assigns names and runs all phases in one pass.
+
+      The version to build is named in the body (`versionId`). A `?versionId=` in the URL,
+      as every other materialization operation takes, is read too; when both name a version
+      and they differ, the request answers 400 with `reason` VERSION_ID_INVALID, and an empty
+      value in either names none. It is not declared as a parameter here: an optional query
+      parameter would move the optional body argument of every generated client.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CreateMaterializationRequest"
+    responses:
+      "201":
+        description: Materialization created
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Materialization"
+      "400":
+        description: >-
+          The request is malformed, with `reason: BUILD_INSTRUCTIONS_INVALID`
+          and a message naming the case: a body field of the wrong shape
+          (`forceRefresh`, `reseed`, `runContext`, `buildInstructions` and
+          its entries); a package with no persist sources; an unknown
+          `sourceEntityId`; `realization=SNAPSHOT`; one table named by two
+          instructions of a version's run; a ledger entry that appears twice,
+          names a table this run does not build, names a source that is not
+          incremental, or was measured under another definition of its
+          source. Among other checks, every
+          `physicalTableName` a host supplies (a build instruction, a
+          `referenceManifest` entry or a `ledger` entry) must be a usable
+          table path: no empty part, no backslash or control character, and
+          quotes only around whole parts. One that is not is refused,
+          naming the field (for example `Build instruction
+          'physicalTableName' must be a table path ...`), before any run
+          starts; the bind declines such a name in a stored manifest the
+          same way (`unquotable_name`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: >-
+          `reason: MATERIALIZATION_CONFLICT`. Clears on its own, so retry
+          later: the package already has an active materialization, a
+          table the run would write is being written by another run, or
+          (from 0.26.0) it is being dropped by the reclaim of an archived or
+          deleted version of the package. Does
+          not clear until something changes: a table the run would write is
+          one the package's versions share, which only an auto-run of its
+          latest version rebuilds (name tables of your own in
+          `buildInstructions`); or the package or version is bound to a host
+          manifest (`manifestLocation`), or is a version a host has bound
+          before, and the request has no `buildInstructions` (it serves the
+          host's tables or live, so a local run would build tables it cannot
+          serve). `reason:
+          BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
+          derived, or it serves an older model than its files.
+          `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+          `reason: VERSION_NOT_LATEST`: a run with no `buildInstructions` of
+          a version that is not its package's `latest`, where the package's
+          materialization scope is `package`: its versions share the
+          package's tables, which `latest` serves. Build `latest`, give each
+          version tables of its own (`scope: version`), or pass
+          `buildInstructions`.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "503":
+        description: >-
+          `reason: BUILD_PLAN_REFRESHING`, with a `Retry-After` header: the
+          package's build plan is being derived again (its extracts are
+          still being planned, or a connection edit's re-derivation is
+          running), so the run is refused before it starts. Retry after
+          the header's seconds.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+  get:
+    tags:
+      - materializations
+    operationId: list-materializations
+    summary: List materializations for a package
+    description: >-
+      Returns the materialization history for the package, ordered by
+      most recent first. For a package with published versions, the runs of
+      one version (the one `versionId` names, or `latest`), together with
+      the runs from before the package's first versioned publish.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+        description: Maximum number of materializations to return, in base-10
+          digits. Any other value (`0`, `abc`, an empty one) is a 400 quoting
+          it.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+        description: Number of materializations to skip, in base-10 digits.
+          Any other value (`abc`, `-1`, `1.5`, an empty one) is a 400 quoting
+          it.
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: List of materializations
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Materialization"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+
+/environments/{environmentName}/packages/{packageName}/materializations/{materializationId}:
+  get:
+    tags:
+      - materializations
+    operationId: get-materialization
+    summary: Get a specific materialization
+    description: >-
+      A run's id is unique, so with no `versionId` the run is found whichever
+      version built it. Naming a version also requires the run to be that
+      version's (or one from before the package's first versioned publish);
+      the same holds for stopping and deleting a run.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/materializationId"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: Materialization details
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Materialization"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+  post:
+    tags:
+      - materializations
+    operationId: materialization-action
+    summary: Perform an action on a materialization
+    description: |
+      Performs an action on a materialization. The action is specified via
+      the `action` query parameter:
+        * `cancel` - Cancels a PENDING or building materialization. Returns 200.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/materializationId"
+      - name: action
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+            - cancel
+        description: Action to perform on the materialization
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: Materialization cancelled (action=cancel)
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Materialization"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: >-
+          Materialization cannot transition to the requested state.
+          `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "410":
+        $ref: "#/components/responses/Gone"
+  delete:
+    tags:
+      - materializations
+    operationId: delete-materialization
+    summary: Delete a materialization
+    description: |
+      Deletes a terminal (MANIFEST_FILE_READY, FAILED, or CANCELLED)
+      materialization record. A delete is record-only: it never drops a
+      table, and the caller owns table GC. To drop a database table this run
+      produced, use `drop-materialized-table` (`DELETE
+      …/connections/{connectionName}/materializedTables/{tableName}`), which
+      checks that no remaining run, of any version, names a table with that
+      name in any place; a table built before 0.16.0 carries no ownership
+      mark, so drop it first, passing this run's id, then delete the run.
+      `dropTables=true` is refused with 400 and deletes nothing, as is any
+      value other than `true` or `false` (the fix is to omit it);
+      `dropTables=false`, which older clients send, is accepted and ignored.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/materializationId"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "204":
+        description: Materialization deleted
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: >-
+          Materialization cannot be deleted while it is active.
+          `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "410":
+        $ref: "#/components/responses/Gone"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}:
+  delete:
+    tags:
+      - materializations
+    operationId: drop-materialized-table
+    summary: Drop a materialized table from a package's connection
+    description: |
+      Drops one database-tier table a materialization of this package built
+      on one of the package's connections, with the staging and backup
+      copies a crashed build can leave beside it when a run record names
+      the table. This is the drop a caller makes after (or before) deleting
+      a run's record, which never drops a table. A table in a storage destination, which this route does not reach, is dropped with `drop-storage-materialized-table` (`DELETE …/packages/{packageName}/storageDestinations/{destinationName}/materializedTables/{tableName}`).
+
+      Publisher does not authenticate the caller: the gateway in front of
+      it decides who may call this route, and should allow only the
+      operator that owns the package's materialization lifecycle. The
+      route itself refuses any table it cannot prove is this package's and
+      unused, under the package's run lock and the table name's lock, so no
+      run starts, commits or claims the name between the checks and the
+      drop:
+
+        * 400: the name cannot be quoted in the connection's dialect, or
+          it is the staging or backup copy a build makes of a table a run
+          of the package records, which is dropped only with that table.
+        * 404, with no `reason`: the package does not reach a connection by
+          that name (or the environment, package or `materializationId`
+          does not exist).
+        * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active,
+          or (from 0.26.0) a `name=` build of a table with this name, of
+          any package, is running; the drop is refused at once rather than
+          waiting for that build. Retry once it settles.
+        * 409 `TABLE_IN_USE`: a committed run of the package, of any
+          version, other than the one `materializationId` names, names a
+          table with this name in any place; the run `materializationId`
+          names is the one a version or the package serves; or a loaded
+          copy of any package in the environment is bound to a table with
+          this name, in a database or a storage destination; or a registered
+          version on this server, loaded or not (an archived one included),
+          or an unversioned package's `manifestLocation`, binds a build
+          manifest that names it, as its bytes read at the drop (bytes
+          rewritten at the same location during the drop are judged as read
+          before its locks), or whose manifest cannot be read, or changed
+          while the drop was checked; or the
+          warehouse refused the drop because other objects depend on the
+          table (Postgres 2BP01). Delete or replace that run, delete or
+          rebind that version (archiving does not release a connection's
+          table: an archived version's manifest still holds it), or remove
+          those objects, first. A manifest that could not be read (a
+          timeout or a server error) is retried on the same server. The
+          body's `heldBy` names the holder when one package or version
+          holds it; without it, the message says what to do. Never retry
+          it on another replica: the holder is on this one.
+        * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
+          ownership mark, or the name is held by a view Publisher did not
+          create or another package's view; or the warehouse refused the
+          drop because the connection may not drop it (42501), attaches its
+          catalog read-only, or the name holds something other than a table
+          (42809). The answer does not
+          name the holder.
+        * 409 `TABLE_OWNERSHIP_UNVERIFIED`: the table carries no ownership
+          mark this route accepts, and the run `materializationId` names
+          (terminal, of this package) does not record it on this
+          connection; or who holds the name could not be read. A mark is
+          accepted only when it names this package and the very place the
+          warehouse's catalog says the name resolves to now (its fully
+          qualified location, recorded when the mark was written): a
+          comment travels with a renamed, moved or cloned table, so such a
+          copy, or another schema's table a search path finds first, is
+          treated as unmarked, as is a mark written before 0.16.0 (it names
+          no place). Drop such a table passing the id of the run
+          that records it, before deleting that run's record.
+        * 404 `TABLE_NOT_FOUND`: no table holds the name and no run record
+          of this package names it on this connection, so nothing proves it
+          was ever this package's.
+
+      A table that is already gone answers 204 when a run record of this
+      package still names it on this connection (pass its
+      `materializationId`, or retry before deleting the record), so a
+      retried drop succeeds; otherwise 404 `TABLE_NOT_FOUND`.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - name: connectionName
+        in: path
+        description: Name of the connection the table was built on, as the package reaches it
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tableName
+        in: path
+        description: |
+          The table's full name as the run's manifest records it
+          (`physicalTableName`: `table`, `schema.table` or
+          `catalog.schema.table`), URL-encoded. It is quoted for the
+          connection's dialect as the build quoted it; a name the dialect
+          cannot quote answers 400.
+        required: true
+        schema:
+          type: string
+      - name: materializationId
+        in: query
+        required: false
+        description: |
+          The id of the run that built the table, as evidence that it is
+          this package's when it carries no ownership mark. That run is not
+          counted as using the table, unless it is the one a version or
+          the package serves. Must be a terminal run of this package
+          (404 otherwise; 409 `MATERIALIZATION_CONFLICT` while it is
+          active).
+        schema:
+          type: string
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "204":
+        description: |
+          The table was dropped, or is already gone and a run record of
+          this package names it on this connection.
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: |
+          The table was not dropped: a run, or a build of a table with this
+          name, is active (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
+          it is another's (`TABLE_OWNED_ELSEWHERE`), or it cannot be proven
+          this package's (`TABLE_OWNERSHIP_UNVERIFIED`).
+          `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "410":
+        $ref: "#/components/responses/Gone"
+
+/environments/{environmentName}/packages/{packageName}/storageDestinations/{destinationName}/materializedTables/{tableName}:
+  delete:
+    tags:
+      - materializations
+    operationId: drop-storage-materialized-table
+    summary: Drop a storage-destination table a run of the package built
+    description: |
+      The guarded drop
+      of one table a run of this package built in a storage destination:
+      an extract's generation table (`<address>__g<n>`). It is `drop-materialized-table`'s counterpart for a storage
+      destination, which that route does not reach, and it applies v1
+      `drop-table`'s guards.
+
+      Publisher does not authenticate the caller: the gateway in front of
+      it decides who may call this route, and should allow only the
+      operator that owns the package's materialization lifecycle. The
+      route checks this package's run records and this server's loaded copies, never another replica's: a host still checks that no serving replica's `/status` reports a generation on the table. It refuses any table it cannot prove is this package's and unused, under the package's run lock, so no run starts, commits or claims the table between the checks and the drop. Drop the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`.
+
+        * 400: the name is not a bare table name, or it is the staging or
+          backup copy a build makes of a table a run of the package
+          records, which is dropped only with that table.
+        * 404, with no `reason`: the environment, package, destination or
+          `materializationId` does not exist.
+        * 404 `TABLE_NOT_FOUND`: no run record of this package records the
+          table in this destination, so nothing proves it is this
+          package's.
+        * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active,
+          or (from 0.26.0) a `name=` build of a table with this name, of
+          any package, is running; the drop is refused at once rather than
+          waiting for that build. Retry once it settles.
+        * 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop; the run `materializationId` names is the one a version or the package serves; or a loaded copy on this server of any package in the environment is bound to it, through its storage binding or
+          through a bound manifest that names an extract generation on it
+          (any generation on that table counts: an incremental generation
+          shares its base's table); or a registered, unarchived version on
+          this server, loaded or not, would serve as its newest run a run
+          that names it (a `scope: package` version reads an archived
+          version's runs); or a registered, unarchived version on
+          this server, loaded or not, or an unversioned package's
+          `manifestLocation`, binds a build manifest that names it, as its
+          bytes read at the drop (bytes rewritten at the same location
+          during the drop are judged as read before its locks), or whose
+          manifest cannot be read, or changed while the drop was checked. Delete or replace that run, or
+          archive, delete or rebind that version, first; a manifest that
+          could not be read (a timeout or a server error) is retried on the
+          same server. The body's `heldBy` names the holder when one package
+          or version holds it; without it, the message says what to do.
+          Never retry it on another replica: the holder is on this one.
+
+      A table that is already gone answers 204 when a run record of this
+      package still records it in this destination, so a retried drop
+      succeeds. A record is a terminal run's manifest entry. The tables a
+      run recorded writing before it failed count only for that retry: a
+      table they alone name answers 204 once it is gone, and 404
+      `TABLE_NOT_FOUND` while it is there. A loaded copy's binding refuses the drop
+      in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
+      the catalog; its data files stay until the snapshots that reference
+      them are expired and a file cleanup runs.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/destinationName"
+      - name: tableName
+        in: path
+        required: true
+        description: |
+          The bare table name, as the run's manifest records it
+          (`physicalTableName`), in the destination's `destinationSchema`.
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: materializationId
+        in: query
+        required: false
+        description: |
+          The id of the run that built the table. That run is not counted as
+          using the table, unless it is the one a version or the package
+          serves. Must be a terminal run of this package (404 otherwise; 409
+          `MATERIALIZATION_CONFLICT` while it is active).
+        schema:
+          type: string
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "204":
+        description: |
+          The table was dropped, or is already gone and a run record of
+          this package (a manifest entry, or a failed run's recorded
+          writes) records it in this destination.
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: |
+          The table was not dropped: a run, or a build of a table with this
+          name, is active (`MATERIALIZATION_CONFLICT`) or the table is in use
+          (`TABLE_IN_USE`).
+          `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "410":
+        $ref: "#/components/responses/Gone"

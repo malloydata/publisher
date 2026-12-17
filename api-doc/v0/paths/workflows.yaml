@@ -1,0 +1,154 @@
+/environments/{environmentName}/packages/{packageName}/workflows:
+  get:
+    tags:
+      - workflows
+    operationId: list-workflows
+    summary: List the workflows a package declares
+    description: |
+      Lists the workflows declared under `workflows` in the package's
+      `publisher.json` that passed validation, without instructions or skill
+      text: each one's name, description and the names of the skill sets it
+      lists, in the order the manifest lists them. A workflow that failed
+      validation is not listed; the package's `warnings` say why. Empty when
+      the manifest declares none.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the load could not read the package's
+      skill sets (the walk threw, or a declared set exists but cannot be read,
+      such as `EACCES` or `EIO`): the models still serve, the message carries
+      the reason, and it lasts until the package reloads, so there is no
+      `Retry-After`.
+
+      The REST half of the `get_workflow` MCP tool.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The workflows the package declares
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/WorkflowSummary"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/workflows/{workflowName}:
+  get:
+    tags:
+      - workflows
+    operationId: get-workflow
+    summary: Get one workflow, resolved
+    description: |
+      Returns one workflow with its instructions and every skill set it
+      lists, each whole and byte-identical to what `GET
+      .../skill-sets/{skillSetName}` returns for it minus `source`, plus
+      `source`, which pins the package load and the workflow's own content so
+      a runner can prove which bytes ran. Publisher serves the definition and
+      runs nothing: the caller's own harness executes it.
+
+      A skill name that two of the workflow's sets both hold is served from
+      both, and the workflow's `warnings` carry `skill-shadowed`: an installer
+      keeps the first-listed set's copy.
+
+      A `SKILL.md` is served as written, as on the set route; the install rule
+      there applies to this reply too.
+
+      404 when no workflow of that name is served. `reason` says why:
+      `WORKFLOW_NOT_SERVED` when the manifest declares the workflow and
+      Publisher refuses it (the message is the refusal, the same text as the
+      package's `workflow-not-served` warning for it), or refuses its whole
+      declaration, for every name (the message is the text of the package
+      warning that says so); `WORKFLOW_NOT_DECLARED` when the manifest
+      declares no workflow of that name.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the load could not read the package's
+      skill sets (the walk threw, or a declared set exists but cannot be read,
+      such as `EACCES` or `EIO`): the models still serve, the message carries
+      the reason, and it lasts until the package reloads, so there is no
+      `Retry-After`. A name the manifest never declares is still a 404.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: workflowName
+        in: path
+        description: >-
+          Workflow name as returned by the listing. Names are 1-64 lowercase
+          letters, digits and single hyphens; any other value is a 404, not a
+          400.
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          maxLength: 64
+      - name: skills
+        in: query
+        description: >-
+          `full` (the default) returns every skill file with its text.
+          `summary` returns each file's `relative_filepath` and `bytes`, plus
+          `name` and `description` for a `SKILL.md`, and no `file_contents`
+          and no `assets`; fetch a file with
+          `GET .../skill-sets/{skillSetName}/skills/{path}`. The `source` pin
+          is identical in both. Any other value, including an empty one, is a
+          400.
+        required: false
+        schema:
+          type: string
+          enum: [full, summary]
+          default: full
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The resolved workflow
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Workflow"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

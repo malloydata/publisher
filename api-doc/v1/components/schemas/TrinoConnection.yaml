@@ -1,0 +1,39 @@
+TrinoConnection:
+  type: object
+  description: Trino database connection configuration
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - password
+        - peaka_key
+      default: password
+      description: "How the connection authenticates: `password` with `user` and `password`, or `peaka_key`, a
+        Peaka-hosted cluster's `peakaKey`, which is used alone. A credential of the other method answers 400
+        `INVALID_REQUEST`; changing it clears the other method's withheld fields."
+    server:
+      type: string
+      description: The coordinator's URL (`http://` or `https://`).
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: The coordinator's port. Used only when `server` carries none.
+    catalog:
+      type: string
+      description: Trino catalog name
+    schema:
+      type: string
+      description: Trino schema name
+    user:
+      type: string
+      description: Trino username for authentication
+    password:
+      type: string
+      description: Trino password for authentication
+      writeOnly: true
+    peakaKey:
+      type: string
+      description: Peaka API key for authentication with Peaka-hosted Trino clusters
+      writeOnly: true
+  additionalProperties: false

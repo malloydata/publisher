@@ -1,0 +1,26 @@
+SourceSchemaField:
+  type: object
+  readOnly: true
+  required:
+    - kind
+    - name
+  properties:
+    kind:
+      type: string
+      description: >-
+        One of `dimension`, `column`, `measure`, `view` or `join`; a later
+        release may add one. `column` is a field read straight from the
+        table or query the source reads, a `rename:` included.
+    name:
+      type: string
+    type:
+      type: string
+    annotations:
+      type: array
+      items:
+        type: string
+    fields:
+      type: array
+      description: A join's or a view's own fields.
+      items:
+        $ref: "#/components/schemas/SourceSchemaField"

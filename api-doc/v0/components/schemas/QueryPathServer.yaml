@@ -1,0 +1,78 @@
+QueryPathServer:
+  type: object
+  description: What answered the query.
+  required: [kind]
+  properties:
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    extracts:
+      type: array
+      minItems: 1
+      description: >-
+        With `kind: extract`, each extract the query read: its
+        target, the table and generation, and that generation's
+        `dataAsOf`. Absent otherwise. When a database table answered
+        beside the extracts, `tableId`, `origin`, `tier`, `via` and
+        `tableSql` name that table too; `dataAsOf` is left out, since each
+        extract carries its own.
+      items:
+        $ref: "#/components/schemas/QueryPathExtract"
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup]
+      description: >-
+        The mechanism that declared the table, as `PersistSourcePlan.origin`
+        names it. `kind: materialized` is `persist` or `materialize`.
+        Absent when `kind` is `live`, or when the table's mechanism is not
+        known.
+    tableId:
+      type: string
+      description: The table that answered. Absent when `kind` is `live`.
+    tier:
+      type: string
+      enum: [database]
+      description: >-
+        Where the table that answered lives: `database`, the source's own
+        database. The same tier the query result's `servedFrom` reports. Absent when `kind` is `live`.
+    dataAsOf:
+      type: string
+      format: date-time
+      description: >-
+        The moment the table's rows reflect, as on its manifest entry. Absent
+        when `kind` is `live`, or when the manifest entry does not record it.
+    stale:
+      type: boolean
+      description: >-
+        True when a table the answer read (the one that answered, a
+        joined side, or another `%{}` embed) is past its freshness window
+        and within its freshness bound: it still serves, marked stale
+        (docs/inputs.md, §5). Absent otherwise.
+    via:
+      type: string
+      description: >-
+        How a `materialized` table was read, when it was not today's serve
+        shape: `served_copy` means the model's served copy answered (the
+        author's own files with each stored source re-rooted on its
+        table). An open string; absent
+        otherwise.
+    mode:
+      $ref: "#/components/schemas/MaterializationMode"
+    tableSql:
+      type: string
+      description: >-
+        The SQL that reads the table that answered, in every mode. Under
+        simulated materialization it is what would have run, since the
+        table does not exist and the rows came from live. Given only in
+        the full response, beside the result's own `sql`: a
+        `compactJson` response carries no SQL, so it leaves this out.
+        Absent too when `kind` is `live`, or when the SQL could not be
+        prepared.
+    measuredOn:
+      type: string
+      enum: [table, live]
+      description: >-
+        What the query's rows, latency and cost were measured on: `table`,
+        the table that answered; `live`, the warehouse (a simulated
+        table, or a stored run that fell back to live). A latency or cost
+        measured on `live` is never the table's. Absent when `kind` is
+        `live`.

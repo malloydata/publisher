@@ -1,0 +1,40 @@
+Skill:
+  type: object
+  readOnly: true
+  description: "An agent skill with its full Markdown body. Not composed from `SkillSummary`: as an item of
+    `SkillSet.skills` it carries no `resource` or `versionId`, and its `origin` adds `skill-set`."
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      description: The skill's path. Always present from `GET …/skills/{skillName}`; absent on `SkillSet.skills`, whose
+        skills have no read of their own.
+      readOnly: true
+    name:
+      type: string
+      description: The skill's name.
+    description:
+      type: string
+      description: One line saying when to read this skill.
+    content:
+      type: string
+      description: The skill's `SKILL.md` text, always present.
+    origin:
+      $ref: "#/components/schemas/SkillOrigin"
+    files:
+      type: array
+      items:
+        $ref: "#/components/schemas/SkillFile"
+      description: Every file the skill ships, its `SKILL.md` included, by path, the served set, which leaves out the
+        built-in excludes, what the skill's root `.skillignore` matches and the files the reader skips one by one
+        (reserved names, links, a file over a limit). Each carries its `content` only when the skill is read with its
+        files, and only a text file has any.
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved. Always present from `GET …/skills/{skillName}`; absent
+        on `SkillSet.skills`, where it is the set's.
+  required:
+    - name
+    - description
+    - content
+    - origin

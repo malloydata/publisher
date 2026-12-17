@@ -1,0 +1,29 @@
+BadRequest:
+  description: |
+    The request was malformed or cannot be performed given the current
+    state of the system. Typed reasons:
+
+      * EXTRACT_REFINEMENT_REFUSED: a refinement of an extract's target
+        that cannot be answered from its stored copy: one that does not
+        compile against the copy (the message names what it needs, in
+        the target's model names, never a physical name); a `where:` on
+        an output that is not a plain projection of a same-named source
+        field, which live would reject or answer differently; or a nest
+        of a view target, or the view called on an extension of its
+        source, either of which would run it live. The body carries
+        `extract` (`ExtractUnavailableDetails`). Not retried.
+      * EXTRACT_TIMEZONE_REFUSED: a query that sets `timezone:` (its own,
+        or a source's) and reads a stored zone-dependent truncation of an
+        extract that cannot be carried to read time (an aggregated
+        `group_by: d is ts.day`, say): the copy holds it in the build's
+        zone. The message, and the body's `extract.field`, name the
+        field. Not retried.
+      * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
+        extract target's table in `main` (its columns, collations or
+        stats; `extract-target-introspection`), also through MCP
+        `search_database_schema`. The database's table of that name is
+        not the extract. Listings leave the target out. Not retried.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

@@ -1,0 +1,43 @@
+WarehouseHandleStatus:
+  type: object
+  description: "A connection or a destination as `/status` lists it: what an orchestrator compares with what it last
+    pushed, and never its configuration. Read the configuration at `GET …/environments/{environmentName}`."
+  required:
+    - name
+    - type
+  properties:
+    name:
+      type: string
+    type:
+      type: string
+      description: "The dialect: a `Connection.type`, or a `Destination.type`."
+      enum:
+        - postgres
+        - bigquery
+        - snowflake
+        - trino
+        - databricks
+        - mysql
+        - sqlserver
+        - duckdb
+        - motherduck
+        - ducklake
+        - publisher
+    fingerprint:
+      type: string
+      description: The `Connection.fingerprint` the caller set. Connections only, and absent unless one was set; always absent
+        for a destination, which has none.
+    configStamp:
+      type: string
+      description: The `configStamp` last pushed with the configuration, exactly as sent. Absent when the last write sent none.
+    unrecoverable:
+      type: boolean
+      description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
+        will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
+        be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
+        the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
+        dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
+        never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, since a restart reruns the same setup and helps only when the cause was outside the configuration. `GET /health/liveness?strict=true` fails
+        exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
+        scope no live environment or package owns is neither."
+  readOnly: true

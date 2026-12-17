@@ -1,0 +1,581 @@
+/environments/{environmentName}/packages/{packageName}/versions:
+  get:
+    tags:
+      - versions
+    operationId: list-package-versions
+    summary: List a package's published versions
+    description: |
+      Lists every version published to the package, highest version first, including archived
+      ones (marked by `archived`). The entry marked `latest` is the version served when a
+      request names no `versionId`. An unversioned package (one registered from a directory,
+      mounted in a watched environment, or installed by an earlier release with versioning off) has no
+      versions and returns an empty list.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+    responses:
+      "200":
+        description: The package's versions, highest first
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/PackageVersion"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}:
+  get:
+    tags:
+      - versions
+    operationId: get-package-version
+    summary: Get one published version
+    description: |
+      Returns one published version, archived or not. An unknown version answers 404 with
+      `reason` `VERSION_NOT_FOUND`.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    responses:
+      "200":
+        description: The version
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageVersion"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  patch:
+    tags:
+      - versions
+    operationId: update-package-version
+    summary: Archive or unarchive a version
+    description: |
+      Changes a version's lifecycle state. Content is never edited here: a published version
+      is immutable. The body is `{"archived": true}` or `{"archived": false}`; any other
+      body answers 400.
+
+      - `archived: true` takes the version out of service: reads and queries that name it answer 410
+        with `reason` `VERSION_ARCHIVED`, and it is unloaded from memory. The tables its own
+        auto-runs built under `scope: version` are reclaimed in the background, with their run
+        records; tables another version's run still references are kept, and so are an
+        orchestrated run's, whose names and lifetime the caller that assigned them owns. Each
+        table is tried once: one that cannot be dropped is left, and its run record goes all
+        the same. The exception is a table a loaded copy of a package is bound to: it is kept,
+        and its run record stays, naming only it, so the reclaim is tried again (after a later
+        auto-run of the package commits, and at startup) and drops it once nothing binds it. Its
+        files stay on disk, so it can be unarchived. To remove them, delete the version with
+        `DELETE .../versions/{versionId}`.
+      - `archived: false` puts it back in service. It loads again on its next read. Once that
+        background reclaim has run, it is not built: a stored source follows its fallback (live
+        by default) and an extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), until
+        it is built again. An unarchive before
+        the reclaim has run keeps the version's run records, and a table they name that still
+        exists is bound again with no rebuild. It first checks each table they name in a storage
+        destination, which a host may drop while the version is archived: one the check finds
+        gone is not built here, so an extract on it answers 409 `SOURCE_REFUSED`
+        (`load-table-unbuilt`) and a stored table follows its fallback, until a build replaces
+        it. The check is best effort: a table it cannot read (the destination is unreachable,
+        its catalog may hide tables, or the check times out) is left as recorded, and the
+        unarchive still succeeds.
+
+      Archiving stops the version's materialization schedule, if it has one, and unarchiving
+      starts it again. An archive is refused with 409 when:
+
+      - the version is the package's `latest` (`reason` `VERSION_IS_LATEST`): move `latest`
+        first;
+      - it is the package's last version in service (`reason` `VERSION_IS_LAST_ACTIVE`): a
+        package always keeps one. To take the whole package out of service, delete it;
+      - a materialization of that version is running (`reason` `VERSION_BUILDING`), since the
+        archive would reclaim the tables that run is writing. A run that starts after the
+        archive is refused with 410 `VERSION_ARCHIVED` before it builds anything.
+
+      Sending the state the version is already in changes nothing and answers 200.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PackageVersionUpdate"
+    responses:
+      "200":
+        description: The version after the change
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageVersion"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  delete:
+    tags:
+      - versions
+    operationId: delete-package-version
+    summary: Delete a version
+    description: |
+      Removes one version for good, where an archive only takes it out of service. The version
+      is unloaded from memory, and its row and its files are deleted; other versions are
+      untouched. Then, in the background, its own auto-runs still running are stopped and the tables
+      its own auto-runs built under `scope: version` are reclaimed with their run records, as an
+      archive reclaims them. Nothing is dropped before the delete commits, so a refused delete
+      changes nothing. It cannot be undone, and it frees the version id: a later publish of the
+      same version is a new version, with whatever content it carries.
+
+      An archived version can be deleted too; that is how its files are reclaimed. Deleting the
+      package's only version deletes the package with it (its row, run records and ledger), so
+      no package is left with no version; while a publish of another version of the package is
+      running, the package is left to that publish.
+
+      Each table is tried once: one that could not be dropped is left. A table a loaded copy is
+      bound to is kept and tried again, as an archive keeps it. Tables another run of the
+      package still references are kept, as is an orchestrated run (its tables, and a build of it
+      still running), which the caller that instructed it owns.
+
+      A delete is refused with 409 when:
+
+      - the version is the package's `latest` and other versions remain (`reason`
+        `VERSION_IS_LATEST`): move `latest` first;
+      - it is the package's last version in service and archived versions remain (`reason`
+        `VERSION_IS_LAST_ACTIVE`): a package that has versions always keeps one in service.
+        Delete the archived versions first, or delete the package.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    responses:
+      "200":
+        description: The version deleted
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageVersion"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/inputs:
+  get:
+    tags:
+      - versions
+    operationId: get-package-version-inputs
+    summary: A published version's inputs
+    description: |
+      One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
+      it resolved to, why, its contract's origin, its verdict (`bound`, or `refused` when its
+      binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`),
+      and the binding check's findings. Empty for a version with no contract yet. Loads the
+      version when it is not loaded. `appliedGeneration` is the generation of the binding
+      record this server has applied to the version (`PUT …/inputs`), or null when none has
+      been applied since it started: a refusal or heal this server reached itself, on a load
+      or a re-check, is reported beside it, so the host can record it before it converges
+      other replicas.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    responses:
+      "200":
+        description: The version's inputs.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionInputs"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+  put:
+    tags:
+      - versions
+    operationId: put-package-version-inputs
+    summary: Apply a host's binding record to a published version
+    description: |
+      A host's push of the version's binding record (docs/inputs.md, §3, "The binding record";
+      I13). The body is `{generation, handles}`: `generation` is the host's, a monotonic
+      integer per version; each handle names a `{connectionName, handle}` the version reads
+      (as `GET …/inputs` lists it) with its `verdict`. Refused, and bound again (`healed`), is
+      a flag on the copy this server serves, set with no reload and no recompile: a refused
+      handle's sources answer 409 `SOURCE_REFUSED`, with the first of the `findings` the push
+      carries, and a healed one's answer again. Handles the push does not name keep their
+      verdict. Under observe mode (`refuseOnDrift=false`) the generation is applied and
+      nothing is refused.
+
+      A push whose `generation` is not newer than the one applied answers 409
+      `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
+      record already applied sent again at its generation (a retry), which answers 200 and
+      changes nothing; the same generation with another record is still a 409. A handle the
+      version does not read is refused with 400, and so is a binding-target change: a
+      `target` other than the relation the handle resolves to now (in this release a
+      `table()` handle's own path; an `.sql()` read has none) is not available in this
+      release, and nor is a `reason` other than `runtime-default`, `healed` or `refused`.
+
+      A later load or re-check of the version reads each input fresh: it decides a handle it
+      can read, and reports that refusal or heal on `GET …/inputs` beside `appliedGeneration`;
+      a handle it cannot fully read keeps the verdict the record set. A load that started
+      before a newer record was applied compiles again rather than serving under the older one.
+
+      Publisher authenticates no one and cannot tell a host's call from a client's: this is a
+      governance write, so the gateway admits it on the host's path only, never from a client
+      (docs/inputs.md, §3, "Who may rebind"). Refused with 403 under `frozenConfig`. Loads the
+      version when it is not loaded.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BindingRecord"
+    responses:
+      "200":
+        description: The version's inputs after the push, with the generation now applied.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionInputs"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: >-
+          `INPUTS_GENERATION_STALE`: the push's `generation` is not newer than
+          the applied one, which the body's `appliedGeneration` gives, and it
+          is not the record applied sent again. Nothing was applied.
+          `COMPILE_SUPERSEDED`: the version was not loaded, and its load was
+          superseded by newer binding records while it compiled, three times
+          in a row. Nothing was applied; send the push again.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/contract:
+  get:
+    tags:
+      - versions
+    operationId: get-package-version-contract
+    summary: The input contract this server holds for a published version
+    description: |
+      The version's input contract as this server holds it (docs/inputs.md, §2), in both
+      forms, as a capture load returns it, with its `origin`:
+
+        * `host`: read from the `contractLocation` a host recorded for this content (on a
+          placement, a manifest bind or a reload). It is read now, so a changed location
+          answers the contract at the new one.
+        * `captured`: the version's own capture, which this server stored when a load of
+          it captured one. Only for a version no host owns: a host's version (host-owned,
+          or bound to a build manifest) answers `host` or 404, never a stored capture.
+
+      A recorded location that holds no contract (nothing there, not a contract) or is no
+      longer allowed is no contract, as for the capture load: a version no host owns
+      answers its stored capture of this content if there is one. That `captured` answer
+      describes what is stored, not a copy already loaded: a load that meets the same
+      location compiles live, unchecked, until the location reads again or a new one is
+      named, while a copy loaded before keeps the contract it loaded. A read of the location that fails
+      otherwise (a timeout, the network, credentials) answers 500. A location or capture
+      stored for other content (a version deleted and published again under its id), or
+      a stored contract that does not decode, is none.
+
+      Loads nothing, compiles nothing and writes nothing: a version that is not loaded
+      stays unloaded, and an archived version answers too. To capture a contract, run the
+      capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
+      the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    responses:
+      "200":
+        description: The contract this server holds for the version.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StoredVersionContract"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
+  post:
+    tags:
+      - versions
+    operationId: check-package-version-inputs
+    summary: Check a published version's inputs again
+    description: |
+      Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
+      each fresh: a refused input whose check passes is bound again (`healed`) and its sources
+      answer with no reload; an input whose check now fails is refused. An input the check
+      cannot fully read by its deadline keeps its verdict. Publisher's own timer re-checks
+      only a missing table its own check refused, never a refusal a host's binding record
+      set; a host's sweep, or a cron job standalone, calls this for the rest. Answers the version's inputs as
+      they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
+      this release. Unauthenticated like every route: keep it behind the gateway.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [mode]
+            properties:
+              mode:
+                type: string
+                enum: [refused, gates]
+    responses:
+      "200":
+        description: >-
+          The version's inputs after the check, with the generation of the
+          binding record applied (see `GET …/inputs`).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VersionInputs"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/manifest:
+  put:
+    tags:
+      - versions
+    operationId: set-package-version-manifest
+    summary: Bind a version to a build manifest
+    description: |
+      Sets the version's `manifestLocation`, the externally computed build manifest its persist
+      references resolve through, and rebinds that version's models to it right away. Only this
+      version is affected.
+
+      A version is owned by the host from then on once a manifest it named, by this route or by
+      a publish, has bound (one whose fetch fails marks nothing), or once a run it instructed
+      with `buildInstructions` has run, even one whose commit failed. The version's record keeps
+      that across an unload and a restart. A null `manifestLocation` then clears the binding and the version serves live:
+      this server never binds tables its own runs built for it, so a host can clear the binding
+      before it drops the tables the manifest named. A reload or restart of that version keeps
+      it live until the host binds a manifest again, and the version answers a local run without
+      `buildInstructions` with 409. Its status reports it the way it reports a version with nothing
+      bound: `manifestBindingStatus` `unbound`, `manifestEntryCount` 0 and `boundManifestUri` null.
+
+      A version no host has bound (standalone, or built only by this server's own runs) serves
+      what this server's own runs built for it when its binding is cleared, or live when they
+      built nothing, as it does when it loads.
+
+      This is serving state, not package content, which is why it is the one thing about a
+      published version that can change. It replaces the deprecated
+      `PATCH .../packages/{packageName}` for rebinding a manifest.
+
+      An absent `manifestLocation` (an empty body, `{}`) clears the binding too, as null does:
+      a PUT replaces the binding, and many generated clients drop a null field from the JSON
+      they send. `manifestLocation` is the body's only field besides `contractLocation` and `bindingRecord`, so any other field is refused
+      with 400 naming it, rather than read as a clear.
+
+      A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
+      and the cause in the message, its status saying whose it is: 400 when nothing is at the
+      location (no such file, or an object store's no such object or bucket); 422 when what is
+      there does not parse, is not a JSON object, or has an `entries` that is not an object; 503
+      when it failed on a transient database error (the database had no session to read the
+      tables it binds, say), which the same request may clear in a moment; and 500 otherwise (the
+      fetch timed out, the network failed, the store refused the server's credentials, or the
+      bind threw). The first two are the caller's input and fail the same way until it changes;
+      the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
+      is not marked host-owned, and it serves what it served before the request, the manifest
+      it had bound or, with none, live (or this server's own runs' tables, for a version no
+      host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
+      `manifestEntryCount` describe that previous binding. One exception: when the failure came
+      after the version's models moved, the previous manifest is fetched and bound again, and if
+      that fails too the version reports `bind_failed`, as any failed rebind does (see
+      `manifestBindingStatus`), and the server logs that failed bind.
+      Releases before this one answered 200 here and reported the failure only as
+      `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
+      loads the version and reports a failed bind that way.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+      - $ref: "#/components/parameters/versionPath"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PackageVersionManifest"
+    responses:
+      "200":
+        description: >-
+          The version as a package resource (`versionId` set), which is where
+          the binding's outcome is reported: `manifestBindingStatus`,
+          `manifestEntryCount` and `boundManifestUri`.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/SimulationActive"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "422":
+        description: >-
+          The manifest at `manifestLocation` does not parse, or is not a
+          build manifest (`reason` `MANIFEST_UNAVAILABLE`; nothing of it
+          was applied).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "424":
+        $ref: "#/components/responses/PackageManifestError"
+      "500":
+        description: >-
+          The manifest could not be fetched or bound (`reason`
+          `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
+          internal error.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        description: |
+          A load within the bind did not finish within
+          PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+          PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+          `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`): the version's load when
+          it was not loaded, or the copy a bind naming another contract
+          location loads in place of the one served, each counted from that
+          load's own start; or the recompile the manifest needed of the copy
+          served, counted from when a package-load worker takes its job (or,
+          for a rebind that compiles nothing, from its own start). The
+          manifest row and the contract location are put back, and a copy
+          loaded before keeps serving.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+
+/environments/{environmentName}/packages/{packageName}/latest:
+  put:
+    tags:
+      - versions
+    operationId: set-package-latest-version
+    summary: Point the package's latest at a version
+    description: |
+      Makes the named version the package's `latest`: the version served to every request that
+      names no `versionId`. Nothing is rebuilt or re-fetched; the pointer moves. Pointing it at
+      an earlier version is a rollback, and the next publish still moves `latest` under
+      `versionPromotion: "on-publish"`.
+
+      This is the only way `latest` moves when the server runs with
+      `versionPromotion: "explicit"`, the mode for an orchestrator that decides when a
+      version is ready to serve.
+
+      The version must exist and must not be archived (404 `VERSION_NOT_FOUND`, 410
+      `VERSION_ARCHIVED`), and it is loaded before the pointer moves: a version that fails to
+      load is refused with that load's error, and `latest` stays where it was.
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/packageName"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PackageLatestVersion"
+    responses:
+      "200":
+        description: The version that is now latest
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageVersion"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/PackageManifestError"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

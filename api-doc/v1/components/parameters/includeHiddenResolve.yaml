@@ -1,0 +1,7 @@
+includeHiddenResolve:
+  name: includeHidden
+  in: query
+  schema:
+    type: boolean
+    default: false
+  description: Also resolve sources and files the package's `index.malloy` does not expose, so the text may name them.

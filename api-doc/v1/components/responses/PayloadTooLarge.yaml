@@ -1,0 +1,11 @@
+PayloadTooLarge:
+  description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+    its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow the
+    query or lower `rowLimit`; `details.capType` says which cap)."
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

@@ -1,0 +1,24 @@
+SourceSchemaField:
+  type: object
+  readOnly: true
+  required:
+    - kind
+    - name
+  properties:
+    kind:
+      $ref: "#/components/schemas/FieldKind"
+    name:
+      type: string
+    type:
+      type: string
+    annotations:
+      type: array
+      items:
+        type: string
+    fields:
+      type: array
+      description: A join's or a view's own fields.
+      items:
+        $ref: "#/components/schemas/SourceSchemaField"
+  description: "One public field of a source as the discovery index embeds it: its kind, name and type, its own
+    annotations, and a join's or view's own fields."

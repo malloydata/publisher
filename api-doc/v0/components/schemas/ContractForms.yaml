@@ -1,0 +1,27 @@
+ContractForms:
+  type: object
+  description: >-
+    A version's input contract in both forms (docs/inputs.md, §2), as the
+    load that captured it returns it and a host keeps it.
+  required: [contractsMalloy, schema]
+  properties:
+    contractsMalloy:
+      type: string
+      description: >-
+        The generated `contracts.malloy`: one `type:` per handle, with a
+        comment where the type text loses a number kind or a native type.
+        For authors to read and copy; not part of the package.
+    schema:
+      type: object
+      additionalProperties: true
+      description: >-
+        The machine form Publisher compiles and checks against: a
+        `formatVersion` (1; a release reads every format up to its own,
+        and compiles a contract of a later one live, with a warning),
+        `capturedAt`, `capturedBy` (the release that captured it:
+        `publisher`, and `malloy` when known; absent from a contract
+        captured before 0.26.0, which reads as before), and `inputs`, each
+        with its
+        connection, handle, kind, origin, columns (Malloy type, number kind,
+        native type) and the serialized schema Malloy compiled against when
+        it was captured. Opaque to a host, which stores it as returned.

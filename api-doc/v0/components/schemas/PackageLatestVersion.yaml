@@ -1,0 +1,8 @@
+PackageLatestVersion:
+  type: object
+  description: The version to make the package's `latest`
+  properties:
+    version:
+      $ref: "#/components/schemas/VersionIdPattern"
+  required:
+    - version

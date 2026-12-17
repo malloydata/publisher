@@ -1,0 +1,40 @@
+SnowflakeConnection:
+  type: object
+  description: Snowflake database connection configuration
+  properties:
+    account:
+      type: string
+      description: Snowflake account identifier
+    username:
+      type: string
+      description: Snowflake username for authentication
+    password:
+      type: ["string", "null"]
+      description: Snowflake password for authentication
+    privateKey:
+      type: string
+      description: Snowflake private key for authentication
+    privateKeyPass:
+      type: ["string", "null"]
+      description: Passphrase for the Snowflake private key
+    warehouse:
+      type: string
+      description: Snowflake warehouse name
+    database:
+      type: ["string", "null"]
+      description:
+        Snowflake database name. Omitted or null connects with no current
+        database, so names must be fully qualified as
+        DATABASE.SCHEMA.TABLE and schema discovery spans the account.
+    schema:
+      type: ["string", "null"]
+      description:
+        Snowflake schema name. Sets the session default schema and forms part
+        of the connection's identity, so it determines what a materialization
+        build runs as. It does not restrict which schemas are discoverable.
+    role:
+      type: ["string", "null"]
+      description: Snowflake role name
+    responseTimeoutMilliseconds:
+      type: integer
+      description: Query response timeout in milliseconds

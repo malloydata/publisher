@@ -1,0 +1,13 @@
+tableInclude:
+  name: include
+  in: query
+  required: false
+  style: form
+  explode: false
+  schema:
+    type: array
+    items:
+      type: string
+      enum:
+        - columns
+  description: Larger parts to include in each table. `columns` lists each table's columns, as a read of the table does.

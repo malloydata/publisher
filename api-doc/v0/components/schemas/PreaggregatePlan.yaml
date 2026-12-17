@@ -1,0 +1,118 @@
+PreaggregatePlan:
+  type: object
+  description: >-
+    Provenance for a rollup source synthesized from `#(rollup)`
+    annotations. A query never names a rollup, never changes shape because one
+    exists, and gets the same answer whether one is used or not, so this is
+    the only place the set of rollups and the coverage of each is visible at
+    all.
+
+
+    **This object describes ONE rollup table, at ONE grain.** A rollup is a
+    single `GROUP BY`, so a grain is a property of the table, not of the
+    individual measures in it: `grainDimensions` lists the dimensions of that
+    one grain, and `measures` are the measures served at it.
+
+
+    That inverts how the grain was authored, which is worth knowing before
+    reading a plan. The modeler declares per measure — `#(rollup)
+    grain="order_day, category"` — and may declare a measure at SEVERAL grains
+    by writing several annotation lines on it, each of which is its own rollup.
+    The publisher then packs every measure declaring the same (grain,
+    connection, base source) into a single synthesized source, because ten
+    measures at one grain should be one table and one CTAS rather than ten. So
+    the plan has one entry per DISTINCT grain declared anywhere on the source,
+    which is neither the number of annotated measures nor the number of
+    annotations: a measure declared at two grains appears in two entries, and
+    two measures sharing a grain appear in one. To recover the per-measure view
+    that was written, iterate the build plan's `sources` (`GET …/build-plan`), keep the `origin:
+    rollup` entries (`preaggregate` from releases that wrote it), and invert each entry's grain-to-measures pairing.
+
+
+    Choosing between two rollups and one at the combined grain is a size
+    judgement, not a correctness one — see `grainDimensions`.
+  required: [baseSourceName, grainDimensions, measures]
+  properties:
+    baseSourceName:
+      type: string
+      description: >-
+        The source whose measures carry the `#(rollup)` annotations this
+        rollup was synthesized from. Queries name THIS source; the rollup is
+        selected behind it, or bypassed, per grain coverage.
+    grainDimensions:
+      type: array
+      items:
+        type: string
+      description: >-
+        The dimensions of the ONE grain this rollup is built at — the parsed
+        form of a single `grain=` annotation value, so `grain="order_day,
+        category"` reports as two entries here and not as two grains.
+
+
+        **Every entry is a dimension the base source itself declares**, never
+        a truncation written inline. `grain="order_time.day"` is refused at
+        publish: a stored column of truncated values either shadows the base's
+        own `order_time` and answers untruncated queries from truncated rows,
+        or is named something no query references and serves nothing. So time
+        grains are reached by declaring `dimension: order_day is
+        order_time.day` on the source and naming `order_day` here.
+
+
+        **Sorted, and canonically so.** Synthesis derives the rollup's name
+        and identity from the sorted grain, so two authors who write the same
+        dimensions in different orders get one table rather than two. Compare
+        grains as sets using this list; never by the annotation's original
+        string, which is not canonical.
+
+
+        A query can be answered here only if this grain covers it: every
+        dimension the query groups by is in this list, or is a coarser
+        truncation of one (a `month` of a stored `order_day` is derivable and
+        does route; a `day` of a stored `order_month` is not). Which makes the
+        set of grains ACROSS a package the whole performance story, and the
+        reason adding a rollup per query shape is the documented way to spend
+        more on builds than you save.
+
+
+        Note that covering does not require an exact match: a query grouping
+        by a SUBSET of these dimensions — or by none of them — is served here
+        too, by re-aggregating across the ones it omits. So one rollup at the
+        finest grain an author needs does subsume every coarser one, and a
+        combined grain is often the economical choice.
+
+
+        That subsumption is about coverage, though, not cost, and it is why a
+        measure may still be declared at several grains. A combined grain has
+        roughly the PRODUCT of its dimensions' cardinalities, so
+        `customer_id, order_day` can approach the base table's row count and
+        save almost nothing, while `order_day` alone is tiny. Two rollups then
+        beat one, each query reading the smallest that covers it, at the price
+        of two tables to build and refresh. Correctness is identical either
+        way; the choice is size against build cost.
+    measures:
+      type: array
+      items:
+        type: string
+      description: >-
+        The measures served at this rollup's grain, under their original names
+        — the names a query uses, not the names of the partial-aggregate
+        columns stored to serve them. A query using only these, at a grain
+        this rollup covers, is eligible to be served from its table.
+
+
+        These are the measures whose `#(rollup)` named THIS grain. A
+        measure declared at a different grain is not missing: it is in the
+        plan entry for that grain. Do not read this list as the base source's
+        full set of pre-aggregated measures — that is the union of these lists
+        across every entry sharing a `baseSourceName`.
+
+
+        **Every measure that declared this grain is here.** There is no
+        partial rollup and no per-measure omission to check: a measure that
+        cannot be correctly re-aggregated is refused at publish, so a rollup
+        that exists carries everything that asked to be in it.
+
+
+        A measure declared over these alone, with no line of its own
+        (`aov is revenue / order_count`), is served from this rollup too
+        and is not listed here; `docs/preaggregation.md` has the rule.

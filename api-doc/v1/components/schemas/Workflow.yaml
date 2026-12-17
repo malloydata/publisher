@@ -1,0 +1,53 @@
+Workflow:
+  description: "A workflow a package declares, resolved to its instructions and the skill sets it lists, each whole. Adopt
+    it only when the user asks for it by name. Not composed from `WorkflowSummary`: its `skillSets` carry their skills,
+    which the summary's names do not."
+  readOnly: true
+  type: object
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      type: string
+      pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+      maxLength: 64
+      description: "The workflow's name (its key in `publisher.json`'s `workflows` object): lowercase letters and digits in
+        hyphen-separated words."
+    description:
+      type: string
+      description: The workflow's description. Absent when `publisher.json` sets none.
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: "The version that answered, with `latest` resolved. A workflow has no `contentHash`: the version's is on
+        `VersionStatus`, and each skill set's `contentHash` is that set's own."
+    instructions:
+      type: string
+      description: The instructions file's Markdown, at most 16 KiB. A workflow always has them.
+    skillSets:
+      type: array
+      description: The skill sets the workflow lists, in the order `publisher.json` lists them, each whole and exactly as
+        `GET …/skill-sets/{skillSetName}` serves it.
+      items:
+        $ref: "#/components/schemas/SkillSet"
+    warnings:
+      type: array
+      description: "What resolving the workflow found wrong but survivable: a finding for each skill name two of its sets
+        both hold. Each set's own findings travel on that set."
+      items:
+        $ref: "#/components/schemas/Problem"
+    definitionHash:
+      type: string
+      pattern: ^sha256:[0-9a-f]{64}$
+      description: "`sha256:<hex>` over this workflow's name, description, the hash of its instructions, and each listed
+        set's name and `contentHash`, in the order listed, so a runner can prove which definition ran. Editing another
+        workflow, a set this one does not list, or a model, does not move it."
+  required:
+    - resource
+    - name
+    - versionId
+    - instructions
+    - skillSets
+    - warnings
+    - definitionHash

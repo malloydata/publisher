@@ -1,0 +1,108 @@
+QueryRequest:
+  type: object
+  description: Request body for executing a Malloy query
+  properties:
+    query:
+      type: string
+      description: >-
+        Query string to execute on the model. If the query parameter is
+        set, `sourceName` and `queryName` must be empty: ad-hoc text names
+        its own source and view, and a request carrying either beside it
+        is a 400 naming the field. It may hold one run statement, after
+        any source or query definitions; text with more than one run
+        statement is a 400, since only the last would run.
+    sourceName:
+      type: string
+      description: |
+        Name of the source in the model to use for queryName, search, and
+        topValue requests. Sent with `query`, or without `queryName`, it is
+        a 400 naming it.
+
+        A NAME, not Malloy code: a single source name exactly as the model
+        response's `sources` listing returns it. The server quotes it as a
+        Malloy identifier, so a name that needs quoting (a hyphen, a space,
+        a reserved word, a leading digit) works as-is and must be sent bare
+        — do not add backticks of your own. Anything richer than one name
+        (a parameterized source, an inline extension, a second statement)
+        belongs in `query`, and here is refused as an unresolvable name.
+    queryName:
+      type: string
+      description: |
+        Name of a query to execute on a source in the model. Requires the
+        sourceName parameter is set. If the queryName parameter is set, the
+        query parameter must be empty.
+
+        A NAME, not Malloy code, on the same terms as `sourceName`: one
+        view name as the model response lists it, quoted for you, sent
+        bare. A dotted path, a refinement (`by_carrier + { limit: 10 }`),
+        or any additional statement belongs in `query`.
+    compactJson:
+      type: boolean
+      default: false
+      description:
+        'If true, returns a simple JSON array of row objects in the form
+        {"columnName": value}. If false (default), returns the full Malloy
+        result with type metadata for rendering.'
+    timeoutMs:
+      type: integer
+      minimum: 1
+      maximum: 2147483647
+      description: >-
+        Optional. This query's timeout in milliseconds, in place of the
+        server's `query.timeoutMs`, up to the server's `query.maxTimeoutMs`
+        (by default `query.timeoutMs`, so a longer timeout needs an
+        operator to raise it). A value over that cap, or not a whole
+        number of milliseconds of at least 1, is refused with a 400 that
+        names the cap (MCP answers `InvalidParams`). It bounds the request
+        on every connection. On a Postgres connection whose sessions are
+        reused (not `pooler: transaction`), the query's statements on the
+        database also get a `statement_timeout` 30 s less (under 60 s,
+        half; never under 1 s), so the database cancels them first.
+        Absent, `query.timeoutMs` applies.
+    versionId:
+      type: string
+      description: >-
+        The published version of the package to query. `latest`, omitted or
+        empty, the query runs against the package's `latest` version. An unknown version
+        answers 404 (`reason` VERSION_NOT_FOUND) and an archived one 410
+        (`reason` VERSION_ARCHIVED). A `versionId` in the request's query
+        string (the operation's `versionId` parameter) is read the same way;
+        when both name a version they must agree, or the request answers 400
+        with `reason` VERSION_ID_INVALID.
+    filterParams:
+      type: object
+      deprecated: true
+      description: |
+        **DEPRECATED**: Use `givens` (native Malloy runtime parameters) instead.
+        Targets the deprecated `#(filter)` annotation path. See docs/givens.md
+        for migration recipes.
+
+        Filter parameter values keyed by filter name. Used with sources that
+        declare `#(filter)` annotations. Each value is either a string or an
+        array of strings.
+      additionalProperties: true
+    bypassFilters:
+      type: boolean
+      default: false
+      deprecated: true
+      description: |
+        **DEPRECATED**: Use `givens` (native Malloy runtime parameters) instead.
+        See docs/givens.md for migration recipes.
+
+        When true, skip server-side `#(filter)` injection entirely.
+    givens:
+      $ref: "#/components/schemas/GivenValues"
+    queryMetadata:
+      $ref: "#/components/schemas/QueryMetadata"
+      description: >-
+        Per-request metadata to attach to the statements this query issues —
+        the most specific author layer, overriding the connection default and
+        any package/model/source declaration property by property. Rejected
+        with 400 when it violates the contract (see `QueryMetadata`), so a
+        caller learns at the boundary rather than having a backend refuse the
+        statement.
+    queryClass:
+      $ref: "#/components/schemas/QueryClass"
+      description: >-
+        What class of work this request represents, attached as the `class`
+        property. Defaults to `interactive`.

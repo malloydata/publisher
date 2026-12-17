@@ -1,0 +1,515 @@
+PackageWarning:
+  type: object
+  description: >-
+    One non-fatal finding about a package, as `Package.warnings`,
+    `SkillSet.warnings` and `Workflow.warnings` carry it. `message` is the only field every finding
+    has; a client that acts on a finding reads its `code` and `subject` and
+    shows its `message` whole, never parsing it.
+  properties:
+    model:
+      type: string
+      description: >-
+        Package-relative path of the model the finding is on. Absent
+        for a package-wide finding.
+    subject:
+      type: string
+      description: >-
+        What the finding is about: the query or view a render finding
+        sits on (`by_carrier`, `flights -> by_carrier`), the source a
+        materialization finding belongs to, for a report
+        finding, the report's name or the `source.dimension` a
+        `# drill` is declared on, or, for a workflow or skill set
+        finding, the workflow's or the skill set's name (see `code`). Absent
+        when a finding sits on none
+        of those, either because it spans several, in which case the
+        message names them, or because it is about the lint itself
+        rather than about any one dashboard.
+    message:
+      type: string
+      description: A description of the problem.
+    code:
+      type: string
+      description: >-
+        A stable identifier for the finding's family, for a client that
+        acts on it rather than only showing it; absent for a family that
+        has none yet. `render-tag`: a render annotation the renderer
+        cannot apply as written, malformed for its field (`error`) or
+        inert where it sits (`warn`); one per finding, `model` its file
+        and `subject` the query or view it sits on.
+        `sessions-cap-too-small` (`warn`): a connection of the
+        environment, named by `subject`, attaches a Postgres database
+        through DuckDB for as long as it lives, and that database's session
+        cap has no room for it above the query floor once the
+        environment's other such attaches are counted; the attach is
+        refused at load, and the message names the cap that holds them
+        all.
+        `render-tag-check-failed`: a model whose render-tag check did
+        not finish (it could not be read, `error`, or the validator
+        failed, `warn`), so its render-tag findings are unknown rather
+        than clean; reported by a package-scope compile, one per
+        model. `deprecated-malloynb-notebook`: a `.malloynb`
+        notebook, the deprecated cell format (one per file, `model`
+        naming it). `malloynb-cell-refused`: a `.malloynb` code cell
+        whose `run:` statement the query route refuses for every
+        reader in the Console, which sends no privilege and no
+        `filterParams`, so the cell never runs there. One per cell,
+        up to the bound below, `model` naming the notebook, severity `warn`. The message
+        names the cell by its 1-based position among the notebook's
+        cells, markdown cells included, and the fix. `reason` names
+        the rule: `off_surface` is the 404 for a source the package
+        surface does not publish, which a source the notebook
+        declares never is on a package with a curated surface, an
+        `index.malloy` or the deprecated `explores`; a caller with `includeHiddenFilesAndSources` still runs such a
+        cell. `caller_annotation` is the 400 for text carrying an
+        annotation only the model author may write, such as
+        `#(authorize)`, comments included. `required_filter` is the
+        400 for a source with a required `#(filter)`.
+        `restricted_mode` is the 400 for a `sql_*` call or a direct
+        table read. `compile_error` is the 400 for any other failure
+        of the statement to compile on its own. A cell that only a
+        reader's givens refuse, by `#(authorize)` or a row-level
+        gate, is not reported. Markdown cells are not read, as the
+        Console does not run them. A notebook lists at most 10
+        refused cells one by one, and the package at most 50. The
+        rest of a notebook that lists some are named by number and
+        reason in one `malloynb-cells-unlisted` warning (`model` the
+        notebook; `warn`). The notebooks after the package limit
+        share one `malloynb-cells-unlisted` warning with no `model`,
+        which counts their cells by reason and names the first 10 of
+        them. The report lint metric still counts each refused cell
+        under `malloynb-cell-refused`.
+        `malloynb-cell-check-failed`: a notebook whose cell check
+        could not run, so a refused cell of it may have no warning;
+        the cause is in the server log (one per notebook, `warn`).
+        `deprecated-filter`: a source declaring
+        deprecated `#(filter)` annotations (one per declaring source,
+        `model` naming its file and `subject` the source).
+        `filter-unparseable`: a `#(filter)` annotation that is read
+        and applied as written, but is not tag properties (spelling
+        advice: quote the value, as `dimension="a.b"`; `warn`).
+        `filter-unknown-key` and `filter-invalid`: a `#(filter)`
+        annotation that sets a parameter or flag the reader does not
+        know, has a missing or bad value, is written where nothing
+        reads it (anywhere but above a `source:` statement, the JSON
+        form on a field or a query's output included, which is a
+        notebook filter-bar setting), or is spelled another way than
+        a `#(filter)` line (a block `#|(filter) … |#`); it is ignored
+        and the source's other filters still apply (`warn`, while the
+        route's enforcement is `warn`). A malformed `required` or
+        `implicit` annotation also makes the source answer no query
+        that does not set `bypassFilters` until it is fixed, and says
+        so in a second `filter-invalid` (`error`, the package still
+        loads); one per annotation, `model` naming its file and
+        `subject` the source or field.
+        `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
+        no effect and is ignored (one per mark; `warn`); `index.malloy`
+        curation keeps a source from agents, and also makes it
+        unqueryable by name.
+        `deprecated-filters`: a model file's `##(filters)`, which
+        nothing reads (one per note; `warn`).
+        `given-control-unknown-key`, `drill-unknown-key` and
+        `dashboard-unknown-key`: a key on a tag Publisher owns on the
+        `#` route that it does not read: on a given, any key that is
+        not a control's (`label`, `description`, `control`,
+        `range_min`, `range_max`, `suggest` and its keys); on
+        `# drill`, any key but `to` and `given`; on the model's
+        `## dashboard`, any key but `columns` (`warn`).
+        `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
+        attach, on a field (`warn`).
+        `workflow-not-served`: a workflow the manifest declares and
+        Publisher refuses, or lists an undeclared or refused set
+        (`subject` the workflow's name; the message is the refusal, and
+        the workflow's 404 carries the same text).
+        `skill-set-not-served`: a skill set the manifest declares and
+        Publisher refuses, for a bad key, path or description, a path
+        another set also names, or because it would take the package past
+        the 8 MiB asset cap (`subject` the set's name; the message is the
+        refusal, and the set's 404 carries the same text).
+        `skill-shadowed`: a skill name two of a workflow's sets both hold;
+        both sets are served whole, and an installer keeps the first-listed
+        set's copy (`subject` the workflow's name).
+        `skill-file-skipped`: a served skill has a file of its directory
+        left out, a skipped reference or asset or a file over the reply
+        budget of `get_skill` (`subject` the skill set's name).
+        `skill-finding`: any other finding of a skill set: a skill not
+        served, a skill served with a gap, a set with no skills, a set
+        past its skill cap, a skill named like a bundled skill that the
+        set's `overrides` does not list (any such skill in a set that is
+        not `default`), a bad `overrides` value, or an `overrides` on a
+        set that is not `default` (`subject` the set's name). Each finding of a set is published
+        once, however many workflows list it.
+        `skill-sets-not-served`: the walk that reads the declared skill
+        sets failed, or the declaration could not be read at all or
+        declares more than 100 names of a kind, so no skill set or
+        workflow is served until the package reloads (no
+        `subject`; one per load). All six of these
+        are `warn`.
+        `package-agents-not-read`: the manifest declares `agents`,
+        which is no longer read (one per load; the message says to
+        declare `workflows`). `package-skills-dir-not-read`: the
+        package has a root `skills/` directory that no declared skill
+        set reads, so it is no longer read (one per load; the message
+        names the one-line fix, a `default` set whose `path` is `skills`).
+        `location-ref-not-found`: the version was published from a GitHub
+        location whose `/tree/<ref>` names no branch or tag of the
+        repository, so its files are the repository's default branch
+        (the version's `gitRef`); reported on every load of the version
+        (no `subject`; `warn`).
+        `classification-coverage`: a
+        published source with a dimension or measure that carries no
+        `#(classification)` while some field in the package does (one
+        per source, `model` naming its file and `subject` the source;
+        `warn`; see docs/classification.md).
+        `classification-unread`: a `#(classification)` annotation
+        that names no single class (one per field, `subject` the
+        source; `warn`).
+        `classification-downgrade`: a field that declares a lower
+        class than the fields its expression reads, which Publisher
+        cannot tell from a real de-identification, so a review has
+        to (one per field, `subject` the source; `warn`; a plain
+        copy under `#(carries)` refuses the load instead).
+        Materialization codes follow one rule: the suffix tells the
+        outcome. An INVALID annotation (or invalid code it covers)
+        fails the publish and the load, on every path, so its code
+        appears only in the load failure's message (the publish 4xx
+        and `loadErrors`), never as a warning here:
+        `persist-invalid`, `materialize-invalid`,
+        `rollup-invalid`, `persist-view-invalid` and
+        `persist-query-invalid` (a bad value or contradictory
+        combination: a `storage=` that names nothing, an `@env.`
+        reference, an unusable, unsafe, unquoted or reserved
+        `name=`, an `inline=` that names no join, an incremental
+        key or `refresh="incremental"` on a view or query);
+        `persist-unknown-key`, `materialize-unknown-key` and
+        `rollup-unknown-key` (every route's key set is
+        closed, a `freshness.` group's included);
+        `persist-retired-key` and `materialize-retired-key`
+        (`sharing=`, `schedule=`, `partition=`, and on `#@ persist`
+        `realization=`, and on a persisted view or named query every
+        key Publisher reads, `name=`, `refresh=`, `freshness.*`,
+        `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
+        whose rewrite is the `#(materialize)` line carrying them; on a
+        `#@ persist` source those keys warn `deprecated-persist-keys`
+        instead); `persist-unparseable`,
+        `materialize-unparseable`, `rollup-unparseable`,
+        `persist-view-unparseable` and `persist-query-unparseable`;
+        `rollup-not-a-measure`, `rollup-unknown-grain` and
+        `rollup-not-mergeable` (a rollup line on a field that is not
+        a measure, a grain naming no dimension, a measure no rollup
+        can merge);
+        `materialization-table-collision` (two sources whose
+        `name=` puts them on one table); and
+        `materialization-near-miss` (a misspelled materialization
+        route or directive, such as `#(materialise)` or
+        `#@ persits`). Every route Publisher reads fails the same way
+        on a note where the route does not attach, with the route's
+        `-invalid` code (`secure-invalid`, `index-invalid`,
+        `classification-invalid`, `carries-invalid`,
+        `markdown-invalid`, `dbmeta-invalid`, `authorize-invalid`,
+        `access-filter-invalid`, and `persist-invalid`,
+        `materialize-invalid` and `rollup-invalid` there too), and on
+        a tag that does not parse, with its `-unparseable` code
+        (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
+        key other than `description=` is `dbmeta-unknown-key`; a
+        retired route fails with `<route>-retired` and its rewrite
+        (`text-retired`: a `##(text)` note, written `##(markdown)`
+        now); a route whose enforcement is `warn` (`#(filter)`,
+        `#(agent-hidden)`, `##(filters)`) reports these codes as
+        warnings instead;
+        docs/annotation-reference.md lists where each route attaches.
+        A note written in a retired spelling of `#(rollup)`,
+        `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
+        its message quoting the note and saying to write `#(rollup)`
+        with the same keys (0.27.0 removed the exact rewrite).
+        A VALID annotation Publisher cannot build here is refused
+        alone, answered live, while the package loads, and is
+        severity `warn`, never `error`. Every one is a
+        `BuildPlan.refusedSources` entry with a bounded `reason`,
+        and its warning's code names the mechanism:
+        `persist-not-built` (a source whose `#@ persist` cannot be
+        told apart from the one it inherits; `subject` the source),
+        `materialize-not-built` (a `#(materialize)` source, or a
+        `#@ persist` one, its synonym; `subject` the source), `persist-view-not-built` and
+        `persist-query-not-built` (a persisted view or named query
+        declared with `#@ persist`; `subject` the view or query),
+        `materialize-view-not-built` and `materialize-query-not-built`
+        (a persisted view or named query declared with
+        `#(materialize)`; `subject` the view or query), and
+        `rollup-not-built`
+        (a `#(rollup)` rollup; `subject`
+        the base, or `<base>.<measure>` for one measure). The
+        message says why, and `reason` is the refusal record's
+        bounded reason.
+        `deprecated-persist`: a positive `#@ persist` that writes no
+        other key, on a source, a view or a named query, still read
+        as the `#(materialize)` line it means and planned the same
+        way; 0.28.0 fails the load (`persist-retired`), and the
+        rewrite is `#(materialize)` in its place (`#@ -persist` stays
+        valid) (`subject` the source, `<source> -> <view>`, or the
+        query; `warn`). A `#@ persist` source line that writes a key
+        warns `deprecated-persist-keys` instead.
+        `materialization-unreachable` and
+        `materialization-connection-cannot-hold-table`: a source
+        whose serve verdict is `live` for the reason each names (no
+        published source reaches it; its connection creates no
+        tables), with the
+        verdict's `message` and `fixes` (`subject` the source;
+        `reason` the verdict's; `warn`).
+        `materialize-pair-full-refresh`: a `#(materialize)` pair
+        table (an inlined `join_many`) whose `refresh="incremental"`
+        is not honoured: it is rebuilt in full on every refresh, and
+        served (`subject` the source; `warn`).
+        `materialize-inline-column-live`: a `#(materialize)` source
+        whose inlined `join_one` stores a column live types as
+        warehouse-native or JSON (a `GEOGRAPHY`, a `UUID`): the
+        served copy leaves it out of the join's record, so a query
+        that reads it is answered live and every other query is
+        answered from the table, unless one of the source's own
+        fields reads it, when the whole source is answered live
+        (`subject` the source; `warn`; the message names each such
+        column).
+        `materialize-extension-full-refresh`: an incremental
+        `#(materialize)` extension whose watermark is not the same
+        stored column as its incremental parent's: it is rebuilt in
+        full over the parent's table whenever that table changes, and
+        served (`subject` the extension; `warn`; the message names
+        both watermarks).
+        `materialize-extension-generation-unproven`: the newest run
+        rebuilt an incremental extension in full because it could not
+        prove which build of its parent's table it last read (neither
+        the run's ledger entry nor the bound manifest records it;
+        step reason `upstream_generation_skipped`) (`subject` the
+        extension; `warn`).
+        `served-copy-not-served`: the served copy (the author's own
+        files, each stored source re-rooted on its table) leaves a
+        source as written, so it answers live, or serves it with a
+        join read as written or left out; `reason` names why
+        (`compile_failed`,
+        `column_types`, `no_declaration`, `definition_not_parsed`,
+        `pair_join_not_found`, `pair_not_compiled`,
+        `fields_not_carried`, `read_terms_not_kept`,
+        `refinement_left_as_written`, `inline_join_kept`,
+        `reroot_not_compiled`, `classification_not_kept`,
+        `sql_embed_bare`; an open
+        set) (`subject` the source; `warn`).
+        `model-recompile-failed`: a model file that compiled before
+        did not compile when the package bound new tables, although
+        neither its text nor that of any file it imports changed
+        since (most often because a table it reads directly was
+        dropped), so the file keeps serving the model it last
+        compiled rather than answering every query on its sources
+        with the compile error, and the package reads `stale: true`
+        in `/status` `loadErrors`. A file an author edited that
+        fails to compile is never kept: it answers with its compile
+        error. The message carries the compile error and names the
+        file's sources (`model` the file; `reason`
+        `compile_failed`; `warn`). Cleared by the next bind or
+        reload that compiles the file.
+        `row-level-gate-unexpressible`: a row-level gate an entry
+        point inherits, whose field it no longer carries, so that
+        entry point denies every request; `row-level-gate-reads-no-given`:
+        a source-line gate that reads no given, a fixed predicate
+        rather than an access rule keyed on the caller;
+        `row-level-gate-negated-membership`: a source-line gate that
+        negates a membership test, which an empty given turns into
+        match-all (a second check: the gate grammar already refuses
+        negation at load, so no accepted gate produces it today);
+        `row-level-gate-unchecked`: a source-line gate nested too
+        deeply for that check to finish, so it was not made
+        (`model` the
+        entry point's file, `subject` the entry point; `warn`; the
+        model still loads).
+        `annotation-near-miss` and `annotation-malformed-route`: an
+        annotation whose route or directive looks like a misspelled
+        one Publisher reads (`warn`); `annotation-gate-near-miss`: a
+        misspelled gate annotation (`#(authorise)`), which
+        `compile_model` refuses.
+        `incremental-no-merge-key`: an incremental source
+        with no `merge_key=`, so each refresh replaces its watermark
+        range (`subject` the source; `warn`).
+        `persist-reads-current-time`: a view or named query
+        persisted with `#@ persist`, whose stored
+        relation reads the current time (`now`, or a relative time
+        filter string such as `f'last 7 days'`), so its answers are
+        as of its last build and it is rebuilt on every run; the
+        message names where it reads the clock and how to answer as
+        of each query instead (one per table, `subject` the source,
+        the view as `<source> -> <view>`, or the query; `warn`).
+        `materialize-reads-current-time`: the same, for a source
+        declared with `#(materialize)` or `#@ persist` whose query
+        (outside its own `where:`) reads the current time, or a view
+        or named query declared with `#(materialize)` (`subject` the
+        source, the view as `<source> -> <view>`, or the query;
+        `warn`).
+        `incremental-shared-address`: sources that compile to
+        the same SQL on one connection, so they share one table and
+        one boundary, where at least one is incremental (one per
+        source; `warn`).
+        `incremental-late-rows`: an incremental source whose
+        bound table a delta's late-row check found missing rows
+        stamped just below where a delta started reading, which no
+        later delta reads (its manifest entry's `lateRows`); it is
+        carried until the source is rebuilt in full (one per source;
+        `warn`).
+        `simulation-manifest-bound`: a package or version whose
+        `manifestLocation` simulated materialization left unbound,
+        its manifest never fetched, so it serves live (`warn`).
+        `rollup-join-one-key-repeated`: a bound rollup whose last
+        build found the key of a `join_one` it reads repeated, so a
+        query reading that join beside other aggregates is answered
+        live, or, for a `join_one` its grain reads, a query reading
+        nothing through it; it clears once a build finds the key
+        unique (one per rollup and key; `warn`).
+        `join-bypass`: an author join from a published source to one
+        with a stricter gate, which the join does not carry (one per
+        join, or one for a walk cut short at the join bound; always
+        a `warn`, never a load refusal; see docs/authorize.md).
+        `gate-field-through-join-no-freshness`: a stored table read
+        past a row-level gate whose field reads through a join the
+        table stores, with no freshness window that falls back to
+        live, so a change in the joined source reaches the gate only
+        at the next rebuild (`warn`; see docs/row-level-access.md).
+        `materialization-table-incompatible`: a bound table
+        that no longer matches the column contract its
+        build recorded (a column gone, retyped or recollated since,
+        or its source now declaring another type than it was built
+        for); it is answered live until a build rebuilds it (one per
+        source, `subject` the source; `warn`; the serve verdict's
+        `incompatible` names the table and what changed).
+        `materialization-contract-missing`: a bound table whose
+        entry carries no column contract (built before contracts
+        were recorded); it is answered live until a build rebuilds
+        it in full (one per source, `subject` the source; `warn`).
+        `table-kept`: a table an auto-run replaced
+        when its source's table was renamed or moved, which
+        Publisher keeps rather than drops: one at an author's exact
+        `name=` (never dropped), one in a storage destination
+        that is no longer configured (which, when the destination
+        was renamed rather than removed, may be the table served
+        under the new name), or one left in another place under
+        the name the source is served under now (which may be the
+        very table served, so it is never dropped).
+        Listed on the newest run's
+        `metadata.keptTables` until no committed run names it in
+        its place (its runs deleted; a delete is record-only),
+        a run finds it dropped by hand (never on Snowflake or
+        MySQL, whose catalogs hide tables), or its name is used
+        again in its own place
+        (one per table, `model` the model
+        declaring the source, `subject` the source or a rollup's
+        base, the message naming the table and where it is,
+        `reason` the kept table's `author_name`,
+        `destination_missing` or `may_be_served`; `warn`; see
+        docs/materialization.md).
+        `database-table-unreadable`: a bound table in a source's own
+        database whose columns could not be read when it was bound
+        (missing, unreadable, slower than the read's bound, or named
+        in more than one schema), so its queries are answered live
+        until a read succeeds; the message names the table or
+        rollup, one fixed reason (its connection could not be
+        opened, the catalog read timed out, the catalog query
+        failed, not found, a name matching more than one table, a
+        name the catalog cannot read), then, when the read failed, the
+        first line of its own error, its connection's secrets redacted,
+        and whether a retry is pending, and the warning clears once the
+        table is read (only for a table a source of the package
+        reads; one per table, `model` the model declaring
+        its source, `subject` the source, or a rollup's base, when
+        the plan knows the table; `reason` one of
+        `connection_failed`, `timed_out`, `catalog_query_failed`,
+        `not_found`, `ambiguous`, `unparseable`, `not_read`; `warn`;
+        see docs/materialization.md).
+        `database-native-type-missing`: a database table is bound
+        with no captured warehouse type (its manifest entry's
+        `nativeSchema`) for a column whose field Malloy types as a big
+        integer. On BigQuery the column is read as `INT64`, its only
+        integer type, and still serves; on any other dialect it is
+        left out, so a query that reads it is answered live. The next
+        full rebuild captures the types (one per source, `model` the
+        first model binding it, `subject` the source, the message
+        naming the columns and which applies; `warn`; see
+        docs/materialization.md).
+        `extract-refused`: an `#(extract)` refused at load, its build
+        plan entry carrying a `refusal` (a column whose type no DuckDB
+        type holds, an origin that cannot describe what its query reads
+        when the query cannot compile against it, an upstream the plan
+        refused); the message names its file and line, its
+        target, and the refusal's code and message, which names the
+        column and its type when one is the cause (one per extract,
+        `model` its file, `subject` its query, a view as `s.v`;
+        `reason` the refusal's code in snake_case, such as
+        `extract_type_unmapped`; `warn`; see docs/extracts.md).
+        `entities-…` (`entities-parameterized-source`,
+        `entities-multiple-required-filters`,
+        `entities-required-filter-missing-dimension`,
+        `entities-required-filter-non-public-dimension`, and
+        `entities-unknown` for an index finding of a kind this server
+        does not classify): an
+        `#(index)` or required `#(filter)` an index cannot honor, left
+        out of `GET …/entities` (`model` its file; `warn`). The per-file
+        report findings (`report-…`, docs/reports.md) and the report
+        curation findings (`report-on-surface`,
+        `index-is-not-a-report`). The message wording may change; the
+        code does not.
+    reason:
+      type: string
+      description: >-
+        The bounded cause of a finding, so a client branches on it
+        rather than on the message (whose wording may change): the
+        refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
+        `served-copy-not-served`; `compile_failed` on
+        `model-recompile-failed`; the `UnreadReason` on
+        `database-table-unreadable`; the kept table's reason on
+        `table-kept`; the serve verdict's reason on a
+        `materialization-*` verdict warning; the refusal's code, in
+        snake_case, on `extract-refused`; the rule a cell breaks on
+        `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
+        `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
+        string; absent on a finding that has none.
+    sourceEntityId:
+      type: string
+      description: >-
+        The content address (its manifest key) of the stored table a
+        finding is about, so a client routes it without reading the
+        message: set on `database-table-unreadable`,
+        where `subject` names the source a query names (a rollup's
+        base) and this names the table's own source. Absent on every
+        other finding.
+    sourceName:
+      type: string
+      description: >-
+        The name of the source whose stored table a finding is about,
+        beside `sourceEntityId`: for a rollup's table, the rollup's
+        own source (`<base>__rollup__…`), not the base `subject`
+        names. Set on `database-table-unreadable` when the build plan
+        knows the table; absent otherwise.
+    severity:
+      type: string
+      enum:
+        - error
+        - warn
+      description: >-
+        Finding severity, `error` or `warn` and nothing else; a
+        deprecated form that still loads (such as
+        `deprecated-malloynb-notebook`) is `warn`. Render-tag findings use both: `error` for
+        a tag malformed for the field it sits on, which renders as
+        "[object Object]" or an inline error at query time, and `warn`
+        for one that is well-formed but inert where it sits and so is
+        silently ignored (e.g. `# colspan` outside
+        `# dashboard { columns=N }`), where nothing looks broken at
+        query time and the layout simply is not what was written.
+        Those are the only two severities the renderer emits, so no
+        render finding is withheld. Materialization and dashboard
+        findings use both: `error` for something that cannot work as
+        written, such as a tile naming a view the source does not
+        have, and `warn` for something that works but not as the
+        author probably intended. The two findings about Publisher rather than about
+        the package split across both: a file that carries an artifact
+        tag and could not be read is `error`, because the dashboard it
+        should have produced does not exist, and a lint that stopped
+        early is `warn`, because the lint failing is not itself a
+        defect in the package. That `warn` does NOT mean the package is
+        free of `error`-severity findings, since the ones the lint
+        never reached are exactly what it cannot report.
+  required:
+    - message

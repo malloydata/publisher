@@ -1,0 +1,32 @@
+DataApp:
+  type: object
+  description: An HTML page under the version's `public/`. The page and the files it loads are served outside the API, at
+    `url`; it has no API read of its own, so it carries no `resource`.
+  required:
+    - path
+    - title
+    - url
+    - versionId
+  properties:
+    path:
+      type: string
+      description: The HTML file's path relative to the version's `public/` directory (`dashboard.html`), the one path in the
+        API that is not version-relative, since a page is served under `…/public/`.
+    url:
+      type: string
+      description: "Where the page is served: root-relative, outside the API base, and pinned to the version that answered
+        (`/environments/acme/packages/sales/versions/1.4.0/public/dashboard.html`). Open it in a browser or a frame;
+        its relative URLs resolve beside it in the same version."
+    title:
+      type: string
+    fit:
+      type: string
+      enum:
+        - viewport
+      description: '`viewport`: the page asks to fill the viewport (`<meta name="publisher:fit" content="viewport">`). Absent:
+        the page is shown at its natural height.'
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  readOnly: true

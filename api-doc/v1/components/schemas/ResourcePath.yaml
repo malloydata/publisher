@@ -1,0 +1,10 @@
+ResourcePath:
+  type: string
+  readOnly: true
+  pattern: ^[^/\s][^\s]*$
+  description: The canonical path of the resource this object represents or describes, relative to the API's base
+    path, with no leading slash and with the resolved version id in place of `latest` (for example
+    `environments/acme/packages/sales/versions/1.4.0/models/orders.malloy`). A `GET` of the base path joined with it
+    reads the resource. It is relative so that it stays right behind a gateway that serves the API under another
+    prefix. Each segment is percent-encoded (a path's space as `%20`), so it is a valid URL reference and holds no
+    whitespace. Use it as a link and a stable key; never parse it.

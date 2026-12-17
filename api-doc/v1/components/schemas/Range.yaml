@@ -1,0 +1,14 @@
+Range:
+  type: object
+  description: "A span of a file, as the Malloy compiler reports it: 0-based lines and characters, as in LSP, `end` exclusive."
+  required:
+    - start
+    - end
+  properties:
+    start:
+      $ref: "#/components/schemas/Position"
+      readOnly: true
+    end:
+      $ref: "#/components/schemas/Position"
+      readOnly: true
+  readOnly: true

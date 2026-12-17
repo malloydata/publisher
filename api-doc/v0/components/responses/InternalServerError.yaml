@@ -1,0 +1,6 @@
+InternalServerError:
+  description: The server encountered an internal error
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

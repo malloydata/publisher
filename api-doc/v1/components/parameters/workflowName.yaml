@@ -1,0 +1,10 @@
+workflowName:
+  name: workflowName
+  in: path
+  required: true
+  schema:
+    type: string
+    pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+    maxLength: 64
+  description: The workflow's name, as the version's `publisher.json` declares it. A name outside the pattern is a 404,
+    not a 400.

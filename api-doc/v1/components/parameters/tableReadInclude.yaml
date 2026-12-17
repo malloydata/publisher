@@ -1,0 +1,14 @@
+tableReadInclude:
+  name: include
+  in: query
+  required: false
+  style: form
+  explode: false
+  schema:
+    type: array
+    items:
+      type: string
+      enum:
+        - collations
+  description: Extra parts of one table's read. `collations` adds each column's `nativeType` and `collation`, and the
+    table's `defaultCollation` (or `collationUnsupported`), `method` and `asOf`. Absent, no extra catalog read runs.

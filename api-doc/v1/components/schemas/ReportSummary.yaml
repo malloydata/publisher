@@ -1,0 +1,46 @@
+ReportSummary:
+  type: object
+  description: A `.malloy` file carrying an `## artifact` tag, wherever it lives in the version.
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    path:
+      $ref: "#/components/schemas/PathPattern"
+      description: The report's version-relative path, its identity. A client that shows a short label takes the
+        basename of `path` itself.
+      readOnly: true
+    layout:
+      $ref: "#/components/schemas/ReportLayout"
+      readOnly: true
+    title:
+      type: string
+      description: "The report's title: the `## artifact` tag's title, else the file's `#\"` doc comment, else the
+        file's name."
+      readOnly: true
+    description:
+      type: string
+      description: The file's unnamed `"` notes above the `## artifact` tag, else the ones below it. Absent when it has none.
+      readOnly: true
+    readOnly:
+      type: boolean
+      default: false
+      description: The report builder cannot write this file back, so it opens read-only (a report whose tiles it cannot
+        splice). The report write refuses it the same way.
+      readOnly: true
+    contentHash:
+      type: string
+      description: "SHA-256 (hex) of the file's text, `content`. The server sets it on every read; a write sends it back as
+        read, and is refused with 409 `CONTENT_CHANGED` when the file no longer hashes to it, so a write over a
+        newer text is refused rather than lost. A write without it creates the file. The one field the server sets
+        that a client also sends, as Google's `etag` field is, and the report's revision: a report has no
+        `revision`, and the report write takes no `If-Match`. It is separate from the HTTP `ETag`, which covers the
+        compiled report."
+    error:
+      $ref: "#/components/schemas/EmbeddedError"
+      description: Present when the report did not compile.
+      readOnly: true
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.

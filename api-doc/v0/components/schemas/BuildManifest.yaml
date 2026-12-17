@@ -1,0 +1,33 @@
+BuildManifest:
+  type: object
+  description:
+    Build output. Maps each sourceEntityId a build produced to its physical
+    table. Returned inline; the caller persists it.
+  properties:
+    builtAt:
+      type: string
+      format: date-time
+    entries:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/ManifestEntry"
+      description: >-
+        Map of sourceEntityId to manifest entry. Every source that BUILT is
+        here, and only those: a source that FAILED is reported in
+        `failures`.
+    failures:
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/SourceFailure"
+      description: >-
+        Map of sourceEntityId to the reason that source failed to
+        materialize, for the sources that did NOT build. A build that loses
+        some of its sources still returns the ones that succeeded in
+        `entries`, so this is how a consumer tells a partial failure from a
+        clean run and learns which source failed. Empty or absent on a run
+        where every source built. Present on a FAILED run too, when every
+        source it was asked to build failed or was refused: there it names
+        each of them, and `entries` is empty.
+    strict:
+      type: boolean
+      description: Whether unresolved references should error.

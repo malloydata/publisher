@@ -1,0 +1,28 @@
+QueryPathExtract:
+  type: object
+  description: >-
+    One extract a query
+    read, on a path report whose `servedBy.kind` is `extract`.
+  required: [target, tableName, generation, snapshot, dataAsOf]
+  properties:
+    target:
+      type: string
+      description: The target, `<connection>.<name>` as `into=` names it.
+    tableName:
+      type: string
+      description: The table read, `<address>__g<generation>` for a full generation, its base's table for an incremental one.
+    tableId:
+      type: string
+      description: The table's `tableId`, as its manifest entry carries it.
+    generation:
+      type: integer
+      format: int64
+      description: Its generation.
+    snapshot:
+      type: integer
+      format: int64
+      description: The DuckLake snapshot read. Every generation, full or incremental, is read at its snapshot.
+    dataAsOf:
+      type: string
+      format: date-time
+      description: The generation's `dataAsOf`; the answer's age is measured from it.

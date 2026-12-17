@@ -56,3 +56,7 @@ publisher-multitenant-security-review.md
 
 # The recorded optimization app, downloaded by examples/feederwatch-evals/scripts/fetch-recording.sh
 examples/feederwatch-evals/recorded-run/feederwatch-optimization/
+
+# Built from api-doc/ by scripts/api-doc.mjs (bun install builds them); edit the parts
+/api-doc.yaml
+/api-doc.v1.yaml

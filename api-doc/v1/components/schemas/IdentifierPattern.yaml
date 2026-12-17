@@ -1,0 +1,4 @@
+IdentifierPattern:
+  type: string
+  pattern: ^[a-zA-Z0-9_-]+$
+  description: Standard identifier pattern for resource names

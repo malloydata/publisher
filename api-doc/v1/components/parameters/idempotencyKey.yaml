@@ -1,0 +1,10 @@
+idempotencyKey:
+  name: Idempotency-Key
+  in: header
+  required: false
+  schema:
+    type: string
+    maxLength: 255
+  description: Makes a retried create, start or report write safe. A request that repeats a key this server saw in the
+    last 24 hours, with the same body, answers with the first request's response and does nothing again; the same
+    key with a different body answers 409 `IDEMPOTENCY_KEY_REUSED`. Use a fresh UUID per logical request.

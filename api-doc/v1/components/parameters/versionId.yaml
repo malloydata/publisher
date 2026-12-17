@@ -1,0 +1,12 @@
+versionId:
+  name: versionId
+  in: path
+  required: true
+  schema:
+    $ref: "#/components/schemas/VersionRef"
+  description: A version id, `latest`, or `live`. Every content read is of exactly one version; the response carries the
+    id `latest` resolved to. A content read of a version that is not loaded loads it first, as a hydrate when the
+    compiled-model store has an entry; `GET /status`, `GET …/versions`, `GET …/versions/{versionId}`, its
+    `…/status`, `…/index` and `:unload` never load, and every operation that loads says so in its description.
+    `VersionStatus.status` says what a read will cost. A version that cannot load answers 424 `VERSION_LOAD_FAILED`
+    on every operation that loads it.

@@ -1,0 +1,62 @@
+ExtractUnavailableDetails:
+  type: object
+  description: >-
+    What a 409 `SOURCE_REFUSED` for an extract's reader (whose
+    `finding` is `load-table-unbuilt`, `load-table-expired` or the extract's
+    own `extract-*` code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
+    `extract`; v1: its `details`). It names the target as the model
+    writes it and the target's declaration (a query, a view or a
+    source), never a physical table. A `SOURCE_REFUSED` is not retried on
+    another replica, with one exception: a router may retry once, on
+    another replica, which may hold a newer generation, a refusal whose
+    finding's code is `load-table-unbuilt` and that carries this object
+    (an extract with no generation bound or visible here). Branch on
+    those two. Nothing else is retried: one past its bound
+    (`load-table-expired`) is not retried, since every replica computes
+    the same instant; one refused when the package loaded (an `extract-*`
+    finding) is the version's own and is not retried, nor are
+    `EXTRACT_REFINEMENT_REFUSED`
+    and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
+    refinement of the target that the stored copy cannot answer, and a
+    `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
+    `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+    answer: <phrase>[ (<detail>)]. Its readers are
+    answered only from its own table, never from its origin or from
+    another table of <connection>.`, where `<phrase>` is "it has no built
+    table here yet", "it was refused when the package loaded", "its bound
+    generation is past its freshness bound", "a refinement of it cannot
+    be answered from its stored copy" or "a timezone: query reads a
+    stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
+    `view <sourceName>.<viewName>` or `source <sourceName>`; and
+    `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
+    message>`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
+    refinement needs, in the target's model names, and for
+    `EXTRACT_TIMEZONE_REFUSED`, the field (`field`).
+  required: [target, modelPath]
+  properties:
+    target:
+      type: string
+      description: The target, `<connection>.<name>` as `into=` names it.
+    queryName:
+      type: string
+      description: >-
+        The target, when it is a named query: its name. Exactly one target
+        form is present: `queryName` (a named query), `sourceName` and
+        `viewName` (a view), or `sourceName` alone (a query-shaped source).
+    sourceName:
+      type: string
+      description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+    viewName:
+      type: string
+      description: The target's view, when it is a view of `sourceName`.
+    modelPath:
+      type: string
+      description: Version-relative path of the file that declares it.
+    findingCode:
+      $ref: "#/components/schemas/ExtractFindingCode"
+      description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
+    field:
+      type: string
+      description: >-
+        With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
+        the query read, in the target's model names. Absent otherwise.

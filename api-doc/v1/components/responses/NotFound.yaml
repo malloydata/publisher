@@ -1,0 +1,9 @@
+NotFound:
+  description: Something the request names does not exist.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

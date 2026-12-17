@@ -59,7 +59,7 @@ into individual packages. Run `make help` for the full list. The most useful tar
 | `make dev-server` / `make dev-react` | Same dev workflow, split into two terminals |
 | `make status` / `make environments` / `make packages` | Quick API smoke checks |
 | `make test` / `make lint` / `make typecheck` / `make format` | Quality gates |
-| `make regen-api` | Regenerate server + SDK clients from `api-doc.yaml` (needs Java) |
+| `make regen-api` | Rebuild `api-doc.yaml` from `api-doc/` and regenerate the server and SDK clients (needs Java) |
 
 ## Production build
 
@@ -135,8 +135,29 @@ running `tsc`. That step, like the SDK build, needs Java.
 
 After that, `bun run typecheck` works on its own as long as the SDK build artifacts stay current:
 
-- After editing `api-doc.yaml` → re-run `bun run generate-api-types && bun run build:sdk`.
+- After editing the API spec in `api-doc/` → re-run `bun run generate-api-types && bun run build:sdk`.
 - After editing SDK source → re-run `bun run build:sdk`.
+
+## Editing the API spec
+
+The REST API spec is kept as many small files in `api-doc/`, so that two pull requests that change
+different endpoints do not conflict:
+
+| To change | Edit |
+| --- | --- |
+| A path or operation | `api-doc/v0/paths/<tag>.yaml`, where `<tag>` is the operation's first tag |
+| A schema | `api-doc/v0/components/schemas/<Name>.yaml` |
+| A shared response or parameter | `api-doc/v0/components/responses/<Name>.yaml`, `.../parameters/<Name>.yaml` |
+| The title, description, servers or tag list | `api-doc/v0/header.yaml` |
+
+`api-doc/v1/` holds the planned v1 spec the same way, and also has `components/headers/`. A part is
+written without the indent it has in the full spec: a schema file starts with `Name:` at column 0,
+and its name must match the file name.
+
+`bun install` builds `api-doc.yaml` and `api-doc.v1.yaml` from the parts, and so do
+`generate-api-types` and the server's unit and integration test scripts. The built files are not
+committed. Run `bun run api-doc` to rebuild them by hand, and `bun run api-doc:check` to check the
+parts the way CI does. New files are picked up by name, so there is no list to update.
 
 ## Upgrading Malloy
 

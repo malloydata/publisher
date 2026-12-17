@@ -1,0 +1,27 @@
+versionId:
+  name: versionId
+  in: query
+  required: false
+  allowEmptyValue: true
+  description: |
+    The published version of the package to serve, a semantic version such
+    as `1.2.0` or `1.2.0-rc1`. `latest`, omitted or empty (`versionId=`,
+    which a proxy forwarding a page's query string may send), the request
+    is served from the package's `latest` version.
+
+    Any other value that is not a semantic version answers 400 with `reason`
+    VERSION_ID_INVALID, so a malformed value is told apart from a missing
+    version. An unknown version answers 404 with `reason` VERSION_NOT_FOUND,
+    and an archived one answers 410 with `reason` VERSION_ARCHIVED. A
+    package that has no versions (one loaded from `publisher.config.json`
+    or registered from a directory) is served as before when this is
+    omitted, and answers 404 VERSION_NOT_FOUND when it is given.
+
+    Build metadata must be percent-encoded: send `1.2.0+build.5` as
+    `1.2.0%2Bbuild.5`, since a bare `+` in a query string decodes to a space.
+
+    Accepted: `latest`, empty, or a semantic version. The schema carries no
+    pattern on purpose: a validator generated from one would refuse `latest`
+    and the empty value.
+  schema:
+    type: string

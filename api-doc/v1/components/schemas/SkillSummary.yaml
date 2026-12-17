@@ -1,0 +1,30 @@
+SkillSummary:
+  type: object
+  readOnly: true
+  description: One agent skill in force for the version, without its body. This is what a caller reads to decide which
+    skill to fetch.
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      type: string
+      description: The skill's name, the identifier for reading it.
+    description:
+      type: string
+      description: One line saying when to read this skill. Empty when the package author omitted it, which is also reported
+        as a `VersionStatus.warnings` entry.
+    origin:
+      $ref: "#/components/schemas/SkillOrigin"
+      description: "Present so a caller can tell a replaced skill from the original, which is otherwise invisible. A list
+        of the skills in force never carries `skill-set`."
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  required:
+    - resource
+    - name
+    - description
+    - origin
+    - versionId

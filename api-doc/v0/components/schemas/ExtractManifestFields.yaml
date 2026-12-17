@@ -1,0 +1,188 @@
+ExtractManifestFields:
+  type: object
+  description: >-
+    What a build reports
+    on the manifest entry of one generation of an extract, as `extract`
+    (`BuildManifest.entries`), and what a host stores and echoes unchanged on every
+    manifest it binds that names this generation, a later version's
+    included (as it does `ledger`). The rest of the entry is the ordinary
+    one: `sourceEntityId` from the extract query's plan entry, its
+    `address`; `physicalTableName`, the bare `<address>__g<generation>` for a full
+    generation, and for an incremental one its base's table,
+    `<address>__g<k>`, k the full generation that began its chain;
+    `destination`, the storage
+    destination over the target connection's catalog; and `dataAsOf`,
+    which an extract's entry always carries and from which its age is
+    measured. A host echoes `dataAsOf` with `extract`, unchanged, on
+    every manifest it binds, an external one included: it is required on
+    an extract's entry. Its freshness is decided by the one rule every
+    kind follows, from its declaration alone: its declared window, its
+    fallback, `refuse`, fixed, and its declared max (v0
+    `PersistSourcePlan.freshnessMaxSeconds`, v1
+    `BuildPlanEntry.freshness.maxSeconds`), aged from the entry's
+    `dataAsOf`. A window, fallback or max an entry carries is ignored. The entry carries no `neverLive` (Publisher
+    derives it from the resolved fallback).
+
+
+    A manifest with no entries (v0 `{"entries": {}}`, v1 an external
+    manifest `[]`) is a valid bind: it replaces the previous manifest, and
+    every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`load-table-unbuilt`)).
+    That is how a host unbinds a version's extracts.
+
+
+    A version declares one extract query per target
+    (`extract-target-duplicate`), so it plans one `address` per target; a
+    changed query has a new address only in a new version. A manifest
+    names at most one generation per target. A version's
+    manifest may name a generation built for another version whose plan
+    has the same `address`, with no build. An entry Publisher cannot
+    accept (an `address` that is not this version's plan's, an entry
+    with no `snapshot`, a full generation's name that is not
+    `<address>__g<generation>`, an incremental generation's (one with
+    `base`) that is not `<address>__g<k>` for a k no greater than
+    `base.generation`, a destination that is not over the
+    target's catalog, two entries for one target, an extract entry with
+    no `dataAsOf`, a `dataAsOf` that is not an ISO 8601 timestamp with a
+    date, a time and a zone, or one more than five minutes ahead of the
+    server's clock) binds nothing for its
+    target, which reports `awaiting_build` on `/status` with `problem` saying
+    why; the rest of the manifest binds as usual. Two entries for one
+    target, two generations or two addresses alike, bind neither:
+    Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
+    compared by time to the millisecond), never byte for byte, so the same
+    instant echoed at another precision or offset is the same `dataAsOf`.
+    Binding checks the echoed `snapshot`: it must exist on the entry's
+    table and be tagged with this address and generation, or the
+    generation is not built here (`awaiting_build` with `problem`, or the
+    previous generation kept serving).
+
+
+    A host may drop the table `<address>__g<n>` only when no stored
+    manifest bound to a loaded version names it AND no serving replica's
+    `/status` reports it as an extract's `generation`, any generation on
+    that table included: an incremental generation shares its base's
+    table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
+    build's tables it created itself, (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded (the retention rule below); it then expires the
+    snapshots of the generations it dropped. In `auto` mode, once a standalone run commits and its package binds it, each extract keeps the generation that run bound and the one before it; an older generation of the same serving line is dropped once no committed run off that line, active run, loaded copy or registered manifest names it, and only once the run that superseded it committed longer ago than the longest a query may run (the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour). With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own, and the hour (or `query.timeoutMs`, if longer) is only a fallback; set `query.maxTimeoutMs` to keep the guarantee.
+    Deleting a run is record-only. Every other generation, including one
+    a host instructed and never bound, is the host's to drop, under the
+    rule above. In v1, drop it with `drop-table`, which refuses
+    `TABLE_IN_USE` while a run, a loaded copy, or a registered version's
+    manifest (loaded or not) still names it. In v0,
+    drop it with `drop-storage-materialized-table`, which checks this
+    package's run records, this server's loaded copies and the manifests
+    registered here, and refuses `TABLE_IN_USE` while a run of an
+    unarchived version names the table, a registered version (loaded or
+    not) would serve as its newest run one that names it, a loaded copy
+    here binds it, or the manifest a registered, unarchived version or an
+    unversioned package's `manifestLocation` binds names it (or cannot be
+    read); so archive, delete or rebind a version before dropping its
+    generations. The host
+    still checks the other replicas' `/status` itself, and drops before
+    deleting the last run record that names the table (with none, the
+    route answers 404). Until a release serves that
+    route, a v0 host applies the rule above itself (no stored manifest
+    bound to a loaded version names the generation, and no serving
+    replica reports it), then drops it through the admin API's catalog
+    route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
+    which checks nothing. From 0.26.0 that admin route refuses a table in
+    a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
+    environment on that server holds the destination, so a 0.26.0 host
+    uses `drop-storage-materialized-table`.
+  required: [target, address, snapshot]
+  properties:
+    target:
+      type: string
+      description: The target, as `ExtractPlan.target` names it (`credible.orders`).
+    address:
+      type: string
+      pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
+      description: The content address this generation was built for, as `ExtractPlan.address`.
+    generation:
+      type: integer
+      format: int64
+      minimum: 1
+      deprecated: true
+      description: >-
+        DEPRECATED: read `ManifestEntry.generation`, which Publisher
+        writes beside it and reads first. Read when the entry has no
+        top-level `generation` (a host that sends only
+        `extract.generation`), counted and logged
+        (`deprecated-extract-generation-entry`); refusing such an entry is
+        planned for 0.27.0. Publisher
+        orders nothing by the generation: a host may bind an older
+        generation again (a rollback to the last good table) by echoing
+        its entry.
+    snapshot:
+      type: integer
+      format: int64
+      description: >-
+        The DuckLake snapshot readers read this generation at, on every
+        generation: for a full one, the snapshot that created its table;
+        for an incremental one, whose table is its base's, the snapshot
+        holding its delta. Either way the commit the build tagged with its
+        address and generation, so rolling back to a full generation never
+        reads the deltas committed after it.
+    base:
+      type: object
+      description: >-
+        The generation an incremental generation extends, whose table it
+        shares. Present exactly on an incremental generation.
+      required: [generation]
+      properties:
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The base generation.
+    watermark:
+      type: string
+      description: >-
+        For an extract declared `refresh="incremental"`: the high-water
+        mark of its watermark column this generation reached; absent when
+        the base's mark is NULL, every row's watermark being NULL.
+        Informational: the next delta starts from `max(<watermark column>)`
+        read at the base snapshot, never from this. A watermark is a date,
+        a timestamp, a timestamptz, a Malloy `number`, or a string
+        declared `#(column) compare="exact"`; any other type refuses the
+        extract at load (`extract-watermark-unsupported`), as do a
+        `lookback=` that does not fit the type (a duration on a date,
+        timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
+        dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
+        rendering: a host echoes it unchanged and never parses it.
+    markRule:
+      type: string
+      enum: [zoned_clock, zoneless_clock_minus_12h, newest_value]
+      description: >-
+        For an extract declared `refresh="incremental"`: the rule that
+        placed the boundary this generation recorded in its snapshot's
+        tag, where the next delta starts (less `lookback=`), which is not
+        `watermark`: `zoned_clock`, a timestamptz watermark's newest value
+        at or below the build's UTC clock; `zoneless_clock_minus_12h`, a
+        date or zone-less timestamp watermark's newest value at or below
+        twelve hours behind it; `newest_value`, a number or string
+        watermark's newest value, which no clock caps. Absent on a
+        generation that is not incremental, and on one an earlier release
+        built, whose rule is unknown. A host echoes it unchanged.
+    upstreams:
+      type: array
+      description: >-
+        Each upstream an extract's build read, by `kind`: `extract`, a
+        generation of another of the package's extracts (a chained
+        extract); `stored`, a stored table of the package's own (a
+        `#(materialize)` source, a `#(rollup)` rollup, a `#@ persist` view
+        or query) its query reads, which the build read in place of its
+        definition, never the origin's raw rows. An extract reads one
+        kind or the other: a stored table is on the origin's connection,
+        an extract's generation on the managed one. It is due once a
+        newer upstream binds (a newer generation, or a newer build of the
+        stored table), and its `dataAsOf` is the oldest of its upstreams'.
+      items:
+        oneOf:
+          - $ref: "#/components/schemas/ExtractUpstreamGeneration"
+          - $ref: "#/components/schemas/ExtractUpstreamStoredTable"
+        discriminator:
+          propertyName: kind
+          mapping:
+            extract: "#/components/schemas/ExtractUpstreamGeneration"
+            stored: "#/components/schemas/ExtractUpstreamStoredTable"

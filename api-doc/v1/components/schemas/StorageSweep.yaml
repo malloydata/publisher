@@ -1,0 +1,13 @@
+StorageSweep:
+  type: object
+  description: The storage layer's last reachability sweep.
+  properties:
+    lastRunAt:
+      type: string
+      format: date-time
+      description: When the last sweep ran.
+      readOnly: true
+    collected:
+      $ref: "#/components/schemas/StorageSweepCounts"
+      readOnly: true
+  readOnly: true

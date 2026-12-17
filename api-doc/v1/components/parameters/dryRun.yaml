@@ -1,0 +1,11 @@
+dryRun:
+  name: dryRun
+  in: query
+  required: false
+  schema:
+    type: boolean
+    default: false
+  description: "Run every check the write would run and store nothing. Every dry run answers 200, never with a `Location`,
+    and ignores `Idempotency-Key`. A connection's answers its test result, every failure (unreachable, refused
+    credentials, timeout) a 200 with `ok: false`; a publish's answers the `Version` the publish would make, with no
+    `resource`, `revision` or timestamps and no `ETag`, or the current one when it would make nothing."

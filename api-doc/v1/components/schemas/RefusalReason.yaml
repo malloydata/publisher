@@ -1,0 +1,43 @@
+RefusalReason:
+  type: string
+  enum:
+    - FREE_PARAMETER
+    - READS_GIVEN
+    - INHERITED_WHERE_WITH_GIVEN
+    - GIVEN_WHERE_OVER_UNSTORED_FIELD
+    - MERGE_KEY_SCOPE_UNRESOLVED
+    - AUTHORIZE
+    - CONNECTION_CANNOT_HOLD_TABLE
+    - BOUND_INVOCATION_UNKEYABLE
+    - ADDRESS_UNRESOLVED
+    - EXTRACT_FINDING
+    - EXTRACT_READER_STORED
+    - ACCESS_FILTER
+    - MANAGED_AUTHOR_SQL
+    - ENV_REFERENCE
+    - EMPTY_STORAGE
+    - TABLE_NAME_COLLISION
+    - CURRENT_TIME
+    - INCREMENTAL_UNSUPPORTED
+    - MULTI_LINE_ANNOTATION
+    - BUILD_NAME_COLLISION
+    - RUN_TARGET_UNSUPPORTED
+    - NESTED_RESULT
+    - INHERITED_PERSIST
+    - INLINE_UNSUPPORTED
+    - NO_STORED_COLUMNS
+    - NEEDS_QUALIFIED_NAME
+    - GENERATED_BUILD_FAILED
+    - HIDDEN_FIELD
+    - TIME_ZONE
+    - UNREADABLE_MEASURE
+    - JOIN_NOT_IN_GRAIN
+    - PARTIAL_NAME_COLLISION
+    - UPSTREAM_UNREAD
+    - UPSTREAM_TABLE_UNUSABLE
+    - CONTAINER_NOT_FOUND
+    - COLUMN_NAME_CASE_COLLISION
+    - MANAGED_BUILD_DESTINATION_AMBIGUOUS
+  description: "Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
+    own codes on `SourceFailure.reason`. `EXTRACT_FINDING` is
+    an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."

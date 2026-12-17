@@ -1,0 +1,8 @@
+tableName:
+  name: tableName
+  in: path
+  required: true
+  schema:
+    type: string
+    minLength: 1
+  description: A table as the warehouse names it inside the schema, percent-encoded.

@@ -1,0 +1,16 @@
+SkillFileEntry:
+  type: object
+  readOnly: true
+  description: One file a skill holds.
+  required:
+    - relative_filepath
+    - bytes
+  properties:
+    relative_filepath:
+      type: string
+      description: Path relative to the skill's root. A package skill's file is read at `GET .../skill-sets/default/skills/{skill}/{path}`, with this value as `{path}`.
+    bytes:
+      type: integer
+      description: >-
+        Size of the file on disk in bytes. A skill's files are served
+        verbatim, so this is also the length of its `content`.

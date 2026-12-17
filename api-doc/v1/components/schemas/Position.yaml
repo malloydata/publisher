@@ -1,0 +1,14 @@
+Position:
+  type: object
+  description: A 0-based line and character in a file.
+  required:
+    - line
+    - character
+  properties:
+    line:
+      type: integer
+      minimum: 0
+    character:
+      type: integer
+      minimum: 0
+  readOnly: true

@@ -1,0 +1,9 @@
+force:
+  name: force
+  in: query
+  required: false
+  schema:
+    type: boolean
+    default: false
+  description: Required to delete a resource that holds other resources, which are deleted with it. Without it such a
+    delete answers 409 `RESOURCE_NOT_EMPTY` and deletes nothing.

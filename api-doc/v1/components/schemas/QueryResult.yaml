@@ -1,0 +1,47 @@
+QueryResult:
+  type: object
+  description: "Rows and their columns always; the full Malloy result only when asked for. Each value is JSON by its
+    column's Malloy type, the one encoding every result uses: `string` a string; `number` a JSON number, except an
+    integer beyond 2^53 or a decimal a double cannot hold exactly, which is a string of its digits; `boolean` a
+    boolean; `date` a `YYYY-MM-DD` string; `timestamp` an ISO 8601 string with no offset (Malloy's zoneless
+    timestamp, `2024-01-01T12:00:00`); `timestamptz` an RFC 3339 string with its offset; `json` the JSON value
+    itself, not its text; `sql_native` (a warehouse type Malloy does not model) the value as the driver returns it,
+    a string when it has no JSON form; a nest an array of objects (a `record`, one object); `null` for a missing
+    value. A client must not rely on the order of `rows` and `metadata` in the body, so a later release can stream
+    `rows`."
+  required:
+    - rows
+    - columns
+    - metadata
+  properties:
+    rows:
+      type: array
+      description: One object per row, keyed by the names `columns` lists. Nested results are nested arrays of
+        objects.
+      items:
+        type: object
+        additionalProperties: true
+    columns:
+      type: array
+      description: The result's columns in order, present when `rows` is empty too, so a client draws the header and
+        reads each value's type without the Malloy result.
+      items:
+        $ref: "#/components/schemas/ResultColumn"
+    metadata:
+      title: QueryResultMetadataWithVersion
+      allOf:
+        - $ref: "#/components/schemas/QueryResultMetadata"
+        - type: object
+          required:
+            - versionId
+          properties:
+            versionId:
+              $ref: "#/components/schemas/VersionId"
+    malloyResult:
+      type: object
+      additionalProperties: true
+      description: "Malloy's full result with type metadata, as an object. Present only with `include: [\"malloyResult\"]`."
+    sql:
+      type: string
+      description: 'The SQL that ran. Present only with `include: ["sql"]`.'
+  readOnly: true

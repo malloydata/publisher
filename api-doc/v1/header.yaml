@@ -1,0 +1,274 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+#
+# Malloy Publisher API v1. Drafted from the decisions in https://github.com/malloydata/publisher/issues/1562.
+
+openapi: 3.1.0
+info:
+  title: Malloy Publisher API
+  version: 1.0.0-draft
+  description: >
+    Publisher serves Malloy packages over one REST API. This is version 1 of that API, at `/api/v1`. The previous API,
+    at
+
+    `/api/v0`, is deprecated as a whole and takes bug fixes only; its retirement is announced in the release notes once
+    every
+
+    first-party client has moved. `GET /status` answers on both base paths: here in this shape, and on v0 in v0's shape
+    with additive fields only.
+
+
+    ## The model
+
+
+    - An **environment** is a namespace for packages and connections.
+
+    - A **connection** is a warehouse handle the models read. A **destination** is where extract builds write;
+    it is not a connection, models cannot name it, and it is set on the environment (`destinations`).
+
+    - A **package** is a record with pointers: its location, its description, and `latestVersionId`. It holds no content.
+
+    - A **version** is an immutable snapshot of a package's content. Every content read is of exactly one version, named
+    in the path; `latest` is a reserved segment for the package's latest, and a live (watched) package has one
+    pseudo-version, `live`, which names content and has no record. A publish and a report write each make a version;
+    nothing edits one in place.
+
+    - Under a version: **models** (compiled metadata, query, compile), **reports** (a `.malloy` file carrying an `##
+    artifact` tag, grid or linear), **data apps**, **data files**, **workflows**, **skills**, its **entities**,
+    **classification**, **index**, **build plan**, **status** (with the **bindings** it serves per source), and its one
+    own **connection**, the in-memory `duckdb` sandbox over its data files.
+
+    - Under a package: **runs**, each an attempt to build a slot's persisted sources, with a **manifest** of one entry
+    per source, each naming the table it landed in. A **slot** is what one run at a time may build: the package under
+    `scope: package`, one version under `scope: version`.
+
+
+    ## The grammar
+
+
+    - Paths are kebab-case; parameters and fields are camelCase. `{xName}` is a named resource, `{versionId}` and
+    `{runId}` are ids, and `{path}` is a file's version-relative path (relative to the version's root, `/`-separated;
+    every path in a body is version-relative too, but a data app's `path`, relative to `public/`, and a skill file's,
+    relative to its skill's directory). `{path}` spans segments: send its `/` literally (the server also decodes `%2F`
+    within it as `/`, for generated clients that encode it), and a `:verb` follows its last segment. A path has no
+    empty, `.` or `..` segment, no leading `/`, and no `\`, `:` or control
+    character.
+
+    - A `GET` changes no record. It may load the version, or start work a `profile=light` publish deferred, which only
+    `VersionStatus` and the deferred part's own `status` show. `:reload` recompiles a version from its files against the
+    warehouse's current schemas and makes no version: on a live package it is the edit loop, on any other version a
+    schema refresh. Publishing a version, from the recorded location or a new one, is `POST …/versions`; loading and
+    unloading a version on this server are `:load` and `:unload`, which change no record (memory state is
+    `VersionStatus.status`, never a field of `Version`).
+
+    - `/status`, a version's `status`, the versions list, the version record, `:unload` and `…/index` never load a
+    version that is not loaded; every other content read loads it on demand, as each such operation's description says.
+    A version that cannot load (its models no longer compile, or its stored content cannot be read) answers 424
+    `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, `:load` and a run included, and its
+    `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception:
+    compiling is what it is asked to do, so a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
+    serving its last good compile with `VersionStatus.stale` and `error` set. `:load`, `:unload` and `:reload` each
+    answer the version's `VersionStatus`, whose `warnings` are the load's non-fatal findings. A version loads whole: no
+    listing shows a model that failed while the rest serve. A `{path}` that names no file of the version answers 404
+    `NOT_FOUND` on every operation, `:compile` at every scope included.
+
+    - State changes are fields: `PATCH …/versions/{versionId}` with `archived`, `pinned` or `manifestLocation`; `PATCH
+    …/packages/{packageName}` with `latestVersionId`; `PATCH …/runs/{runId}` with `status: "cancelled"`. What is not a
+    field of a record is an action: `POST` with a `:verb` suffix on the resource it acts on (`:load`, `:unload`,
+    `:reload`, `:query`, `:compile`, `:run-sql`), so an action can never collide with a child's name; an unsaved
+    connection is tested with `?dryRun=true` on create or update.
+
+    - `PATCH` is JSON merge-patch: present fields are set, `null` unsets, absent fields are untouched, lists replace. A
+    merge-patch body, its nested objects included, is not checked against the schema's `required`, and its `null` clears
+    an optional field although no schema spells `null`. An orchestrator pushes an environment's desired state as a
+    `PATCH` whose `connections` list replaces the stored one. `PUT` is used only by the report write, which replaces a
+    file. `POST` on a collection answers 201 with the resource and a `Location`; `DELETE` answers 204. A create or a
+    write takes its own resource's writable fields; an action that takes input (`:query`, `:compile`, `:run-sql`) takes
+    an `…Request` body, since it creates no resource, and `:reload`, `:load` and `:unload` take none.
+
+    - Every mutable resource but a report carries a `revision`, returned as `ETag` on reads; every `PATCH` and every
+    `DELETE` of a revisioned resource accepts `If-Match` and answers 412 when the resource has moved on (`drop-table`
+    takes none: a table has no revision). A report is revisioned by its `contentHash`,
+    which is the report write's precondition in place of `If-Match`: a stale one answers 409 `CONTENT_CHANGED`, since
+    the precondition travels in the body, not a header.
+
+    - A `readOnly` field is set by the server; a request that sends one is refused (400 `INVALID_REQUEST`,
+    `details.field`), so a read-modify-write strips the `readOnly` fields before it sends a read back. They are
+    `resource`, `revision`, timestamps, and every run field but `versionId`, `trigger`, `callerRunId`, `options`,
+    `buildInstructions` and `status`. A field set on create is writable on create and never
+    changes after (`x-immutable`): a `name`, a package's and a version's `location`, a destination's `destinationSchema`,
+    and a run's `versionId`, `trigger`, `callerRunId`, `options` and `buildInstructions`. A write that sends an
+    `x-immutable` field with a different value answers 400 `INVALID_REQUEST` naming it; the same value is accepted. A
+    field with a `default` need not be sent on create. A run's `status` is the one field a client changes later, and only by `PATCH`: a create that sends it answers 400. One
+    field is both
+    set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
+    request can carry is `readOnly` as a whole.
+
+    - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
+    sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
+    write-only field is never in it either (a field a create needs says "Required on create." in its description). So
+    every generator we ship (typescript-axios, openapi-python-client, openapi-typescript) types requests and responses
+    from the one schema, with no read-write markers; a generated read type marks the server-set fields optional, though
+    every read carries them: a stored resource's `resource`, `revision`, `createdAt` and `updatedAt`, a version's
+    `versionId` and `origin`, a run's `runId`, `mode`, `scope` and `status`, a report's `resource`, `path`, `layout`,
+    `title` and `versionId`, and a compiled document's `layout`, `title`, `tiles`, `givens` and `preamble`. A `PATCH` body is a JSON merge-patch of the resource: any subset of
+    its writable fields, `null` clearing an optional one; no schema spells `null`, since a read never returns it.
+
+    - Cross-field rules are prose in the schema that carries them and are checked by the server, never encoded as
+    `oneOf`, `anyOf` or a discriminator, so every generator reads the schemas alike: a connection's `type` selecting its
+    block, each block's `authMethod` selecting its credentials, a `TableAddress`'s exactly-one, `QueryRequest`'s two
+    shapes, `CompileRequest`'s per-scope fields, a report tile's two kinds and `GivenSuggest`'s three forms. A body that
+    breaks one answers 400 `INVALID_REQUEST` naming the field in `details.field`. The `Connection` and `Destination`
+    envelopes and every block reject a field they do not define.
+
+    - Every `POST` that creates or starts something (an environment, a connection, a package, a version, a run), and the
+    report write, accepts an `Idempotency-Key` header: a retry with the same key and body within 24 hours answers with
+    the first response and does nothing again, and the same key with a different body answers 409
+    `IDEMPOTENCY_KEY_REUSED`. The same body is the same JSON value, whatever its key order or whitespace. A duplicate
+    that arrives while the first is in flight waits for it and answers with its response. A 429 or 503 is not stored
+    against the key, so a retry after one runs the request.
+
+    - Each guarantee holds where its state lives: an `Idempotency-Key` is remembered by the server that answered it, so
+    behind several replicas a gateway sends a key's retries to the same one; a `revision`, and the `ETag` made from it,
+    is the catalog's, so servers sharing a catalog share it. A version id is never reused, even after its version is
+    deleted (the catalog keeps a tombstone), so a cached read of a stored version's files never goes stale.
+
+    - A delete that would delete other resources with it (an environment's packages, connections and destinations, a
+    package's versions) requires `?force=true`, and answers 409 `RESOURCE_NOT_EMPTY` without it.
+
+    - Field names are camelCase. A reference is `xName` or `xPath`; a file's path is `path` and its text `content`,
+    while Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of
+    what it hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes` (a skill file's `digest` and `size` keep the names the MCP skills extension gives them); a boolean has no `is`
+    prefix. One word, one meaning: `origin` is provenance (what made the object), `kind` is what it is (a persisted
+    source's `persist`, `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
+    warehouse rather than a stored table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest`
+    is a run's manifest, or an external file of the same entries that `manifestLocation` names; a report's structure is
+    its `layout`. A connection's own settings keep their warehouse's words.
+
+    - Every timestamp is an RFC 3339 `date-time` in UTC, read-only, and absent until it has a value, never `null`. An
+    event's time ends in `At` (`createdAt`, `startedAt`, `failedAt`); the moment some data reflects ends in `AsOf`
+    (`dataAsOf`, `schemaAsOf`). Every stored resource, one with a `revision`, carries `createdAt` and `updatedAt`.
+    Durations are integers whose name carries the unit (`elapsedMs`, `windowSeconds`).
+
+    - Every resource a `GET` reads carries `resource`, except `/status`, which is a snapshot of the server, list
+    envelopes, and an object embedded in another that has no read of its own (a skill inside a set read): its canonical path
+    relative to the API's base: no leading slash, and the resolved version id in place of `latest`
+    (`environments/acme/packages/sales/versions/1.4.0/models/orders.malloy`). A list item carries it when its item has a
+    `GET` of its own, so a data app, whose page is served outside the API, carries none. Relative, so it stays right
+    behind a gateway that serves the API under another prefix, and percent-encoded per segment; a link and a stable key,
+    never parsed.
+
+    - A resource read two ways is `X` from its own `GET` and `XSummary` in its list, and its list is `XList`; nothing
+    else is named `…Summary`.
+
+    - Every read but `/status` answers with an `ETag` and takes `If-None-Match`, answering 304 with no body when nothing
+    changed: the `revision` of a revisioned resource, and otherwise a digest of the representation, always computed
+    (no setting turns it off). `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`,
+    because a
+    compiled model under a concrete version can still change with `:reload`, and a read through `latest` or `live` can
+    resolve differently next time.
+
+    - A data app's page and the files it loads are not API content. `DataApp.url` names them on Publisher's static
+    route, `/environments/{environmentName}/packages/{packageName}/versions/{versionId}/public/{path}` at the server's
+    root, outside the API base, which serves only a version's `public/` files, each with its own media type: `private,
+    max-age=31536000, immutable` under a stored version id, whose files never change, and `private, no-cache` through
+    `latest` or `live`. v0's `/environments/{environmentName}/packages/{packageName}/{path}` stays as the latest
+    version's short form. Nothing outside `public/` is served, so the static route reaches no model or data file around
+    the query controls. The SQL operations (`run-sql`, `run-sql-in-version`) are not under those controls: they name a
+    connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
+    package keeps them from that package's callers at its gateway.
+
+    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
+    503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
+    is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports `initializing`
+    and `draining` in its body.
+
+    - The server takes the caller's `X-Request-Id`, else the trace id of a W3C `traceparent`, else makes one; every
+    response carries it as `X-Request-Id`, and every error body repeats it as `requestId`.
+
+    - Enum values are lowercase snake_case, except a `reason`, which is always a code from a closed list in UPPER_SNAKE
+    (an error's, an
+    index's, a refused source's; free text is a `message`), a warning's or problem's `code`, a stable kebab-case name of
+    the check that made the finding (`render-tag`, `report-layout-unknown`; the set is open), a value that echoes a
+    setting's own value (`versionPromotion: on-publish`), values that name a response field (`include:
+    ["malloyResult"]`), and values that echo another vocabulary (a setting's value, Postgres's `sslmode`).
+
+    - Every list is `{items, nextCursor}`, paged with `limit` and `after`, in a stable order its operation states: by
+    name or path ascending, except versions and runs, newest first, and a connection's schemas and tables, in the
+    warehouse's order. `/status` is the one unpaged snapshot.
+
+    - Query results are typed: `rows` and their ordered `columns`, with each column's Malloy type, always, each value
+    encoded as `QueryResult` states once for every type (an integer beyond 2^53 or a wide decimal as a string, a date as
+    `YYYY-MM-DD`, a `timestamp` in ISO 8601 with no offset, a `timestamptz` in RFC 3339 with its offset), and Malloy's full result, with render metadata, only on request. Nothing is
+    a JSON string inside JSON. A client must not rely on the order of `rows` and `metadata` in a body, so a later
+    release can stream `rows`.
+
+    - Every error is `{status, reason, message, requestId, details?}`. Branch on `status` and `reason`, never on
+    `message`; treat a reason you do not know as the status's generic case. Each operation's error responses list the
+    reasons it answers, and for a reason a client acts on, `details` is the component `Error.details` names for that
+    reason: a plain object, read by `reason`, not a union. An error inside a successful response
+    is an `EmbeddedError` (`message`, and a `reason` from that use's own list); every diagnostic, a compile problem, a
+    load warning or a render log message, is a `Problem`, located by `modelPath` and a 0-based `range`.
+
+    - A dry run (`?dryRun=true`) runs every check and stores nothing, and answers 200 with no `Location`, ignoring
+    `Idempotency-Key`: a connection's answers its test result, a publish's the `Version` it would make, with no
+    `resource`, `revision` or timestamps, and with no `ETag`.
+
+    - Booleans are JSON `true`/`false` in bodies and `true`/`false` in query strings; anything else is 400
+    `INVALID_REQUEST`.
+
+
+    Publisher authenticates nobody. Put it behind the gateway that authenticates your users before exposing it beyond
+    localhost; see `docs/security-posture.md`. No operation here answers `401`: a gateway may answer `401` or `403` on
+    its own before a request reaches Publisher, in its own body shape. Each operation declares only the codes its shape
+    can produce: `404` when it names a resource, `409` on writes and on `:reload`, `:load` and `:unload`, `412` when it
+    takes `If-Match`, `413` when it takes a body or its result can exceed a cap (`RESULT_TOO_LARGE`), `403` on a
+    resource write under `resources.readOnly` and on an `#(authorize)` gate, `410` when it uses an archived version's
+    content (a content read, an action on it, the report write, a run, or `latestVersionId`'s target), never on that
+    version's record, its status, its `PATCH`, `DELETE` or `:unload`, or the index, and `424`, `502` and `504` when it
+    loads a version or reaches a warehouse (424 `VERSION_LOAD_FAILED` on every operation that loads one), or fetches a
+    package location (`publish-version`: `PACKAGE_FETCH_FAILED`, 424 when the location or its credentials fail, 502
+    when its host cannot be reached).
+
+
+    Headers a gateway must strip: `x-publisher-bypass-authorize`. When the deployment sets
+    `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, a request carrying that secret in this header skips gate evaluation on `:query`
+    (and nowhere else: `:compile` and MCP ignore it), the `#(authorize)` lock and the `#(access_filter)` filter alike: the one input that turns a gate's
+    403 into a 200. With the variable unset the header is refused. It exists for an internal service the deployment
+    trusts (an indexer), so the gateway removes it from every inbound request and only that service, behind the
+    gateway, sets it. It is not part of any operation's parameters and no generated client offers it.
+servers:
+  - url: /api/v1
+    description: This server
+tags:
+  - name: server
+    description: This server's state.
+  - name: environments
+    description: Namespaces for packages and connections; the unit of tenancy.
+  - name: connections
+    description: Warehouse handles the models read. Schema browsing and ad-hoc SQL hang under a connection. Where builds
+      write is an environment's `destinations`, which are not connections.
+  - name: packages
+    description: A package's record and pointers; its content is a version.
+  - name: versions
+    description: Immutable snapshots of a package's content and their lifecycle state. Every content read is under a
+      version, `latest` included.
+  - name: models
+    description: "Model files: compiled metadata, queries and compile checks."
+  - name: reports
+    description: "Reports: a `.malloy` file with an `## artifact` tag, grid or linear."
+  - name: data-apps
+    description: The catalog of HTML data apps under a version's `public/`; the pages are served outside the API.
+  - name: data-files
+    description: Data files embedded in a version.
+  - name: workflows
+    description: Workflows a version declares in `publisher.json`, resolved to their instructions and skill sets. Served,
+      never run.
+  - name: skill-sets
+    description: Skill sets a version declares in `publisher.json`, folders of skills read by name.
+  - name: skills
+    description: Agent skills in force for a version, the bundled guides and those of its `default` skill set.
+  - name: discovery
+    description: What a version declares for an indexer, its classification summary, and its discovery index.
+  - name: materialization
+    description: Runs that build persisted sources, their manifests, and the version's build plan.

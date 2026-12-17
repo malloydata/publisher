@@ -1,0 +1,16 @@
+ConnectionAttributes:
+  type: object
+  description: Connection capabilities and configuration attributes
+  properties:
+    dialectName:
+      type: string
+      description: SQL dialect name for the connection
+    isPool:
+      type: boolean
+      description: Whether the connection uses connection pooling
+    canPersist:
+      type: boolean
+      description: Whether the connection supports persistent storage operations
+    canStream:
+      type: boolean
+      description: Whether the connection supports streaming query results

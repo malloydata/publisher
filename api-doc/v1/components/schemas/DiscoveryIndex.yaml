@@ -1,0 +1,59 @@
+DiscoveryIndex:
+  type: object
+  description: The state of a semantic discovery index, which `get_context` ranks against. Until the derived store
+    is keyed by content, it is the package's latest loaded version's index whatever the path names, and `versionId`
+    and `resource` name that version, which may differ from the path. With no version of the package loaded,
+    `status` is `not_started` and `versionId` is absent. A build starts when a version loads (for a `profile=light`
+    publish, on the index's first use), and `:reload` on the version starts a failed one again.
+  required:
+    - resource
+    - status
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    status:
+      $ref: "#/components/schemas/DerivedState"
+      description: "A `DerivedState`. `not_started`: no version is loaded, or the
+        version was published with `profile=light` and nothing has used the index yet; retrieval ranks lexically.
+        `in_progress`: a build is running and retrieval ranks lexically meanwhile; the 200 carries `Retry-After`.
+        `ready`: the index serves; with no embedding provider configured it is lexical, its steady state, and
+        `builtAt` is absent. `failed`: the build failed or stopped short (`error` says why) and retrieval ranks
+        lexically; `:reload` on the version builds it again, or wait for `retryAt`."
+    builtAt:
+      type: string
+      format: date-time
+      description: When the semantic index last finished building. Absent when none has.
+      readOnly: true
+    error:
+      description: "Present when `status` is `failed`, and with `status: ready` when the index is lexical only because
+        the embedding credential is withheld for now (`CREDENTIAL_WITHHELD`). A lexical `ready` with no `error`
+        means no embedding provider is configured."
+      allOf:
+        - $ref: "#/components/schemas/EmbeddedError"
+        - type: object
+          required:
+            - reason
+          properties:
+            reason:
+              type: string
+              enum:
+                - INDEX_COOLDOWN
+                - PROVIDER_ERROR
+                - CREDENTIAL_WITHHELD
+              description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
+                `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. `CREDENTIAL_WITHHELD`:
+                a provider is configured, but its credential file says there is no key for now, so the index ranks
+                lexically until a key arrives; it comes with `status: ready` and no `retryAt`. (The index has no
+                entity cap, so there is no reason for exceeding one.)"
+            retryAt:
+              type: string
+              format: date-time
+              readOnly: true
+              description: When a retry may succeed. Absent when retrying will not help.
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version whose index state this is, with `latest` resolved; it may differ from the path. Absent when no
+        version of the package is loaded.
+  readOnly: true

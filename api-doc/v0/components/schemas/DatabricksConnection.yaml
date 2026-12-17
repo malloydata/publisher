@@ -1,0 +1,29 @@
+DatabricksConnection:
+  type: object
+  description: Databricks SQL warehouse connection configuration
+  properties:
+    host:
+      type: string
+      description: Databricks workspace host (e.g.
+        dbc-xxxxxxxx-xxxx.cloud.databricks.com)
+    path:
+      type: string
+      description: SQL warehouse HTTP path (e.g. /sql/1.0/warehouses/<warehouse-id>)
+    token:
+      type: string
+      description: Personal access token for authentication
+    oauthClientId:
+      type: string
+      description: OAuth M2M client ID (service principal)
+    oauthClientSecret:
+      type: string
+      description: OAuth M2M client secret (service principal)
+    defaultCatalog:
+      type: string
+      description: Default Unity Catalog to use for queries
+    defaultSchema:
+      type: string
+      description: Default schema to use for queries
+    setupSQL:
+      type: string
+      description: SQL statements to run when the connection is established

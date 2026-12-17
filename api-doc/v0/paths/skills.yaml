@@ -1,0 +1,137 @@
+/environments/{environmentName}/packages/{packageName}/skills:
+  get:
+    tags:
+      - skills
+    operationId: list-skills
+    summary: List the agent skills in force for a package
+    description: |
+      Lists the agent skills that apply to this package: the guides bundled
+      with this server, plus the skills of the package's `default` skill set
+      (none when the package declares no `default`).
+
+      A `default` skill named like a bundled skill is served in the bundled
+      skill's place only when `default`'s `overrides` lists that name;
+      otherwise the bundled skill is served. A skill with a new name is
+      added. Nothing is merged, because the server does not know which guides
+      the calling agent already holds and so cannot patch one. Read `origin`
+      on each entry to tell a replaced skill from the original. This is the
+      only place `overrides` changes what is served: the set routes serve a
+      set whole either way.
+
+      Bodies are not returned here. Fetch one with
+      `GET .../skills/{skillName}`. Any other file of a package skill is read
+      at `GET .../skill-sets/default/skills/{skill}/{file}`; a bundled skill's
+      other files are read through the `get_skill` MCP tool.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the package declares a `default` set
+      and the load could not read the package's skill sets (any set's folder
+      or any workflow's instructions file, or a walk that threw). Its own
+      skills come from `default` and one can replace a bundled skill, so the
+      listing is refused whole: the message carries the reason and it lasts
+      until the package reloads. A package with no `default` has no skills of
+      its own, so it lists the bundled ones as usual.
+
+      The REST half of the `get_skill` MCP tool, for callers running
+      unattended.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The skills in force for the package
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/SkillSummary"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/skills/{skillName}:
+  get:
+    tags:
+      - skills
+    operationId: get-skill
+    summary: Get one agent skill's SKILL.md, with its frontmatter and files
+    description: |
+      Returns a skill's `SKILL.md` verbatim as `content`, the skill's
+      `frontmatter` (the YAML block as an object, parsed as YAML 1.2) and
+      `files`: every file the skill holds, with sizes. For a package skill
+      `files` is exactly the set this server serves, so it is also the dry run
+      of a `.skillignore`. `skillName` is a name from the listing, exactly as
+      spelled there.
+
+      The `SKILL.md` is served as written, and so is every skill set route's:
+      an installer reads a set at `GET .../skill-sets/{skillSetName}`. A
+      package skill's other files are read at
+      `GET .../skill-sets/default/skills/{skill}/{file}`; a bundled skill's
+      other files are read through the `get_skill` MCP tool.
+
+      404 when no skill of that name is in force. 409 `SKILL_SETS_UNAVAILABLE`
+      when the package declares a `default` set and the load could not read
+      the package's skill sets, as for the listing.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: skillName
+        in: path
+        description: Skill name as returned by the listing.
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The skill's SKILL.md
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Skill"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

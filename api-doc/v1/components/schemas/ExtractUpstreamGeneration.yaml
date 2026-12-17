@@ -1,0 +1,17 @@
+ExtractUpstreamGeneration:
+  type: object
+  description: >-
+    An `extract.upstreams` entry of kind `extract`: the generation of
+    another extract a chained extract's build read.
+  required: [kind, target, generation]
+  properties:
+    kind:
+      type: string
+      enum: [extract]
+    target:
+      type: string
+      description: The upstream's target.
+    generation:
+      type: integer
+      format: int64
+      description: The upstream generation read.

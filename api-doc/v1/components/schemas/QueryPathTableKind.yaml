@@ -1,0 +1,11 @@
+QueryPathTableKind:
+  type: string
+  enum:
+    - view
+    - query
+    - rollup
+    - source
+    - extract
+    - live
+  description: "What kind of answer: `view`, a persisted view's table; `query`, a persisted named query's table; `rollup`, a pre-aggregation; `source`, a
+    stored source's own table (`#(materialize)` or `#@ persist`); `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse."

@@ -1,0 +1,73 @@
+Given:
+  type: object
+  description: >-
+    A runtime parameter a Malloy model declares with `given:`. Given declarations appear in three places:
+    `Model.givens`, `ModelEntities.givens` and a report's control row (`CompiledDocument.givens`). Values keyed by
+    given name are `GivenValues` (`EncodedGivenValues` in the form that survives a URL), and a bare list of names is
+    `givenNames`.
+
+
+    A given also says how to present it as an input control (`label`, `description`, `control`, `rangeMin`,
+    `rangeMax`, `suggest`), read from the declaration's own tags, so a report and an SDK host draw the same control.
+    Each of the six is present only when the declaration carries the tag it reads. A tag value outside this contract
+    (an unknown `control`, a `rangeMin` that is not a number) is dropped the same way rather than reported.
+
+
+    A given with no `default` is required: a query that reads it fails until a value is supplied, so a report's
+    reader asks for it before running the tiles that read it.
+  properties:
+    name:
+      type: string
+      description: Name as declared in the model
+    type:
+      type: string
+      description: "The given's Malloy type, in Malloy's type grammar: `string`, `number`, `boolean`, `date`,
+        `timestamp`, `timestamptz`, an array `T[]`, a record `{name: T, …}`, or `filter<T>` over a scalar `T`. Its
+        value is encoded as `EncodedGivenValues` says."
+    annotations:
+      type: array
+      description: Annotations attached to the given declaration
+      items:
+        type: string
+    secure:
+      type: boolean
+      description: "True when the declaration carries `#(secure)`: its value is the host's to set. The builder withholds its
+        control only when it edits a document held as text; a saved report renders it as before. Absent otherwise."
+    default:
+      type: string
+      description: "The given's default value in the encoded form `EncodedGivenValues` defines (`WN`, `2003`,
+        `2024-01-01`, a filter's body `WN`, an array's JSON text), so a client prefills a control with it as it is.
+        Omitted when the given declares no default. Not the Malloy source literal the model writes (`'WN'`,
+        `@2024-01-01`, `f'WN'`), which v0 returns."
+    label:
+      type: string
+      description: Display label from the declaration's `# label=` tag
+    description:
+      type: string
+      description: Helper text from the declaration's `# description=` tag. Distinct from the older `#(description="…")`
+        annotation, which is not derived into this field and instead stays on `annotations` for the client that
+        already parses it. The tag form is also the one that compiles without a `malformed-route` warning, because
+        Malloy reads an annotation's route up to the first whitespace.
+    control:
+      type: string
+      enum:
+        - select
+        - multiselect
+      description: How the control renders when the choice is between a single-pick and a multi-pick list. Omitted means infer
+        from the given's type. A slider is not one of these values; it is signalled by `rangeMin` and `rangeMax`
+        instead, per the rule on those fields.
+    rangeMin:
+      type: number
+      description: Slider lower bound from `# range_min=`. The two bounds are what signal a slider, so a `number` or
+        `filter<number>` given renders as one when BOTH are present and as a plain number input otherwise, so a lone
+        bound changes nothing about the control.
+    rangeMax:
+      type: number
+      description: Slider upper bound from `# range_max=`. See `rangeMin` for the rule that turns the pair into a slider.
+    suggest:
+      $ref: "#/components/schemas/GivenSuggest"
+      readOnly: true
+  required:
+    - name
+    - type
+  readOnly: true

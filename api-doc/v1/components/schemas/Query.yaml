@@ -1,0 +1,18 @@
+Query:
+  type: object
+  description: Named model query definition
+  properties:
+    name:
+      type: string
+      description: Name of the query
+    sourceName:
+      type: string
+      description: Name of the source this query operates on
+    annotations:
+      type: array
+      description: Annotations attached to the query
+      items:
+        type: string
+  required:
+    - name
+  readOnly: true

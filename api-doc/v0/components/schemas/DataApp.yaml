@@ -1,0 +1,49 @@
+DataApp:
+  type: object
+  description:
+    An in-package HTML data app within a Malloy package - a static page
+    served from the package's public/ directory
+  properties:
+    resource:
+      type: string
+      description:
+        Canonical URL to the served data app. Root-relative and does
+        NOT carry the /api/v0 prefix, because a data app is a static asset
+        served off the server root rather than an API resource.
+    packageName:
+      type: string
+      description: Name of the package containing this data app
+    versionId:
+      oneOf:
+        - $ref: "#/components/schemas/VersionIdPattern"
+        - type: "null"
+      readOnly: true
+      description: >-
+        The published version this data app was listed from. Absent for a
+        package that has no published versions. A link that must keep opening
+        this version after `latest` moves carries it as `?versionId=`, as
+        `resource` does. The static route serving the page reads it only
+        when it names a version the package has: otherwise (a package with
+        no versions, or a `versionId` that is no version of this package)
+        it serves the files of `latest`, so a router that forwards a page's
+        query string unchanged keeps working. The page's queries, through
+        the data-app runtime, follow the same rule. Files the page loads by
+        relative URL carry no `?versionId=`, so they come from `latest`.
+    path:
+      type: string
+      description: Relative path to the HTML file within its package directory
+    title:
+      type: string
+      description:
+        Title extracted from the file's <title> tag, or the path if
+        not present
+    fit:
+      type: string
+      enum:
+        - viewport
+      description:
+        Layout hint read from a <meta name="publisher:fit"> tag in the
+        page <head>. "viewport" tells the embedded viewer to fill the
+        available height instead of auto-sizing to the content height, for
+        full-screen apps like slide decks. Omitted for an ordinary
+        content-driven app, which keeps content-height auto-sizing.

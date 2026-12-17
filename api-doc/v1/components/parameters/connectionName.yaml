@@ -1,0 +1,7 @@
+connectionName:
+  name: connectionName
+  in: path
+  required: true
+  schema:
+    $ref: "#/components/schemas/IdentifierPattern"
+  description: The connection's name, unique in its environment.

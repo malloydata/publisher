@@ -1,0 +1,140 @@
+LoadFinding:
+  type: object
+  description: >-
+    One finding of a load (docs/inputs.md, §4), in the shared check
+    format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
+    `message` names sources as the model writes them; physical names are
+    only in the operator-only `detail`.
+  required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+  properties:
+    id:
+      type: string
+      description: >-
+        Stable across loads, restarts and replicas: the first 16 hex
+        characters of the SHA-256 of the JSON array `[environment,
+        package, versionId, scope, code, subject, location.file,
+        location.line, location.character, location.column, connection]`,
+        serialized with no whitespace and non-ASCII written as itself, an
+        absent value `null` in its position. For a contract finding the
+        subject is the source and the handle is not in it, so a rebind
+        to another broken table keeps the same `id`; `connection` is set
+        only for a finding about a connection.
+    scope:
+      type: string
+      enum: [package, model, source, extract, field]
+      description: What the finding is about. An open set.
+    cause:
+      type: string
+      enum: [model_text, origin, connection, contract]
+      description: >-
+        `origin`: a table or column the version reads is gone or changed.
+        `connection`: a connection cannot be opened, or refuses to read
+        what the version reads. `model_text`: the package's own text.
+        `contract`: the version's input contract could not be read, or
+        was captured by a release that reads a column's type with another
+        spelling (`load-type-field-remapped`).
+    code:
+      type: string
+      description: >-
+        Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
+        `load-type-field-widened`, `load-type-field-remapped` (warn: a
+        column of an inferred contract reads, on this release, as another
+        spelling of the same type, such as a native-type synonym or
+        another number kind or `sql native` on one side and a type of
+        its own on the other, over one native type, members of a record or
+        an array included; the table did not
+        change, and the column is checked as this release reads it),
+        `load-type-field-precision`,
+        `load-table-missing` (the database says the bound table is not
+        there, still so on a second read a few seconds later),
+        `load-table-unreadable` (a declared contract's type check failed
+        other than by a missing field or a type mismatch, or an extract
+        was refused with no code of its own; a read the database denies
+        is `load-check-incomplete`),
+        `load-table-expired` (a stored table or extract generation is
+        past its freshness bound, and its source has no live answer),
+        `load-table-withdrawn` (a `refuse` stored table was taken out of
+        serving for drift or an incompatibility), `load-table-key-conflict`
+        (two manifest entries claim one compiler key of two stored sources
+        with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
+        whose `freshness.fallback` is `refuse` has never been built here:
+        its source, and a rollup, persisted view or named query that
+        covers the query, is refused rather than answered live),
+        `load-connection-unavailable` (not reported by the binding
+        check in this release), `load-contract-large`,
+        `load-contract-absent` (warn: a host's version loaded with no
+        contract from its host, so it compiles live and is not checked),
+        `load-binding-record-passed-over` (warn: a placement's or bind's
+        `bindingRecord` was not applied because the version has no input
+        contract; it serves live, unchecked),
+        `load-contract-unreadable` (warn: the contract, or some of its
+        inputs, could not be read, a later format's say; what could not be
+        read compiles live and is not checked, and every other input is),
+        `load-input-type-unchecked` (warn: the contract was refused because
+        a declared input's type holds a column the binding check cannot
+        declare, such as `json`; the version runs with no input checks),
+        `load-check-incomplete` (warn: the check could not read all of
+        an input by the load's deadline, or its read failed without
+        saying that one table is gone, such as an unreachable
+        connection, a permission denied, or a missing schema or dataset;
+        the source keeps the verdict it had), `load-virtual-type-conflict` (warn: two declarations of one
+        `virtual()` handle type a column differently, and only the first
+        type is checked), `load-input-columns-added`, `load-model-refused`
+        (a model file of an accepted version did not compile on a load
+        with no previous model: the file answers 409 `MODEL_REFUSED`),
+        `load-import-refused` (a file it imports did not compile: the
+        same) or `load-curation-refused` (its `index.malloy` did not
+        compile: the version is refused, 422 `VERSION_LOAD_REFUSED`). An
+        open set.
+    severity:
+      type: string
+      enum: [error, warn, info]
+      description: >-
+        `error` refuses what it breaks: the sources that read the input
+        answer 409 `SOURCE_REFUSED`, except in observe mode
+        (`refuseOnDrift` off), where a served version only reports it.
+        Separately, a strict publish (`strict=true`, or the
+        `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
+        `error` finding, whatever `refuseOnDrift` says: the two settings
+        are independent. `warn` refuses nothing (`load-type-field-widened`,
+        `load-type-field-remapped`,
+        `load-type-field-precision`, `load-contract-large`); `info`
+        refuses nothing and reports no fault
+        (`load-input-columns-added`: the table or query gained columns
+        since the version's contract was captured).
+    message:
+      type: string
+      description: What is wrong, for a person, in model names only.
+    why:
+      type: string
+      description: >-
+        Why it matters and what fixes it; for a declared contract,
+        Malloy's message as written, never parsed for a field name.
+    location:
+      type: object
+      description: Where, in model names.
+      properties:
+        sourceName:
+          type: string
+    phase:
+      type: string
+      enum: [load, query]
+      description: Whether a load found it, or a query's check.
+    detectedAt:
+      type: string
+      format: date-time
+      description: When this server process found it. Not persisted.
+    detail:
+      type: object
+      additionalProperties: true
+      description: >-
+        Operator-only. On a finding about one input, `provider` (what
+        supplied it: `runtime-default` today), `virtualName` (its handle),
+        `contractOrigin` (`declared` or `inferred`), `connection`,
+        `table` and `tableColumns` (the contract columns concerned);
+        `compilerCode`, Malloy's code, for a declared contract. On
+        `load-input-columns-added`, `columnsAdded`: the table's or query's columns
+        its schema did not have when the contract was captured, in the names and order the
+        connection reports. On `load-type-field-remapped`, `capturedBy`:
+        the release that captured the contract, when it recorded one. On
+        `load-contract-large`, `columns` and `tables`.

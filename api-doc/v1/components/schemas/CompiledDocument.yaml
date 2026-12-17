@@ -1,0 +1,44 @@
+CompiledDocument:
+  type: object
+  description: The document a compiled text describes, in the shape it serves once saved. Present only when the text
+    carries a model-level `## artifact` tag and compiled far enough to read.
+  properties:
+    layout:
+      $ref: "#/components/schemas/ReportLayout"
+      readOnly: true
+    title:
+      type: string
+      description: "The report's title: the `## artifact` tag's title, else the file's `#\"` doc comment, else the
+        file's name."
+      readOnly: true
+    tiles:
+      type: array
+      items:
+        $ref: "#/components/schemas/ReportTile"
+      readOnly: true
+    columnCount:
+      type: integer
+      description: Grid width in columns; 1 on a linear report. Absent on a grid report that sets none, which the viewer lays
+        out at its default width.
+      readOnly: true
+    startingGivens:
+      $ref: "#/components/schemas/EncodedGivenValues"
+      readOnly: true
+    autorun:
+      type: boolean
+      default: true
+      description: Run the tiles as soon as the report opens and on every control change. `false` batches control changes
+        behind an Apply button.
+      readOnly: true
+    givens:
+      type: array
+      description: The control row, one entry per given the tiles read.
+      items:
+        $ref: "#/components/schemas/Given"
+      readOnly: true
+    preamble:
+      type: string
+      description: "The text a tile's `run:` is appended to when it is run or exported on its own: the document's
+        definitions, in file order. Never an `import`, a `##!` flag or a `given:`, which the model supplies, and
+        never a definition the caller may not read. Empty when the document defines nothing."
+      readOnly: true

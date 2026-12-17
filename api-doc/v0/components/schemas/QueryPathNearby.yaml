@@ -1,0 +1,29 @@
+QueryPathNearby:
+  type: object
+  description: A materialized table near the queried source that this query cannot use.
+  required: [tableId, kind, sourceName, relationship, built]
+  properties:
+    tableId:
+      type: string
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup]
+      description: >-
+        The mechanism that declared the table, as `PersistSourcePlan.origin`
+        names it. `kind: materialized` is `persist` or `materialize`.
+        Absent when `kind` is `live`, or when the table's mechanism is not
+        known.
+    sourceName:
+      type: string
+      description: The source the table materializes; for a rollup, the source it rolls up.
+    relationship:
+      type: string
+      enum: [sibling, below]
+      description: >-
+        `sibling`, its source shares an ancestor with the queried source but
+        is off its chain; `below`, its source extends the queried one.
+    built:
+      type: boolean
+      description: Whether the table is bound to this package.

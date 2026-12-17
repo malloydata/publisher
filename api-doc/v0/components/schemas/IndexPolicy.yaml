@@ -1,0 +1,41 @@
+IndexPolicy:
+  type: object
+  readOnly: true
+  description: >-
+    What a dimension's `#(index)` note declares, each key present only
+    when the note writes it; an empty object for a bare `#(index)`.
+    Present exactly when the dimension carries `#(index)`, whether or not
+    its value-index query compiled. Parsed on the registry's `index`
+    route, as the load's `#(index)` checks parse it, so a host need not
+    parse the note itself.
+  properties:
+    refresh:
+      type: string
+      enum: [full, incremental]
+      description: The note's `refresh=`.
+    freshness:
+      type: object
+      description: The note's `freshness.*` keys.
+      properties:
+        window:
+          type: string
+          description: >-
+            The note's `freshness.window=`, such as `1d`. On a dimension
+            over a live source (one that reads no stored table), how
+            often its value index re-reads the dimension's values. With
+            none, the package default window applies, else the package
+            schedule (a read is due once the cron has fired since it was
+            made), else a built-in default of 24 hours. The 24-hour
+            default is the value index's alone: a stored table with no
+            window and no schedule is built once. A dimension over a stored table is
+            re-read when that table is rebuilt. The re-read happens when
+            the index is next used after the read comes due: the request
+            that finds it due is answered from the index it has, and the
+            index is rebuilt behind it, re-reading only the dimensions
+            that are due.
+        fallback:
+          type: string
+          enum: [live, refuse, stale_ok]
+          description: >-
+            The note's `freshness.fallback=`. `stale_ok` is retired and
+            read as `refuse`.

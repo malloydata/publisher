@@ -1,0 +1,115 @@
+Run:
+  type: object
+  description: "One attempt to build a slot's persisted sources. Every read carries `resource`, `runId`, `mode`,
+    `scope`, `status`, `createdAt`, `updatedAt` and `revision`, which the server sets."
+  required:
+    - versionId
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    runId:
+      type: string
+      readOnly: true
+    versionId:
+      $ref: "#/components/schemas/VersionRef"
+      x-immutable: true
+      description: The version the run builds. Required on create, where `latest` and `live` are accepted; every read returns
+        the resolved id. Never changed.
+    status:
+      $ref: "#/components/schemas/RunStatus"
+      default: pending
+      description: "`committed` is the only success: the run built at least one source and its manifest is recorded,
+        with `RunManifest.failures` listing any source that did not build. Whether the version now serves the run's
+        tables is `bind`, a separate outcome. A create that sends it answers 400 `INVALID_REQUEST` naming it; a
+        `PATCH` may set only `cancelled`."
+    bind:
+      $ref: "#/components/schemas/RunBind"
+      readOnly: true
+      description: What binding the committed manifest to the version did. Present exactly when `status` is `committed`.
+    trigger:
+      type: string
+      enum:
+        - on_demand
+        - scheduler
+        - publish
+      default: on_demand
+      x-immutable: true
+      description: "What started the run: an explicit request, the caller's scheduler, or a package publish. Set on create and
+        never changed; the run's record and the `trigger` query-metadata property of every statement it issues carry
+        this one value."
+    callerRunId:
+      type: string
+      x-immutable: true
+      description: The caller's own id for this run, set on create and never changed, attached as the `run_id` query-metadata
+        property so every statement of one build groups together in the warehouse's query history.
+    mode:
+      readOnly: true
+      type: string
+      enum:
+        - auto
+        - orchestrated
+      description: "Derived: `orchestrated` when the run was created with `buildInstructions`, `auto` otherwise."
+    scope:
+      readOnly: true
+      $ref: "#/components/schemas/SlotScope"
+      description: The version's `materialization.scope` when the run was created, recorded.
+    options:
+      $ref: "#/components/schemas/RunOptions"
+      x-immutable: true
+      description: How to run the build. Set on create; never changed.
+    buildInstructions:
+      $ref: "#/components/schemas/BuildInstructions"
+      writeOnly: true
+      x-immutable: true
+      description: "An orchestrator's orders: which tables to build, under which names. Accepted on create and never returned;
+        the run's manifest records what was built. A run created with them is `mode: orchestrated`."
+    startedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the run began building. Absent while it is `pending`.
+    completedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: "When the run settled: `committed`, `failed` or `cancelled`. Absent until then."
+    error:
+      readOnly: true
+      description: Present when the run failed, or was cancelled by a shutdown.
+      allOf:
+        - $ref: "#/components/schemas/EmbeddedError"
+        - type: object
+          required:
+            - reason
+          properties:
+            reason:
+              type: string
+              enum:
+                - LEASE_EXPIRED
+                - VERSION_LOAD_FAILED
+                - CONNECTION_AUTH_FAILED
+                - ALL_SOURCES_FAILED
+                - CANCELLED_BY_SHUTDOWN
+              description: "`LEASE_EXPIRED`: the server building the run stopped renewing its lease (it crashed or
+                lost the catalog), and the run was failed so the slot frees. `VERSION_LOAD_FAILED`: the version
+                could not load, so nothing was built. `CONNECTION_AUTH_FAILED`: a connection the build needs refused
+                its credentials. `ALL_SOURCES_FAILED`: every source the run set out to build failed or was refused;
+                `RunManifest.failures` lists each. `CANCELLED_BY_SHUTDOWN`: the server was shutting down, and the
+                run settled `cancelled`."
+    summary:
+      readOnly: true
+      $ref: "#/components/schemas/RunOutcome"
+      description: What the run did, per source. Present on every settled run (`committed`, `failed` or
+        `cancelled`), with what it had done when it stopped; absent while it is `pending` or `running`.
+    revision:
+      readOnly: true
+      $ref: "#/components/schemas/Revision"
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true

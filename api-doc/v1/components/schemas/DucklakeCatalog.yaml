@@ -1,0 +1,75 @@
+DucklakeCatalog:
+  type: object
+  required:
+    - type
+  description: "The database that holds a DuckLake catalog's metadata. `type` names it and the block of that name
+    configures it; today the one type is `postgres`, and another is an additive value with a block of its own. A
+    block other than the one `type` names answers 400 `INVALID_REQUEST`."
+  properties:
+    type:
+      type: string
+      enum:
+        - postgres
+      description: The kind of database that holds the catalog's metadata.
+    postgres:
+      type: object
+      description: "The Postgres database holding the catalog's metadata: `PostgresConnection`'s fields but
+        `statementTimeoutMs` and `proxy`, which a catalog attach does not honour."
+      properties:
+        authMethod:
+          type: string
+          enum:
+            - password
+            - connection_string
+          default: password
+          description: As on `PostgresConnection`.
+        host:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        database:
+          type: string
+        user:
+          type: string
+        password:
+          type: string
+          writeOnly: true
+        connectionString:
+          type: string
+          writeOnly: true
+        sslmode:
+          type: string
+          enum:
+            - disable
+            - no-verify
+            - verify-ca
+            - verify-full
+          description: As on `PostgresConnection`; ignored when `connectionString` is set.
+      additionalProperties: false
+    metadataSchema:
+      type: string
+      description: >-
+        Optional schema in the catalog database holding this DuckLake's metadata (`ducklake_*`) tables, passed to
+        ATTACH as METADATA_SCHEMA. Absent means DuckLake's default — the catalog connection's default schema,
+        typically `public` — which is the pre-existing behavior. Set it to run several independent DuckLake catalogs
+        against ONE catalog database: each keeps its metadata in its own schema, so a catalog reads only the tables
+        recorded in the schema it names. DuckLake creates the schema on a read-write attach if it does not exist; a
+        read-only attach cannot, and fails until it does. Separating metadata does not separate data — give each
+        catalog its own `storage.dataPath` prefix as well, since data-path-based maintenance (e.g.
+        `ducklake_delete_orphaned_files`) treats a co-tenant catalog's files under a shared prefix as orphaned.
+
+        This is an ORGANIZATIONAL boundary, not an access-control one. The separation is which schema a
+        configuration names, so any config whose catalog role can reach a sibling schema could name it and read that
+        catalog's metadata — and therefore its data-file paths. Where catalogs must be isolated from one another
+        rather than merely kept tidy, grant each its own role with `USAGE` limited to its own schema; a
+        database-per-catalog remains the strongest separation.
+
+        Setting this on a catalog whose metadata already lives elsewhere does not move it: a read-write attach with
+        a configured `storage.dataPath` CREATES a new empty catalog in the named schema (and materializes into it),
+        while any other attach fails because there is nothing there yet. Must be a plain identifier
+        (`[A-Za-z_][A-Za-z0-9_]*`) — the value reaches both a quoted string literal in the ATTACH and an identifier
+        position in the catalog-format preflight, so it is validated at config load rather than escaped for two
+        different contexts.
+  additionalProperties: false

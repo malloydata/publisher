@@ -1,0 +1,440 @@
+ManifestEntry:
+  type: object
+  description: >-
+    A single entry in the build manifest: a source that BUILT, naming a
+    table that exists. A source that failed has no entry; it is reported in
+    `BuildManifest.failures`.
+  required: [sourceEntityId, physicalTableName]
+  properties:
+    sourceEntityId:
+      type: string
+    generation:
+      type: integer
+      format: int64
+      minimum: 1
+      description: >-
+        The generation of a table built in generations (today an
+        extract's), as the build instruction chose it. Publisher writes it
+        here and, for one release, also as the deprecated
+        `extract.generation`; it reads this field first, and an entry
+        whose two values differ is refused. A host stores and echoes
+        whichever it was given. An entry whose host sends only
+        `extract.generation` is read in 0.26.0, counted and logged
+        (`deprecated-extract-generation-entry`); refusing it is planned
+        for 0.27.0, so a host sends `generation`.
+    extract:
+      $ref: "#/components/schemas/ExtractManifestFields"
+      description: >-
+        Present exactly when the entry is one generation of an
+        extract's table: written by the build, stored and echoed unchanged
+        by the host. See `ExtractManifestFields` for what the rest of
+        such an entry carries.
+    sourceName:
+      type: string
+      description: >-
+        The persist source this table was built for. Convenience only:
+        `sourceEntityId` is the identity, and this is the human-readable label
+        beside it.
+
+
+        **It may name no source in any model file.** A pre-aggregation rollup
+        is a persist source the publisher synthesized, so its name is
+        generated (see `PersistSourcePlan.origin`). Match on
+        `sourceEntityId`; do not resolve this against a package's models and
+        treat a miss as a corrupt manifest.
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup, preaggregate]
+      default: persist
+      description: >-
+        Mirrors `PersistSourcePlan.origin` for the source this entry was built
+        from: `persist` for a source the modeler wrote `#@ persist` on, which
+        is the meaning of an absent value, and `rollup` for a rollup
+        synthesized from `#(rollup)` measures.
+        `preaggregate` is a deprecated, input-only alias of `rollup`:
+        Publisher has not written it since 0.23.0, and reads it as `rollup`
+        on an entry a host stored from an older release and echoes back. A
+        host writes `rollup`; the alias will be removed in a later minor
+        once no host sends it. The
+        plan's other values (`materialize`, `view`, `query`) are accepted;
+        `persist` or an absent value stays valid for every entry that is not
+        a rollup, since a host echoes the entries it stored, and Publisher
+        reads only whether an entry is a rollup, taking the mechanism from
+        its own plan. Repeated here because a
+        manifest travels without its build plan, and a consumer holding only
+        the manifest otherwise cannot tell why it holds a table for a source
+        that does not appear in the package.
+    mode:
+      type: string
+      enum: [simulated]
+      description: >-
+        `simulated`: an entry simulated materialization predicted, for a
+        table it never creates. Its address, physical name, schema and
+        contract are those a build would record, and `builtAt` is the
+        simulated build's time. Absent on an entry a build wrote. Never
+        stored, and never on a manifest a run commits.
+    materializedTableId:
+      type: string
+      description: Echoes the caller-assigned id from the BuildInstruction.
+    physicalTableName:
+      type: string
+      description:
+        The logical (unquoted) name of the materialized table — echoes the
+        BuildInstruction's physicalTableName so the control plane persists
+        and matches on the same logical name it assigned.
+    connectionName:
+      type: string
+      description: >-
+        The persist source's own connection (the source warehouse), where
+        the table lives. For an extract's entry this is where the data is
+        READ FROM; its generation lives in `destination`.
+    destination:
+      type: string
+      description: >-
+        For an extract's entry, the storage destination over the target
+        catalog that its generation lives in — an entry in
+        `storageDestinations`, NOT a connection (distinct from
+        `connectionName`, the source warehouse). Required on an extract's
+        entry: one without it is not bound. Absent on every other entry,
+        whose table lives in `connectionName`.
+    storageDestinationName:
+      type: string
+      description: >-
+        Input only: Publisher never writes it. An entry a host stored from
+        an older release may name the storage destination its storage
+        build recorded; such an entry is not
+        bound (its source answers live until it is built in its own
+        connection), and its table is reclaimed there. Never on an
+        extract's entry, which names its place in `destination`.
+    schema:
+      type: array
+      description: >-
+        The authoritative column schema of the materialized table, captured
+        AFTER the build (a `DESCRIBE` of the landed table), on an extract's
+        entry and on a database entry's full build alike. The serve-time
+        virtual-source transform declares exactly this schema — the compiler
+        does not type-check a virtual source's declared columns, so a wrong
+        or pre-build-approximated schema would surface as a serve-time
+        execution error, which is why the post-build capture is authoritative.
+        Set on every entry a run built: a full build, a delta and a skip
+        alike. Read back from the warehouse (a
+        second time when the first read fails), else spelled from the
+        `nativeSchema` the build captured, else derived from the build
+        source's compiled output when that spells every column; a build
+        whose columns none of these yields fails rather than write an
+        entry without it. A carried entry (a table the run did not
+        build) that has none and whose table cannot be read or spelled
+        keeps none: the run logs `carried_schema_unknown`, and a binder
+        reads it as columns unknown, not as an invalid entry.
+      items:
+        $ref: "#/components/schemas/Column"
+    nativeSchema:
+      type: array
+      description: >-
+        For a database entry (no `destination` or `storageDestinationName`): each column of
+        the built table with its type as the warehouse's own catalog names it
+        (`bigint`, `numeric`, `NUMBER(38,0)`, `UHUGEINT`), captured after the
+        build. The served copy reads a big-integer column through a cast to
+        exactly this type, so a value past 2^53 comes back with every digit
+        and no wider value is narrowed; a column whose type it does not know
+        is answered live instead. Absent when the capture failed or the
+        producer did not record it.
+      items:
+        $ref: "#/components/schemas/Column"
+    upstreamSchemas:
+      type: array
+      description: >-
+        The warehouse tables this table's build read, each with its columns'
+        native types as the build's plan read them from the catalog (the
+        plan's `PersistSourcePlan.upstreamSchemas`), on both tiers. The
+        `sourceEntityId` folds them in, so an entry whose upstream was
+        retyped since is never the current address's. A host that stores
+        entries keeps this field as written. Absent on an entry built
+        before 0.17.0, and for a source whose tables cannot be known.
+      items:
+        $ref: "#/components/schemas/UpstreamTableSchema"
+    realization:
+      allOf:
+        - $ref: "#/components/schemas/Realization"
+      description: Retained; always `COPY`.
+    rowCount:
+      type: ["integer", "null"]
+      format: int64
+    buildDurationMs:
+      type: ["integer", "null"]
+      description: >-
+        Wall-clock milliseconds spent building this one source's table —
+        measured around the build itself, so it excludes planning, manifest
+        distribution, and anything the orchestrator does around it.
+
+        Null when no build ran, which is the normal case for an incremental
+        source whose refresh SKIPPED because its boundary already covered the
+        requested range. Null rather than 0 on purpose: a zero would average
+        into build-duration series as an implausibly fast build.
+
+        Per SOURCE, where a run-level duration is per instruction. A run that
+        builds five sources reports five of these, and their sum is less than
+        the run's duration by whatever the orchestration cost.
+    queryCostBytes:
+      type: ["integer", "null"]
+      format: int64
+      description: >-
+        Warehouse bytes SCANNED by the read that produced this table — the
+        recurring cost of keeping the source materialized, and the debit
+        against whatever materializing it saves on the read side.
+
+        Bytes scanned, never bytes billed. The two differ by up to BigQuery's
+        10MB-per-query floor, and materialization refreshes are mostly small
+        reads, so a field carrying one on some paths and the other elsewhere
+        would be unsummable across a package's sources.
+
+        **Null is not zero**, and which paths report a figure differs.
+
+        A DATABASE build reports one, taken from the Malloy connection's own
+        statistics.
+
+        An extract's full build reports the bytes its origin read scanned
+        when the warehouse reports them with the read (BigQuery's labelled
+        read, Snowflake's lookup after it); a chained extract's build reads
+        no warehouse and reports null, and so do an incremental delta and an
+        origin read that reports no figure.
+
+        A DATABASE incremental delta reports null because its statements do
+        not run through a single call whose result reaches here. A
+        SNOWFLAKE source reports null on a delta even though its full build
+        reports a figure — Snowflake does not return one with the read, so
+        the full build looks it up afterwards by matching the statement
+        text, and a delta's text is the bounded, projected wrapper rather
+        than the build SQL that lookup keys on. Summing this field across
+        refreshes therefore understates a Snowflake source; it does not mean
+        those reads were free. A POSTGRES source reports null on every
+        path.
+    upstreamReuse:
+      type: string
+      enum: [reused]
+      description: >-
+        For a source that reads another persisted source, how this table's
+        rows were computed from it. `reused`: every persisted upstream was
+        read from its already-materialized table, so the rows are a
+        function of those snapshots and consistent with them.
+
+
+        Every build is strict: a downstream is built over its upstreams'
+        tables or not at all, and is never built by recomputing an
+        upstream from raw. A downstream the plan cannot build over its
+        upstreams' tables is refused when the package is planned
+        (`upstream_table_unusable`), and one whose upstream's table a run
+        cannot read fails that build (a missing upstream, a moved table
+        as `schema_incompatible`, a shape the destination cannot carry);
+        neither reports `upstreamReuse`.
+
+
+        Not a location: it does not name the table the rows came from
+        (`builtFrom` does). Absent for a source that reads no persisted
+        upstream, which has one way to build and no choice to report. A
+        rollup reports `reused` when it built from its base's table, and
+        nothing otherwise.
+    builtAt:
+      type: string
+      format: date-time
+      description: >-
+        When the run that produced this entry built its table: the instant
+        its build finished. Not a freshness anchor (that is `dataAsOf`).
+        A host that stores entries keeps it as written, so a downstream's
+        `builtFrom` can name the build of each table it read. Absent on an
+        entry written before 0.17.2, and on a reference.
+    builtAddress:
+      type: string
+      description: >-
+        From 0.26.0: the content address (`sourceEntityId`) the table
+        was built at, written by every build of a stored table, a persisted view or
+        query, and a rollup. A host stores it and echoes it unchanged,
+        never computing or editing it, and never re-files an entry under
+        another `sourceEntityId`. A bind declines an entry whose
+        `builtAddress` is not its `sourceEntityId`: its table was built
+        for another definition (a source's pre-edit table filed under the
+        source's new address), so the source is unbound and follows
+        its declared fallback (live, or `409 SOURCE_REFUSED` under
+        `freshness.fallback=refuse`), and the decline is logged and counted on
+        `publisher_served_copy_bind_total` with reason `address_moved`.
+        An entry without it (one written before 0.26.0) binds as before.
+        Absent on an extract's entry, whose generation is matched to its
+        address by `extract.address`.
+    builtFrom:
+      type: array
+      description: >-
+        The stored tables of other persisted sources this table's build
+        read in place of their definitions, each named as the run's
+        manifest held it, with that table's `builtAt`. Recorded for every
+        build that read an upstream's table: a build whose warehouse SQL
+        read it (a chained `#@ persist` source, a persisted view or named
+        query, or a rollup built over its base's table). Provenance, not a location the
+        entry is served from: the entry's own table is
+        `physicalTableName`. Absent, or empty (read the same), when the
+        build read no upstream's table.
+      items:
+        $ref: "#/components/schemas/BuiltFromTable"
+    contract:
+      allOf:
+        - $ref: "#/components/schemas/ColumnContract"
+      description: >-
+        The table's column contract, written by the build that produced
+        it on both tiers: each column's native type, collation, how a
+        stored read of it compares with live, and whether a gate over it
+        is exact. A host that stores entries keeps it as written, as text
+        if it likes, and returns it unparsed. A table whose entry has no
+        contract (built before this field existed, or whose capture
+        failed) is never served from: it answers live, with serve verdict
+        reason `contract_missing`, and the next build rebuilds it in full.
+    dataAsOf:
+      type: string
+      format: date-time
+      description: >-
+        Instant up to which the materialized artifact provably reflects its
+        sources (full build: snapshot start). The freshness age anchor:
+        age = now - dataAsOf. NOT build-completion time.
+        Every database entry a run builds carries it, whether or not its
+        table declares a window: the start of the run that built or last
+        refreshed the table, or the oldest stored table that build read.
+        An extract over the table measures its own `dataAsOf` from it, so a
+        host echoes it unchanged in a `referenceManifest` or a bound
+        manifest. Always set on a stored entry. A carried table whose reference or
+        entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
+        never newer than its data: it reads as past any window, and a
+        `refuse` table refuses until it is built again. A standalone run
+        rebuilds such a table rather than carry it. A bound entry with no
+        `dataAsOf`, or one that is not a timestamp, is read the same way:
+        under a window or max it is expired, so a `live` source answers
+        live and a `refuse` source refuses. A host sends it on every
+        entry it binds.
+    freshnessWindowSeconds:
+      deprecated: true
+      description: >-
+        Ignored, and any value is accepted (any type, or null). A table's freshness window, fallback and `freshness.max`
+        are its declaration's alone (`PersistSourcePlan.freshness`,
+        `PersistSourcePlan.freshnessMaxSeconds`); an entry carries only
+        its `dataAsOf`. A value a host still sends is neither read nor
+        refused, and no run writes one. Before 0.25.0 it was the table's
+        window.
+    freshnessFallback:
+      deprecated: true
+      description: >-
+        Ignored, and any value is accepted (`stale_ok`, any other string,
+        any type, or null), as for `freshnessWindowSeconds`: a table answers past its
+        bound per its declaration's `freshness.fallback`. A value a host
+        still sends, `fail` included, is neither read nor refused, and no
+        run writes one. Before 0.25.0 it was the table's fallback.
+    ledger:
+      $ref: "#/components/schemas/LedgerEntry"
+      description: >-
+        For a source refreshed incrementally, the `covered_through` boundary
+        now in force — where the next refresh starts. Present whether the
+        source advanced, rebuilt, or had nothing to do, so incremental
+        progress is something a caller reads rather than infers: a
+        `coveredThrough` that moved between runs is a delta that applied.
+
+        Absent for a non-incremental source, and for an incremental one
+        whose source is empty (no boundary is derivable, so none is
+        recorded).
+    refresh:
+      type: string
+      enum: [delta, full, none]
+      description: >-
+        What this run's refresh DID to the table, for a source declaring
+        `refresh="incremental"`: advanced it in place by a bounded range
+        (`delta`), rebuilt it (`full`), or applied nothing because the
+        watermark had not moved (`none`, which leaves the boundary in
+        `ledger` in force).
+
+        Reported because it cannot be inferred: every fallback the publisher
+        applies — no recorded boundary, a table the delta path cannot build
+        on, `reseed` — answers success and rebuilds, so a source quietly
+        rebuilding on every run is otherwise indistinguishable from one
+        advancing.
+
+        Present exactly when the source is refreshed incrementally, so
+        absent means only that it is not: a source declaring
+        `refresh="full"`, or one whose declaration the delta path cannot act
+        on at all (an unsupported source dialect), which the publish
+        gate rejects anyway.
+    lateRows:
+      type: object
+      required: [count, from, to]
+      description: >-
+        For a source this run advanced by a delta (`refresh` is `delta`):
+        rows the source holds below where the delta started reading that
+        the stored table lacks. A delta reads from the newest watermark
+        the table holds (less the source's `lookback=`), so a row stamped
+        below that, landing after the rows above it were stored, is never
+        read, and the table undercounts it until it is rebuilt.
+
+        The check reads one window directly below the delta's start, as
+        wide as the delta's own range, so it finds a row stamped within
+        that window and not one older. With `merge_key=` a source row
+        counts when no stored row has its keys and its watermark (a
+        skipped restatement counts too); without one, it is the source's
+        rows in the window less the table's.
+
+        The window is capped, for a date or timestamp watermark, at
+        seven days or the source's `lookback=`, whichever is longer.
+
+        Carried until the source is rebuilt in full: a later delta or
+        skip reports what earlier ones found (read from the manifest
+        bound when it runs), with its own findings added to `count` and
+        `to` moved up, and a slice is checked once, so a row is counted
+        once, so `count` is a lower bound: a row that lands in a slice
+        already checked is not counted. It stays until a full rebuild,
+        even after a widened `lookback=` has written the rows. `from` is
+        where the first such window started. Absent when
+        nothing was found since the last full rebuild. The check is
+        best-effort, and not run for a pair table or a string watermark:
+        it gives up after 60 seconds,
+        stopping its statement, and one that fails is
+        logged and leaves what was carried. While the run's manifest is
+        bound, the package also warns with code
+        `incremental-late-rows`.
+      properties:
+        count:
+          type: integer
+          format: int64
+          description: Source rows in the window the stored table lacks.
+        from:
+          type: string
+          description: >-
+            Where the window starts (inclusive), as the watermark's value:
+            ISO-8601 for a date or timestamp, decimal text for a number.
+        to:
+          type: string
+          description: >-
+            Where it ends (inclusive): the delta's lower bound, spelled as
+            `from` is. The delta reads that value itself, so no row at it
+            is counted.
+    mergeKeyNotUnique:
+      type: object
+      required: [mergeKeys]
+      description: >-
+        For a source refreshed incrementally with `merge_key=`: present
+        when this run's newest check found one key on more than one row of
+        the source, so no merge could leave the table equal to live. A
+        delta that read a repeated key was rolled back and the table
+        rebuilt in full (`refresh: full`, step reason
+        `merge_key_not_unique`), or a rebuilt table held a key twice, so
+        no boundary was recorded (`ledger` is absent) and the next refresh
+        rebuilds in full again. On Snowflake, whose merge carries no key
+        guard, a delta that committed and left a key repeated reports it
+        beside `refresh: delta`. It is the finding the package warning
+        `incremental-merge-key-not-unique` names, carried here so
+        a host reads it from the run, on any replica, rather than from a
+        log. On an entry the run carried without building the source, it
+        is the earlier build's finding, carried as it was, not a check
+        this run made. Every replica builds the warning from the bound
+        manifest's field, so a host that stores and serves manifests
+        keeps it as written. Absent when the key held, when the check
+        could not run (`incremental-check-failed`), and for a source with
+        no `merge_key=`.
+      properties:
+        mergeKeys:
+          type: array
+          items:
+            type: string
+          description: The source's `merge_key=` dimensions, in declared order.

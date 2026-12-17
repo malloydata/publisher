@@ -1,0 +1,56 @@
+ExtractDescribeRequest:
+  type: object
+  description: >-
+    What a `publisher`
+    proxy sends its remote to describe an extract query on the remote's
+    connection: the query's SQL as compiled for that connection, and its
+    output columns.
+    On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ
+    ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with
+    `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately;
+    BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`;
+    Databricks by one statement per request and `DESCRIBE QUERY`. It runs in
+    a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL
+    and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as
+    single is allowed.
+    A managed connection's catalog scope applies as well.
+  required: [sql, columns]
+  properties:
+    sql:
+      type: string
+      maxLength: 1000000
+      description: The extract query's SQL, as compiled for the remote's connection.
+    columns:
+      type: array
+      maxItems: 10000
+      description: The extract query's output columns, in order.
+      items:
+        $ref: "#/components/schemas/ExtractDescribeColumn"
+    target:
+      type: object
+      description: >-
+        The extract's target, in the form `ExtractPlan` names it
+        (`queryName`, or `sourceName` and `viewName`, or `sourceName`),
+        for the findings' locations.
+      properties:
+        queryName:
+          type: string
+          description: The target, when it is a named query.
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
+    file:
+      type: string
+      description: Version-relative path of the target's file, for the findings' locations.
+    exactCompare:
+      type: array
+      description: The output columns declared `#(column) compare="exact"`, as `ExtractPlan.exactCompare`.
+      items:
+        type: string
+    timeoutMs:
+      type: integer
+      minimum: 1
+      description: How long the remote may take to describe the query, in milliseconds; capped at 120000.

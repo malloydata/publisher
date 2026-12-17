@@ -45,7 +45,7 @@ the next kind to go through these contracts, with dbt beside them.
 What a version would build, and what it refuses. Defined today by:
 
 - v0 `BuildPlan` and `PersistSourcePlan`, v1 `BuildPlan` and `BuildPlanEntry`
-  ([api-doc.yaml](../api-doc.yaml), [api-doc.v1.yaml](../api-doc.v1.yaml));
+  ([api-doc/v0](../api-doc/v0/components/schemas/), [api-doc/v1](../api-doc/v1/components/schemas/));
 - [materialization](materialization.md#retiring-tables-the-plan-no-longer-lists): `sources`,
   `refusedSources`, `omittedSources`, `omittedFiles`, and when a plan is complete;
 - [extracts](extracts.md#the-build-plan): an extract's entry, `ExtractPlan`, `neverLive`, its

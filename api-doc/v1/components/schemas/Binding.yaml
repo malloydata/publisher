@@ -1,0 +1,39 @@
+Binding:
+  description: What a version serves for one source right now, and the table it reads.
+  allOf:
+    - $ref: "#/components/schemas/TableAddress"
+    - type: object
+      required:
+        - sourceEntityId
+        - sourceName
+        - boundFrom
+        - tableId
+        - boundAt
+      properties:
+        sourceEntityId:
+          type: string
+        sourceName:
+          type: string
+          description: The source served, as the manifest entry names it.
+        modelPath:
+          type: string
+        boundFrom:
+          type: string
+          enum:
+            - run
+            - external
+          description: "What bound the table, in `ManifestBinding.boundFrom`'s words: `run`, a run's committed
+            manifest; `external`, the manifest `Version.manifestLocation` names."
+        runId:
+          type: string
+          description: The run whose manifest entry this binding points at. Present exactly when `boundFrom` is
+            `run`.
+        tableId:
+          type: string
+          description: The table's stable identity, as the manifest entry's `tableId`.
+        boundAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: When this version bound the table.
+  readOnly: true

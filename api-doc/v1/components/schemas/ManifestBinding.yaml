@@ -1,0 +1,48 @@
+ManifestBinding:
+  type: object
+  description: "Whether a version serves from materialized tables, and what bound them. `Run.bind` says what one
+    run's bind did; this says what the version serves now."
+  required:
+    - status
+    - boundFrom
+  properties:
+    status:
+      type: string
+      enum:
+        - unbound
+        - bound
+        - bind_failed
+      description: "`unbound`: nothing is bound (`boundFrom: none`), and the version serves from the warehouse.
+        `bound`: the tables `boundFrom` names are applied. `bind_failed`: the configured manifest could not be
+        fetched or bound, so the version keeps serving the binding it had, which `boundFrom` with `runId` or
+        `location` names."
+    boundFrom:
+      type: string
+      enum:
+        - run
+        - external
+        - none
+      description: "What the served binding came from. `run`: a committed run of this server bound its manifest
+        (`runId` names it). `external`: a host bound the manifest `Version.manifestLocation` names (`location` names
+        the one applied); it holds until `manifestLocation` is cleared, no run of this server rebinds the version
+        meanwhile, and after a clear the version serves live, through reloads and restarts too. `none`: nothing is
+        bound."
+    runId:
+      type: string
+      description: "The run whose manifest is bound. Present exactly when `boundFrom` is `run`."
+    location:
+      type: string
+      description: "The manifest actually bound, which after a failed rebind differs from the configured one.
+        Present exactly when `boundFrom` is `external`."
+    digest:
+      type: string
+      description: "The sha256 (lowercase hex) of the bound manifest's bytes as the object stores them (a leading
+        byte-order mark included; a GCS object stored with Content-Encoding gzip, decompressed). Present exactly
+        when `location` is. A host that rewrites one location in place for every build confirms a bind it sent by
+        `status` `bound` AND this equal to the sha256 of the bytes it wrote: the location alone cannot tell two
+        builds apart. Reported only once queries serve from the binding; a refused bind keeps reporting, and
+        serving, the binding from before it. A manifest that is not UTF-8 is refused."
+    entryCount:
+      type: integer
+      description: The entries of the bound manifest the version serves.
+  readOnly: true

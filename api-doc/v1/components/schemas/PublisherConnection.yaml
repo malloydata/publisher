@@ -1,0 +1,18 @@
+PublisherConnection:
+  type: object
+  description: >
+    Malloy Publisher proxy connection. Proxies SQL to a remote Publisher server instead of connecting to a warehouse
+    directly. The remote server owns authentication, access control, and read-only enforcement.
+  properties:
+    accessToken:
+      type: string
+      description: Bearer token for the remote server (user-scoped, short-lived)
+      writeOnly: true
+    connectionUrl:
+      type: string
+      description: The URL of a connection on another Publisher's v0 API, for example
+        `https://org.data.example.com/api/v0/environments/<env>/connections/<name>`. The server reads it through
+        v0's routes and response shapes, so a v1 connection URL does not work here yet.
+  required:
+    - connectionUrl
+  additionalProperties: false

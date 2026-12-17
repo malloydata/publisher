@@ -1,0 +1,40 @@
+QueryShape:
+  type: object
+  description: >-
+    The query's shape, as routing reads it: the stage that touches the
+    source's data.
+  required: [sourceName, groupedBy, filteredBy, measures]
+  properties:
+    sourceName:
+      type: string
+      description: The source the query reads.
+    viewName:
+      type: string
+      description: >-
+        The view the request named (`queryName` with `sourceName`). Absent
+        for a query written inline, including one written as `run: source ->
+        view`.
+    groupedBy:
+      type: array
+      description: >-
+        The dimensions the query groups by (or selects), as dotted paths from
+        `sourceName`. A dimension defined in the query lists the fields it
+        reads.
+      items:
+        type: string
+    filteredBy:
+      type: array
+      description: The fields the query's filters read, as dotted paths from `sourceName`.
+      items:
+        type: string
+    measures:
+      type: array
+      description: >-
+        The measures the query aggregates, as dotted paths from
+        `sourceName`. A measure defined in the query lists the fields it
+        aggregates.
+      items:
+        type: string
+    timeZone:
+      type: string
+      description: The query's time zone, when it sets one.

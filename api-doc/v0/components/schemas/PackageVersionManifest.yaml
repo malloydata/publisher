@@ -1,0 +1,73 @@
+PackageVersionManifest:
+  type: object
+  description: The build manifest to bind a published version to
+  properties:
+    manifestLocation:
+      type: ["string", "null"]
+      minLength: 1
+      description: >-
+        Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
+        Blob Storage URL naming a blob
+        (`https://<account>.blob.core.windows.net/<container>/<path>`, no
+        query), a file:// URL, or an absolute path on this server (a
+        mounted volume).
+        Once one binds, the version is the host's from then on, as it is
+        once a host's instructed run of it has run, even one whose
+        commit failed. Null, or
+        leaving the field out, clears the binding: a version a host has
+        bound then serves live, and stays live through a reload or a
+        restart until a manifest is bound again, never serving the tables
+        this server's own runs built for it. A version no host has bound
+        serves what its own runs built, or live when they built nothing.
+        A client that drops a field it meant to send (a value left
+        undefined) therefore clears the binding. An empty string or a
+        relative path is refused with 400, and so is any other field in
+        the body and a body not sent as application/json.
+    contractLocation:
+      type: string
+      minLength: 1
+      description: >-
+        Where the version's host keeps its input contract
+        (docs/inputs.md, §2), holding the `contract` a publish returned:
+        under this server's package storage or a root of the
+        `contractLocationRoots` setting (anything else is refused with
+        400 `CONTRACT_LOCATION_NOT_ALLOWED`). It is read before anything is
+        bound, so one that holds no
+        contract (nothing there, a directory or other non-file, over the size limit, not JSON, or JSON
+        that is not a contract; any other read failure, such as a
+        permission denial, is a 500, and a transient one only once retried
+        with backoff) is refused with 400
+        `CONTRACT_UNREADABLE` and binds nothing. A contract this release
+        cannot fully decode (an input it cannot read, or a later
+        `formatVersion`) is not refused: that part compiles live with the
+        warning `load-contract-unreadable`.
+        The version's next load reads it in place of capturing its own.
+
+        A copy of the version already loaded against another location (or
+        none) is never left unloaded by the bind. When the contract there
+        equals the copy's own, compared on its inputs alone (when each was
+        captured and the format it was written in do not count), the copy
+        adopts the location in place and serves on, with no load.
+        Otherwise the bind loads a new copy against the new contract
+        within the request, beside the old one, which serves until the
+        new copy takes its place once it has loaded and bound (a
+        placement, by contrast, unloads the old copy before it loads).
+        A load that fails leaves the old copy serving and answers the
+        load's error, with nothing bound and the row as it was. While it
+        loads, the version holds two copies in memory, so under memory
+        back-pressure the bind answers 503 `ADMISSION_REFUSED`, with the
+        old copy still serving and the row as it was. A bind that a delete or an
+        archive of the version overtakes while it loads answers 404 or
+        410. The 200 body describes the copy serving.
+    bindingRecord:
+      $ref: "#/components/schemas/BindingRecord"
+      description: >-
+        The version's binding record with its generation (docs/inputs.md,
+        §3, I16), applied to the version's copy before the manifest binds,
+        as a push (`PUT …/versions/{versionId}/inputs`) applies it: its
+        refused and healed flags, then its generation. A record no newer
+        than the generation applied is passed over, the applied one
+        standing; one naming a handle the version does not read, or a
+        binding-target change, is refused with 400 and binds nothing.
+        Absent leaves the record as it is. Its flags stand if the manifest
+        then fails to bind. The gateway admits it on the host's path only.

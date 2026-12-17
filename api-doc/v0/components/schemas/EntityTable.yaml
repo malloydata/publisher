@@ -1,0 +1,15 @@
+EntityTable:
+  type: object
+  readOnly: true
+  description: >-
+    The table behind the field's source, split from its table path. Every
+    part is absent when the source is not read from a table.
+  properties:
+    connection:
+      type: string
+    catalog:
+      type: string
+    schema:
+      type: string
+    name:
+      type: string

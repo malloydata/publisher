@@ -1,0 +1,19 @@
+InputContractColumn:
+  type: object
+  description: One column of an input contract.
+  required: [name, type]
+  properties:
+    name:
+      type: string
+    type:
+      type: string
+      description: The Malloy type (`number`, `string`, `timestamptz`, `record`, `sql native`, …).
+    numberKind:
+      type: string
+      enum: [integer, float, bigint]
+      description: For a `number`, its kind, which Malloy's `type:` text cannot say yet.
+    nativeType:
+      type: string
+      description: >-
+        The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when its
+        catalog was read.

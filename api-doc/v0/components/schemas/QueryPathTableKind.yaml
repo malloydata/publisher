@@ -1,0 +1,10 @@
+QueryPathTableKind:
+  type: string
+  enum: [view, query, rollup, materialized, extract, live]
+  description: >-
+    What kind of answer: `view`, a persisted view's table; `query`, a
+    persisted named query's table (`#(materialize)` on a top-level `query:`);
+    `rollup`, a pre-aggregation; `materialized`, a materialized source's
+    table (`origin` `persist` or `materialize`; this kind is not
+    extended); `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse. A client treats a kind it
+    does not know as a materialized table it cannot name.

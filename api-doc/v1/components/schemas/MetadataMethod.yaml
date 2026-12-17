@@ -1,0 +1,8 @@
+MetadataMethod:
+  type: string
+  enum: [catalog, counted, host]
+  description: |
+    How a connection metadata answer was read: `catalog`, from the
+    warehouse's catalog or metadata tables; `counted`, by an aggregate
+    `count(*)` over the table; `host`, relayed from the remote connection a
+    `publisher` proxy names, which read it with its own credentials.

@@ -1,0 +1,15 @@
+BuildGraph:
+  type: object
+  required:
+    - levels
+  properties:
+    levels:
+      type: array
+      description: "The graph's sources in build order, as levels: every source in one level can build once the levels before
+        it have, so a level's sources may build in parallel."
+      items:
+        type: array
+        items:
+          $ref: "#/components/schemas/BuildNode"
+  description: One connected group of persisted sources in the build plan, in build order.
+  readOnly: true

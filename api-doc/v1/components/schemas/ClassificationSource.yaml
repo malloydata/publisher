@@ -1,0 +1,33 @@
+ClassificationSource:
+  type: object
+  readOnly: true
+  required:
+    - modelPath
+    - name
+    - fieldCount
+    - unclassifiedCount
+    - classCounts
+  properties:
+    modelPath:
+      type: string
+    name:
+      type: string
+    carries:
+      type: array
+      description: The classes the source's `#(carries)` lists, sorted, inherited through `extend` like a gate. Absent when it
+        declares none.
+      items:
+        type: string
+    classCounts:
+      type: object
+      description: How many of those fields carry each class, keyed by class. A field under several classes counts under each.
+      additionalProperties:
+        type: integer
+    fieldCount:
+      type: integer
+      description: The dimensions and measures a caller can reach from the source, through joins included.
+    unclassifiedCount:
+      type: integer
+      description: How many of those carry no class.
+  description: "One exposed entry point in a version's classification summary: the classes its `#(carries)` declares, and
+    how many of its reachable fields carry each."

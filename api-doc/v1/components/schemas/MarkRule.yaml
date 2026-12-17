@@ -1,0 +1,15 @@
+MarkRule:
+  type: string
+  enum:
+    - zoned_clock
+    - zoneless_clock_minus_12h
+    - newest_value
+    - unknown
+  description: "Which rule placed an incremental table's recorded mark, the value its next delta starts from, so an
+    operator can tell why it sits where it does. `zoneless_clock_minus_12h`: a date or zone-less timestamp
+    watermark's newest value at or below twelve hours behind the run's UTC clock (the widest any zone runs behind
+    UTC), which for a stored table may be the cap itself. `zoned_clock`: a zoned timestamp's newest value at or below
+    the run's UTC clock. `newest_value`: a number or string watermark's newest value, which no clock caps. A stored
+    extension's mark is also never past its parent's. `unknown`: a mark an earlier release recorded, which named no
+    rule; one recorded before 0.22.0 has no twelve-hour margin, so the first delta from it can miss rows stamped
+    late, and a rebuild once clears it if that refresh reports `lateRows`. A closed list."

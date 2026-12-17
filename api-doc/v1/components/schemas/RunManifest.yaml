@@ -1,0 +1,19 @@
+RunManifest:
+  type: object
+  description: What a run produced, one entry per source. A document of the run, so it is not paged.
+  required:
+    - resource
+    - entries
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    entries:
+      type: array
+      items:
+        $ref: "#/components/schemas/ManifestEntry"
+    failures:
+      type: array
+      items:
+        $ref: "#/components/schemas/SourceFailure"
+  readOnly: true

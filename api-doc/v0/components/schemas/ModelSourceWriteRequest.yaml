@@ -1,0 +1,15 @@
+ModelSourceWriteRequest:
+  type: object
+  description: The text to write into a dashboard or notebook file
+  required:
+    - source
+  properties:
+    source:
+      type: string
+      description: The whole file's Malloy text
+    expectedHash:
+      type: string
+      description:
+        SHA-256 (hex) of the text the caller opened. Refused with 409 when
+        the file on disk no longer hashes to it. Omit to create the file,
+        which is then refused with 409 if it already exists.

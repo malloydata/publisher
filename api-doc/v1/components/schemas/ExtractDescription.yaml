@@ -1,0 +1,24 @@
+ExtractDescription:
+  type: object
+  description: >-
+    What an extract
+    query's describe found: each output column's origin and stored types
+    and how its strings compare, the findings that refuse it (`error`
+    only), and the notices that refuse nothing. An origin that cannot be
+    reached, or a describe that times out, is the
+    `extract-origin-unreachable` finding inside a 200, never an error
+    response.
+  required: [columns, findings, notices]
+  properties:
+    columns:
+      type: array
+      items:
+        $ref: "#/components/schemas/ExtractDescribedColumn"
+    findings:
+      type: array
+      items:
+        $ref: "#/components/schemas/ExtractFinding"
+    notices:
+      type: array
+      items:
+        $ref: "#/components/schemas/ExtractNotice"

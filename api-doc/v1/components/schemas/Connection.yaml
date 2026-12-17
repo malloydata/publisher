@@ -1,0 +1,112 @@
+Connection:
+  type: object
+  description: "A warehouse handle the models read. Extract builds write to destinations, which are not connections
+    (`Environment.destinations`). Credential fields are write-only: accepted on create and update, never returned,
+    and named in `withheldFields` so an editor can tell a set credential from an absent one. The dialect block named
+    by `type` (`postgres` for `type: postgres`, …) carries the configuration; the envelope and every block reject a
+    field they do not define, and a block other than the one `type` names answers 400 `INVALID_REQUEST` naming it in
+    `details.field`. The rule is checked by the server, not encoded as a union."
+  required:
+    - name
+    - type
+  additionalProperties: false
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      x-immutable: true
+      description: "Set on create; a write that changes it answers 400 `INVALID_REQUEST`. `duckdb` is reserved for the
+        version's sandbox: a create or an environment push that names a connection `duckdb` answers 400
+        `INVALID_REQUEST` with `details.field: name`."
+      $ref: "#/components/schemas/IdentifierPattern"
+    type:
+      type: string
+      description: The dialect. Set on create and carried on every read, as `Destination.type` is; an environment push may
+        name a stored connection without it to keep it as stored (`Environment.connections`).
+      enum:
+        - postgres
+        - bigquery
+        - snowflake
+        - trino
+        - databricks
+        - mysql
+        - sqlserver
+        - duckdb
+        - motherduck
+        - ducklake
+        - publisher
+    scope:
+      type: string
+      enum:
+        - environment
+        - version
+      readOnly: true
+      description: "`environment` for a connection of the environment. `version` for the one connection every loaded version
+        has, its package-local DuckDB sandbox named `duckdb`, listed at `GET …/versions/{versionId}/connections` and
+        read-only. It is `version` exactly when `versionId` is present."
+    withheldFields:
+      $ref: "#/components/schemas/WithheldFields"
+      readOnly: true
+    fingerprint:
+      type: string
+      description: Opaque, stable fingerprint of the data the connection reaches, excluding credentials, so it survives a
+        credential rotation; part of every content-addressed build id. It must change with anything that changes
+        which data the connection reaches, the impersonated identity included. Derived locally when omitted; absent
+        on a read unless a caller set it.
+    configStamp:
+      $ref: "#/components/schemas/ConfigStamp"
+    queryMetadata:
+      $ref: "#/components/schemas/QueryMetadata"
+      description: "Default per-query metadata for every statement this connection issues: the least specific layer,
+        overridden per property by a package, model-file or source declaration or a per-request value. For
+        properties true of the whole connection (which deployment, which team owns it). Not a secret: it round-trips
+        like any plain field."
+    queryMetadataEnforced:
+      $ref: "#/components/schemas/QueryMetadata"
+      description: "Per-query metadata this deployment owns: applied to every statement the connection issues, not overridable
+        by a package, model-file, source or per-request declaration, and the last given up when a bag has to shrink.
+        For the properties a host bills or audits by, where writing a connection is an operator's job and publishing
+        a package is not, so a tenant cannot relabel a connection's traffic. That split lives in the gateway in
+        front; Publisher does not authenticate it. The server's own context (`class`, `environment`, `query_id`, …)
+        still wins over it. Same contract and 20-property budget as `queryMetadata`; a write that violates the
+        contract answers 400."
+    postgres:
+      $ref: "#/components/schemas/PostgresConnection"
+    bigquery:
+      $ref: "#/components/schemas/BigqueryConnection"
+    snowflake:
+      $ref: "#/components/schemas/SnowflakeConnection"
+    trino:
+      $ref: "#/components/schemas/TrinoConnection"
+    databricks:
+      $ref: "#/components/schemas/DatabricksConnection"
+    mysql:
+      $ref: "#/components/schemas/MysqlConnection"
+    sqlserver:
+      $ref: "#/components/schemas/SqlserverConnection"
+    duckdb:
+      $ref: "#/components/schemas/DuckdbConnection"
+    motherduck:
+      $ref: "#/components/schemas/MotherduckConnection"
+    ducklake:
+      $ref: "#/components/schemas/DucklakeConnection"
+    publisher:
+      $ref: "#/components/schemas/PublisherConnection"
+    revision:
+      $ref: "#/components/schemas/Revision"
+      readOnly: true
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: "For the version's `duckdb` sandbox (`scope: version`), the version's own, or on `live`, which
+        has no record, the package's; likewise `updatedAt` and `revision`."
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, on a read under a version; absent at environment scope.

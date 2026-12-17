@@ -1,0 +1,17 @@
+PackageStatusEntry:
+  description: |
+    A package's entry in `GET /status`, carrying what an orchestrator reconciles
+    a server from: which package or version it is, whether it is serving or
+    loading, and which manifest is bound: `boundManifestDigest` as well as
+    `boundManifestUri`, since with `bound` the digest is what confirms a
+    bind whose response the orchestrator did not get, and what tells a
+    manifest rewritten in place from the one bound. The rest of the
+    package's serving state is at `GET …/packages/{packageName}/status`.
+
+    While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default),
+    an entry is the package's whole response, so it is declared as a
+    `Package`: every field beyond the ones below is deprecated on this entry
+    and absent once the setting is off; a later release removes them.
+  allOf:
+    - $ref: "#/components/schemas/Package"
+    - $ref: "#/components/schemas/PackageStatusEntryFields"

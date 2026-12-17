@@ -34,6 +34,7 @@ const EXCLUDE = [
   /(^|\/)tests?\/fixtures\//,
   /(^|\/)__fixtures__\//,
   /^packages\/server\/src\/api\.ts$/, // header added by generate-api-types
+  /^api-doc\//, // parts of api-doc.yaml; its header part carries the license
 ];
 
 // Comment syntax by extension, or by basename for extensionless files.

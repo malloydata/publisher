@@ -1,8 +1,7 @@
 ---
 id: api-spec
 paths:
-  - "api-doc.yaml"
-  - "api-doc.v1.yaml"
+  - "api-doc/**"
   - "admin-api-doc.yaml"
 ---
 <!--
@@ -10,8 +9,9 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-`api-doc.yaml` is the source of truth for the served REST API; the server's types and the SDK and
-CLI clients are generated from it at build time. Resources live under `/environments`; flag a new
+`api-doc/v0/` is the source of truth for the served REST API: its parts are joined into
+`api-doc.yaml`, and the server's types and the SDK and CLI clients are generated from that at build
+time. Resources live under `/environments`; flag a new
 `/projects` path. Flag a removed or renamed endpoint, field or parameter, a changed default, or a
-changed status for a succeeding request, without a `!` title. `api-doc.v1.yaml` is the planned v1
+changed status for a succeeding request, without a `!` title. `api-doc/v1/` is the planned v1
 API, not served yet.

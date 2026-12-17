@@ -1,0 +1,32 @@
+ServerStatusEnvironment:
+  type: object
+  description: |
+    An environment as `GET /status` reports it: its identity and connections,
+    and one entry per package (per version, for a versioned package).
+    Connections are reported without their attributes.
+  properties:
+    resource:
+      type: string
+      description: Resource path to the environment
+    name:
+      type: string
+      description: Environment name
+    readme:
+      type: string
+      description: Environment README content
+    location:
+      type: string
+      description: Environment location
+    connections:
+      type: array
+      items:
+        $ref: "#/components/schemas/Connection"
+    storageDestinations:
+      type: array
+      description: The environment's storage destinations, `name` and `type` only.
+      items:
+        $ref: "#/components/schemas/Connection"
+    packages:
+      type: array
+      items:
+        $ref: "#/components/schemas/PackageStatusEntry"

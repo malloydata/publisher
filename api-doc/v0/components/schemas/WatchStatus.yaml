@@ -1,0 +1,19 @@
+WatchStatus:
+  type: object
+  description: Current file watching status and configuration
+  properties:
+    enabled:
+      type: boolean
+      description: Whether file watching is currently active
+    environmentName:
+      type: string
+      description: Name of the environment being watched for file changes
+    watchingPath:
+      type: string
+      description:
+        The file system path being monitored for changes, null if not
+        watching
+  required:
+    - enabled
+    - environmentName
+    - watchingPath

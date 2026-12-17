@@ -1,0 +1,27 @@
+SqlResult:
+  type: object
+  description: What a SQL statement returned, or for `describe` the columns it would return.
+  required:
+    - columns
+    - metadata
+  properties:
+    columns:
+      type: array
+      description: "The result's columns in order, by the names the rows use: a name the statement returns more than
+        once is suffixed from its second occurrence (`id`, `id_2`, `id_3`), so no column is lost."
+      items:
+        $ref: "#/components/schemas/Column"
+    rows:
+      type: array
+      description: "Present for `run`: one object per row, keyed by the names `columns` lists. A client must not
+        rely on the order of `rows` and `metadata` in the body."
+      items:
+        type: object
+        additionalProperties: true
+    metadata:
+      $ref: "#/components/schemas/QueryResultMetadata"
+      description: "The query metadata that applies to SQL: the row limit fields, `elapsedMs`, and `scannedBytes` and
+        `queryCorrelationId` where reported. `versionId` is present on `run-sql-in-version` and absent at
+        environment scope, which names no version. `path` and `renderLogs` never apply and are absent."
+      readOnly: true
+  readOnly: true

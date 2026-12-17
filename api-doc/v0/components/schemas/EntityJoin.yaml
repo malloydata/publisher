@@ -1,0 +1,30 @@
+EntityJoin:
+  type: object
+  readOnly: true
+  description: What a join field joins. Present only on a `join` field.
+  required:
+    - nested
+  properties:
+    sourceName:
+      type: string
+      description: >-
+        The source the join reads, absent for a table read or a record
+        column.
+    sourcePath:
+      type: string
+      description: Package-relative path of the file declaring that source.
+    nested:
+      type: boolean
+      description: >-
+        Whether the joined source exists only inside this join (an inline
+        `extend`, a table read, or a record column), so its fields are
+        listed through it.
+    relationship:
+      type: string
+      enum: [one, many, cross]
+      description: >-
+        How many rows of the joined source each row of the parent meets,
+        from the compiled join: `one` for `join_one:` and a record column,
+        `many` for `join_many:` and a repeated-record or array column,
+        `cross` for `join_cross:`. Grouping by a field reached through a
+        `many` or `cross` join gives one group per joined row.

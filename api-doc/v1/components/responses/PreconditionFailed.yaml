@@ -1,0 +1,9 @@
+PreconditionFailed:
+  description: "`If-Match` did not match the resource's revision (`REVISION_MISMATCH`; `details.currentRevision` carries it)."
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

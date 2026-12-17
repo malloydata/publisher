@@ -1,0 +1,66 @@
+SkillSet:
+  type: object
+  readOnly: true
+  description: >-
+    A skill set, whole: its skills' inline files and the files its skills
+    list. A set is served whole or refused whole, and its content depends
+    only on its own files and declaration. Inside a `Workflow`, each set is
+    byte-identical to the set route's reply minus `source`.
+  properties:
+    name:
+      type: string
+    description:
+      type: string
+      description: The set's description. Absent when the manifest sets none.
+    path:
+      type: string
+      description: >-
+        Package-relative path of the set's folder, normalized: `./` and
+        `..` segments, doubled slashes and a trailing slash are resolved or
+        dropped from what the manifest wrote. Publisher always sets it; a
+        gateway in front of it may withhold it.
+    digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+      description: See `SkillSetSummary.digest`.
+    overrides:
+      type: array
+      description: >-
+        The names the `default` set's `overrides` declares, sorted; a name
+        replaces a bundled skill only where the set serves a skill of that
+        name. Present only on the `default` set, and only when it lists
+        some. The digest covers them, so a client can recompute the digest
+        from this reply (the preimage is in `docs/packages.md`).
+      items:
+        type: string
+    skills:
+      type: array
+      description: The set's inline skill files, sorted by `relative_filepath`.
+      items:
+        $ref: "#/components/schemas/SkillSetFile"
+    assets:
+      type: array
+      description: >-
+        Every file the set's skills list for copying, without contents and
+        sorted by `relative_filepath`. Absent when there are none and in
+        the `skills=summary` view.
+      items:
+        $ref: "#/components/schemas/SkillSetAsset"
+    warnings:
+      type: array
+      description: >-
+        The set's own findings, `skill-file-skipped` and `skill-finding`,
+        with the set's name as `subject`, as `Package.warnings` carries
+        them.
+      items:
+        $ref: "#/components/schemas/PackageWarning"
+    source:
+      $ref: "#/components/schemas/ServedSource"
+      description: >-
+        What the set was read from. Present only on the set route's reply,
+        not on a set inside a `Workflow`, whose own `source` covers it.
+  required:
+    - name
+    - digest
+    - skills
+    - warnings

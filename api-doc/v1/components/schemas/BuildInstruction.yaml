@@ -1,0 +1,45 @@
+BuildInstruction:
+  type: object
+  description: One source an orchestrated run builds, and the table it builds it into.
+  required:
+    - sourceEntityId
+    - tableName
+  properties:
+    sourceEntityId:
+      type: string
+    callerTableId:
+      type: string
+      description: The caller's own id for the table, echoed on the manifest entry's and the source failure's `callerTableId`.
+    tableName:
+      type: string
+      description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect,
+        case-exact, in the DDL and in every read of the table (`analytics.orders` is `"analytics"."orders"` on
+        Snowflake).
+    destinationName:
+      type: string
+      description: An extract's instruction only, the storage destination over the extract's target catalog that its
+        generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
+        `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
+    generation:
+      type: integer
+      format: int64
+      minimum: 1
+      description: >-
+        The generation this build writes, for a table built in
+        generations (today an extract's): the suffix of its table's name
+        for a full generation, the next number of the address's one
+        sequence for an incremental one. Required on an extract's
+        instruction, and refused (400) on any other. It is the only place
+        v1 names the generation: `ExtractInstruction` carries none.
+    extract:
+      $ref: "#/components/schemas/ExtractInstruction"
+      description: >-
+        The generation an
+        extract's build writes. Required on an extract's instruction and
+        refused (400) on any other; see `ExtractInstruction` for the
+        table name it requires and the write-once rule.
+    reseed:
+      type: boolean
+      default: false
+      description: Rebuild this source from scratch and re-derive its boundary. `RunOptions.reseed` reseeds it too; either is
+        enough.

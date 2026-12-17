@@ -1,0 +1,7 @@
+materializationId:
+  name: materializationId
+  in: path
+  required: true
+  description: ID of the materialization
+  schema:
+    type: string

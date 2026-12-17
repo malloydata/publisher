@@ -1,0 +1,40 @@
+AzureConnection:
+  type: object
+  description: Azure Data Lake Storage (ADLS Gen2) or Blob Storage connection configuration. Supports `https://`,
+    `http://`, `abfss://` and `az://` URLs.
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - service_principal
+        - sas_token
+      description: "How the connection authenticates to Azure Storage: `service_principal` with `tenantId`,
+        `clientId` and `clientSecret`, or `sas_token` with `sasToken`. A credential of the other method answers 400
+        `INVALID_REQUEST`; changing it clears the other method's withheld fields."
+    tenantId:
+      type: string
+      description: Azure AD tenant ID (required for service_principal)
+    clientId:
+      type: string
+      description: Azure AD application (client) ID (required for service_principal)
+    clientSecret:
+      type: string
+      description: Azure AD client secret (required for service_principal)
+      writeOnly: true
+    accountName:
+      type: string
+      description: Azure Storage account name, for `service_principal` auth. Required only when `fileUrl` names no account.
+    fileUrl:
+      type: string
+      description: The Azure file URL to query, without a SAS token, for either `authMethod`. Supports a single
+        file, a directory glob (`*.ext`) or a recursive (`**`) pattern, for example
+        `https://account.blob.core.windows.net/container/path/**`. It reads back as sent, so a `sas_token`
+        connection shows where it reads.
+    sasToken:
+      type: string
+      writeOnly: true
+      description: The SAS token (the query string after `?` in a SAS URL), for `sas_token` auth. Write-only; required on
+        create for `sas_token`.
+  required:
+    - authMethod
+  additionalProperties: false

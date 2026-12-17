@@ -1,0 +1,15 @@
+MaterializationStateCounts:
+  type: object
+  description: How many items are in each `MaterializationItem.state`.
+  required: [bound, awaiting_build, not_buildable, refused, failed]
+  properties:
+    bound:
+      type: integer
+    awaiting_build:
+      type: integer
+    not_buildable:
+      type: integer
+    refused:
+      type: integer
+    failed:
+      type: integer

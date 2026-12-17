@@ -1,0 +1,29 @@
+DucklakeConnection:
+  type: object
+  description: DuckLake lakehouse connection configuration
+  properties:
+    storage:
+      $ref: "#/components/schemas/DucklakeStorage"
+      description: Where the catalog's data files live, and how to reach them.
+    catalog:
+      $ref: "#/components/schemas/DucklakeCatalog"
+    readOnly:
+      type: boolean
+      default: true
+      description: >
+        Whether the serve-path attach is read-only. Absent or true keeps the pre-existing read-only attach, which
+        every DuckLake connection a person registers should keep. False attaches the connection read-write, and then
+        everything that runs on it runs read-write: every query, `.sql()` source, `sql_*` expression and the
+        connection's SQL endpoints can create, drop and overwrite tables, write files with the storage credential
+        (`COPY … TO`) and change the catalog's settings. Set it only where something else decides who may run SQL on
+        the connection. A storage destination's build sessions attach read-write regardless; this field governs only
+        the connection.
+    managed:
+      type: boolean
+      default: false
+      description: "Serve this DuckLake connection as a catalog of its own tables, as an orchestrator that provisions catalogs
+        does: the session's search path is set to the catalog, each statement is metered, and raw SQL runs only as a
+        single `SELECT` (anything else answers 400)."
+  required:
+    - catalog
+  additionalProperties: false

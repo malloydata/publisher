@@ -1,0 +1,42 @@
+QueryPathComparison:
+  type: object
+  description: >-
+    For a skip a string comparison declined, the comparison: which field of
+    the queried source it compares, how that field compares at its source,
+    and why the stored table does not compare it the same way. Present only
+    when the decline was over a comparison and said which; absent
+    otherwise, including on every `used` candidate.
+  required: [compare, why]
+  properties:
+    field:
+      type: string
+      description: >-
+        The field's dotted path from the queried source, as the query names
+        it (`region`, `rec.member`, `customer.name`). Never a table,
+        dataset, project, connection or stored column name. Absent when the
+        decline is not about one field (a `COLLATE` in the query's own SQL,
+        or a table that holds a collated column, read for the whole
+        query).
+    compare:
+      type: string
+      enum: [unread, none, equality]
+      description: >-
+        How the field compares at its source, in the column contract's
+        words: `unread`, not known (how its source compares it could not be
+        read); `none`, not byte for byte (it compares under a collation);
+        `equality`, byte for byte for equality only, so it cannot order or
+        range.
+    why:
+      type: string
+      enum: [strings_unread, collation_mismatch, caller_collate]
+      description: >-
+        Why the stored table cannot stand in for it: `strings_unread`, how
+        its source compares the string could not be read (a catalog or
+        dry-run read failed or could not say, or a stored record is
+        missing), so it is not known to compare byte for byte;
+        `collation_mismatch`, its source compares it under a collation the
+        stored table does not keep (for example BigQuery's `und:ci`), or a
+        value combines fields under different ones; `caller_collate`, the
+        query's own text sets a collation (a `COLLATE` in a raw SQL
+        expression or a field its `extend` adds). A closed list; a value
+        added later is documented here first.

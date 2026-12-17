@@ -1,0 +1,8 @@
+runId:
+  name: runId
+  in: path
+  required: true
+  schema:
+    type: string
+    minLength: 1
+  description: "The run's id, as `Run.runId` returned it: opaque, assigned by the server."

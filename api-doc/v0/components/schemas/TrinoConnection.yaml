@@ -1,0 +1,25 @@
+TrinoConnection:
+  type: object
+  description: Trino database connection configuration
+  properties:
+    server:
+      type: string
+      description: Trino server hostname or IP address
+    port:
+      type: number
+      description: Trino server port number
+    catalog:
+      type: string
+      description: Trino catalog name
+    schema:
+      type: string
+      description: Trino schema name
+    user:
+      type: string
+      description: Trino username for authentication
+    password:
+      type: string
+      description: Trino password for authentication
+    peakaKey:
+      type: string
+      description: Peaka API key for authentication with Peaka-hosted Trino clusters

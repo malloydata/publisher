@@ -1,0 +1,28 @@
+IndexPolicy:
+  type: object
+  readOnly: true
+  description: >-
+    What a dimension's `#(index)` note declares, each key present only
+    when the note writes it; an empty object for a bare `#(index)`.
+    Present exactly when the dimension carries `#(index)`, whether or not
+    its value-index query compiled. Parsed on the registry's `index`
+    route, as the load's `#(index)` checks parse it, so a host need not
+    parse the note itself.
+  properties:
+    refresh:
+      type: string
+      enum: [full, incremental]
+      description: The note's `refresh=`.
+    freshness:
+      type: object
+      description: The note's `freshness.*` keys.
+      properties:
+        window:
+          type: string
+          description: The note's `freshness.window=`, such as `1d`.
+        fallback:
+          type: string
+          enum: [live, refuse, stale_ok]
+          description: >-
+            The note's `freshness.fallback=`. `stale_ok` is retired and
+            read as `refuse`.

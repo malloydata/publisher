@@ -1,0 +1,16 @@
+Schema:
+  description: A schema name in a Connection.
+  type: object
+  properties:
+    name:
+      type: string
+      description: Name of the schema
+    description:
+      type: string
+      description: Description of the schema
+    isDefault:
+      type: boolean
+      description: Whether this schema is the default schema
+    isHidden:
+      type: boolean
+      description: Whether this schema is hidden

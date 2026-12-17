@@ -1,0 +1,16 @@
+VersionLoadFailedDetails:
+  type: object
+  description: "`details` of a `VERSION_LOAD_FAILED`: why the version named could not load, so nothing answered. The
+    request is not at fault: the stored version no longer compiles (against a drifted warehouse schema, say) or
+    cannot be read. Fix the cause and publish a version, or `:reload` it once the warehouse is fixed; retrying the
+    same request fails the same way."
+  required:
+    - problems
+  properties:
+    problems:
+      type: array
+      description: The problems the load found, each located by `modelPath` and `range` where it has a place; a failure that
+        is not a compile's (the stored content cannot be read) is one `error` problem with no location.
+      items:
+        $ref: "#/components/schemas/Problem"
+  readOnly: true

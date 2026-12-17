@@ -1,0 +1,118 @@
+BuildPlanEntry:
+  type: object
+  required:
+    - sourceName
+    - connectionName
+    - columns
+    - mechanism
+  properties:
+    mechanism:
+      type: string
+      enum:
+        - stored
+        - extract
+      description: "Which of the two mechanisms builds the entry's table. `stored`: a table the source's own warehouse
+        builds and a query reads in place of the definition, falling back to live when it is missing, whether a
+        `#(materialize)` source, a `#@ persist` source, a `#(rollup)` rollup, or a persisted view or named query.
+        `extract`: an `#(extract) into=` generation, a copy in a storage destination that is never answered live;
+        exactly the entries that carry `extract` (`ExtractPlan`), which is what marks an extract's entry today.
+        `kind` says what declared the source within its mechanism."
+      readOnly: true
+    neverLive:
+      type: boolean
+      description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
+        kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
+        (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
+        (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own `extract-*` finding or `load-table-expired`), never a fallback to
+        the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
+      readOnly: true
+    extract:
+      $ref: "#/components/schemas/ExtractPlan"
+      description: >-
+        Present exactly when this entry is an extract's (a named
+        query, view or query-shaped source annotated `#(extract) into=`): its target, content address
+        (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
+        `neverLive: true` once Publisher emits it.
+    connectionName:
+      type: string
+    dialect:
+      type: string
+    rollup:
+      $ref: "#/components/schemas/RollupPlan"
+      description: What the synthesized rollup covers, its base source, grain and measures. Present only when `kind` is
+        `rollup`.
+      readOnly: true
+    refresh:
+      type: string
+      enum:
+        - full
+        - incremental
+      description: The source's declared `#@ persist refresh=` policy. Absent when unset, which means `full`.
+    freshness:
+      $ref: "#/components/schemas/Freshness"
+      description: The source's effective freshness objective after most-specific-wins resolution (source, then model file,
+        then package). Absent when unset at every level; the orchestrator then applies its default.
+      readOnly: true
+    columns:
+      type: array
+      description: Output schema of the source.
+      items:
+        $ref: "#/components/schemas/Column"
+    annotationFields:
+      type: object
+      additionalProperties:
+        oneOf:
+          - type: string
+          - type: array
+            items:
+              type: string
+      description: "The `#@ persist` keys the server does not recognize, as `key=value` values read from the effective merged
+        tag (a source extending a persisted parent inherits its keys, its own merging over them per key), so a new
+        directive needs no server change. Each value is a string or, for a list-valued key, a list of strings; `name` and `refresh`, when present, are always strings (a list written on either is left out). Each is also reported as a `VersionStatus.warnings` entry, never a
+        rejection. Every key the server recognizes has its own field (`tableName`, `destinationName`,
+        `refresh`, `watermark`, `mergeKeys`) and is not repeated here. For a synthesized rollup (`kind:
+        rollup`) the annotation was generated rather than typed, and is reported the same way."
+    modelPath:
+      type: string
+      description: "Version-relative path of the `.malloy` model that declares this source (for example
+        `order_rollup.malloy`), so a caller can link the source back to its model. A synthesized rollup (`kind:
+        rollup`) is declared by no model, so this is the model of its base: the file holding the
+        `#(rollup)` annotations it was synthesized from."
+    sourceName:
+      type: string
+    kind:
+      $ref: "#/components/schemas/StoredKind"
+      description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
+        `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
+        `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
+        or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+        builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
+        instructions."
+    tableName:
+      type: string
+      description: The table name the annotation's `name=` declares, as written (it may carry a dialect container path such as
+        `dataset.table`). Absent when the annotation names none and the server chooses it.
+    watermark:
+      type: string
+      description: "The annotation's `watermark=`: one output dimension, monotone non-decreasing, from which each incremental
+        refresh derives its half-open range. Required by `refresh: incremental`; validated at publish against
+        `columns`."
+    mergeKeys:
+      type: array
+      items:
+        type: string
+      description: "The annotation's `merge_key=` dimensions, in declared order, none of them the watermark: the row identity
+        of a source whose rows are restated with a later watermark, which selects a merge; absent, a delta replaces
+        its range. Validated at publish. Neither this nor `watermark` is part of `sourceEntityId`."
+    asOfBuild:
+      type: boolean
+      default: false
+      description: "True when the source's stored relation reads the current time (`now`, or a relative time filter
+        string such as `f'last 7 days'`), so its table holds the rows as of its build and its answers are as of that
+        build (a `#(materialize)` or `#@ persist` source, or a view or named query declared with `#(materialize)`,
+        whose version carries a `materialize-reads-current-time` warning for it; or a view or named query declared
+        with a bare `#@ persist`, which carries `persist-reads-current-time`). Unchanged SQL does not mean unchanged rows, so such a table is
+        rebuilt on every run: a host that reuses a ready table by `sourceEntityId` must not reuse this one, and a
+        run never carries it forward. As v0's field of the same name."
+  description: One persisted source's build plan, the value of `BuildPlan.sources` under its `sourceEntityId`.
+  readOnly: true

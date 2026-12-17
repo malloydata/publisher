@@ -117,5 +117,5 @@ typecheck: ## tsc --noEmit across sdk/app/server/cli/skills/scaffolder (run `mak
 	bun run typecheck
 
 # ── codegen ───────────────────────────────────────────────────────────
-regen-api: ## Regenerate server + SDK clients from api-doc.yaml (needs Java)
+regen-api: ## Rebuild api-doc.yaml from api-doc/ and regenerate server + SDK clients (needs Java)
 	bun run generate-api-types

@@ -1,0 +1,7 @@
+destinationName:
+  name: destinationName
+  in: path
+  required: true
+  description: Name of a storage destination configured on the environment
+  schema:
+    $ref: "#/components/schemas/IdentifierPattern"

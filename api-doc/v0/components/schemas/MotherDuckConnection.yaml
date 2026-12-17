@@ -1,0 +1,10 @@
+MotherDuckConnection:
+  type: object
+  description: MotherDuck database connection configuration
+  properties:
+    accessToken:
+      type: string
+      description: MotherDuck access token
+    database:
+      type: string
+      description: MotherDuck database name

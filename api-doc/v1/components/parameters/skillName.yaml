@@ -1,0 +1,7 @@
+skillName:
+  name: skillName
+  in: path
+  required: true
+  schema:
+    $ref: "#/components/schemas/IdentifierPattern"
+  description: "The skill's name: a bundled guide's, or one the version's `default` skill set serves."

@@ -1,0 +1,103 @@
+MaterializationDigest:
+  type: object
+  readOnly: true
+  description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
+    or named query, `#(rollup)`, and, since 0.25.0, `#(extract)`) as counts by `state`, and the items not `bound` (whatever serves them: a `failed` item whose earlier table or
+    generation still serves is listed) or bound and answered live, each with its reason code. The same shape and values as
+    v0's `PackageStatusEntry.materializationDigest`, except that a `reason` is spelled UPPER_SNAKE (v0's
+    `build_failed`, `extract_reader_stored` and `extract_finding` are `BUILD_FAILED` (name pending: Kyle),
+    `EXTRACT_READER_STORED` and `EXTRACT_FINDING` here), and without v0's `tier`, which `kind` already implies
+    (`extract` for an extract, `database` for every other item). Absent when the version materializes nothing."
+  required:
+    - mode
+    - counts
+    - hiddenNotServed
+    - notServed
+  properties:
+    mode:
+      type: string
+      enum:
+        - simulated
+        - local
+        - draft
+        - published
+      description: "How its tables came to be: `local`, built in place by this server; `published`, a published version
+        or one whose tables a host bound. `simulated` and `draft` are reserved."
+    counts:
+      type: object
+      required:
+        - bound
+        - awaiting_build
+        - not_buildable
+        - refused
+        - failed
+      properties:
+        bound:
+          type: integer
+        awaiting_build:
+          type: integer
+        not_buildable:
+          type: integer
+        refused:
+          type: integer
+        failed:
+          type: integer
+    hiddenNotServed:
+      type: integer
+      description: Items not answered from a table that are off the package's published surface, counted and never
+        named.
+    notServed:
+      type: array
+      items:
+        type: object
+        required:
+          - name
+          - kind
+          - sourceID
+          - state
+          - serves
+        properties:
+          name:
+            type: string
+          kind:
+            type: string
+            enum:
+              - persist
+              - materialize
+              - view
+              - query
+              - rollup
+              - extract
+            description: "What declared it: v0's `MaterializationItem.kind`. `extract`, an `#(extract)`, whose
+              queries read its copy and are never answered live (until a generation of it is bound they fail
+              409 `SOURCE_REFUSED` with `load-table-unbuilt`; a refused one, `reason`
+              `EXTRACT_FINDING`, fails `SOURCE_REFUSED` with its own `extract-*` finding)."
+          sourceID:
+            type: string
+          modelPath:
+            type: string
+          state:
+            type: string
+            enum:
+              - bound
+              - awaiting_build
+              - not_buildable
+              - refused
+              - failed
+          serves:
+            type: string
+            enum:
+              - serves
+              - after_build
+              - live
+              - extract
+              - not_judged
+            description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
+              until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
+              own whose queries are answered from the extract it reads, never live (`reason`
+              `EXTRACT_READER_STORED`); `not_judged`, no serve verdict was computed. v0's
+              `MaterializationItem.serves`."
+          reason:
+            type: string
+            description: "A refusal's reason, `BUILD_FAILED` (name pending: Kyle), or the serve verdict's reason; absent
+              for an item simply awaiting its build."

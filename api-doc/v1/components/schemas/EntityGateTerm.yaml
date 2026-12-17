@@ -1,0 +1,19 @@
+EntityGateTerm:
+  type: object
+  readOnly: true
+  required:
+    - fieldPath
+    - givenName
+    - op
+  properties:
+    fieldPath:
+      type: string
+    op:
+      type: string
+      enum:
+        - "="
+        - in
+      description: "How `fieldPath` is compared with the given: `=` or `in`."
+    givenName:
+      type: string
+  description: One `field <op> $GIVEN` term of an `access_filter` gate.

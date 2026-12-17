@@ -1,0 +1,156 @@
+QueryResult:
+  type: object
+  description: Results from executing a Malloy query
+  properties:
+    result:
+      type: string
+      description:
+        JSON string containing the query results, metadata, and execution
+        information
+    resource:
+      type: string
+      description: Resource path to the query result
+    queryCorrelationId:
+      type: ["string", "null"]
+      description: >-
+        Id the server minted for this query and attached to its statements as
+        the `query_id` query-metadata property — the join key back to the
+        backend's own record of the query. Find the same value in
+        `QUERY_HISTORY.query_tag` (Snowflake, inside the JSON tag),
+        `INFORMATION_SCHEMA.JOBS.labels` (BigQuery), or the statement text
+        (every other backend), and you have the warehouse-side row for this
+        API call: its cost, its duration, its plan.
+
+        Minted by the server rather than taken from the request because it is
+        the platform's join key — a caller-supplied value can be omitted or
+        reused, leaving a response with nothing to hand back. To carry your
+        own id as well, declare it in `queryMetadata` under your own property
+        name (`query_id` is reserved).
+
+        Null when no metadata was attached — which is every query until a
+        deployment sets `PUBLISHER_QUERY_METADATA_ENABLED=true`, since query metadata
+        ships off by default.
+    renderLogs:
+      type: array
+      description:
+        Render tag validation messages (errors, warnings) detected during
+        query preparation
+      items:
+        $ref: "#/components/schemas/LogMessage"
+    queryRowLimit:
+      type: integer
+      description:
+        Row cap pushed into the SQL for this query, taken from the query's
+        own limit/top when it has one and otherwise from the server default.
+        A caller cannot derive it, since it depends on server configuration
+        as well as the query, and without it a result that the cap cut off
+        is indistinguishable from a complete one.
+    queryRowLimitSource:
+      type: string
+      enum: [query, server_default]
+      description:
+        Which of the two queryRowLimit came from. Only server_default means
+        rows were probably left behind; a deliberate limit or top returning
+        exactly that many rows is a complete answer.
+    servedFrom:
+      type: ["string", "null"]
+      enum: [database, extract, live_fallback, null]
+      description: >-
+        Which tier answered this query, when a materialized table or an
+        extract did.
+
+        `extract` — an extract answered this query, or part of it: the
+        query's run read an extract's generation (a table in a managed
+        DuckLake catalog that replaces its origin; an extract never answers
+        live itself). It is reported over `database` and `live_fallback`,
+        so it does not say the whole answer came from extracts: the path
+        report says which parts did. `path.servedBy.extracts` lists each
+        extract read, with its `dataAsOf`, the data age of the part it
+        answered; a database table that answered beside them is named by
+        `path.servedBy`'s `tableId`, `origin`, `tier` and `via`; and a
+        stored leg that failed at run time, its part then read from the
+        live warehouse, is that leg's `READ_FAILED` in the path report.
+
+        `database` — served from a materialized table in the source's own
+        database: a database `#@ persist` table Malloy substituted, a
+        database `#(materialize)` table the served copy read, or a
+        database rollup or persisted view.
+
+        `live_fallback` — the query DID route to a stored table (a
+        database table the served copy reads, or a
+        rollup) and that read then failed underneath it, and
+        the source's freshness fallback allowed it to degrade to the live
+        warehouse (a rollup's always does). **The rows are correct and the
+        request succeeded**, which is why this needs its own value: it is
+        indistinguishable from a stored-table hit at the call site, and treating it
+        as one would report a healthy hit rate for a broken store. On
+        `publisher_query_route_total` the same event is the answering leg's
+        `outcome="fallback", reason="READ_FAILED"`.
+
+        Null means no materialized table and no extract answered: the
+        query was served live. `path`, the path report, says why each table
+        that could have answered did not, and `path.servedBy.tier` names
+        the same tier this field does for `database` (with `extract`,
+        `path.servedBy.kind` is `extract`). The server also logs a
+        `served copy cannot answer this query` line at DEBUG, carrying the
+        error that declined the query and its decline code.
+
+        `live_fallback` here means the store failed at run time for this
+        query. A configured `manifestLocation` whose fetch or bind failed is
+        `manifestBindingStatus: bind_failed`.
+    executionTimeMs:
+      type: integer
+      description: >-
+        Wall-clock milliseconds from the start of query handling through the
+        end of execution.
+
+        Covers compile, authorize, stored-table routing, prepare and the warehouse
+        round trip. Narrower than the HTTP round trip — it excludes
+        serialization and transport, so it reads lower than a caller's own
+        stopwatch — and it is the same span the `malloy_model_query_duration`
+        histogram records, so the two are directly comparable. Use it to
+        attribute ONE query, which an aggregate histogram cannot do; use the
+        histogram for rates and percentiles.
+    queryCostBytes:
+      type: ["integer", "null"]
+      format: int64
+      description: >-
+        Warehouse bytes this query SCANNED, as reported by the backend that
+        ran it. Not what it is billed — see below.
+
+        **Null is not zero.** It means the backend did not report a figure,
+        and there are two very different reasons for that. Either the backend
+        has no inline equivalent — BigQuery returns `totalBytesProcessed` in
+        the job metadata the driver already fetches, while Snowflake exposes
+        bytes only in `QUERY_HISTORY` keyed by query id (join it later on the
+        `query_id` query-metadata property rather than paying a round trip per
+        query) and Postgres has none at all. Or the query touched no
+        warehouse, as an answer from an extract's copy does. Check
+        `servedFrom` and `path` before reading a null as "free".
+
+        Where it is reported it is the executed job's ACTUAL bytes
+        processed, i.e. bytes SCANNED — not an estimate, and not what the
+        query is billed. BigQuery bills a 10MB minimum per query, so a small
+        read is billed well above this figure. Good for comparing queries
+        against each other; not a spend number.
+
+        Named `cost` rather than `scanned` because it carries Malloy's own
+        `runStats.queryCostBytes` through verbatim — the name follows the
+        figure back to its source.
+
+        One asymmetry worth knowing on BigQuery: the connector reports a
+        genuinely-zero scan as absent rather than as 0, so a fully cached
+        query is indistinguishable here from a backend that cannot say. Free
+        and unknown are the same value, and a savings calculation built on
+        this will treat free queries as unmeasured rather than as free.
+    path:
+      $ref: "#/components/schemas/QueryPath"
+      description: >-
+        The path report: what answered this query and why. It names the
+        materialized table that served it (or `live`), every materialized
+        table on the queried source's chain with the reason each one that
+        did not answer was skipped, and nearby tables the query could not
+        use, for every tier.
+
+        Absent only when the report could not be assembled; the query's
+        answer never depends on it.

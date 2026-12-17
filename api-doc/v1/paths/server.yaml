@@ -1,0 +1,33 @@
+/status:
+  get:
+    operationId: get-status
+    tags:
+      - server
+    summary: Read the server's state and every version it knows
+    parameters:
+      - name: environmentName
+        in: query
+        description: Narrow the snapshot to one environment.
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/requestId"
+    responses:
+      "200":
+        description: The snapshot in the v1 shape. `/api/v0/status` keeps the v0 shape, with additive fields only.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerStatus"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "500":
+        $ref: "#/components/responses/Internal"

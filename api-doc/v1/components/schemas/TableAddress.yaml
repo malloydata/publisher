@@ -1,0 +1,22 @@
+TableAddress:
+  type: object
+  description: "Where a built table lives: its `tableName`, and exactly one of `connectionName` (a `database` table,
+    in the source's own connection) or `destinationName` (an extract's table, in a destination). A request that sets both or neither answers 400 `INVALID_REQUEST` naming the field in
+    `details.field`; the rule is checked by the server, not encoded in the schema."
+  required:
+    - tableName
+  properties:
+    tableName:
+      type: string
+      description: "The table's name in the warehouse, schema-qualified where the connection has schemas
+        (`analytics.orders`): what a reader outside Publisher queries, and what an orchestrator sends in a build
+        instruction. Unlike a connection's `Table`, read under its schema in the path, a materialized table is named
+        by this one qualified string. A part that itself contains `.` is quoted as the warehouse quotes an
+        identifier (`analytics.\"orders.v2\"` on Postgres, backticks on BigQuery and MySQL), so the parts are what
+        the unquoted dots separate."
+    connectionName:
+      type: string
+      description: The connection a `database` table lives in. Absent for an extract's table.
+    destinationName:
+      type: string
+      description: The destination an extract's table lives in. Absent for a `database` table.

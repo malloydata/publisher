@@ -1,0 +1,22 @@
+IncrementalBoundaryInput:
+  description: An `IncrementalBoundary` a previous run reported, with the table it belongs to and the source
+    definition it was measured under, as a caller that owns the ledger sends it back, without `advancedByRunId` and
+    `advancedAt`, which the server sets.
+  allOf:
+    - $ref: "#/components/schemas/TableAddress"
+    - type: object
+      required:
+        - sourceEntityId
+      properties:
+        sourceEntityId:
+          type: string
+          description: "The source's content address when the boundary was measured, the manifest entry's
+            `sourceEntityId`. A boundary applies only when its `sourceEntityId`, `watermark` and `mergeKeys` all
+            match the version's plan for the source (matched by `sourceEntityId`, not by table address); otherwise
+            the source is rebuilt (`refreshed: full`), so a boundary never applies to a table whose definition,
+            watermark or merge keys have moved on. `reseed` overrides it either way."
+        tableId:
+          type: string
+          description: The table's stable identity, the `tableId` of the manifest entry the boundary was reported
+            on, when the caller has it.
+    - $ref: "#/components/schemas/IncrementalBoundary"

@@ -1,0 +1,25 @@
+Model:
+  type: object
+  description: Malloy model metadata and status information
+  properties:
+    resource:
+      type: string
+      description: Resource path to the model
+    packageName:
+      type: string
+      description: Name of the package containing this model
+    path:
+      type: string
+      description: Relative path to the model file within its package directory
+    isHidden:
+      type: boolean
+      description: |
+        True for a file this route lists only because the request set
+        `includeHiddenFilesAndSources`: a file the package's `index.malloy` (or a
+        legacy `explores`) does not expose. False for every other file, so every
+        entry is false without that option. It says whether the file is hidden, not
+        whether a query can reach it: under `queryableSources: "all"` a hidden file
+        can still be queried.
+    error:
+      type: string
+      description: Error message if the model failed to compile or load

@@ -1,0 +1,63 @@
+Model:
+  type: object
+  description: "One model file compiled: its sources, named queries and givens. Larger parts are included on request with
+    `?include=`."
+  required:
+    - resource
+    - path
+    - imports
+    - sources
+    - queries
+    - givens
+    - versionId
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    path:
+      $ref: "#/components/schemas/PathPattern"
+      description: The file's version-relative path.
+    imports:
+      type: array
+      items:
+        type: string
+      description: The version-relative paths of the files this model imports, directly; empty when it imports none.
+    hidden:
+      type: boolean
+      description: True when the package's `index.malloy` does not expose the file; it is read only with `includeHidden`.
+    report:
+      type: boolean
+      description: True when the file carries an `## artifact` tag and is also a report.
+    sources:
+      type: array
+      items:
+        $ref: "#/components/schemas/Source"
+    queries:
+      type: array
+      items:
+        $ref: "#/components/schemas/Query"
+    givens:
+      type: array
+      items:
+        $ref: "#/components/schemas/Given"
+    content:
+      type: string
+      description: The file's Malloy text, verbatim. Included with `?include=content`; omitted when the text names a source
+        the file does not expose, unless `includeHidden` is set.
+    modelInfo:
+      type: object
+      additionalProperties: true
+      description: Malloy's own model structure, as an object. Included with `?include=modelInfo`. Its shape is the
+        compiler's, not this API's.
+    sourceInfos:
+      type: array
+      description: Malloy's own per-source structure, as objects, one per source the file can resolve; a named
+        query is not a source and is not listed here. Included with `?include=sourceInfos`.
+      items:
+        type: object
+        additionalProperties: true
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  readOnly: true

@@ -1,0 +1,9 @@
+TemporaryTable:
+  type: object
+  properties:
+    resource:
+      type: string
+      description: Resource path to the temporary table.
+    # Pass table as an opaque JSON string that is malloyVersion dependent.
+    table:
+      type: string

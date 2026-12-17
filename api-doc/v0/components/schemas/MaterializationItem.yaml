@@ -1,0 +1,174 @@
+MaterializationItem:
+  type: object
+  description: >-
+    One thing a package materializes (a `#(materialize)` or `#@ persist`
+    source, a persisted view or named query, a `#(rollup)`, or an
+    `#(extract)`), and its fate: the one row the build plan's refusals, the last build's
+    failures and the serve verdicts are joined into.
+  required: [name, kind, sourceID, tier, mode, state, serves]
+  properties:
+    freshnessWindow:
+      type: string
+      description: >-
+        A planned table's freshness window, as declared (`"1h"`). Absent
+        when it has none. Freshness design v1 resolves it from the
+        table's own `freshness.window`, else the package default
+        (`materialization.freshness.window`).
+    freshnessOrigin:
+      type: string
+      enum: [table, package]
+      description: >-
+        Where `freshnessWindow` came from: the table's own declaration
+        (`table`) or the package default (`package`). Absent with no
+        window.
+    freshnessState:
+      type: string
+      enum: [fresh, stale, expired]
+      description: >-
+        The bound table's state now: `fresh` inside its window, `stale`
+        past it and inside its bound, `expired` past its bound
+        (docs/freshness.md). Absent while no table is bound.
+    nextDueAt:
+      type: string
+      format: date-time
+      description: >-
+        When the table's next refresh is due: under the package schedule,
+        the first fire after the table was last built, so a missed fire
+        stays past due until a run builds it; else the instant its data's
+        age reaches its window (in the past when it is due now). Absent
+        when nothing here makes it due: no window and no schedule (a
+        table built once), or a schedule this server does not arm (its
+        scheduler is off, a host owns the binding, or the policy
+        disarms it, as a window beside it does).
+    lastSkipReason:
+      type: string
+      description: >-
+        Why this server's last run skipped the table's due refresh:
+        `inputs_unchanged`, a table built only from the package's own
+        stored tables, none of which had new data since its build. An
+        open string: a later release may add a reason. Cleared once a run
+        builds the table; absent when no refresh was skipped. Kept in
+        memory, so a restart clears it. Each skip is also logged as
+        `materialization.refresh.skipped`.
+    name:
+      type: string
+      description: >-
+        The declared name: the source's, the view's (on `source`), or the
+        named query's. A rollup has no declared name, so this is the name
+        the plan generated for it, and `source` and `grain` say what it
+        rolls up.
+    kind:
+      type: string
+      enum: [persist, materialize, view, query, rollup, extract]
+      description: >-
+        The annotation that declared it. `extract`: an `#(extract)`
+        (since 0.25.0; `name` is its query, a view as `s.v`), whose
+        queries read its copy and are never answered live.
+    source:
+      type: string
+      description: A view's source, or a rollup's base source.
+    grain:
+      type: array
+      items:
+        type: string
+      description: A rollup's grain dimensions.
+    sourceID:
+      type: string
+      description: >-
+        `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
+        key with its file URL read relative to the package, so it names no
+        place the server keeps files.
+    sourceEntityId:
+      type: string
+      description: >-
+        The content address its table is built under: the key of a build
+        manifest's `entries` and `failures`, so a run's manifest can be
+        matched to its items. Absent for an item the plan never addressed
+        (a refused one).
+    modelPath:
+      type: string
+      description: The package-relative model that declares it.
+    tier:
+      type: string
+      enum: [database, extract]
+      description: >-
+        Where its table lives: the source's own connection (`database`),
+        or, for an `extract` item, the managed DuckLake catalog its
+        generations are written to (`extract`).
+    destination:
+      type: string
+      description: >-
+        The connection the table is built on (for an `extract` item, its
+        storage destination, else the managed connection `into=` names).
+        Absent when not known.
+    mode:
+      $ref: "#/components/schemas/MaterializationMode"
+    state:
+      type: string
+      enum: [bound, awaiting_build, not_buildable, refused, failed]
+      description: >-
+        `bound`: a table for it is bound. `awaiting_build`: it is valid
+        and planned, no table is bound yet, and a build would make one.
+        `not_buildable`: it is planned, but a build skips it here for
+        `reason` (`connection_cannot_hold_table` or
+        `materialization_off`), so it is answered live until that
+        changes. A source the plan refuses for an upstream it could not
+        read (`upstream_unread`), or on a read-only dialect (SQL Server),
+        whose `connection_cannot_hold_table` is a plan refusal, is
+        `refused`.
+        `refused`: it is valid and the plan or the bind does not build or
+        serve it here, for `reason`. `failed`: this server's last build of
+        it failed, for `reason` (an older table may still be bound and
+        serving; `serves` says). Known only for builds this server ran
+        since the package last loaded; a host's manifest that binds a
+        table at its address clears it.
+    serves:
+      type: string
+      enum: [serves, after_build, live, extract, not_judged]
+      description: >-
+        How queries on it are answered right now. `serves`: from its
+        bound table. `after_build`: nothing is bound yet; they are
+        answered live now and from its table once a build binds one (an
+        `extract` item's are never answered live: they fail 409
+        `SOURCE_REFUSED` with `load-table-unbuilt` until then).
+        `live`: answered live, for `reason`, and a build alone does not
+        change that (a failed item with nothing bound is `live`).
+        `extract`: a `refused` item with no table of its own whose queries
+        are answered from the copy of the extract it reads, never live
+        (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
+        was computed: any other refused item (a refused `extract` item,
+        `reason` `extract_finding`, whose queries fail 409
+        `SOURCE_REFUSED` with its own `extract-*` finding, included), or a draft a compile planned
+        without binding. Releases before 0.23.0 said `not_judged` for an
+        `extract` item.
+    queries:
+      type: array
+      items:
+        type: string
+      description: >-
+        What a query names to be answered from this table, as far as is
+        known without compiling queries: the source (or a rollup's base),
+        `source -> view` for a persisted view, or the named query.
+    reason:
+      type: string
+      description: >-
+        Why it is not built, failed, or is answered live: a
+        `RefusedSource.reason` for a refused item, `build_failed` for a
+        failed one, else the `ServeVerdict.reason`. An open string.
+    message:
+      type: string
+      description: What the state and verdict mean for it, in a sentence or two.
+    fixes:
+      type: array
+      items:
+        type: string
+      description: The changes that would let it build or serve, from the verdict.
+    facts:
+      type: array
+      items:
+        $ref: "#/components/schemas/MaterializationFact"
+    readsThrough:
+      $ref: "#/components/schemas/ReadsThrough"
+      description: >-
+        On a `refused` item, as `ServeVerdict.readsThrough`: the stored
+        source whose table answers its queries through the served copy.

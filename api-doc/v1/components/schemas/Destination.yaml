@@ -1,0 +1,29 @@
+Destination:
+  type: object
+  description: "Where extracts' tables are written and served from: the destination over an extract's target catalog. Not a connection: models
+    cannot name it, the connection routes cannot reach it, and its name is independent of the connections'.
+    Credential fields are write-only and named in `withheldFields`, as on a connection. The envelope rejects a field
+    it does not define, and a block other than the one `type` names answers 400 `INVALID_REQUEST`."
+  required:
+    - name
+    - type
+  additionalProperties: false
+  properties:
+    name:
+      x-immutable: true
+      description: "The name an extract's build instruction names (`destination`), and a `storage=` declaration, rewritten into an extract at load, names. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+        `duckdb` is reserved, as for a connection: a destination named `duckdb` answers 400 `INVALID_REQUEST` with
+        `details.field: name`."
+      $ref: "#/components/schemas/IdentifierPattern"
+    type:
+      type: string
+      enum:
+        - ducklake
+      description: The kinds of warehouse a build can write to; today only DuckLake.
+    ducklake:
+      $ref: "#/components/schemas/DucklakeDestination"
+    configStamp:
+      $ref: "#/components/schemas/ConfigStamp"
+    withheldFields:
+      $ref: "#/components/schemas/WithheldFields"
+      readOnly: true

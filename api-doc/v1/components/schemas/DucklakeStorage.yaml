@@ -1,0 +1,35 @@
+DucklakeStorage:
+  type: object
+  required:
+    - type
+  description: Where a DuckLake catalog keeps its data files. `type` names the object store, and the block of that name
+    carries its settings.
+  properties:
+    type:
+      type: string
+      enum:
+        - s3
+        - gcs
+        - azure
+      description: "The object store: `s3` (AWS S3 or an S3-compatible store), `gcs` (Google Cloud Storage) or `azure`
+        (Azure Blob Storage)."
+    dataPath:
+      type: string
+      description: "The catalog's data path, DuckLake's `DATA_PATH`: a URL of the storage location (for example
+        `s3://my-bucket/path`, `gs://my-bucket/path` or `abfss://container@account.dfs.core.windows.net/path`). Given, it is the path every attach uses, and the first
+        read-write attach of a catalog that does not exist yet creates it there. Omitted, the catalog must already
+        exist, every attach uses the data path the catalog recorded at its creation, and no attach ever creates a
+        catalog: the shape for a catalog created elsewhere, through the admin API (admin-api-doc.v1.yaml) or by
+        another tool. Either way the storage secret is scoped to the data path, the given one or the recorded one: a
+        read of any other object through this connection is unsigned, and on S3 the host's AWS_* environment never
+        signs it either. A catalog with neither is not attached."
+    s3:
+      $ref: "#/components/schemas/S3Connection"
+      description: AWS S3 settings, when `type` is `s3`.
+    gcs:
+      $ref: "#/components/schemas/GcsConnection"
+      description: Google Cloud Storage settings, when `type` is `gcs`.
+    azure:
+      $ref: "#/components/schemas/AzureStorageConnection"
+      description: Azure Blob Storage settings, when `type` is `azure`.
+  additionalProperties: false

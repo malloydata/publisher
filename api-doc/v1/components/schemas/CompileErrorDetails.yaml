@@ -1,0 +1,12 @@
+CompileErrorDetails:
+  type: object
+  description: "`details` of a `COMPILE_ERROR`: the problems, each located by `modelPath` and `range` in the file or
+    submitted text that failed."
+  required:
+    - problems
+  properties:
+    problems:
+      type: array
+      items:
+        $ref: "#/components/schemas/Problem"
+  readOnly: true

@@ -1,0 +1,74 @@
+ExtractFindingCode:
+  type: string
+  enum:
+    - extract-table-unqualified
+    - extract-file-outside-package
+    - extract-connection-identity-incomplete
+    - extract-type-unmapped
+    - extract-numeric-unconstrained
+    - extract-collation-unacknowledged
+    - extract-collation-unsupported
+    - extract-precision-lost
+    - extract-caller-dependent
+    - extract-origin-unreachable
+    - extract-origin-incompatible
+    - extract-origin-unsupported
+    - extract-key-not-output
+    - extract-watermark-unsupported
+    - extract-upstream-refused
+    - extract-merge-key-not-unique
+    - extract-merge-key-null
+    - extract-generation-unconfirmed
+    - extract-build-conflict
+  description: |
+    The code of a
+    finding that refuses one extract alone, as an `ExtractFinding`
+    carries it. Each is decided at load, the same way standalone and
+    hosted, for a hand-written extract and a generated one alike: an
+    author's or a configuration's finding (`extract-caller-dependent`,
+    `extract-key-not-output`, `extract-table-unqualified`,
+    `extract-file-outside-package`,
+    `extract-connection-identity-incomplete`,
+    `extract-origin-unsupported`) fails the package's load. A finding of
+    the origin's state (`extract-origin-unreachable`,
+    `extract-origin-incompatible`, `extract-type-unmapped`,
+    `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
+    `extract-collation-unsupported`, `extract-watermark-unsupported`)
+    never fails the load: with no generation bound at the extract's
+    address the extract alone is refused (`error`), its readers failing
+    `SOURCE_REFUSED` (its own `extract-*` finding) while the rest of the package serves; with one
+    bound it keeps serving that generation, warned, while its builds
+    fail. `extract-upstream-refused` never
+    fails the load either: the build plan refused a stored table the
+    extract's query reads (a `#(materialize)` or `#@ persist` source, a
+    rollup's base, a persisted view or query), and an extract is built
+    over that table, never from its origin's raw rows, so the extract
+    alone is refused, whatever generation is bound, its readers failing
+    `SOURCE_REFUSED` (its own `extract-*` finding) with a message naming that upstream.
+
+    Five codes are a build's failure, never decided at load:
+    `extract-precision-lost`, `extract-merge-key-not-unique`,
+    `extract-merge-key-null`, `extract-generation-unconfirmed` and
+    `extract-build-conflict`. Each
+    fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
+    v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
+    only `extract-build-conflict` is retryable, and only
+    `extract-precision-lost` may carry a fix.
+
+    `extract-collation-order` is not an `ExtractFindingCode`: it is a
+    notice, which refuses nothing and is never an `ExtractFinding`. It
+    reaches the wire only as a package load warning of severity `warn`,
+    in the same line form as a declaration finding:
+    `<file>:<line>: [extract-collation-order] <message>: <why>`, 1-based
+    line, its `why` appended to the message since a warning has no field
+    for it, with `code` `extract-collation-order`, its file and the extract query
+    as subject (v0 a `Package.warnings` entry, `PackageWarning.severity`
+    `warn`, its file in `model`; v1 a `VersionStatus.warnings` problem,
+    `Problem.severity` `warn`, its file in `modelPath`).
+
+    A declaration finding (`extract-not-query` and the rest
+    docs/extracts.md lists) is not an `ExtractFinding`: it fails the
+    package's load, reported only as the line `<file>:<line>: [<code>]
+    <message>`, 1-based line, under "The package's #(extract)
+    declarations cannot be bound:". An open set: a host treats a code it
+    does not know as a refusal.

@@ -1,0 +1,20 @@
+SourceSchema:
+  type: object
+  readOnly: true
+  required:
+    - name
+    - annotations
+    - fields
+  properties:
+    name:
+      type: string
+    annotations:
+      type: array
+      items:
+        type: string
+      description: The annotations declared on the source itself.
+    fields:
+      type: array
+      items:
+        $ref: "#/components/schemas/SourceSchemaField"
+  description: "One source's schema as the discovery index embeds it: its name, its own annotations, and its public fields."

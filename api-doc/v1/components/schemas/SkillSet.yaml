@@ -1,0 +1,34 @@
+SkillSet:
+  description: "A skill set a package declares under `publisher.json`'s `skillSets`, served whole: every skill its folder
+    holds, as written. A workflow that lists the set embeds exactly this reply."
+  readOnly: true
+  allOf:
+    - $ref: "#/components/schemas/SkillSetSummary"
+    - type: object
+      required:
+        - skills
+        - warnings
+      properties:
+        path:
+          type: string
+          description: "Version-relative path of the set's folder, normalized: `./` and `..` segments, doubled slashes and a
+            trailing slash are resolved or dropped from what `publisher.json` wrote."
+        overrides:
+          type: array
+          description: "The names the `default` set's `overrides` declares, sorted; a name replaces a bundled skill only where the
+            set serves a skill of that name. Present only on the `default` set, and only when it lists some. `contentHash`
+            covers them, so a client can recompute it from this reply."
+          items:
+            type: string
+        skills:
+          type: array
+          description: "The set's skills, by name, each a `Skill` read as `GET …/skills/{skillName}` reads one: its `content`
+            (`SKILL.md` text, as written) always, and its `files` with their content only with `?include=files`."
+          items:
+            $ref: "#/components/schemas/Skill"
+        warnings:
+          type: array
+          description: "The set's own findings: a file left out, a skill not served, a gap, a count past a cap, a bundled
+            skill's name the set does not list in `overrides`, an `overrides` name that matches no skill the set serves. A finding on a skill set is the set's, whichever workflows list it."
+          items:
+            $ref: "#/components/schemas/Problem"

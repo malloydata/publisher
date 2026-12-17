@@ -1,0 +1,9 @@
+BadRequest:
+  description: The request is malformed, or the Malloy or SQL in it was refused.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

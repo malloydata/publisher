@@ -1,0 +1,20 @@
+RunContext:
+  type: object
+  description: >-
+    Caller-supplied context for one materialization run, folded into the
+    per-query metadata of the statements it issues (see `QueryMetadata`).
+    Observability only — it never affects what gets built or how anything is
+    addressed.
+  properties:
+    trigger:
+      type: string
+      enum: [publish, on_demand, scheduler]
+      description: >-
+        What started this run, attached as the `trigger` property: a package
+        publish, an explicit request, or the caller's scheduler.
+    runId:
+      type: string
+      description: >-
+        The caller's id for this run, attached as the `run_id` property so
+        every statement of one build groups together in the backend's query
+        history.

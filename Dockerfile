@@ -195,7 +195,11 @@ ENV NODE_ENV=production
 WORKDIR /publisher
 
 # Copy package files first for better layer caching
-COPY package.json bun.lock api-doc.yaml ./
+COPY package.json bun.lock ./
+# The root postinstall builds api-doc.yaml from api-doc/, which the SDK and
+# server builds read, so both arrive before bun install.
+COPY api-doc/ ./api-doc/
+COPY scripts/api-doc.mjs ./scripts/
 # patchedDependencies in package.json point at patches/; bun install refuses to
 # run without the patch files, so they have to arrive before it does.
 COPY patches/ ./patches/

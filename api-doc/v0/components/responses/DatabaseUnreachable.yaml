@@ -1,0 +1,19 @@
+DatabaseUnreachable:
+  description: |
+    The database connection failed. With `reason: CONNECTION_FAILED` the
+    connection is down: the database could not be reached (refused, reset, timed out,
+    or closed by the server), so the query never ran and a retry can
+    succeed. That reason is what marks the customer's database being down
+    rather than this server failing. The body carries a fixed message,
+    because the driver's text can name an internal host; it is logged.
+    With `reason: RESULT_TRUNCATED` the database answered, but with fewer
+    rows than it reported and no row limit cut them (a BigQuery answer past
+    one results page of about 10 MB); the query is refused rather than
+    answered short, and a retry fails the same way. With
+    `reason: RESULT_SHAPE_MISMATCH` the database answered, but a row does
+    not fit the schema Malloy declared for the result, so the result could
+    not be built; the message is fixed and the cause is logged.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

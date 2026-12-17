@@ -1,0 +1,11 @@
+PackageManifestError:
+  description: |
+    The package's publisher.json cannot be used as written: it is not
+    valid JSON or not a JSON object, it has a malformed "explores" or an
+    unknown "scope", or its two "scope" settings disagree. The message
+    names the problem and the fix. The package is not served until the
+    file is corrected.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

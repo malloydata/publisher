@@ -1,0 +1,35 @@
+SkillSetSummary:
+  type: object
+  readOnly: true
+  description: One skill set a version serves, without its skills.
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      type: string
+      pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+      maxLength: 64
+      description: "The set's name (its key in `publisher.json`'s `skillSets` object): lowercase letters and digits in
+        hyphen-separated words. The package's own skills are the set named `default`."
+    description:
+      type: string
+      description: The set's description. Absent when `publisher.json` sets none.
+    contentHash:
+      type: string
+      pattern: ^sha256:[0-9a-f]{64}$
+      description: "`sha256:<hex>` over each served file's path and its as-written hash and the set's sorted `overrides`; a
+        client recomputes it from a `SkillSet`, by the preimage `docs/packages.md` gives under \"The digest's preimage\". A
+        `.skillignore` moves it only through the files it leaves out. It does not
+        cover the set's name, path or description, so two sets with the same content have the same hash, which makes it safe
+        as a cache key. A read of the set returns exactly what it covers. It is the set's own, not the version's
+        `contentHash`."
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  required:
+    - resource
+    - name
+    - contentHash
+    - versionId

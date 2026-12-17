@@ -1,0 +1,24 @@
+SqlRequest:
+  type: object
+  description: Ad-hoc SQL against a connection, for the schema browser and for operators.
+  required:
+    - statement
+  properties:
+    statement:
+      type: string
+      description: The one SQL statement to run or describe, in the connection's dialect.
+    mode:
+      type: string
+      enum:
+        - run
+        - describe
+      default: run
+      description: "`run` executes and returns rows. `describe` compiles the statement and returns its result columns without
+        running it."
+    queryMetadata:
+      $ref: "#/components/schemas/QueryMetadata"
+    rowLimit:
+      type: integer
+      minimum: 1
+      description: Cap on rows returned by `run`. The server's default applies when omitted; a value above the
+        server's row cap is reduced to it, as on a query.

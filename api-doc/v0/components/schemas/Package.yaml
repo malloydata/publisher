@@ -1,0 +1,655 @@
+Package:
+  type: object
+  description: Represents a Malloy package containing models, notebooks, and
+    embedded databases
+  properties:
+    resource:
+      type: string
+      description: Resource path to the package
+    name:
+      type: string
+      description: Package name
+    versionId:
+      oneOf:
+        - $ref: "#/components/schemas/VersionIdPattern"
+        - type: "null"
+      readOnly: true
+      description: >-
+        The published version this response describes. Absent for a package
+        that has no published versions. A request that names no `versionId`
+        is answered with the package's `latest` version, so this is how a
+        caller learns which version it got. In a package listing it is null
+        for a package none of whose versions is `latest` yet (under
+        `versionPromotion: explicit`, before `PUT .../latest`). Set from the
+        version's publisher.json at publish; never sent by a client.
+    latestVersion:
+      oneOf:
+        - $ref: "#/components/schemas/VersionIdPattern"
+        - type: "null"
+      readOnly: true
+      description: >-
+        The package's `latest` version. Absent for a package that has no
+        published versions, and null while none of its versions is `latest`.
+        Equal to `versionId` unless the request named another one.
+    loaded:
+      deprecated: true
+      type: boolean
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    archived:
+      deprecated: true
+      type: boolean
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    description:
+      type: string
+      description: Package description
+    location:
+      type: string
+      description:
+        Package location. A LOCAL path must start with `./`, `../`, `~/`,
+        or `/`; a `./` or `../` path resolves against the config file's
+        directory, and `~/` against the home directory. Anything else is
+        read as a remote URI (github, s3, gcs, https), so a bare name like
+        `sales` is not local and the package is skipped with
+        "Invalid package path" in the server's loadErrors. At boot a local
+        package is COPIED into publisher_data/ and the copy is served, so
+        edits to the source directory are not read; starting the server
+        with `--watch-env <env>` mounts local packages in place (symlink)
+        and live-reloads them instead. The mount is chosen when the
+        environment is first loaded from config, so adding `--watch-env`
+        to a later boot needs `--init` to re-mount a package already
+        copied. On an update, a `location` equal to the one the package
+        was installed from is a metadata update and nothing is fetched; a
+        different one reinstalls the package from it, and an update that
+        arrives while an install is in progress waits for it and is decided
+        against the copy that install leaves resident. To fetch the same
+        location again, reload the package (`GET …?reload=true`). The
+        location a package was installed from is recorded by the server
+        when it installs it and read back from that record; a `location`
+        written into a package's own `publisher.json` is not.
+    scope:
+      type: string
+      enum:
+        - version
+        - package
+      default: package
+      description: >-
+        Package-level Malloy Persistence scope mode, declared once in
+        publisher.json as `materialization.scope` (a root-level `scope`
+        is still read, with a deprecation warning, and must agree with
+        it) and applied uniformly to every persist source and index in
+        the package. `package` (the default) =
+        persisted artifacts are package-scoped: reused across the package's
+        published versions whenever they still satisfy freshness. `version`
+        = version-scoped: each artifact is owned by one published version.
+        There is no per-source/per-dimension scope. A
+        `materialization.schedule` cron holds in either scope: under
+        `package` it fires once, for the newest active version, since the
+        versions share their tables. Emitted whenever the package is
+        loaded; defaults to `package` when the manifest omits it.
+    explores:
+      type: array
+      deprecated: true
+      items:
+        type: string
+      description: >-
+        The package's discovery surface and query boundary: model file
+        paths relative to the package root. Only these models are listed
+        via `listModels()`, and the surface is the union of their
+        `export {}` closures. Every other .malloy file still compiles for
+        import/join resolution but is hidden. Reports are always listed
+        regardless of this field, and a report needs no listing: a report
+        listed here reads the surface and adds nothing to it, and the
+        package warns about it (`report-on-surface`). An untagged file
+        that is listed is an ordinary surface file, wherever it lives.
+        DEPRECATED, still honored. Every non-empty value gets a load
+        warning naming the replacement: a root `index.malloy` that imports
+        the listed files and exports what they publish. `[]` is deprecated
+        too: beside an `index.malloy` it stops that file from limiting
+        what the package publishes (the fix is to rename `index.malloy`
+        and delete this key), and without one it does nothing.
+        A value that is not a list of strings refuses the package load
+        (424).
+        This value MAY have been derived by the server from a root
+        `index.malloy` rather than written by the package author, and the
+        response does not distinguish the two — deliberately, because
+        nothing downstream treats them differently. An explicit key always
+        wins over `index.malloy`. A package is uncurated only when it has
+        neither this key nor a root `index.malloy`.
+    exploresWarnings:
+      type: array
+      readOnly: true
+      items:
+        type: string
+      description: >-
+        Actionable messages for declared explores that do not resolve to
+        a real model in this package (e.g. a misspelled path, or a notebook
+        listed as an explore). Server-computed and read-only: it is
+        ignored on create/update requests and only ever returned in
+        responses. Present only when there are such problems. Loading is
+        fail-safe — the unresolved entry simply lists nothing rather than
+        exposing everything — so this is the signal that a package is
+        misconfigured; publishing such a package is rejected.
+    materializationSummary:
+      readOnly: true
+      $ref: "#/components/schemas/MaterializationSummary"
+      description: >-
+        Set only on the response of a reload (`?reload=true`) or a dry-run
+        publish (`?dryRun=true`), when the package materializes anything:
+        each materialized item, with its tier, destination, state, whether
+        queries are answered from it, and why not. A dry run builds and
+        binds nothing, so none of its items is `bound` or `serves`.
+        Ignored on create and update requests.
+    warnings:
+      type: array
+      readOnly: true
+      description: >-
+        Non-fatal findings collected when the package loaded, none of which
+        stop the model compiling or the package loading. Render-tag
+        findings: a render annotation (e.g. `# big_value`, `# currency` or
+        `# colspan`) the renderer cannot apply as written, either malformed
+        for the field it sits on, so it renders as "[object Object]" or an
+        inline error at query time, or inert where it sits and silently
+        ignored. Materialization
+        findings: a `storage=` declaration rewritten into an extract
+        (`storage-rewritten`) and each key of it translated or dropped
+        (`storage-rewritten-key`), a `#@ persist`
+        source that was not recognized as materializable, a `#@ persist`
+        REFUSED by the compile-time eligibility gate (one entry per
+        `BuildPlan.refusedSources` member, carrying that gate's own message),
+        a persist-target collision, and materialization-config problems that
+        degrade attribution. A refusal is the one materialization finding the
+        build plan cannot also be read for: a refused
+        source is ABSENT from `BuildPlan.sources`, so nothing there records
+        that the annotation was written at all. Discovery findings: a model
+        on the package's surface whose export closure surfaces no sources or
+        named queries, so it lists as empty and renders a blank page; a
+        surface whose every model failed to compile, so every model in the
+        package answers 404 by name; and, on the reload that caused it, a
+        package that had a surface and now has none, so every source that
+        surface hid is listed and queryable by name again. Manifest
+        findings: each deprecated use of `explores` or of
+        `queryableSources: "declared"`, and a root file such as
+        `Index.malloy` that differs from `index.malloy` only in case and
+        so is ignored. A root `index.malloy` with no manifest keys gets no
+        warning. Report findings (one lint pass per report, of either
+        layout, wherever it lives): a file whose artifact tag does not
+        parse or does not describe a report, a tile or suggest query that
+        does not resolve, a `# drill` naming a destination that is not a
+        report, and a tile, single query or filter suggest that reads a
+        source the surface does not export, so it won't load. A `# drill`
+        destination is a path from the package root (a bare name is a file
+        at the root); one that names no report is unresolved (`error`).
+        Curation findings: a root `index.malloy` carrying an artifact tag,
+        which is ignored (`index-is-not-a-report`, `error`); and a report
+        that `index.malloy` imports or `explores` lists
+        (`report-on-surface`, `warn`). Two report findings are about
+        Publisher rather than about the package: one when a file carrying
+        an artifact tag could not be read and so is not served at all, and
+        one when the lint stops early, in which case the list must be read
+        as incomplete rather than as a clean package. A linear report whose
+        cells could not be read gets a finding that names the line and the
+        fix and is reported with severity `error`, because it is served
+        with that error instead of opening. The per-file report findings
+        each name their line and the fix and carry a `code`; they are
+        computed at discovery and are also returned by `/compile` at file
+        and package scope. These codes are `error` and fail `/compile`:
+        `report-markdown-opener-text` (more than a
+        name after `(markdown)` on a block's opener),
+        `report-markdown-attached-nowhere` (a `#(markdown)` annotation
+        with no statement to take it), `report-artifact-unparsed` (an
+        `## artifact` tag does not parse), and `report-cells-unreadable`
+        (the reader could not read a linear report's cells), plus
+        `report-kind-removed` (a tag that sets `kind=`, which is no longer
+        read, so the file is not a report; the finding names the `layout=`
+        to write), `report-cells-removed` (a linear tag that lists no
+        `tiles`, the retired `run:` cell format, so the file is not a
+        report; the fix is to list its tiles in `tiles=[…]`) and
+        `report-layout-unknown` (a `layout=` other than `grid` or
+        `linear`). The rest are `warn` (a mistyped `(markdown)` opener, a
+        block that never closes, and similar).
+        Skill set and workflow findings, all `warn`, each with a `code`
+        and, except the last, a `subject`: `workflow-not-served` (`subject`
+        the workflow's name) for each workflow the manifest declares that is
+        not served, with the reason in `message`; `skill-set-not-served`
+        (the set's name) for each skill set it declares that is not served;
+        `skill-shadowed` (the workflow's name) for a skill name two of a
+        workflow's sets both hold; once per skill set, each finding of the
+        set (`subject` the set's name): `skill-file-skipped` for a served
+        skill that has a file of its directory left out (a skipped
+        reference or asset, a file `get_skill` may not return whole),
+        and `skill-finding` for any other: a skill that is not served
+        (unreadable or linked-out `SKILL.md`, a frontmatter `name` that is
+        not its directory name, a directory name that breaks the name rule
+        or differs from another's only by case, an `assets/` that breaks a
+        rule, a skill whose `assets/` the `publisher.json` search
+        cannot finish within the set's budget, or that comes after one that
+        spent it, a `SKILL.md` past the set's inline budget), a skill served with a
+        gap (no `description`, frontmatter that is not valid YAML), a set
+        that holds no skills, a set past its skill cap, a skill named like a
+        bundled skill that the set's `overrides` does not list (in a set
+        that is not `default`, any such skill), a bad `overrides` value,
+        an `overrides` name that matches no skill the set serves, and an
+        `overrides` on a set that is not `default`; and `skill-sets-not-served` (no `subject`) when
+        the walk failed, or the declaration could not be read at all (a
+        `skillSets` or `workflows` that is not an object, or a declaration
+        too large or too deeply nested), so no skill set or workflow is
+        served until the package reloads. A declaration with more than 32
+        skill sets or 64 workflows is refused whole, and each declared
+        name, the first 100 of each kind, gets its own `skill-set-not-served`
+        or `workflow-not-served`, and past 100 of a kind one
+        `skill-sets-not-served` follows them. A `SkillSet.warnings` carries the set's own
+        findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
+        Hard-break findings, all `warn`, each with a `code`: a manifest
+        that declares `agents`, which is no longer read
+        (`package-agents-not-read`), and a root `skills/` directory that no
+        declared skill set reads, which is no longer read
+        (`package-skills-dir-not-read`).
+        Deprecated-format findings, all `warn`: each `.malloynb` notebook
+        (`model` is its path), and each source a file declares deprecated
+        `#(filter)` annotations on (`model` is that file, `subject` the
+        source; a source that only inherits or imports a filter is not
+        reported). Both still load and run.
+        Server-computed and read-only:
+        ignored on
+        create/update requests and only returned in responses. Present only
+        when there are such findings.
+
+
+        **Almost every `#(rollup)` that cannot be honored REJECTS A
+        PUBLISH — a 400 at publish or PATCH — and fails a load thereafter.**
+        The two access-modifier violations are the exception: they warn at
+        BOTH gates and appear in this array. See the split below.
+        Rejected are a `#(rollup)` anywhere but on a measure;
+        a `#(rollup)` with no `grain=`; `#@ preaggregate` and
+        `#(preaggregate)`, its retired spellings (`preaggregate-retired`,
+        saying to write `#(rollup)` with the same keys);
+        a grain naming anything but a dimension the base source itself
+        declares, which rules out an inline time truncation such as
+        `order_time.day`; a measure that cannot be correctly
+        re-aggregated to a coarser grain, whether because its aggregate has no
+        exact merge function (a distinct count `count(x)` whose `x` is not in
+        the grain, `median`, percentiles, `mode`,
+        and `avg` until it is decomposed) or because it carries its own filter,
+        an ungrouping (`all`, `exclude`), or a required group-by; a measure
+        whose expression cannot be POSITIVELY classified as re-aggregatable,
+        which fails closed rather than being guessed at; a base source with a
+        FAN-OUT join (`join_many` or `join_cross`), which can multiply rows,
+        while a `join_one` is permitted and a measure aggregating through one
+        is served normally; a base source that already fails persist eligibility (unbound
+        parameters, `given` references, authorize gates); `sharing=` or
+        `schedule=` at the resource level; and a synthesized rollup name that
+        collides with an existing model object.
+
+
+        WARNED rather than rejected, at publish and at load alike, is a
+        `#(rollup)` on a measure the source does not publicly expose, or
+        a grain naming a hidden dimension — a rollup STORES its grain and each
+        measure's partial, and the stored table is served under the base's name without
+        the source's field visibility applying to it. Each names the measure
+        and the fix.
+
+
+        Refusing rather than silently dropping the measure is the deliberate
+        choice. A dropped measure is not served from the rollup at ANY grain,
+        so the declaration would have no effect whatsoever while still reading
+        as applied — and the build cost of the rollup would still be paid. An
+        author who writes `#(rollup)` on a measure that cannot be rolled
+        up has made a modeling mistake, and an error is where a mistake
+        belongs.
+
+
+        The same verdict is enforced at LOAD for every violation EXCEPT the
+        two access-modifier ones, so a package whose declarations stopped
+        being honorable does not load at all: it is absent from its
+        environment and reported in `ServerStatus.loadErrors`. Worth knowing
+        because whether a measure can be re-aggregated is derived from the
+        compiled model, so a Malloy version change can in principle reclassify
+        a measure that published cleanly long before. That surfaces as a
+        package that stops loading rather than as a package quietly serving
+        without its rollups — louder, and deliberately so, since the
+        alternative is paying for rollups that answer nothing.
+
+
+        The two access-modifier violations are the deliberate exception, and
+        for two reasons rather than a lesser severity. They WARN at publish and
+        at load alike and appear in this array. First, a package annotating a
+        hidden field published and loaded before this rule existed — refusing
+        it would stop an already-published package from doing either because a
+        new validation was
+        added, which is not a thing a server upgrade may do. Second, the
+        refusal was unfollowable: an annotation INHERITED onto a source that
+        then hides the measure raises it, while that source produces no plan at
+        all and nothing is exposed, so the advice to make the field public or
+        drop the annotation asks an author to give up either the hiding or the
+        rollup over a model that was already safe.
+
+
+        Warning is safe here and would not be for the others: what keeps a
+        hidden field out of a rollup is that the planner refuses to plan one at
+        all, so no table is built and nothing can be served whether or not
+        anyone reads the message. For the other violations the refusal IS the
+        enforcement, which is why they stay fatal.
+      items:
+        $ref: "#/components/schemas/PackageWarning"
+    queryableSources:
+      type: string
+      deprecated: true
+      enum:
+        - declared
+        - all
+      description: >-
+        Controls whether the discovery surface is also a query boundary.
+        `"declared"` (the default) makes queryable == discoverable: when the
+        package has a surface (a root `index.malloy`, or `explores`), only
+        the surface's model files are valid query entry points, and the
+        queryable sources are the union of those files' `export {}`
+        closures — so a source exported by any listed
+        file stays queryable whichever listed model path the request
+        addresses it through. Admission is by declaration, not by name: a
+        request clears only when the model it names resolves the name to the
+        very source a listed file exported, so a same-named source declared
+        in a hidden file is not admitted by the coincidence. Every other
+        source still compiles, imports, joins, and extends but is not
+        directly queryable (denied with 404).
+        The `/compile` endpoint is exempt (compile is the authoring loop;
+        the boundary is discovery curation, not access control — for
+        confidentiality use `#(authorize)`, which gates compile too).
+        A source that is both hidden and authorize-gated still answers
+        `/compile` with the generic 404, so the exemption cannot be used to
+        enumerate gated names.
+        `"all"` decouples the axes: the surface gates discovery only, every
+        compiled source stays directly queryable, and model files off the
+        surface are returned by path. The two modes are equivalent
+        (everything queryable) only where there is no curated surface at
+        all, which means no `explores` AND no root
+        `index.malloy` — a package with that file has a surface whether or
+        not the key is present. Invalid values fall back to `"declared"`.
+        Identity-based access is a separate concern — see `#(authorize)`
+        and `#(access_filter)`.
+        `"declared"` is DEPRECATED: it is already the default, so the key
+        changes nothing, and writing it gets a load warning saying to
+        delete it. `"all"` is supported, with no warning, and works beside
+        a root `index.malloy`. It is the one way to hide an
+        `#(authorize)`-gated source from listings while authorized callers
+        can still query it by name.
+    manifestLocation:
+      type: ["string", "null"]
+      description: |
+        Where the externally-computed manifest for this package is: a gs://
+        or s3:// URI, a file:// URL, or an absolute path on this server (a
+        mounted volume). On (re)load the publisher reads it and binds
+        persist references (sourceEntityId -> physicalTableName). Null =
+        serve live. For a package with published versions, a relative path
+        is refused with 400.
+    queryMetadata:
+      oneOf:
+        - $ref: "#/components/schemas/QueryMetadata"
+        - type: "null"
+      description: |
+        The package-level layer of per-query metadata. Applies to every
+        statement the package's sources issue — a served query as much as a
+        build — and is overridden per property by a model-file, source or
+        per-request declaration.
+
+        **This is the canonical home, here and in `publisher.json`.**
+        `materialization.queryMetadata` is the original one and is
+        DEPRECATED: the properties are not a build setting, so carrying them
+        inside the build-policy block described a scope the feature does not
+        have.
+
+        Both are populated on read and both are accepted on write, so a
+        client can migrate on its own schedule. On write the canonical field
+        wins if a request sends both; in the manifest, the two declaring
+        different bags warns and the root wins, rather than failing the load
+        the way a conflicting `scope` does — a tag is observability only and
+        must never be the reason a package refuses to load.
+
+        Omitting this on a PATCH preserves the package's existing tags, and
+        so does sending null — a client that serializes unset fields as null
+        must not untag a package by accident. Send an empty object to clear.
+    materialization:
+      oneOf:
+        - $ref: "#/components/schemas/PackageMaterializationConfig"
+        - type: "null"
+      description: |
+        Package-level Malloy Persistence policy declared in
+        publisher.json. The control plane reads it to drive scheduled
+        re-materialization. The object is present whenever the package has
+        loaded — with `schedule: null` when the manifest declares no
+        schedule — so the caller can treat object-present as the
+        authoritative manifest policy. Null/absent only when package
+        metadata is unavailable for this request (not loaded), which the
+        caller must treat as "unknown", not as a removal.
+    manifestBindingStatus:
+      deprecated: true
+      type: string
+      readOnly: true
+      enum:
+        - unbound
+        - bound
+        - bind_failed
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestBindingStatus`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    manifestEntryCount:
+      deprecated: true
+      type: integer
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.manifestEntryCount`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    boundManifestUri:
+      deprecated: true
+      type: ["string", "null"]
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    boundManifestDigest:
+      type: ["string", "null"]
+      readOnly: true
+      description: >-
+        The sha256 (hex) of the bound manifest's bytes. Read it from `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestDigest`) or the package's entry in `GET /status`; present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on.
+    status:
+      deprecated: true
+      allOf:
+        - $ref: "#/components/schemas/PackageStatus"
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    contractLocation:
+      type: string
+      minLength: 1
+      writeOnly: true
+      description: >-
+        Only an absent field names none: an empty string or a null is
+        refused with 400, as the manifest bind refuses them.
+        On a publish (`POST …/packages` with a `location`): where the
+        version's host keeps its input contract (docs/inputs.md, §2),
+        holding the `contract` an earlier publish of the version returned:
+        under this server's package storage or a root of the
+        `contractLocationRoots` setting (a gs:// or s3:// prefix, an Azure
+        Blob Storage prefix, or an absolute path), matched by whole path
+        segments. A location the
+        request names (a `manifestLocation` included) never widens where it
+        may be. The load
+        reads it in place of capturing its own, so every replica checks
+        against the same capture. Anything else is refused with 400
+        `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
+        there, a directory or other non-file, over the size limit, not JSON, or JSON that is not a
+        contract; any other read failure, such
+        as a permission denial, is a 500, and a transient one only once
+        retried with backoff) is refused with 400
+        `CONTRACT_UNREADABLE`, and nothing is published. A contract this
+        release cannot fully decode (an input it cannot read, or a later
+        `formatVersion`) publishes: that part compiles live, with the
+        warning `load-contract-unreadable`.
+    bindingRecord:
+      allOf:
+        - $ref: "#/components/schemas/BindingRecord"
+      writeOnly: true
+      description: >-
+        On a publish (`POST …/packages` with a `location`): the version's
+        binding record with its generation (docs/inputs.md, §3, I16), so a
+        new replica starts converged. It is applied to the copy the
+        placement serves, right after its load and before the publish
+        checks, as a push (`PUT …/versions/{versionId}/inputs`) applies
+        it: its refused and healed flags, then its generation. A record no
+        newer than the generation applied is passed over, the applied one
+        standing. One naming a handle the version does not read, a
+        binding-target change, or one for a version loaded with no input
+        contract is refused with 400, and the version is not published.
+        The gateway admits it on the host's path only.
+    contract:
+      readOnly: true
+      allOf:
+        - $ref: "#/components/schemas/ContractForms"
+      description: >-
+        Present only on the answer to a load that captured the version's
+        input contract (a publish or its dry run with no
+        `contractLocation`, and the capture load, `reload=true&strict=true`):
+        the contract in both forms, for a host to keep as a per-version
+        artifact and name as `contractLocation` on every later placement,
+        bind and reload. Publisher never writes it into the package.
+    inferredContracts:
+      type: array
+      readOnly: true
+      description: >-
+        Present only on the answer to a publish (`POST …/packages` with a
+        `location`), its dry run (`?dryRun=true`) and the capture load
+        (`GET …?reload=true&strict=true`): the contract
+        Publisher inferred for each table and `.sql()` source the version
+        reads (docs/inputs.md, §2), the columns it depends on with their
+        Malloy types, number kinds and native types. A column outside it
+        can change without effect. Never a finding. Present whenever the
+        version has a contract, captured by this load or read from the
+        store or its `contractLocation`; absent when it has none. A
+        `virtual()` handle's contract is the type
+        its author declared, so it is listed only in `inputs`.
+      items:
+        $ref: "#/components/schemas/InferredContract"
+    inputs:
+      type: array
+      readOnly: true
+      description: >-
+        Present only on the answer to a publish, its dry run and the capture
+        load: one row per
+        input the version reads, keyed by connection and handle (the table
+        path for a `table()`, the handle of a `virtual()`), with what it
+        resolved to and why, and its contract's origin (docs/inputs.md,
+        §3). Every handle resolves by the runtime default, the handle read
+        as a table path, until environment bindings exist.
+      items:
+        $ref: "#/components/schemas/PackageInput"
+    serveVerdicts:
+      type: array
+      readOnly: true
+      description: >-
+        Present only on the answer to `POST …/packages?dryRun=true`: the
+        serve verdict of each source the package would materialize, as
+        `PackageServingState.serveVerdicts` reports it once published,
+        plus each stored source's named views compiled against a serve
+        shape declared from the plan's output columns, which needs no
+        built table, and, since 0.25.0, each `#(extract)` its load did not
+        refuse (`tier` `extract`, `awaiting_build`). A served package reports its verdicts at
+        `GET …/packages/{packageName}/status`.
+      items:
+        $ref: "#/components/schemas/ServeVerdict"
+    buildPlan:
+      deprecated: true
+      oneOf:
+        - $ref: "#/components/schemas/BuildPlan"
+        - type: "null"
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/build-plan`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+
+        Server-computed, read-only: the persist build plan for this package
+        version (per-source sourceEntityId, output columns, build SQL,
+        dependency graphs), exposed as a deterministic property of the
+        compiled package.
+        A caller reads it at `GET …/packages/{packageName}/build-plan` (a dry
+        run's response still carries its preview here), assigns physical
+        names/identity per source, and issues a single build call (see
+        `CreateMaterializationRequest.buildInstructions`). The plan is a pure
+        function of the compiled model + connection config (no warehouse
+        access), so it is stable for a given (package version, connection
+        config). Null only when the package declares no persist source.
+    embeddingIndex:
+      deprecated: true
+      oneOf:
+        - $ref: "#/components/schemas/PackageEmbeddingIndex"
+        - type: "null"
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/embedding-index`. Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+    classification:
+      deprecated: true
+      allOf:
+        - $ref: "#/components/schemas/ClassificationSummary"
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/classification`. On the single-package read only (never a listing or `GET /status`), absent when nothing published is classified, and only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+
+        Server-computed, read-only: the state of this package's semantic
+        discovery index, which is what `get_context` ranks against
+        when an embedding provider is configured. `status: lexical` when
+        the server has no provider, because there is no index to describe.
+    reloadMode:
+      type: string
+      enum: [recompiled, reinstalled, unchanged]
+      readOnly: true
+      description: >-
+        Which path a `?reload=true` took, present only on that response.
+        `recompiled`: the package's files on disk were compiled again.
+        `reinstalled`: the package was fetched again from its install
+        location, which overwrites on-disk edits. `unchanged`: the package
+        is a published version, which is immutable, so nothing was
+        recompiled or fetched and an edit on disk was not applied.
+    servedRevision:
+      deprecated: true
+      type: string
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.servedRevision`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
+    sourceContentSha:
+      deprecated: true
+      type: string
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.sourceContentSha`). Always present on a `?reload=true` response, as that reload's receipt. Otherwise present only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it from all but the reload response.
+    secureGivens:
+      deprecated: true
+      type: array
+      readOnly: true
+      description: >-
+        **Moved** to `GET …/packages/{packageName}/entities`, where each model's `givens` carries `secure` (`.malloy` models only). Present here only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
+
+        Server-computed, read-only: every `#(secure)` given the package's
+        compiled models surface, so a host that sets those values learns
+        which ones to set from the load response without compiling the
+        package itself.
+
+
+        Collected from every `.malloy` model and `.malloynb` notebook in
+        the package, files outside `explores` included. A model's givens
+        are the ones its `CompiledModel.givens` reports, so a given
+        declared in one file and imported by another is listed under both;
+        a notebook's are those of the model its cells build up to. One
+        entry per distinct `name` and `type`, sorted by `name` then `type`;
+        a name declared with two types is two entries. It always describes
+        the models the package is serving now, so a reload that changes
+        them changes it.
+
+
+        Present, possibly empty, on a loaded package whose every model and
+        notebook compiled, so `[]` means the package declares no secure
+        given. Absent when the list cannot be known to be complete: when
+        any model or notebook in the package failed to compile (a reload
+        keeps serving the files that did), or when the server does not
+        report it, as on a listing entry for a package that is not loaded.
+        Treat absent as unknown, never as none. It cannot be set: a PATCH
+        body carrying it is ignored.
+      items:
+        $ref: "#/components/schemas/SecureGivenSummary"

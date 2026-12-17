@@ -1,0 +1,30 @@
+SkillSetAsset:
+  type: object
+  readOnly: true
+  description: >-
+    A file of a skill's directory that is not inlined, for an agent to copy
+    and not read: a script, a template, an asset, or Markdown past the
+    inline budget, text or binary, anywhere in the skill but `SKILL.md`. A
+    skill's `.skillignore` decides which files the skill has. Listed
+    without its contents; fetch a text one with
+    `GET .../skill-sets/{skillSetName}/skills/{path}`, which
+    answers a binary one with a message naming its size.
+  properties:
+    relative_filepath:
+      type: string
+      description: "`<skill>/<path>`, relative to the set's folder."
+    bytes:
+      type: integer
+      description: >-
+        Size of the file on disk in bytes, under 1 MiB. The file is served
+        unchanged, so this is also its size when fetched.
+    sha256:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: >-
+        SHA-256 of the file's bytes, in bare hex as `sha256sum` prints it,
+        unlike the set's `digest`, which carries the `sha256:` prefix.
+  required:
+    - relative_filepath
+    - bytes
+    - sha256

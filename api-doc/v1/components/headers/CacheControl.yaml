@@ -1,0 +1,6 @@
+CacheControl:
+  description: "`private, no-cache` on every read, which a client may store but must revalidate with `If-None-Match`,
+    since a compiled model under a concrete version can still change with `:reload`; `no-store` on `/status`, a
+    current snapshot. Always `private`, because the gateway in front authenticates the caller."
+  schema:
+    type: string

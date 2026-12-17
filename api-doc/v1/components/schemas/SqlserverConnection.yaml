@@ -1,0 +1,72 @@
+SqlserverConnection:
+  type: object
+  description: "Microsoft SQL Server connection configuration: a SQL Server login or a Microsoft Entra
+    service principal, over TCP. Field names are the
+    connector's own (`@malloydata/db-sqlserver`), so a value here reaches the driver unchanged, except `authMethod`,
+    named as every connection names it, which the server maps to the connector's `authentication`. The dialect is
+    experimental upstream; Publisher accepts it on the model author's behalf, so a model needs no `##!
+    experimental.dialect.sqlserver` pragma. The connection is read-only: a `#@ persist` on a SQL Server source is
+    refused at load (see `RefusedSource.reason`)."
+  properties:
+    server:
+      type: string
+      description: SQL Server host name or IP address
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: TCP port; the server uses 1433 when it is absent. Not used when `instanceName` is set, and
+        omitted with it.
+    database:
+      type: string
+      description: Name of the database to open
+    user:
+      type: string
+      description: SQL Server login name
+    password:
+      type: string
+      description: SQL Server login password
+      writeOnly: true
+    authMethod:
+      type: string
+      enum: [password, service_principal]
+      default: password
+      description: >-
+        How the connection signs in. `password` (the default) is a SQL Server
+        login with `user` and `password`. `service_principal` signs
+        in as a Microsoft Entra application with `tenantId`, `clientId` and
+        `clientSecret`, which Azure SQL and the Microsoft Fabric SQL
+        analytics endpoint require. An update to a connection that uses
+        `service_principal` must name `authMethod` whenever it
+        sends `sqlserverConnection`; one that leaves it out is refused with
+        400, since it would make the connection a SQL login.
+    tenantId:
+      type: string
+      description: Microsoft Entra tenant (directory) ID, for `authMethod` `service_principal`
+    clientId:
+      type: string
+      description: Microsoft Entra application (client) ID, for `authMethod` `service_principal`
+    clientSecret:
+      type: string
+      description: Microsoft Entra client secret, for `authMethod` `service_principal`
+      writeOnly: true
+    encrypt:
+      type: boolean
+      default: true
+      description: Encrypt the connection with TLS. On when omitted, as the driver defaults it; a server that requires
+        encryption refuses a connection with it off.
+    trustServerCertificate:
+      type: boolean
+      default: false
+      description: Accept a server certificate the client cannot verify, such as a self-signed one on a local or test server.
+        Off when omitted. Leave it off for any server you do not control; a certificate the client cannot verify
+        then fails the connection rather than being trusted.
+    hostNameInCertificate:
+      type: string
+      description: The host name the server's certificate is issued to, when it is not `server` (a server reached by IP
+        address, or through a tunnel). Checked against the certificate when `encrypt` is on and
+        `trustServerCertificate` is off.
+    instanceName:
+      type: string
+      description: A named instance, located through the SQL Browser service (UDP 1434); `port` is then not used.
+  additionalProperties: false

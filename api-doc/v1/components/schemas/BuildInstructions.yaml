@@ -1,0 +1,21 @@
+BuildInstructions:
+  type: object
+  description: An orchestrated run's orders, derived from the version's build plan.
+  required:
+    - sources
+  properties:
+    sources:
+      type: array
+      items:
+        $ref: "#/components/schemas/BuildInstruction"
+    upstreamTables:
+      type: array
+      description: Already-materialized upstreams the built sources may read but which this run does not rebuild.
+      items:
+        $ref: "#/components/schemas/UpstreamTable"
+    incrementalBoundaries:
+      type: array
+      description: The incremental boundaries for this run, supplied by a caller that owns the ledger. Present (even empty),
+        it replaces the server's.
+      items:
+        $ref: "#/components/schemas/IncrementalBoundaryInput"

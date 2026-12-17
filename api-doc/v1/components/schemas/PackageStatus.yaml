@@ -1,0 +1,24 @@
+PackageStatus:
+  type: object
+  description: One package on `/status`, with every version of it this server knows.
+  required:
+    - resource
+    - name
+    - versions
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      description: The package record's path (`…/packages/{packageName}`), which `GET` reads as a `Package`.
+      readOnly: true
+    name:
+      type: string
+    latestVersionId:
+      $ref: "#/components/schemas/VersionId"
+      description: Absent while no version is latest, which under `ServerStatus.versionPromotion` `explicit` lasts until one
+        is set.
+    versions:
+      type: array
+      description: One entry per version this server knows, loaded or not.
+      items:
+        $ref: "#/components/schemas/VersionStatus"
+  readOnly: true

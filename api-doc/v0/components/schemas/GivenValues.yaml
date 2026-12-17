@@ -1,0 +1,12 @@
+GivenValues:
+  type: object
+  description: |
+    Given *values* keyed by given name: what a caller sends, as distinct
+    from `Given`, which describes what the model *accepts*. A collection of
+    declarations is a plain array of `Given`, never this.
+
+    Values are decoded and must match the declared type: a `number` given
+    takes a JSON number, a `date` takes a bare `YYYY-MM-DD` string, a
+    `timestamp` an ISO string with no zone, a `timestamptz` a full ISO
+    string. `EncodedGivenValues` is the string-encoded counterpart.
+  additionalProperties: true

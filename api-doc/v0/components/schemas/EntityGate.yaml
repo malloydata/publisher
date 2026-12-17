@@ -1,0 +1,25 @@
+EntityGate:
+  type: object
+  readOnly: true
+  required:
+    - expression
+    - givenNames
+  properties:
+    expression:
+      type: string
+    givenNames:
+      type: array
+      items:
+        type: string
+      description: The `$NAME` givens the expression references.
+    route:
+      type: string
+      description: "`authorize` or `access_filter`."
+    terms:
+      type: array
+      description: >-
+        On an `access_filter` gate, its `field <op> $GIVEN` terms, present
+        only when the source's whole row filter reduces to such terms on
+        queryable fields.
+      items:
+        $ref: "#/components/schemas/EntityGateTerm"

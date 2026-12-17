@@ -1,0 +1,6 @@
+ReportLayout:
+  type: string
+  enum:
+    - grid
+    - linear
+  description: "How a report is laid out: `grid`, a dashboard scanned at a glance, or `linear`, one column read top to bottom."

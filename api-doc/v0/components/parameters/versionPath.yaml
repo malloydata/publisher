@@ -1,0 +1,9 @@
+versionPath:
+  name: versionId
+  in: path
+  required: true
+  description: |
+    A published version of the package, a semantic version such as `1.2.0`.
+    Percent-encode build metadata (`+` as `%2B`).
+  schema:
+    $ref: "#/components/schemas/VersionIdPattern"

@@ -1,0 +1,30 @@
+QueryPathServer:
+  type: object
+  description: What answered the query.
+  required:
+    - kind
+  properties:
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    extracts:
+      type: array
+      minItems: 1
+      description: >-
+        With `kind: extract`, each extract the query read: its
+        target, the table and generation, and that generation's
+        `dataAsOf`, which is the answer's data age. Absent otherwise. When a database table answered
+        beside the extracts, `tableId` names that table too;
+        `dataAsOf` is left out, since each extract carries its own.
+      items:
+        $ref: "#/components/schemas/QueryPathExtract"
+    tableId:
+      type: string
+      description: The table that answered. Each generation of a table is its own table, so this also names the generation.
+        Absent when `kind` is `live`.
+    dataAsOf:
+      type: string
+      format: date-time
+      description: The moment the table's rows reflect, as on its manifest entry. Absent when `kind` is `live`, whose rows are
+        read now, or when the manifest entry does not record it.
+      readOnly: true
+  readOnly: true

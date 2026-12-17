@@ -1,0 +1,19 @@
+SourceSchema:
+  type: object
+  readOnly: true
+  required:
+    - name
+    - annotations
+    - fields
+  properties:
+    name:
+      type: string
+    annotations:
+      type: array
+      items:
+        type: string
+      description: The annotations declared on the source itself.
+    fields:
+      type: array
+      items:
+        $ref: "#/components/schemas/SourceSchemaField"

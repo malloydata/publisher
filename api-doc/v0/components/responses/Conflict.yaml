@@ -1,0 +1,86 @@
+Conflict:
+  description: |
+    The request conflicts with the package's current state. `reason` says
+    which conflict:
+      * STORED_DATA_MISSING: a data file of a stored table or an extract
+        the query read is gone from its database's storage (deleted under
+        it). The query and the model are fine; a retry on any replica
+        fails the same way, and it answers once the table is rebuilt. The
+        body names the source read and no storage path.
+      * VERSION_CONFLICT: the version is already published with different
+        content. Bump the `version` in publisher.json and publish again.
+      * PACKAGE_IS_VERSIONED: the package has published versions, which are
+        immutable, so it cannot be changed in place.
+      * PACKAGE_NAME_CASE_CONFLICT: a publish named a package whose name
+        differs only in letter case from one the environment holds. Publish
+        under that spelling, or choose a name that differs in more than case.
+      * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
+        package with no versions, which is not installed in place. Publish the
+        location as a version instead.
+      * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
+        the location it was installed from on reload, which would discard
+        the change. Make it in the package's source and reload.
+      * FILE_EXISTS: a create-only report write found a file at the path.
+        Choose another path.
+      * VERSION_IS_LATEST: the version is the package's `latest` and cannot
+        be archived, or deleted while other versions remain. Move `latest` first.
+      * VERSION_IS_LAST_ACTIVE: the version is the package's last one in
+        service and cannot be archived, or deleted while archived versions
+        remain. Delete the package instead.
+      * VERSION_BUILDING: a materialization of the version is running, and
+        archiving or deleting it would drop the tables it is writing. Wait for
+        it, or stop it.
+      * BUILD_PLAN_UNAVAILABLE: the package's build plan could not be
+        derived when it loaded. Reload the package; retrying the read does
+        not help.
+      * SKILL_SETS_UNAVAILABLE: the package's skill sets could not be read
+        when it loaded, so its skill sets and workflows are not served,
+        nor are the skills routes and `get_skill` when it declares a
+        `default` set, bundled names included, because a `default` skill
+        can replace a bundled one. Reload the package; retrying the read
+        does not help.
+      * INDEX_SOURCE_UNBUILT: a query with `queryClass: index` on a source
+        that declares a stored table of its own, with no ready table of it
+        bound. Retry once the table is built; `unbuiltReason` says why it
+        is not ready.
+      * EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED: deprecated and never sent
+        since 0.25.0. A query that reads an extract with no table for its
+        target here, or one refused when the package loaded, answers
+        SOURCE_REFUSED; `finding.code` says which.
+      * SOURCE_REFUSED: a query read a source of a published version that
+        no binding satisfies (docs/inputs.md, §5): an input it reads (a
+        table it reads, or one a source it extends or joins reads) fails
+        its binding check, or its stored table or extract generation is
+        past its freshness bound and it has no live answer
+        (`load-table-expired`: an extract, a `freshness.fallback` of
+        `refuse`, or a refused upstream), its `refuse` table has never
+        been built (`load-table-unbuilt`), it was taken out for drift
+        or an incompatibility (`load-table-withdrawn`), or two manifest
+        entries claim the compiler key of the table a query reads
+        (`load-table-key-conflict`: the host must send one). `finding`
+        says which, and why.
+        Checked after the gates and before anything runs. It answers
+        again, with no reload, once the check passes or a build lands;
+        the rest of the version serves meanwhile. An extract's reader the
+        extract cannot answer answers this too, since 0.25.0: with
+        `load-table-unbuilt` when no table is built for its target here,
+        the extract's own `extract-*` code when it was refused at load,
+        and `load-table-expired` past its bound, and `extract` names the
+        extract. Not retried on another replica, with one
+        exception: `finding.code` `load-table-unbuilt` with an `extract`
+        object (an extract with no generation bound or visible here) is
+        worth one retry on another replica, which may hold a newer
+        generation. Branch on those two;
+        `load-table-expired` is never retried. Over MCP the same fields
+        are a tool error's `details.finding` and `details.extract`.
+      * MODEL_REFUSED: a query read a model file of a published version
+        that its load refused (docs/inputs.md, §5): the file, or a file it
+        imports (`load-import-refused`), did not compile on a load with no
+        previous model to keep serving. `finding` carries the compile
+        error. The rest of the version serves.
+      * SIMULATION_ACTIVE: the server runs simulated materialization, and
+        the request is a materialization write (see `SimulationActive`).
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

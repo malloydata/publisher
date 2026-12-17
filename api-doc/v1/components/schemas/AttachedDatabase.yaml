@@ -1,0 +1,110 @@
+AttachedDatabase:
+  type: object
+  description: Attached DuckDB database
+  properties:
+    name:
+      type: string
+      pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+      example: sales_db
+      description: "The database's name in the DuckDB session, unique within the connection. It is the entry's identity: an
+        update matches each entry to its stored one by `name`, which is how withheld credentials inside it are
+        kept."
+    type:
+      type: string
+      description: Type of database connection
+      enum:
+        - bigquery
+        - snowflake
+        - postgres
+        - gcs
+        - s3
+        - azure
+    bigquery:
+      type: object
+      description: "A BigQuery project attached read-only. The attach authenticates only with a service account key,
+        whose project it attaches; impersonation, a byte cap and a timeout are not honoured here, so the block does
+        not carry them."
+      required:
+        - serviceAccountKeyJson
+      properties:
+        serviceAccountKeyJson:
+          type: string
+          writeOnly: true
+          description: JSON string containing Google Cloud service account credentials. Required on create.
+      additionalProperties: false
+    snowflake:
+      type: object
+      description: "A Snowflake database attached read-only. The attach authenticates only with a password (no key
+        pair), so `password` is required on create."
+      required:
+        - account
+        - username
+      properties:
+        account:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+          writeOnly: true
+          description: Required on create.
+        database:
+          type: string
+        warehouse:
+          type: string
+        schema:
+          type: string
+        role:
+          type: string
+      additionalProperties: false
+    postgres:
+      type: object
+      description: "A Postgres database attached read-only: `PostgresConnection`'s fields but `proxy`, which an
+        attach does not honour."
+      properties:
+        authMethod:
+          type: string
+          enum:
+            - password
+            - connection_string
+          default: password
+          description: As on `PostgresConnection`.
+        host:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        database:
+          type: string
+        user:
+          type: string
+        password:
+          type: string
+          writeOnly: true
+        connectionString:
+          type: string
+          writeOnly: true
+        sslmode:
+          type: string
+          enum:
+            - disable
+            - no-verify
+            - verify-ca
+            - verify-full
+          description: As on `PostgresConnection`; ignored when `connectionString` is set.
+        statementTimeoutMs:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+      additionalProperties: false
+    gcs:
+      $ref: "#/components/schemas/GcsConnection"
+    s3:
+      $ref: "#/components/schemas/S3Connection"
+    azure:
+      $ref: "#/components/schemas/AzureConnection"
+  required:
+    - name
+    - type
+  additionalProperties: false

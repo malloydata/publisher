@@ -1,0 +1,13 @@
+FieldRollup:
+  type: object
+  readOnly: true
+  description: >-
+    One rollup the build plan stores a measure in: a plan entry with
+    `origin: rollup` whose `preaggregate.measures` names it.
+  required: [grain]
+  properties:
+    grain:
+      type: array
+      items:
+        type: string
+      description: The entry's `preaggregate.grainDimensions`.

@@ -1,0 +1,189 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/skill-sets:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: list-skill-sets
+    tags:
+      - skill-sets
+    summary: List the skill sets the version serves
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). Every set
+      the `publisher.json`'s `skillSets` object declares and that passed validation, by name, whether or not a workflow
+      lists it. A set that failed validation is not listed; `VersionStatus.warnings` say why.
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of skill set summaries, by name.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillSetList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/skill-sets/{skillSetName}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/skillSetName"
+  get:
+    operationId: get-skill-set
+    tags:
+      - skill-sets
+    summary: Read a skill set, whole
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). The set
+      is served whole, every skill its folder holds, under the name `publisher.json` gives it. Its `contentHash` covers
+      exactly what the reply carries, so two sets with the same content have the same hash. A `SKILL.md` is served as
+      written. One file of the set is read at `GET …/skill-sets/{skillSetName}/skills/{path}`. A refused set is a 404
+      whose message is the reason it was refused.
+    parameters:
+      - name: include
+        in: query
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+              - files
+        description: Larger parts to include. `files` includes the content of each text file the set's skills ship, as on `GET …/skills/{skillName}`; each skill's `SKILL.md` text is always present.
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: The skill set.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillSet"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `SKILL_SET_NOT_SERVED` (the manifest declares the set and Publisher refuses it, or refuses its whole declaration; the message is the refusal, the same text as the version's warning for it), `SKILL_SET_NOT_DECLARED`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/skill-sets/{skillSetName}/skills/{path}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/skillSetName"
+  get:
+    operationId: get-skill-set-file
+    tags:
+      - skill-sets
+    summary: Read one file of a skill set
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). The one
+      route that reads a single file of a package skill. `path` is `<skill>/<file>`, a skill's name and a path relative to
+      its directory, as `Skill.files` lists it; the path is looked up in the set's served files and never joined onto the
+      filesystem. A text file answers with its `content`; a binary one (not UTF-8, or holding a NUL byte) has none and
+      answers with a `message` naming its size. A file that changed on disk since the load is a 404 that says so, and is
+      not served until the package reloads. A `SKILL.md` answers as written. A 404 when the set or the file is not served.
+    parameters:
+      - name: path
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+        x-multi-segment: true
+        description: "A `<skill>/<file>` path from a skill's `files` (for example `analyst-conventions/scripts/run.py`). Send
+          each `/` literally; the server also accepts `%2F` within `{path}` as `/`."
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: The file.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillSetFileRead"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `SKILL_SET_NOT_SERVED` (the manifest declares the set and Publisher refuses it, or refuses its whole declaration; the message is the refusal, the same text as the version's warning for it), `SKILL_SET_NOT_DECLARED`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"

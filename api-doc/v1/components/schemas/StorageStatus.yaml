@@ -1,0 +1,11 @@
+StorageStatus:
+  type: object
+  description: The storage layer's own state, on `/status`.
+  properties:
+    schemaVersion:
+      type: integer
+      description: The last migration applied to the catalog.
+    gc:
+      $ref: "#/components/schemas/StorageSweep"
+      readOnly: true
+  readOnly: true

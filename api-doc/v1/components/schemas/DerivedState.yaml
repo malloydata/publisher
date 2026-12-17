@@ -1,0 +1,11 @@
+DerivedState:
+  type: string
+  enum:
+    - not_started
+    - in_progress
+    - ready
+    - failed
+  description: "The state of something the server derives from a version (its build plan, discovery index, a data
+    file's row count, the version's own load). `not_started`: nothing has started it; `in_progress`: it is running,
+    and a 200 that reports it carries `Retry-After`; `ready`: it is done; `failed`: it stopped short, and the
+    object's `error` says why. Each use says what starts it."

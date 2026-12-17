@@ -1,0 +1,9 @@
+requestId:
+  name: X-Request-Id
+  in: header
+  required: false
+  schema:
+    type: string
+    maxLength: 128
+  description: An id for this request, echoed in the response's `X-Request-Id` and in its access record. Without it the
+    server uses the trace id of a W3C `traceparent`, else makes one.

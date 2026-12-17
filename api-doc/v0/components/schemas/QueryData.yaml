@@ -1,0 +1,15 @@
+QueryData:
+  type: object
+  properties:
+    resource:
+      type: string
+      description: Resource path to the query data.
+    # Pass result as an opaque JSON string that is malloyVersion dependent.
+    data:
+      type: string
+    queryCorrelationId:
+      type: ["string", "null"]
+      description: >-
+        Id the server minted for this statement and attached as the
+        `query_id` property. Same contract and correlation use as
+        `QueryResult.queryCorrelationId`.

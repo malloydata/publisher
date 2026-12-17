@@ -1,0 +1,72 @@
+ExtractFinding:
+  type: object
+  description: >-
+    One finding about an
+    extract, in model names, never a physical table. `fix` lists
+    alternatives, first preferred, each an ordered list of edits; an
+    alternative that changes answers (a `compare="exact"` declaration, a rounding
+    cast) has `requiresConfirmation`, and an agent applies only the
+    unflagged ones and asks about the rest.
+  required: [code, severity, location, message, why, fix]
+  properties:
+    code:
+      $ref: "#/components/schemas/ExtractFindingCode"
+    severity:
+      type: string
+      enum: [error]
+      description: "Always `error`: every `ExtractFinding` refuses its extract. A notice is a package warning, never an `ExtractFinding`."
+    location:
+      type: object
+      description: Where the finding is, in model names.
+      properties:
+        file:
+          type: string
+          description: Version-relative path of the file.
+        line:
+          type: integer
+          description: >-
+            0-based line of the target's declaration (the query, view or
+            source, not its `#(extract)` annotation), when known.
+            Structured line fields are 0-based (LSP, as in Malloy,
+            `/compile`, `compile_model` and v1 `Range`); rendered
+            `<file>:<line>:` text is 1-based.
+        queryName:
+          type: string
+          description: The target, when it is a named query.
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
+        column:
+          type: string
+          description: The output column, or a path into it (`rec.field`, `tags[]`).
+    message:
+      type: string
+      description: What is wrong, for a person; the wording docs/extracts.md gives for the code.
+    why:
+      type: string
+      description: Why it matters.
+    detail:
+      type: string
+      description: >-
+        Operator-facing, not for end users: what `message` leaves out, in
+        full. On `extract-origin-unreachable` and
+        `extract-origin-incompatible` from an origin that could not
+        describe the extract's query: the connection, the query as sent
+        (or that it did not compile) and the warehouse's error, never cut
+        short. It may hold the SQL sent to the warehouse, its literals and
+        physical table and schema names; credentials and storage URLs are
+        redacted. Publisher does not decide who reads `/status`: the
+        gateway in front of it does. Absent otherwise.
+    fix:
+      type: array
+      description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
+      items:
+        $ref: "#/components/schemas/ExtractFix"
+    into:
+      $ref: "#/components/schemas/ExtractInto"
+      description: The target the extract's `into=` names, on every finding about a declared extract (a plan's refused
+        source, a run's failure, `/status`). Absent when the finding has no declared target, as on a describe request
+        that names none.

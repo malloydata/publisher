@@ -1,0 +1,11 @@
+QueryClass:
+  type: string
+  enum: [interactive, materialize, index, ops]
+  description: >-
+    The class of work a statement belongs to, attached as the `class`
+    query-metadata property: `interactive` (a user or application query),
+    `materialize` (a persist-source build), `index` (an index build or scan; a model query of this class on a
+    source that declares a stored table of its own is answered only from
+    that table, else refused with 409 INDEX_SOURCE_UNBUILT),
+    `ops` (platform maintenance). Attribution's primary axis — a backend bill
+    separates traffic from builds only if every statement says which it is.

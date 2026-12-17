@@ -1,0 +1,6 @@
+after:
+  name: after
+  in: query
+  schema:
+    $ref: "#/components/schemas/Cursor"
+  description: Continue after this cursor.

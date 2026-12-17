@@ -1,0 +1,241 @@
+SourceFailure:
+  type: object
+  description: >-
+    One source that failed to materialize, and why. Kept beside `entries`
+    rather than inside a manifest entry because a failed source names no
+    table that exists: an entry carries a required `physicalTableName`, so
+    putting a failure there would hand every consumer a table name it must
+    know not to resolve.
+  required: [sourceEntityId, reason]
+  properties:
+    sourceEntityId:
+      type: string
+      description: The source's content address, as `entries` would have keyed it.
+    sourceName:
+      type: string
+      description: The persist source's declared name, for reporting.
+    extractFinding:
+      $ref: "#/components/schemas/ExtractFinding"
+      description: >-
+        Present on an
+        extract's build failure (`code` `extract_finding`): the finding,
+        its `code` saying which, with any fix for an agent. Absent
+        otherwise.
+    reason:
+      type: string
+      description: >-
+        Why this source failed, in the words the warehouse or compiler
+        reported, redacted against that source's own connection.
+    materializedTableId:
+      type: string
+      description: >-
+        Echoes the caller-assigned id from the BuildInstruction, so an
+        orchestrator can match this failure to the row it dispatched without
+        deriving the content address itself.
+    physicalTableName:
+      type: string
+      description: >-
+        The table this source was HEADED for, echoing the instruction. NOT a
+        table that exists -- the build that would have created it is what
+        failed, and a source that failed a REBUILD leaves the prior
+        generation's table in place under this same name, so resolving it
+        serves stale data rather than missing. Present for correlating the
+        failure with the request; a consumer must never resolve or read it.
+    connectionName:
+      type: string
+      description: >-
+        The persist source's own connection (the source warehouse),
+        mirroring `ManifestEntry.connectionName`: the key a consumer
+        resolves a failed source's claim against.
+    storageDestinationName:
+      type: string
+      description: >-
+        For an extract's failure: the storage destination its generation
+        was headed for. Absent on every other failure, whose table is in
+        `connectionName`.
+    refusalReason:
+      type: string
+      description: >-
+        With `refused`: the refusal's bounded reason, from the same open set
+        as `RefusedSource.reason`, so a client branches on it rather than on
+        `reason`'s prose. Absent otherwise.
+    code:
+      type: string
+      description: >-
+        A bounded code for a failure a client may branch on, beside
+        `reason`'s prose: `table_owned_elsewhere` (the build's `name=` is
+        held by a table this package does not own),
+        `table_ownership_unverified` (who holds it could not be read), or
+        `contract_capture_failed` (the build wrote its table but could not
+        read back its column contract, `ManifestEntry.contract`, which a
+        table must carry to be served from). `contract_capture_failed` is
+        non-terminal, never a refusal: a rebuild fixes it, and the source
+        is `retryable`. The read runs before the write is swapped in or
+        committed wherever the build has a staging table or a transaction,
+        so the previous table is left as it was; an incremental delta,
+        which writes in place, fails after its write, and its previous
+        entry then understates the table's freshness, never its rows.
+        `schema_incompatible` (a build whose upstream's stored table is
+        not what it was planned or built over: an upstream table altered
+        since its build). It
+        is non-terminal, never a refusal: the package reads its tables and
+        derives its plan again at once, and the next build either builds
+        the source over the upstream's table as it is or the plan refuses
+        it (`upstream_table_unusable`); the source is `retryable`.
+        `definition_changed` (an instruction matched to its source by
+        `sourceID` whose definition no longer compiles to the
+        `sourceEntityId` it was dispatched for: what it reads changed at
+        its origin, an upstream table gaining or losing a column, since
+        the plan the host read). Nothing is written, and the failure is
+        keyed by the dispatched `sourceEntityId`, never the address the
+        source compiles to now, which no entry ever names; not
+        `retryable` until the host reads the plan again and dispatches the
+        address it names.
+        `instruction_unresolved` (an instruction no source in the run's
+        build plan resolves to, so nothing was built for it; not
+        `retryable` until the caller reads the plan again). Every
+        instructed source ends in `entries` or `failures`: one the run's
+        plan refused since the caller read it is a refusal carrying the
+        plan's reason, and any other unmatched instruction fails with
+        `instruction_unresolved`; none is dropped.
+        `upstream_connection_unproven` (the build
+        reads a stored upstream whose entry, carried or in
+        `referenceManifest`, does not prove it was built on this source's
+        connection: it names no `connectionName` while another configured
+        connection may share that connection's digest, or it names another
+        connection). Never a refusal: `refused` and `refusalReason` are
+        absent. Deterministic, `retryable: false`: the same references
+        fail the same way until the host sets `connectionName` on every
+        entry and reference (or gives the connections distinct
+        fingerprints). Except when the only cause is a connection digest
+        that could not be read (a proxy tunnel that did not open in time):
+        then `retryable: true`, and its `reason` says the digest could
+        not be read.
+        The source's table is not written.
+        `extract_finding` (an extract's build failed; `extractFinding`
+        carries the finding, its `code` saying which, and `reason` is its
+        message). Its codes: `extract-precision-lost` (a timestamp with a
+        digit past the microsecond, or a NaN in a Postgres `numeric`
+        column, which the copy's DECIMAL cannot hold; the finding carries
+        its fix; previous generations keep serving, and with none bound the
+        extract stays `awaiting_build`; not `retryable`: a rebuild fails the
+        same way until the origin's data or the model changes);
+        `extract-merge-key-not-unique` and `extract-merge-key-null` (an
+        orchestrated incremental extract's staged delta held a repeated or
+        a null merge key, so nothing was written; not `retryable`, and the
+        host reseeds with a full generation); `extract-generation-unconfirmed` (the
+        build's transaction committed but its snapshot could not be
+        confirmed; not `retryable`, since the generation may exist: the
+        host builds the next generation); `extract-build-conflict` (a
+        concurrent build of the address committed first, so nothing was
+        written; `retryable`, its `reason` `generation <n> of <address> was
+        not written: a concurrent build of <address> committed first. Build
+        again`). The last three carry `fix: []`.
+        `incremental_merge_key_null` (a stored incremental build's delta
+        held a NULL merge key, which no merge can match to a stored row,
+        so nothing was written and the table is left as it was;
+        not `retryable`, and never rebuilt in full: filter NULL keys out
+        of the source, or merge on a key that is never null).
+        `connection_pool_exhausted` (the session broker had no database
+        session for one of the build's statements; `pool` says why, its
+        `cause` one of `queue_full`, `cap`, `breaker`, `lane`,
+        `statements`, `login_rate` or `total`; `retryable`, with
+        `retryAfterSeconds` saying when, as the 503's `Retry-After` does).
+        An open set; absent for a failure that has none.
+    retryAfterSeconds:
+      type: integer
+      description: >-
+        With `code` `connection_pool_exhausted`: seconds to wait before
+        building the source again, the same value an HTTP 503 for the same
+        refusal sends as `Retry-After`. Absent otherwise.
+    pool:
+      type: object
+      description: >-
+        With `code` `connection_pool_exhausted`: the session broker's
+        account of the refusal, the same shape as a 503
+        `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
+      required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+      properties:
+        connection:
+          type: string
+        lane:
+          type: string
+          enum: [query, metadata, build]
+        cap:
+          type: integer
+        inUse:
+          type: integer
+        waiting:
+          type: integer
+        waitedMs:
+          type: integer
+        cause:
+          type: string
+          enum:
+            [queue_full, cap, breaker, lane, statements, login_rate, total]
+    refused:
+      type: boolean
+      description: >-
+        True when the materialization-eligibility gate refused this source,
+        so the build was never attempted and `reason` is the gate's message.
+        A refusal is a property of the model, not of the run: retrying
+        returns the same answer until the model changes. Absent for every
+        other failure; see `retryable` for how those are classified.
+    retryable:
+      type: boolean
+      description: >-
+        Whether rebuilding this source unchanged could succeed, so an
+        orchestrator that retries failed builds can stop spending attempts
+        on one that cannot.
+
+
+        `false` is a deterministic failure: the same model, instructions
+        and bounds fail the same way on every attempt. It is reported for an
+        eligibility refusal (always, beside `refused`), a Malloy or SQL
+        compile defect (a syntax or parser error), a rejected credential or
+        missing grant (a message that says permission or access denied), a
+        warehouse's own data or syntax error, and a source that fails
+        because a persisted upstream it reads failed deterministically
+        earlier in the same run (every build is strict, so it is never
+        recomputed from raw instead). That last source
+        inherits its upstream's classification (`true` when any such
+        upstream's failure is transient) and its `reason` names the
+        upstream's own failure.
+
+
+        A warehouse's own data or syntax error is one the warehouse names
+        as such: a Postgres or Snowflake SQLSTATE in class 22 (data
+        exception) or 42 (syntax error or access rule violation), or a
+        BigQuery `invalidQuery` or `invalid` job error, and a Postgres data
+        exception that reaches Publisher as text only (through a DuckDB
+        passthrough). Five SQLSTATEs in class 42 are left to the other rules:
+        a missing table or column (`42P01`, `42703`, `42S02`, `42S22`, and
+        a BigQuery `Unrecognized name` or `Not found`), which stays absent,
+        and `42501` (insufficient privilege). A Postgres `42501` reports
+        `false` by its code: no retry acquires the grant, and once it is
+        granted a rebuild succeeds. A Snowflake `42501` stays absent.
+        Transient codes (`40001`, `40P01`, and BigQuery's backend and
+        quota reasons) are never `false`. When a failure carries a
+        SQLSTATE, the message's wording ("syntax error", "access denied")
+        never makes it `false`: a message that echoes SQL could otherwise
+        settle a transient code.
+
+
+        `true` is a transient failure, not a property of the inputs: the
+        database could not be reached or reset the connection, a timeout,
+        a rate limit, the build session running out of memory (`Out of
+        Memory Error`, `could not allocate block`, `failed to pin block`:
+        a worker's builds share its memory, so a build that ran out beside
+        others can fit alone, and the consumer's retry cap bounds one that
+        never fits), or a cancellation.
+
+
+        Absent when Publisher does not recognize the error, and from
+        every Publisher that predates the field. A consumer treats absence
+        exactly as it did before this field existed. Deliberately absent: a
+        missing table or column (a binder error, an unrecognized name),
+        because a referenced upstream reclaimed mid-build reads the same as
+        a model defect; and a persisted upstream no manifest holds, on its
+        own, because it may be materialized in another destination or left
+        out of instructions an orchestrator fixed, so retrying the same
+        instructions would not supply it.

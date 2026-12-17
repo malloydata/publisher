@@ -1,0 +1,9 @@
+tableId:
+  name: tableId
+  in: path
+  required: true
+  schema:
+    type: string
+    minLength: 1
+  description: "A built table's stable identity, as a run manifest entry's `tableId` (or a `Binding.tableId`)
+    returned it: opaque, assigned by the server."

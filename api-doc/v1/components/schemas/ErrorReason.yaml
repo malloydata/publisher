@@ -1,0 +1,140 @@
+ErrorReason:
+  type: string
+  description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
+    an additive change within v1, so a client treats a reason it does not know as the status's generic case.
+    A query that read an extract (a `.table()` of a target the package declares with `#(extract) into=`) whose own
+    table cannot answer it (none for the target here, or refused when the package loaded) answers SOURCE_REFUSED
+    (409) since 0.25.0, with the finding `load-table-unbuilt` or its own `extract-*` code. One past its freshness
+    bound answers SOURCE_REFUSED (409) with the finding `load-table-expired`. An extract is
+    never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
+    once the extract's state changes. The message names the target as the model writes it, never a physical table.
+    STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
+    database's storage (deleted under it): the query and the model are fine, a retry on any replica fails the same
+    way, and the same query succeeds once the table is rebuilt. The message names the source read, never a path.
+    A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
+    answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400) means a
+    refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
+    output that is not a plain projection of a same-named source field, or it nests a view target or calls it on
+    an extension of its source. EXTRACT_TIMEZONE_REFUSED (400) means a query that sets
+    `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
+    aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
+    EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
+    target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
+    out. In v1 no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+    sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer it. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
+    MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.
+    CONNECTION_REPLACING (503, `Retry-After`) means a connection's DuckDB instance a fatal error invalidated is being
+    replaced, or a DuckLake catalog was lost from its locked instance and is being attached again; the advice is
+    the same: the next request gets a fresh instance, so retry shortly, here or on another replica.
+    DUCKDB_STREAM_STALLED (503, `Retry-After`) means a DuckDB stream returned no rows for
+    `duckdb.streamStallTimeoutMs`, so its statement was interrupted and its connection serves the next one.
+    Retry it; if it repeats, a slow read is outlasting that bound, which the operator can raise.
+    CONNECTION_POOL_EXHAUSTED (503, `Retry-After`) means every session this server may open to one connection's
+    database was busy for the whole wait; the message names the connection, and the server's other connections are
+    unaffected. DATABASE_BUSY (503, `Retry-After`) means a package load's schema read found one connection's
+    database itself out of room or lost its session; another server meets the same database, so wait and retry.
+    ADMISSION_REFUSED is for server-wide causes only. PACKAGE_LOAD_TIMEOUT (504, no `Retry-After`) means a package
+    load (a publish, a reload) ran past `packageLoad.timeoutMs`, or its compile past twice
+    `packageLoad.jobTimeoutMs`, and was cancelled with nothing committed (save a same-version publish's new
+    `manifestLocation`, recorded before its load, and the input contract a published version's first load
+    captured and stored before the deadline passed, each of which the message names); the message names the
+    phase and the setting. EXTRACT_DECLARATIONS_UNREADABLE (503, no `Retry-After`) means a
+    route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
+    retry fails the same way until the version reloads (`:reload`) with models that load.
+    BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
+    than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
+    the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
+    (422) means a valid materialization declaration this server will not build, the refusal's `RefusalReason` in
+    `details`; a run records a refusal on the run itself (`SourceFailure.reason`, `BuildPlan.refusedSources`), so
+    no operation answers it today. SIMULATION_ACTIVE (409) means the server runs simulated materialization, which
+    makes no materialization write, so a run or a table drop fails the same way until it is turned off.
+    PACKAGE_INSTALLED_FROM_LOCATION (409) means a write to content the server fetches again from the package's
+    `location`, which would discard it: change the content at the location and publish. RESULT_TRUNCATED (502)
+    means the database returned fewer rows than it reported and no row limit cut them (a BigQuery answer larger
+    than one results page): the query is refused rather than answered short, and a retry returns the same page.
+    RESULT_SHAPE_MISMATCH (502) means the database answered but a row does not fit the schema Malloy declared for
+    the result, so the result could not be built; not the caller's to fix, and the server logs the cause.
+    VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
+    CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+    contract this server can read (nothing there, a directory or other non-file, over the size limit, or not a contract; any other read failure is
+    INTERNAL); a malformed location,
+    or one outside the allowed roots, is INVALID_REQUEST."
+  enum:
+    - INVALID_REQUEST
+    - ACCESS_DENIED
+    - INHERITED_FILTER_UNVERIFIED
+    - INDEX_SOURCE_UNBUILT
+    - SOURCE_REFUSED
+    - EXTRACT_REFINEMENT_REFUSED
+    - EXTRACT_TIMEZONE_REFUSED
+    - EXTRACT_TARGET_REFUSED
+    - EXTRACT_DESCRIBE_ORIGIN_REFUSED
+    - STORAGE_ACCESS_DENIED
+    - PATH_ACCESS_DENIED
+    - STORED_DATA_MISSING
+    - BUILD_PLAN_UNAVAILABLE
+    - BUILD_PLAN_REFRESHING
+    - MATERIALIZATION_REFUSED
+    - SIMULATION_ACTIVE
+    - PACKAGE_INSTALLED_FROM_LOCATION
+    - RESULT_TRUNCATED
+    - RESULT_SHAPE_MISMATCH
+    - READ_ONLY
+    - NOT_FOUND
+    - CONFLICT
+    - REVISION_MISMATCH
+    - CONTENT_CHANGED
+    - INVALID_TRANSITION
+    - COMPILE_ERROR
+    - QUERY_REJECTED
+    - PAYLOAD_TOO_LARGE
+    - RESULT_TOO_LARGE
+    - INTERNAL
+    - UNAVAILABLE
+    - ADMISSION_REFUSED
+    - CONNECTION_POOL_EXHAUSTED
+    - DATABASE_BUSY
+    - CONNECTION_REPLACING
+    - DUCKDB_STREAM_STALLED
+    - EXTRACT_CATALOG_UNREADABLE
+    - EXTRACT_DECLARATIONS_UNREADABLE
+    - CONNECTION_UNRECOVERABLE
+    - STORE_UNRECOVERABLE
+    - CONNECTION_CRASHED_BY_QUERY
+    - CONNECTION_SETUP_CRASHED
+    - RATE_LIMITED
+    - CONNECTION_FAILED
+    - CONNECTION_AUTH_FAILED
+    - CONNECTION_NOT_FOUND
+    - TABLE_NOT_FOUND
+    - GATEWAY_TIMEOUT
+    - PACKAGE_LOAD_TIMEOUT
+    - PACKAGE_VERSION_MISSING
+    - PACKAGE_VERSION_INVALID
+    - VERSION_ID_INVALID
+    - VERSION_NOT_FOUND
+    - VERSION_CONFLICT
+    - VERSION_ARCHIVED
+    - VERSION_IS_LATEST
+    - VERSION_IS_LAST_ACTIVE
+    - VERSION_BUILDING
+    - VERSION_NOT_LATEST
+    - PACKAGE_IS_LIVE
+    - RESOURCE_NOT_EMPTY
+    - IDEMPOTENCY_KEY_REUSED
+    - MANIFEST_UNAVAILABLE
+    - CONTRACT_UNREADABLE
+    - VERSION_LOAD_FAILED
+    - FILE_EXISTS
+    - FILE_NOT_WRITABLE
+    - RUN_ACTIVE
+    - RUN_BOUND
+    - TABLE_IN_USE
+    - TABLE_OWNED_ELSEWHERE
+    - TABLE_OWNERSHIP_UNVERIFIED
+    - PACKAGE_FETCH_FAILED
+    - SKILL_SET_NOT_SERVED
+    - SKILL_SET_NOT_DECLARED
+    - WORKFLOW_NOT_SERVED
+    - WORKFLOW_NOT_DECLARED
+    - SKILL_SETS_UNAVAILABLE

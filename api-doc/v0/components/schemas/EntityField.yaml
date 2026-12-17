@@ -1,0 +1,72 @@
+EntityField:
+  type: object
+  readOnly: true
+  description: One public field of a source. See `ModelEntities.fields`.
+  required:
+    - name
+    - source
+    - kind
+    - code
+    - annotations
+    - table
+  properties:
+    name:
+      type: string
+      description: >-
+        The field's name, or its join-qualified path (`people.name`) when
+        it is reached through a join.
+    source:
+      type: string
+      description: >-
+        The runnable source to query the field from. For a join field it
+        is the source declaring the join, dotted when that source is itself
+        reached through a join.
+    kind:
+      type: string
+      description: >-
+        One of `dimension`, `column`, `measure`, `view`, `join` or
+        `hidden`. `column` is a dimension read straight from the table or
+        query the source reads, a `rename:` included; `dimension` is one
+        the model computes with an expression. `hidden` is a field
+        the source hides with a `# hidden` tag. A later release may add a
+        kind: skip a field whose kind you do not know.
+    dataType:
+      type: string
+      description: The field's Malloy type, when it has one.
+    code:
+      type: string
+      description: The Malloy text that declares the field.
+    annotations:
+      type: array
+      items:
+        type: string
+      description: The field's annotations, trimmed, empty ones left out.
+    doc:
+      type: string
+      description: >-
+        The field's `#(doc)` text, when it has any. A dimension defined as
+        exactly a one-hop join path (`region is account.region`) with no
+        `#(doc)` of its own reports the joined field's, and names that
+        path in `docInheritedFrom`.
+    docInheritedFrom:
+      type: string
+      description: >-
+        Present when `doc` is not the field's own: the one-hop join path
+        whose `#(doc)` it reports, because the field is a dimension
+        defined as exactly that path (or as exactly another such
+        undocumented dimension of the source, `a_chain is a_res`) and has
+        none of its own. Written in plain names, `join.field`, never
+        backquoted, even for a join named by a reserved word
+        (`source.region`). A `#(doc)` written on the dimension wins, and an
+        expression over the path inherits nothing.
+    table:
+      $ref: "#/components/schemas/EntityTable"
+    join:
+      $ref: "#/components/schemas/EntityJoin"
+    indexFingerprint:
+      $ref: "#/components/schemas/IndexFingerprint"
+    indexPolicy:
+      $ref: "#/components/schemas/IndexPolicy"
+      description: >-
+        Present on a dimension or column that carries `#(index)`, whether
+        or not `indexFingerprint` is: what its note declares.

@@ -1,0 +1,43 @@
+Skill:
+  type: object
+  readOnly: true
+  description: An agent skill's `SKILL.md`, with its frontmatter and the files it holds.
+  properties:
+    name:
+      type: string
+      description: The skill's name.
+    description:
+      type: string
+      description: One line saying when to read this skill.
+    relative_filepath:
+      type: string
+      description: The file's path relative to the skill's root, always `SKILL.md`.
+    content:
+      type: string
+      description: The `SKILL.md` text, verbatim.
+    frontmatter:
+      type: object
+      additionalProperties: true
+      description: >-
+        The YAML block of `SKILL.md` as an object, parsed as YAML 1.2 core
+        (so `yes` and `on` stay strings, `0755` is the number 755 and not
+        octal, and a plain
+        date stays the string as written; keys are strings). Empty when
+        the block did not parse.
+    files:
+      type: array
+      description: >-
+        Every file the skill holds. For a package skill exactly the set this
+        server serves.
+      items:
+        $ref: "#/components/schemas/SkillFileEntry"
+    origin:
+      type: string
+      enum:
+        - bundled
+        - package
+      description: Where this skill came from. See SkillSummary.origin.
+  required:
+    - name
+    - relative_filepath
+    - origin

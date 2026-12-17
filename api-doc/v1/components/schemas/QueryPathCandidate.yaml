@@ -1,0 +1,39 @@
+QueryPathCandidate:
+  type: object
+  description: A materialized table the router tried for the query.
+  required:
+    - tableId
+    - kind
+    - outcome
+  properties:
+    tableId:
+      type: string
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    outcome:
+      type: string
+      enum:
+        - used
+        - skipped
+      description: "`used`, the table answered; `skipped`, it could not, and `reason` says why."
+    reason:
+      $ref: "#/components/schemas/SkipReason"
+    detail:
+      type: string
+      description: "For a skip, the specifics, for a person: the missing field's name, the grain the query needed, the time
+        zones, the field path whose comparison a stored table does not reproduce. Never a table, dataset, project or
+        connection name. Absent when `outcome` is `used`."
+    code:
+      type: string
+      description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
+        `served_copy` when the served copy declined this query whole on a table only it reads. An open set,
+        not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
+    declineCode:
+      type: string
+      description: "For a skip a serving leg declined, the leg's own decline code, finer than `code`: which check of
+        which leg declined the table (`served_copy_filter_comparison`, `served_copy_result_order_comparison`,
+        `served_copy_row_scope_comparison`, `rollup_filter_comparison`, ...). Snake_case; an open set. Absent when
+        `outcome` is `used`, and on a skip no leg declined by code."
+    comparison:
+      $ref: "#/components/schemas/QueryPathComparison"
+  readOnly: true

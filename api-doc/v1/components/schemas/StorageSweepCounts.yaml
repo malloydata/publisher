@@ -1,0 +1,25 @@
+StorageSweepCounts:
+  type: object
+  description: What the last sweep removed, counted per store. A store it did not sweep is absent.
+  properties:
+    contentCount:
+      type: integer
+      format: int64
+      description: Content blobs no version references.
+    checkoutCount:
+      type: integer
+      format: int64
+      description: Checkout directories no version's tree names.
+    tableCount:
+      type: integer
+      format: int64
+      description: Built tables no manifest entry references.
+    derivedCount:
+      type: integer
+      format: int64
+      description: Derived rows (compiled models, index artifacts) for content no version references.
+    tempDirectoryCount:
+      type: integer
+      format: int64
+      description: Temporary directories left by builds that did not finish.
+  readOnly: true

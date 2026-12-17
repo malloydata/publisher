@@ -1,0 +1,33 @@
+ModelSummary:
+  type: object
+  description: "One model file as the version's model list shows it. A version loads whole, so a listed model
+    compiled: a version with a model that does not compile does not list at all, and answers 424
+    `VERSION_LOAD_FAILED`."
+  required:
+    - resource
+    - path
+    - versionId
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    path:
+      $ref: "#/components/schemas/PathPattern"
+      description: The file's version-relative path, its identity.
+    hidden:
+      type: boolean
+      description: "True for a file listed only because the request set `includeHidden`: one the package's `index.malloy` does
+        not expose."
+    report:
+      type: boolean
+      description: True when the file carries an `## artifact` tag and is also listed under `reports`.
+    sources:
+      type: array
+      description: "The model's sources, as `get-model` lists them. Present only with `include: [\"sources\"]`."
+      items:
+        $ref: "#/components/schemas/Source"
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  readOnly: true

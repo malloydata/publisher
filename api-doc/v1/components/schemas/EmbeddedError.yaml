@@ -1,0 +1,11 @@
+EmbeddedError:
+  type: object
+  description: "An error carried inside a successful response, about one part of it: `message` for a person, and on uses
+    that name one, a `reason` from that use's closed list. Each use that has a `reason` adds it with its own enum."
+  required:
+    - message
+  properties:
+    message:
+      type: string
+      description: What went wrong, for a person.
+  readOnly: true

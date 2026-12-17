@@ -1,0 +1,33 @@
+Freshness:
+  type: object
+  description: >-
+    Freshness policy declared in publisher.json's
+    `materialization.freshness` block. Fields are surfaced verbatim;
+    a `window` that is not a positive duration, or a `fallback` other
+    than `live` or `refuse` (the retired `stale_ok` is read as `refuse`,
+    with the load warning `freshness-stale-ok-retired`), fails the
+    package's load.
+  properties:
+    window:
+      type: string
+      description: >-
+        Maximum acceptable staleness of the package's materialized
+        sources, as a duration string (e.g. "24h"). The control plane
+        schedules refreshes to meet it.
+    fallback:
+      type: string
+      enum: [live, refuse, stale_ok]
+      description: >-
+        What a stored table's source answers once no stored table
+        satisfies its contract (none built, or past its freshness bound):
+        `live`, the default, answers live on the warehouse provided its
+        upstream input is bound; `refuse` answers 409 `SOURCE_REFUSED`
+        with `load-table-expired`, `load-table-unbuilt` before its
+        first build, `load-table-withdrawn` once its table is taken
+        out for drift or an incompatibility, or `load-table-key-conflict`
+        when two manifest entries claim the compiler key it shares with
+        a stored source of the same SQL (the host must send one). Within the bound the table serves
+        either way, marked stale past its window. `stale_ok` is retired
+        in 0.25.0: it is read as `refuse`, with the load warning
+        `freshness-stale-ok-retired`. `fail` is retired: a package that
+        declares it fails to load.

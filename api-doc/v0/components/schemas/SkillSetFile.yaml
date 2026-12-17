@@ -1,0 +1,42 @@
+SkillSetFile:
+  type: object
+  readOnly: true
+  description: >-
+    One of a set's inline skill files: a skill's `SKILL.md` and every
+    other Markdown file in its directory outside `assets/`, at any depth,
+    while they fit the set's 256 KiB inline budget. Markdown past the
+    budget is listed as a `SkillSetAsset` instead. The snake_case keys
+    (`relative_filepath`, `file_contents`) are the names Credible's
+    code-assist `SkillFile` uses, unlike the camelCase used elsewhere in
+    this API.
+  properties:
+    relative_filepath:
+      type: string
+      description: >-
+        `<skill>/<file>`, relative to the set's folder, for example
+        `analyst-conventions/SKILL.md` or
+        `analyst-conventions/references/glossary.md`.
+    file_contents:
+      type: string
+      description: >-
+        The file as written, byte for byte, a `SKILL.md`'s frontmatter
+        included. Absent when the set was fetched with `skills=summary`.
+    name:
+      type: string
+      description: >-
+        A `SKILL.md`'s name, which is its skill's folder name: no skill
+        whose frontmatter name differs from its folder is served. In both
+        views; absent on a file that is not a `SKILL.md`.
+    description:
+      type: string
+      description: >-
+        A `SKILL.md`'s description, read by the bounded frontmatter
+        reader. In both views; absent on a file that is not a `SKILL.md`,
+        and on a `SKILL.md` whose frontmatter yields none.
+    bytes:
+      type: integer
+      description: >-
+        The file's size on disk in bytes. Only in the `skills=summary`
+        view.
+  required:
+    - relative_filepath

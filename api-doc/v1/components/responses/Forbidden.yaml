@@ -1,0 +1,9 @@
+Forbidden:
+  description: Refused by policy.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

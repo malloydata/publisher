@@ -1,0 +1,11 @@
+GatewayTimeout:
+  description: |
+    The query exceeded the per-request wall-clock budget
+    (PUBLISHER_QUERY_TIMEOUT_MS) and was aborted server-side.
+    Refine the query (add a more selective WHERE, lower LIMIT,
+    simplify joins) or raise the timeout. Retrying without
+    changes is unlikely to succeed.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"

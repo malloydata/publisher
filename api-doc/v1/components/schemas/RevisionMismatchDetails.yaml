@@ -1,0 +1,10 @@
+RevisionMismatchDetails:
+  type: object
+  description: "`details` of a `REVISION_MISMATCH`: the revision the resource has now, to read again before retrying."
+  required:
+    - currentRevision
+  properties:
+    currentRevision:
+      $ref: "#/components/schemas/Revision"
+      readOnly: true
+  readOnly: true

@@ -1,0 +1,436 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/build-plan:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: get-build-plan
+    tags:
+      - materialization
+    summary: Read the version's build plan
+    responses:
+      "200":
+        description: The plan, or why there is none.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BuildPlan"
+        headers:
+          Retry-After:
+            $ref: "#/components/headers/RetryAfter"
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry).
+
+/environments/{environmentName}/packages/{packageName}/runs:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+  get:
+    operationId: list-runs
+    tags:
+      - materialization
+    summary: List the package's materialization runs
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - name: versionId
+        in: query
+        schema:
+          type: array
+          items:
+            $ref: "#/components/schemas/VersionRef"
+        style: form
+        explode: false
+        description: Only runs that built one of these versions. `latest` and `live` resolve when the request is served, as
+          `Run.versionId` reads back resolved.
+      - name: status
+        in: query
+        schema:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunStatus"
+        style: form
+        explode: false
+        description: Only runs in one of these statuses.
+      - name: callerRunId
+        in: query
+        schema:
+          type: string
+        description: Only the run the caller created with this `callerRunId`. A `callerRunId` is unique within the
+          package, so the page holds at most one run.
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of runs, newest first.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  post:
+    operationId: create-run
+    tags:
+      - materialization
+    summary: Start a materialization run
+    parameters:
+      - $ref: "#/components/parameters/idempotencyKey"
+      - $ref: "#/components/parameters/requestId"
+    description: "Loads the version first if it is not loaded, so a run (a re-run of a failed version among them)
+      needs no separate load. With `buildInstructions`, `versionId` must be a concrete version id, so the run is
+      pinned to the plan it was written from: `latest` or `live` answers 400 `INVALID_REQUEST` with `details.field: versionId`,
+      and an instruction whose `sourceEntityId` the version's build plan does not have answers 400 `INVALID_REQUEST`
+      naming it in `details.field`. A `callerRunId` is unique within the package: one already taken answers 409
+      `CONFLICT` with `details.field: callerRunId`, and `list-runs?callerRunId=` finds the run that holds it. 409
+      `RUN_ACTIVE` while another run is building the slot; 409 `TABLE_OWNED_ELSEWHERE` when an instruction names a
+      table another package or slot owns (with no `details`: the answer does not name the holder, which the server
+      logs); 409 `VERSION_NOT_LATEST` for a run with `mode: auto` of a non-latest version under `scope: package`."
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Run"
+    responses:
+      "201":
+        description: Started.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          Location:
+            $ref: "#/components/headers/Location"
+          ETag:
+            $ref: "#/components/headers/ETag"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Run"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `RUN_ACTIVE`,
+          `TABLE_OWNED_ELSEWHERE`, `VERSION_NOT_LATEST`, `CONFLICT`, `IDEMPOTENCY_KEY_REUSED`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/runs/{runId}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/runId"
+  get:
+    operationId: get-run
+    tags:
+      - materialization
+    summary: Read a run
+    responses:
+      "200":
+        description: The run.
+        headers:
+          Retry-After:
+            $ref: "#/components/headers/RetryAfter"
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Run"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+  patch:
+    operationId: update-run
+    tags:
+      - materialization
+    summary: Cancel a run
+    description: 'The only transition a client may request is `{"status": "cancelled"}`; any other is 409
+      `INVALID_TRANSITION` with the current status in `details`.'
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/merge-patch+json:
+          schema:
+            $ref: "#/components/schemas/Run"
+    responses:
+      "200":
+        description: The run after the transition took.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Run"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `INVALID_TRANSITION`."
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  delete:
+    operationId: delete-run
+    tags:
+      - materialization
+    summary: Delete a settled run's record
+    description: "Deletes the record only. Deleting a run never drops a table. To drop a table no version serves, use
+      `drop-table`, before deleting the record of the run that built it. An unsettled run (`pending` or `running`)
+      answers 409 `RUN_ACTIVE`; cancel it first. A run that any version's binding names (a `Binding.runId`) answers
+      409 `RUN_BOUND`, so `Binding.runId` always resolves: delete a run's record once nothing it built is served."
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/requestId"
+    responses:
+      "204":
+        description: Deleted.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `RUN_ACTIVE`, `RUN_BOUND`."
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+
+/environments/{environmentName}/packages/{packageName}/runs/{runId}/manifest:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/runId"
+  get:
+    operationId: get-run-manifest
+    tags:
+      - materialization
+    summary: Read what the run produced
+    responses:
+      "200":
+        description: The manifest; empty `entries` until the run commits.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunManifest"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+
+/environments/{environmentName}/packages/{packageName}/tables/{tableId}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/tableId"
+  delete:
+    operationId: drop-table
+    tags:
+      - materialization
+    summary: Drop a table the package's runs built
+    description: "Drops one table a run of this package built and no version serves, addressed by its `tableId`: a
+      `database` table in one of the package's connections or an extract's table in one of the environment's
+      destinations, with the staging and backup copies a crashed build can leave beside it. Deleting a run never drops
+      a table; this is the drop a caller makes before deleting the record of the run that built it. It works where the
+      connection's own SQL cannot drop (a locked-down DuckDB, DuckLake or MotherDuck connection runs no DDL).
+
+
+      Publisher does not authenticate the caller: the gateway decides who may call this route, and should allow only
+      the
+      operator that owns the package's materialization lifecycle. The route refuses any table it cannot prove is this
+      package's and unused, under the package's run lock, so no run starts, commits or claims the table between the
+      checks and the drop. 204 when the table was dropped, or is already gone while a run record of the package still
+      records it, so a retried drop succeeds. 404 `TABLE_NOT_FOUND` when no run record of the package records the
+      `tableId`. 409 `RUN_ACTIVE` while a run of the package is active; retry once it settles. 409 `TABLE_IN_USE` when
+      a
+      version binds the table (a `Binding.tableId`), a committed run other than the one that recorded it names it, a
+      loaded version's bound manifest names an extract generation on it (an incremental generation
+      shares its base's table), a registered version on this server, loaded or not, would serve a run that names it as
+      its newest run, the build manifest a registered version binds (loaded or not) names it as its bytes read at the
+      drop (bytes rewritten at the same location during the drop are judged as read before its locks), that manifest
+      cannot be read or changed while the drop was checked, or the warehouse refused because other objects depend on
+      it. Delete or rebind that version before the drop (archiving releases only a storage destination's table: an
+      archived version's manifest still holds a connection's). A manifest that could not be read (a timeout or a server
+      error) is retried on the same server; one that is not there or not a manifest is rebound or its version removed.
+      Never retry it on another replica.
+      `details` is `TableInUseDetails`, naming the holder when one package or version holds it; without it, the message
+      says what to do. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
+      another package's ownership mark, or the warehouse refused because the connection may not drop it or the name
+      holds something other than a table; the answer carries no `details` and does not name the holder, which the
+      server logs. 409 `TABLE_OWNERSHIP_UNVERIFIED` when the table carries no ownership mark naming this package and
+      its
+      current location, and who holds the name cannot be proven from the run records."
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+    responses:
+      "204":
+        description: Dropped, or already gone while a run record of the package records it.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `TABLE_NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `RUN_ACTIVE`, `TABLE_IN_USE`,
+          `TABLE_OWNED_ELSEWHERE`, `TABLE_OWNERSHIP_UNVERIFIED`."
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"

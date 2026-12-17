@@ -1,0 +1,21 @@
+WorkflowSummary:
+  type: object
+  readOnly: true
+  description: One workflow a package declares, without its instructions or skills.
+  properties:
+    name:
+      type: string
+      description: The workflow's name (its key in the manifest's `workflows` object).
+    description:
+      type: string
+      description: The workflow's description. Absent when the manifest sets none.
+    skillSetNames:
+      type: array
+      description: >-
+        The names of the skill sets the workflow lists, in the order the
+        manifest lists them. Read each set at `GET .../skill-sets/{name}`.
+      items:
+        type: string
+  required:
+    - name
+    - skillSetNames

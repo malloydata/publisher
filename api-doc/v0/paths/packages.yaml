@@ -1,0 +1,818 @@
+# NOTE: The GET …/packages/{packageName}/connections/{connectionName}/queryData
+# endpoint was removed alongside the operational-guards changes.
+# Use the matching POST …/sqlQuery endpoint instead.
+
+/environments/{environmentName}/packages:
+  get:
+    tags:
+      - packages
+    operationId: list-packages
+    summary: List environment packages
+    description: |
+      Retrieves a list of all Malloy packages within the specified environment. Each package
+      contains models, notebooks, databases, and other resources. This endpoint is useful
+      for discovering available packages and their basic metadata.
+
+      This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
+      than ignored, because answering 200 here reads as a reload that worked. Reload is
+      per-package: use `GET /environments/{environmentName}/packages/{packageName}?reload=true`.
+
+      A package with published versions is listed once, as its `latest` version. A
+      `versionId` other than empty or `latest` is rejected with 400: read one
+      version with `GET /environments/{environmentName}/packages/{packageName}?versionId=`.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: A list of all packages in the environment
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  post:
+    tags:
+      - packages
+    operationId: create-package
+    summary: Create a new package
+    description: |
+      Creates a new Malloy package within the specified environment. A package serves as a
+      container for models, notebooks, embedded databases, and other resources. The package
+      will be initialized with the provided metadata and can immediately accept content.
+
+      ## Dry run
+
+      With `?dryRun=true` the request needs a `location`. The tree there is downloaded and
+      loaded, and the publish checks run, exactly as a publish would run them, and then it is
+      discarded: nothing is installed, served or listed, the package already served under the
+      name (if any) is untouched, no version is recorded, and the load's connections are
+      closed. The answer is what a publish would answer for the tree itself: the same 400 or
+      424 refusal, or 200 with the package as it would load, its `warnings` included, plus the
+      `location` it was loaded from. The 200 also carries what a publish would build and serve:
+      the `buildPlan`, and `serveVerdicts`, each materialized source's serve verdict with each
+      stored source's named views compiled against a compile-only served copy (no table is built),
+      and `materializationSummary`, one line per materialized item as the publish would leave
+      it, in the shape a package's serving state carries. Since the dry run builds and binds
+      nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
+      `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
+      `refused` with its reason. Each `#(extract)` is an item (`kind` `extract`) and, unless
+      its load refused it, a serve verdict (`tier` `extract`), and a package whose only stored
+      sources are extracts answers its `buildPlan` (its extracts' entries) and
+      `materializationSummary` like any other. The tree's `publisher.json`
+      must declare a valid version, as a versioned publish requires (400
+      `PACKAGE_VERSION_MISSING` or `PACKAGE_VERSION_INVALID`), and the 200 names it as
+      `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
+      part of it, and the 200 carries no `latestVersion` or `status`, which describe the
+      package being served. A frozen configuration refuses a dry run as it refuses a publish,
+      since the server still downloads and loads the caller's content; so does memory
+      backpressure (503).
+      A server runs at most 2 dry runs at once and refuses more with 503. A
+      `description` that is not a string or a
+      `manifestLocation` that names no manifest is the 400 a versioned
+      publish answers.
+
+      ## Versioned publish
+
+      A request that carries a `location` publishes an immutable version of the
+      package: the one its own `publisher.json` declares. The request takes no version
+      parameter: the version is that field, the way `npm publish` reads `package.json`, so
+      bumping it is the release action.
+
+      - A `publisher.json` with no `version` is refused with 400 (`reason`
+        `PACKAGE_VERSION_MISSING`), and one whose `version` is not a semantic version with
+        400 (`reason` `PACKAGE_VERSION_INVALID`). Nothing is written.
+      - Publishing a version the package already has, with different content, is refused with
+        409 (`reason` `VERSION_CONFLICT`). The same content again succeeds and writes no
+        files, so re-loading a version onto a server that already holds it is safe to retry;
+        a non-null `manifestLocation` on that request binds the version to it. A re-load
+        leaves `latest` where it is, so a retried publish never undoes a rollback; it sets
+        `latest` only for a package that has none. Re-publishing an archived version is
+        refused with 410 (`reason`
+        `VERSION_ARCHIVED`): unarchive it instead.
+      - A version that does not pass the publish checks (the same ones an unversioned publish
+        applies) is refused with 400, and the versions already published keep serving.
+      - Under `versionPromotion: "on-publish"` (the default), the new version becomes the
+        package's `latest` unless a higher version already is. Under `"explicit"`, publish
+        never moves `latest`; `PUT .../packages/{packageName}/latest` does.
+      - A package mounted for watch mode is the author's own source directory, so it cannot
+        hold immutable versions: publishing a version of it is refused with 400.
+      - The request's `description`, when sent, is the package's description. Each version
+        keeps the `description` from its own publisher.json.
+      - An environment whose version registry is not bound yet (its database row was not
+        written) refuses a publish, and a dry run, with 409 (`reason`
+        `VERSION_REGISTRY_UNBOUND`) naming the environment: retry once the environment is
+        added. It never installs the package in place instead.
+
+      A request without a `location` registers a directory already in the environment as a
+      single unversioned package. A
+      package that already has versions refuses that with 409 (`reason`
+      `PACKAGE_IS_VERSIONED`).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: dryRun
+        in: query
+        required: false
+        description: >-
+          Load and check the package at `location` as a publish would, and install
+          nothing. See "Dry run" above.
+        schema:
+          type: boolean
+      - name: strict
+        in: query
+        required: false
+        description: >-
+          Publish strictly (docs/inputs.md, §4): a version whose inputs
+          fail their binding check is refused 424 `INPUTS_REFUSED` with
+          every finding; a warning never refuses. A dry run
+          (`dryRun=true`) answers the same 424. When absent: a request
+          that carries a `contractLocation` is a placement of a version its
+          host already accepted, and is not strict, so a drifted input
+          degrades its sources there rather than refusing the version; a
+          host that wants it refused on drift sends `strict=true`. Any
+          other request follows the `strictPublish` setting (on by
+          default), including a host's publish or re-publish of a
+          version with no `contractLocation`, which answers 424 on drift
+          unless it sends `strict=false`. The recommended host pattern:
+          the user's first publish strict (the default), and every
+          placement, host publish or re-publish and reload with
+          `strict=false`, except the one-time capture load
+          (`strict=true`).
+        schema:
+          type: boolean
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Package"
+    responses:
+      "200":
+        description: Returns the package created
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/PackageManifestError"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        description: |
+          The publish, or the dry run, did not finish within
+          PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS from the request's arrival, or
+          its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS
+          (`reason` `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was
+          cancelled with nothing committed, and the message names the phase
+          it was in. One exception: publishing a version this server
+          already holds with a new `manifestLocation` records the location
+          before the version loads, and a load that then runs out of time
+          leaves it recorded; the message says so. A client that disconnects
+          cancels the publish the same way, and is answered nothing, until it
+          commits: once such a publish has recorded its `manifestLocation`,
+          its bind runs to the end despite a disconnect. A bind of a version
+          already loaded that runs out of time is not this 504: as any bind
+          failure, the publish answers 200 with `manifestBindingStatus`
+          `bind_failed`, and the location stays recorded.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+
+/environments/{environmentName}/packages/{packageName}:
+  get:
+    tags:
+      - packages
+    operationId: get-package
+    summary: Get package details and metadata
+    description: |
+      Retrieves detailed information about a specific package, including its models, notebooks,
+      databases, and metadata. The reload parameter can be used to refresh the package state
+      from disk before returning the information. The versionId parameter selects one
+      published version of a versioned package; without it, the package's `latest` version
+      is returned.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Package name
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/versionId"
+      - name: reload
+        in: query
+        description: |
+          Load / reload the package before returning result.
+
+          Only the two spellings OpenAPI serializes a boolean as are accepted:
+          `true` and `false`. Any other value (`1`, `yes`, `TRUE`, or the
+          parameter repeated) is refused with 400 rather than read as `false`,
+          which would answer 200 without recompiling.
+
+          A published version is immutable, so it has nothing to reload: on a
+          versioned package `reload=true` returns the version as it is,
+          neither recompiling nor re-fetching it.
+          The response's `reloadMode` says which path the reload took.
+        required: false
+        schema:
+          type: boolean
+      - name: strict
+        in: query
+        description: |
+          With `reload=true` on a published version that has no input
+          contract yet: the one-time capture load (docs/inputs.md, §2). The
+          version is loaded once more from its own folder, its inferred
+          contract captured and returned on the response as `contract` (both
+          forms), with `inferredContracts` and `inputs`, for a host to keep
+          and name as `contractLocation` from then on. The version being
+          served is left as it is.
+
+          A version this server owns that captured and stored its own
+          contract (a standalone version's first load), with no
+          `contractLocation` recorded or one that cannot be read now,
+          answers that stored contract in the
+          same shape: nothing is captured, compiled for the capture, written
+          or re-baselined. The response's package metadata is the copy this
+          server serves, loaded as any reload of the version loads it. It
+          answers the same until a location is named, so a host can backfill
+          a version published before contracts. Each copy answers its OWN
+          stored capture, and two copies' captures can differ (at least in
+          `capturedAt`): a host keeps one of them and sends that one to every
+          copy as `contractLocation`.
+
+          A capture the load's own findings refused (a declared type the
+          check cannot declare, `load-input-type-unchecked`) answers 424
+          `INPUTS_REFUSED` with those findings, with their codes, in
+          `inputFindings`: the author must fix the model, and sending it
+          again answers the same. A model that does not compile answers its
+          compile problems, as any load does.
+
+          Refused with 400 ("already has a contract") for a version whose
+          recorded `contractLocation` reads. Refused with 400 too for a
+          version this server owns whose stored contract was captured from
+          other content: load the version once (its load captures this
+          content's contract in its place) and send the capture load again,
+          or name the version's contract with `contractLocation`. A copy
+          already loaded that captured this content's contract but could not
+          store it is not refused: the capture load stores it then, and
+          answers it. One already loaded that captured none loads again only
+          after a restart or once it is evicted, as the message says. A recorded
+          location that cannot be read is no contract, so its capture load
+          runs, answering a stored capture as above when there is one. Refused with 400 too
+          for a package with no published versions, and without
+          `reload=true`. `true` and `false` only, as `reload`.
+        required: false
+        schema:
+          type: boolean
+      - name: contractLocation
+        in: query
+        description: |
+          With `reload=true` on a published version: where its host keeps the
+          version's input contract, holding the `contract` a publish
+          returned: under this server's package storage or a root of the
+          `contractLocationRoots` setting (a gs:// or s3:// prefix, an Azure
+          Blob Storage prefix, or an absolute path), matched by whole path
+          segments. Anything else, a
+          `.` or `..` segment, percent-encoding, or a symlink leading out, is
+          refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
+          so one that holds no contract (nothing there, a directory or other
+          non-file, over the size limit, not JSON, JSON that is not a
+          contract, or a contract whose declared type the check cannot
+          declare; any other read failure, such as a permission denial, is a 500,
+          and a timeout, network error or object store 408, 429 or 5xx only
+          once retried with backoff within the read\'s 30 s) is refused with 400 `CONTRACT_UNREADABLE`. A
+          contract this release cannot fully decode is never refused: an
+          input it cannot read, or the whole contract when its
+          `formatVersion` is later than this release's, compiles live with
+          the warning `load-contract-unreadable`. It is read in place of a capture at
+          the version's next load (docs/inputs.md, §2). Only an absent parameter names none: an
+          empty value is refused with 400.
+        required: false
+        schema:
+          type: string
+          minLength: 1
+    responses:
+      "200":
+        description: Package details and metadata
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/PackageManifestError"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        description: |
+          The load (`reload=true`, or the first load of a package not
+          loaded yet) did not finish within
+          PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or its compile ran past twice
+          PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS (`reason`
+          `PACKAGE_LOAD_TIMEOUT`, no `Retry-After`). It was cancelled with
+          nothing committed: a reloaded package keeps serving the model it
+          served before. A reload that timed out while it
+          recompiled reports
+          the package stale in `/status` `loadErrors`, but refuses nothing
+          (a standalone build of the package still runs, unless an earlier
+          reload refused its files); one that timed out
+          before (fetching from its location, waiting for the package's
+          lock) reports nothing there. The message names the phase it was
+          in. A client that disconnects from
+          a reload cancels it the same way, and is answered nothing, with
+          one exception: a package not loaded yet is first loaded as a load
+          of its own, and a disconnect during that first load only stops
+          this request's wait (the first load runs on, and serves if it
+          finishes); the reload after it is cancelled. For a
+          published version not loaded yet, the 504 (or the disconnect)
+          stops only this request's wait: the version's shared first load
+          runs on under its own deadline, from its own start, and if it
+          finishes serves later requests.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+  patch:
+    tags:
+      - packages
+    operationId: update-package
+    summary: Update package configuration
+    deprecated: true
+    description: |
+      DEPRECATED. In-place mutation of a package contradicts immutable versions, so this
+      operation will be removed. On a package that has published versions it changes only
+      what is not content: a `manifestLocation` URI is bound to the package's `latest` version
+      (as `PUT .../packages/{packageName}/versions/{versionId}/manifest` does for any version),
+      while a null or empty one leaves the binding as it is (clear it with that route), and
+      `description` is the package's. The `location` the version was published from may be sent
+      back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
+      is a package with no `latest` yet: publish a new version to change content.
+
+      A PATCH never renames a package, versioned or not: `name`, when sent, must equal
+      `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
+      rename a package, publish it under the new name and delete the old one.
+
+      A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
+      route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
+      is there is not a build manifest, 503 when it failed on a transient database error (the
+      database had no session to read the tables it binds, say; send it again shortly), and
+      otherwise 500. That holds on a
+      versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
+      they were, and it serves what it served before, the manifest it had bound or, with none,
+      live (or this server's own store, where the server restores unversioned packages from it).
+      A manifest that binds with some of its tables declined (one the warehouse does not hold,
+      say) is not a failure: it answers 200, and those sources answer live.
+
+      It keeps working, so that callers which predate versions do not break, and says it is
+      deprecated: every response carries `Deprecation: true` and a `Link` to the package
+      versions reference, every request is counted in `publisher_deprecated_usage_total`
+      (`feature` `package_patch`), and the server logs a warning, once per package per run,
+      naming the route that replaces it.
+
+      Updates the configuration and metadata of an existing package. This allows you to
+      modify package settings, update the description, or update other package-level
+      properties. The package must exist and be accessible.
+
+      It does not install new content. A `location` other than the one the package was
+      installed from (on a package with no versions: one an earlier release installed in
+      place, or a directory registered without a location) is refused with 409 (`reason`
+      `PACKAGE_NOT_VERSIONED`), and nothing of the request is applied: publish that location
+      as a version instead (`create-package` with the `location`, and a semantic `version` in
+      its publisher.json). A `location` equal to the installed one is a metadata update, and a
+      reload fetches that location again.
+
+      A supplied `materialization` block REPLACES the one on disk, so re-send every
+      field of it you want to keep. Two exceptions are preserved when omitted:
+      `scope`, which is a top-level field and not expressible in the block at all,
+      and `queryMetadata`, which is orthogonal to the schedule and freshness policy
+      this call usually carries — a client setting a schedule has no reason to
+      re-send the package's tags, and dropping them silently untags every statement
+      the package issues.
+
+      `queryMetadata` has two homes: the top-level field, which is canonical, and
+      `materialization.queryMetadata`, which is DEPRECATED and still accepted. The
+      canonical field wins if a request sends both, and both are populated on read.
+      At EITHER home, omitting it preserves the package's tags and so does sending
+      null — a client that serializes unset fields as null must not untag a package
+      by accident. Send an empty object to clear.
+
+      A package fetched from a `location` keeps none of these on reload: a reload fetches
+      it again and replaces its files, `publisher.json` included, keeping only its
+      `location` and manifest binding. So on a package installed from a location, a
+      change to `description`, `explores`, `queryableSources`, `scope`, `queryMetadata`
+      or `materialization` is refused with 409 (`reason`
+      `PACKAGE_INSTALLED_FROM_LOCATION`). A change is judged by the value the request
+      would leave in force: clearing a set field is a change, a null is omitted, and a
+      value equal to the current one (`explores` normalized as stored) is not. Make the
+      change in the package's source and reload it, or publish it as a version.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Package"
+    responses:
+      "200":
+        description: Returns the package updated
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "422":
+        description: >-
+          The `manifestLocation` holds no build manifest: it does not parse,
+          or is not a manifest (`reason` `MANIFEST_UNAVAILABLE`; nothing of
+          the PATCH was applied).
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "500":
+        description: >-
+          The `manifestLocation` could not be fetched or bound (`reason`
+          `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
+          recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
+          included, or another internal error.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Error"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  delete:
+    tags:
+      - packages
+    operationId: delete-package
+    summary: Delete a package
+    description: |
+      Permanently deletes a package and all its associated resources including models,
+      notebooks, databases, and metadata. This operation cannot be undone, so use with caution.
+      The package must exist and be accessible for deletion.
+
+      On a versioned package this deletes every published version and its files, then, in the
+      background, cleans up each version as deleting it alone does: its own auto-runs still
+      running are stopped and its own `scope: version` tables reclaimed. To take one
+      version out of service while keeping the rest, archive it with
+      `PATCH .../packages/{packageName}/versions/{versionId}`; to remove one version for good,
+      delete it with `DELETE .../packages/{packageName}/versions/{versionId}`.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: Returns the package deleted
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/SimulationActive"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/status:
+  get:
+    tags:
+      - packages
+    operationId: get-package-status
+    summary: Read how this server holds a package right now
+    description: |
+      The package's serving state on this server: whether a compiled copy
+      serves and whether a load is in progress, which load it serves
+      (`servedRevision`) and the content of that load (`sourceContentSha`),
+      and which materialized tables are bound (`manifestBindingStatus`,
+      `manifestEntryCount`, `boundManifestUri`).
+      For a versioned package, the named version's, or its `latest`'s.
+
+      Reading it never loads the package. A package this server knows but
+      does not hold in memory reports `status.serving` false and none of
+      the load fields. `GET /status` carries the part of this an
+      orchestrator reconciles from, for every package at once.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The package's serving state
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageServingState"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/entities:
+  get:
+    tags:
+      - packages
+    operationId: get-package-entities
+    summary: Read what every model of a loaded package declares, for an indexer
+    description: |
+      What every `.malloy` model of the package declares, in the form an
+      indexer reads: each source's public fields (kind, type, declaring code,
+      annotations, `#(doc)`, table, join target, and an `#(index)`
+      dimension's fingerprint), the facts the model states about each
+      source (doc, visibility, queryability, filters, access gates), the
+      model's givens and each source's schema. One entry per `.malloy`
+      file, sorted by `modelPath`.
+
+      Shown under the rules of `GET …/models/{path}`: only the files on the
+      package's discovery surface, and no source locked with
+      `#(authorize) false`. With `includeHiddenFilesAndSources`, every
+      `.malloy` file and every source, for a host that indexes them; as with
+      the model routes, a gateway admits that flag only for such a host.
+
+      Computed once, when the package loads, from the models as they
+      compiled before any materialization manifest is bound, so a later
+      bind does not change it. A model that failed has an entry with `error`
+      and `errorKind` and nothing else. An `#(index)` or required `#(filter)`
+      an index cannot honor is left out (no fingerprint, no filter) and
+      reported as a package warning whose `code` starts with `entities-`.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+      - $ref: "#/components/parameters/includeHiddenFilesAndSources"
+    responses:
+      "200":
+        description: The package's entities
+        content:
+          application/json:
+            schema:
+              type: array
+              description: One entry per `.malloy` file, sorted by `modelPath`.
+              items:
+                $ref: "#/components/schemas/ModelEntities"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/build-plan:
+  get:
+    tags:
+      - packages
+    operationId: get-package-build-plan
+    summary: Read the persist build plan of a loaded package
+    description: |
+      The persist build plan of the load: per persist source its
+      `sourceEntityId`, output columns and build SQL, the dependency graphs,
+      and the sources refused a build. A caller assigns physical names and
+      identity per source from it and issues one build call (see
+      `CreateMaterializationRequest.buildInstructions`). A package that
+      declares no persist source has an empty plan. When the plan could not
+      be derived at load, the read answers 409 with `reason`
+      BUILD_PLAN_UNAVAILABLE; reloading the package derives it again, and
+      retrying the read does not. After an edit to a connection the
+      package's persisted sources build on, the plan is re-derived (a
+      content address folds in its connection's digest), or once a
+      container it refused sources for now exists, and the read waits
+      for it; past 10 seconds it answers 503 with `reason`
+      BUILD_PLAN_REFRESHING and a `Retry-After` header. A failed
+      re-derivation answers 409 BUILD_PLAN_UNAVAILABLE, as at load, and run
+      creation with `buildInstructions` is refused the same way rather than
+      checked against the plan from before the edit.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The package's build plan
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BuildPlan"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/embedding-index:
+  get:
+    tags:
+      - packages
+    operationId: get-package-embedding-index
+    summary: Read the state of a package's semantic discovery index
+    description: |
+      The state of the package's semantic discovery index, which is what
+      `get_context` ranks against when an embedding provider is configured.
+      `status: lexical` when the server has no provider, because there is no
+      index to describe. Poll it after a load or reload until `status` is
+      terminal (`ready`, `lexical` or `error`).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The package's semantic index state
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageEmbeddingIndex"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/classification:
+  get:
+    tags:
+      - packages
+    operationId: get-package-classification
+    summary: Read a package's classification summary
+    description: |
+      For each published entry point of the package, the classes its
+      `#(carries)` declares and how many of its fields carry each class,
+      inherited classes included, with the count left unclassified. It
+      covers only what discovery shows. `sources` is empty when nothing
+      published is classified.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The package's classification summary
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClassificationSummary"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

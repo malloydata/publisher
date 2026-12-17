@@ -1,0 +1,71 @@
+ServerStatus:
+  type: object
+  description: "The server's state, and every version it knows with its serving state: what an orchestrator reconciles
+    from. The one unpaged snapshot in the API, narrowable with `?environmentName=`. Reading it loads nothing. Not a
+    resource, so it carries no `resource`."
+  required:
+    - status
+    - serverVersion
+    - hostname
+    - generatedAt
+    - environments
+  properties:
+    status:
+      type: string
+      enum:
+        - initializing
+        - serving
+        - draining
+        - throttled
+      description: "`initializing` while the server loads; `serving` once ready; `draining` while it shuts down; `throttled`
+        when the memory governor refuses new loads and queries. A throttled server still answers for what it already
+        serves."
+    serverVersion:
+      type: string
+      description: This server's release, for example `1.2.0`.
+    hostname:
+      type: string
+      description: The host this server runs on (`os.hostname()`; the pod name on Kubernetes). Stable identity for an
+        orchestrator.
+    bootId:
+      type: string
+      description: One UUID per process start.
+    generatedAt:
+      type: string
+      format: date-time
+      description: When the server took this snapshot.
+      readOnly: true
+    readOnly:
+      type: boolean
+      description: "Whether `resources.readOnly` is on, so every environment, connection, package, version and report write
+        answers 403 `READ_ONLY`. Runs, `:reload`, `:load` and `:unload` stay available: they change what is built or
+        served, not the catalog."
+    versionPromotion:
+      type: string
+      enum:
+        - on-publish
+        - explicit
+      description: "Who moves a package's `latestVersionId`, this server's `versionPromotion` setting; every mention of
+        promotion elsewhere means this field. `on-publish` (the default): a publish moves it to the new version
+        unless a higher version is already latest, and a report write moves it to the version the write made.
+        `explicit`: a publish and a report write never move it; only `PATCH …/packages/{packageName}` does, for an
+        orchestrator that decides when a version is ready to serve, so a package has no latest version until one is
+        set that way."
+    storage:
+      $ref: "#/components/schemas/StorageStatus"
+      readOnly: true
+    initError:
+      $ref: "#/components/schemas/EmbeddedError"
+      description: Present only when initialization failed; `status` then stays `initializing`.
+      readOnly: true
+    loadErrors:
+      type: array
+      description: Versions that did not load, or that serve a model older than their content (`stale`). A version that loaded
+        but is stale also says so in its own `VersionStatus` (`stale`, with `error`).
+      items:
+        $ref: "#/components/schemas/LoadError"
+    environments:
+      type: array
+      items:
+        $ref: "#/components/schemas/EnvironmentStatus"
+  readOnly: true

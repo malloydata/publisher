@@ -1,0 +1,54 @@
+PackageMaterializationConfig:
+  type: object
+  description: >-
+    Package-level Malloy Persistence policy from publisher.json's
+    `materialization` block. Surfaced verbatim so the control plane can drive
+    scheduled version-level re-materialization without re-reading the package
+    files. The object is emitted whenever the package is loaded, even when no
+    policy is declared (all fields null), so its presence is an authoritative
+    "the manifest says this" signal rather than "policy missing".
+  properties:
+    schedule:
+      type: ["string", "null"]
+      description: >-
+        5-field UNIX cron controlling how often the control plane
+        re-materializes this package's published versions. Null = no
+        scheduled re-materialization declared in the manifest (publish /
+        on-demand only). A cron is the power tier of artifact-anchored
+        scheduling and is package-root-only. It holds in either scope:
+        under `scope: package` it fires once, for the newest active
+        version, since the versions share their tables. It may sit beside
+        `freshness.fallback` or `freshness.max` (under a schedule `max` is
+        optional, with no default bound), but not beside a freshness
+        window: a schedule alongside a window, the package default's or one
+        on a source, is rejected at publish.
+    freshness:
+      oneOf:
+        - $ref: "#/components/schemas/Freshness"
+        - type: "null"
+      description: >-
+        The manifest's `materialization.freshness` block, verbatim. Null =
+        no freshness policy declared. `window` is the control plane's
+        refresh objective for the package's materialized sources;
+        `fallback` is the declared query-time behavior when the objective
+        is missed. The publisher only surfaces the values — the control
+        plane owns the scheduling and gating logic.
+    queryMetadata:
+      oneOf:
+        - $ref: "#/components/schemas/QueryMetadata"
+        - type: "null"
+      description: >-
+        DEPRECATED home for the package's per-query metadata; read
+        `Package.queryMetadata`, which is canonical. Null = none declared.
+
+        NOT the manifest's `materialization.queryMetadata` verbatim: it is
+        the RESOLVED winner across both manifest homes, and it is synthesized
+        for a package whose manifest has no `materialization` block at all —
+        a package that declares tags the canonical way has no build policy to
+        carry them, and its tags must not be lost for want of one. Both homes
+        are populated on read, so this and `Package.queryMetadata` agree.
+
+        The package-level layer of per-query metadata: it applies to every
+        statement the package's sources issue — a build and a served query
+        alike — and a model-file, source or per-request declaration overrides
+        it property by property.

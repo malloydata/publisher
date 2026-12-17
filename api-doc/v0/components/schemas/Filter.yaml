@@ -1,0 +1,35 @@
+Filter:
+  type: object
+  deprecated: true
+  description: |
+    **DEPRECATED**: Use the `Given` schema (native Malloy runtime parameters)
+    instead. See docs/givens.md for migration recipes.
+
+    A filter declared via #(filter) annotation on a Malloy source.
+  properties:
+    name:
+      type: string
+      description: Display name of the filter
+    dimension:
+      type: string
+      description: Dimension this filter targets
+    type:
+      type: string
+      description: Comparator type
+      enum:
+        - equal
+        - in
+        - like
+        - greater_than
+        - less_than
+    implicit:
+      type: boolean
+      description: Whether this filter is hidden from users
+    required:
+      type: boolean
+      description: Whether a value must be provided
+    dimensionType:
+      type: string
+      description:
+        Malloy data type of the dimension (e.g. string, number, boolean,
+        date, timestamp)

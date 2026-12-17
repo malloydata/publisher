@@ -1,0 +1,459 @@
+ServerStatus:
+  type: object
+  description: Current server status and health information
+  properties:
+    timestamp:
+      type: number
+      description: Unix timestamp of the status check
+    environments:
+      type: array
+      description: >-
+        List of available environments. Each environment's `packages` lists
+        one entry per package, as `GET .../packages` does, except that a
+        versioned package is listed once for EVERY version this server holds,
+        each entry with its own `versionId`, `archived` and `loaded`. A
+        loaded version's entry also carries its manifest binding
+        (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
+        the last what confirms a bind a host sent); an unloaded one (an
+        archived version, or one not loaded since the server started) carries only
+        its name and version, and why it is not loaded (`notLoadedReason`).
+        Where `versionsUnread` names an environment or package, its list may
+        be incomplete. An orchestrator reconciles what a server holds
+        from this list, so it names every version rather than only `latest`
+        or only what is in memory; `resource` keeps its shape. Each entry
+        carries what a reconcile reads (`PackageStatusEntry`); the rest of a
+        package's serving state is at `GET …/packages/{packageName}/status`.
+      items:
+        $ref: "#/components/schemas/ServerStatusEnvironment"
+    initialized:
+      type: boolean
+      description: Whether the server is fully initialized and ready to serve requests
+    operationalState:
+      type: string
+      enum: ["initializing", "serving", "draining", "throttled"]
+      description:
+        Status of the server; initializing when the server is loading
+        environments, packages and connections, serving when the server is
+        initialized and ready to serve requests, draining when the
+        server is going to shut down, and throttled when the server has hit
+        its memory back-pressure limit and is rejecting new package loads and
+        queries to stay under PUBLISHER_MEMORY_MAX_BYTES (see the memory
+        governor). Already-loaded packages remain serviceable while throttled;
+        callers can treat a throttled server as unhealthy for new load.
+        `throttled` is reported only when the memory governor is enabled.
+    version:
+      type: string
+      readOnly: true
+      description:
+        This server's release version, for example "0.8.2". Use it to tell
+        which build answered, for instance to rule out an old copy served
+        from the npx cache.
+    versionPromotion:
+      type: string
+      enum: ["on-publish", "explicit"]
+      readOnly: true
+      description: >-
+        The `versionPromotion` setting this server runs with. With
+        "explicit", a publish never moves a package's `latest`; only
+        `PUT .../packages/{packageName}/latest` does.
+    modelPage:
+      type: string
+      enum: ["explorer", "viewer"]
+      readOnly: true
+      description: >-
+        Which page the Console shows for a model (`PUBLISHER_MODEL_PAGE`,
+        "explorer" by default). "explorer" is the Malloy Explorer, which
+        builds queries. "viewer" shows a page that builds no query,
+        and takes the Explorer out of the legacy notebook too. Absent from
+        a server that predates the setting, which reads as "explorer".
+    includeHiddenFilesAndSources:
+      type: boolean
+      readOnly: true
+      description: >-
+        The `rest.includeHiddenFilesAndSources` setting this server runs
+        with. When false, a request that sends
+        `includeHiddenFilesAndSources=true` answers 400; the Console
+        offers a hidden file's Code view only when this is true. Absent
+        from a server that predates the setting, which reads as false.
+    emptyReason:
+      type: string
+      readOnly: true
+      description:
+        Present only when the server has no environments because no
+        publisher.config.json was found at startup, or because the --config
+        path it was given does not exist. It names the path that was checked
+        and how to fix it. It describes startup, so a config written while
+        the server runs is not read until a restart. A server in this state
+        still reports serving, so check this before treating an empty
+        environments list as intended. Absent once any environment exists, including one created
+        at runtime through the API, and absent when a config was found but
+        lists no environments.
+    initError:
+      type: string
+      readOnly: true
+      description:
+        Present only when initialization failed, and says why. Such a
+        server stays up but never becomes ready, so operationalState stays
+        initializing; without this field that reads as a server still
+        starting. Typical causes are a server root it cannot write (where
+        it creates publisher.db), such as a read-only root filesystem, and
+        a ${VAR} in the config file's environments that is not set. A
+        config file the server cannot read or parse stops it at startup,
+        before it answers at all. A package or
+        environment that fails to load is reported under loadErrors
+        instead. Fix the cause and restart.
+    degraded:
+      type: array
+      description: >-
+        Each loaded published version serving with refused sources
+        (docs/inputs.md, §5 and §6): an input it reads fails its binding
+        check, so the sources that read it, and everything that depends
+        on them, answer 409 SOURCE_REFUSED while the rest of the version
+        serves. A source is named only when a caller may query it; one a
+        curated package hides is counted in `hiddenRefused`. Absent when
+        nothing is refused. Behind a host, the host records a replica's
+        refusal and sends it to every replica.
+      items:
+        type: object
+        required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+        properties:
+          environment:
+            type: string
+          package:
+            type: string
+          versionId:
+            type: string
+          refused:
+            type: array
+            items:
+              type: object
+              required: [source, code, findingId]
+              properties:
+                source:
+                  type: string
+                  description: The refused source or named query, as the model names it.
+                code:
+                  type: string
+                  description: >-
+                    The refusing finding's code; `load-dependency-refused`
+                    for a source refused only through one it depends on.
+                findingId:
+                  type: string
+                  description: The `id` of the finding in `inputFindings` that refused it.
+          hiddenRefused:
+            type: integer
+            description: Refused sources off the published surface, counted only.
+          refusedInputs:
+            type: integer
+            description: The version's inputs bound to the refusal provider.
+          appliedGeneration:
+            type: integer
+            description: >-
+              The generation of the binding record the version has applied
+              (`PUT …/versions/{versionId}/inputs`); absent when none has
+              been applied since the server started. The version's entry
+              under `environments` carries it too.
+    versionsUnread:
+      type: array
+      readOnly: true
+      description: >-
+        Where `environments` may leave out versions this server holds
+        because their rows could not be read from its own database (the
+        read is retried in the background, backing off to every 30 s,
+        until it lands). An entry with no `package`: no read of the
+        environment's version rows has landed since it started, so only
+        its loaded versions are listed. An entry with a `package`: the
+        last re-read of that package's rows, after a write to them,
+        failed, so its listed versions are as last read. While an entry
+        names a version's environment or package, a version absent from
+        `environments` is unknown, not deleted. Absent when every row is
+        read.
+      items:
+        type: object
+        required: [environment]
+        properties:
+          environment:
+            type: string
+          package:
+            type: string
+    inputFindings:
+      type: array
+      description: >-
+        The binding check's findings (docs/inputs.md, §4) for each loaded
+        published version whose inputs do not match their contract: a
+        table or column gone, a type changed or widened, a declared number
+        over a column wider than it reads exactly. An error refuses the
+        sources that read the input (see `degraded`); a warning refuses
+        nothing.
+        Each finding is the caller's form: no operator `detail`, no
+        `location`, and no model or table names in `message` or `why`
+        (the operator's detail is in the server log). Absent when every
+        checked version's inputs match.
+      items:
+        type: object
+        required: [environment, package, findings]
+        properties:
+          environment:
+            type: string
+          package:
+            type: string
+          versionId:
+            type: string
+          findings:
+            type: array
+            items:
+              $ref: "#/components/schemas/LoadFinding"
+    loadErrors:
+      type: array
+      readOnly: true
+      description:
+        Configured packages and environments that did not load, and why,
+        including a package add through the API that failed on the
+        server's side, carrying the same message the add was answered
+        with (an entry cleared by a later successful add of that package,
+        or by deleting it). A
+        load failure is not fatal to the server, so operationalState stays
+        serving and the affected packages are absent from environments,
+        unless the entry carries stale = true, in which case the package is
+        still listed and still serving, but not from its current state. This is
+        the only place either difference is reported, so check it before
+        treating a serving server as complete or current. At most one
+        stale entry per package, and one per version of it (with
+        `versionId`), with its causes' messages joined. An entry with
+        the code `store-rows-missing` is a package whose files are under
+        publisher_data/ but whose rows publisher.db lost (its write-ahead
+        log missing or torn); the package is not served, its files are
+        kept, and the boot was not refused. Present
+        only when something failed, so a healthy server omits the field.
+      items:
+        type: object
+        properties:
+          environment:
+            type: string
+            description: Name of the configured environment the failure belongs to.
+          package:
+            type: string
+            description:
+              Name of the configured package that did not load. Absent when
+              the whole environment was skipped, which is what happens when a
+              package location cannot be mounted at all; in that case no
+              package in the environment loads, including ones that would
+              otherwise have succeeded.
+          versionId:
+            type: string
+            description: >-
+              The published version the entry is about: a version whose
+              rebind from the store or manifest bind a transient error
+              stopped. With `stale`, the version still serves; without
+              it, the version has stopped serving since, and the entry
+              stays until the version loads or binds again. Absent on a
+              failure of the package itself.
+          message:
+            type: string
+            description: Why it did not load.
+          codes:
+            type: array
+            items:
+              type: string
+            description: >-
+              The codes of the load failure's coded lines (each line of
+              `message` that ends `[code]`, such as `persist-unknown-key` or
+              `rollup-invalid`), in order, each once, so a client never
+              parses the message for them. A load cancelled at its
+              deadline (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, or twice
+              PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS for its compile)
+              carries `package-load-timeout`. Absent when the message
+              carries none.
+          extractFindings:
+            type: array
+            items:
+              $ref: "#/components/schemas/ExtractDeclarationFinding"
+            description: >-
+              When the package's load failed because its `#(extract)`
+              declarations cannot be bound: each finding the message lists,
+              in its order, so a client never parses the message for them.
+              Absent otherwise.
+          stale:
+            type: boolean
+            description: >-
+              When true, the package is still serving, but not from its
+              current state; the message says why. Either its most recent
+              reload (a watch-mode save, reload_package, or reload=true)
+              failed, so the served model is older than the files on disk;
+              or a model file whose text did not change stopped compiling
+              when the package bound new tables (most often a table it
+              reads was dropped), so that file serves the model it last
+              compiled (the `model-recompile-failed` warning); or, with
+              transient = true, the database refused what would bring it
+              current (a version's rebind from the store, or a manifest
+              bind). Absent on ordinary load failures. This
+              array is the only place staleness is reported, because the
+              package's entry under environments, and its own package
+              resource, both read SERVING; join on the package name here to
+              tell a current package from a stale one.
+          failedAt:
+            type: string
+            format: date-time
+            description:
+              When the failed reload (or the recompile that kept a model)
+              happened. Only present alongside stale = true.
+          transient:
+            type: boolean
+            description: >-
+              When true, the database refused: a transient database error
+              (out of sessions, shutting down or not yet accepting them, a
+              session lost, a connect refused or timed out, a DuckDB
+              instance being replaced, a lost DuckLake catalog), not a
+              fault in the package. Without stale, the package's first
+              load failed on every attempt the server made for about 5 minutes,
+              retrying in the background with backoff, so it is not
+              serving (the next request for it tries again). With stale =
+              true, the package still serves: a version's rebind from the
+              store or a manifest bind failed that way for the whole
+              window, so it serves what it served before. A first load, a
+              rebind and a bind are reported only once the window passes;
+              until then a first load is a load not yet done. A wrong host
+              or port reads as transient too, so a lasting entry whose
+              lastError names a refused or timed-out connect is most often
+              a connection's configuration. Absent on every other
+              failure.
+          attempts:
+            type: integer
+            description:
+              How many attempts the transient error stopped. Present
+              alongside transient = true for a first load, a rebind or a
+              bind.
+          lastError:
+            type: string
+            description:
+              The last attempt's error, as the database or its driver
+              reported it. Only present alongside transient = true.
+    databases:
+      type: array
+      readOnly: true
+      description: >-
+        The databases this server holds sessions on through its session
+        broker (Postgres today), one entry per database: host, port and
+        database name, the far end of an SSH tunnel, shared by every
+        connection in any environment that names it. Each entry reports its
+        sessions open, in use and waiting, its session cap and the cap in
+        force now, and whether the refusal breaker is open. Named by its
+        connections, never by host or credentials. Absent when the server
+        holds no such database.
+      items:
+        $ref: "#/components/schemas/DatabaseSessions"
+    unrecoverable:
+      type: array
+      readOnly: true
+      description: >-
+        The connections, storage destinations and package sandboxes that
+        answer 503 `CONNECTION_UNRECOVERABLE`: a DuckDB instance a fatal
+        error invalidated could not be closed safely, so nothing reopens
+        it in this process until a restart (an entry held only while its
+        dead instance drains clears on its own). The server's
+        other connections are unaffected. An entry clears on a restart, on
+        an edit that opens the connection under a new file or new settings
+        (the same file stays refused), and, for one held only because its
+        dead instance was still draining, when that instance closes. A
+        connection whose own setup crashes DuckDB is not listed: it
+        answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
+        usually rerun, so it is not listed. A connection or destination the environment's
+        current config no longer names drops out. Names only, never paths. Present only when
+        something is down, so a healthy server omits the field.
+        `GET /health/liveness?strict=true` reads this same list: it answers
+        503 exactly while the list is non-empty (or the server's own
+        database is lost), so an orchestrator that restarts on it recovers
+        the pod. A scope nothing live owns (a deleted environment, a package
+        version not loaded, a connection test, a build session) is in
+        neither; the server log
+        names it (`duckdb_instance_unrecoverable`).
+      items:
+        type: object
+        required:
+          - environment
+          - kind
+          - name
+        properties:
+          environment:
+            type: string
+            description: Name of the environment the entry belongs to.
+          kind:
+            type: string
+            enum: ["connection", "destination", "package"]
+            description: >-
+              Whether it is one of the environment's connections, one of
+              its storage destinations, or a package's own DuckDB sandbox.
+          name:
+            type: string
+            description: >-
+              The connection's or destination's configured name, or the
+              package's name.
+          versionId:
+            type: string
+            description: >-
+              With `kind: package`, the id of the loaded version whose
+              sandbox is down; a package is listed once per version. Absent
+              for a package held in the single unversioned slot, and for
+              the other kinds.
+    duckdbMemoryOvercommit:
+      type: object
+      readOnly: true
+      description: >-
+        Present only when the DuckDB instances this process holds could
+        together hold more memory than it has: the sum of each instance's
+        `memory_limit` (the open instances, a package sandbox built and
+        still opening, the native instances it holds outside its cache, the
+        dead ones not yet closed, and the metadata store) exceeds the
+        memory ceiling (`memory.maxBytes`, else the tightest cgroup limit
+        on the process, else the host's memory). Each instance
+        stays inside its own limit while the process is OOM-killed. Lower
+        `duckdb.memoryLimit`, raise `duckdb.memoryBudgetInstances` when the
+        limit is derived, or give the process more memory. Absent when the
+        caps fit.
+      required:
+        - memoryLimitSource
+        - instances
+        - committedBytes
+        - memoryCeilingBytes
+        - memoryCeilingSource
+      properties:
+        memoryLimit:
+          type: string
+          description: >-
+            The `memory_limit` every instance but a storage destination's
+            opens with, as DuckDB reads it (`256MiB`). Absent under `off`,
+            where each instance takes DuckDB's own default.
+        memoryLimitSource:
+          type: string
+          enum: [configured, derived, "off"]
+          description: >-
+            `configured`: the operator set `duckdb.memoryLimit`.
+            `derived`: unset, so half the memory ceiling divided by
+            `duckdb.memoryBudgetInstances`. `off`: DuckDB's per-instance
+            default, counted at 80% of the memory DuckDB detects (the
+            cgroup or host memory, independent of `memory.maxBytes`) each.
+        instances:
+          type: integer
+          description: The DuckDB instances counted.
+        committedBytes:
+          type: integer
+          format: int64
+          description: The sum of their memory limits, in bytes.
+        memoryCeilingBytes:
+          type: integer
+          format: int64
+          description: The memory the process may use, in bytes.
+        memoryCeilingSource:
+          type: string
+          enum: [memory.maxBytes, cgroup, host]
+          description: Where the memory ceiling came from.
+    frozenConfig:
+      type: boolean
+      description:
+        Whether the server configuration is frozen (read-only mode). When
+        true, all mutation operations are disabled.
+    theme:
+      $ref: "#/components/schemas/Theme"
+      description:
+        Instance-wide default theme for the Malloy renderer and the
+        Publisher app shell.

@@ -1,0 +1,7 @@
+VersionRef:
+  type: string
+  pattern: ^(latest|live|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$
+  description: "A version in a path: the version's id (a semantic version, build metadata included, so `1.4.0+edit.3`
+    names a server-made version), the reserved word `latest` for the package's latest version, or the reserved word
+    `live`, the one pseudo-version of a live (watched) package, which `latest` resolves to there. A request that
+    names `latest` on a package with none answers 404 `VERSION_NOT_FOUND`."

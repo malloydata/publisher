@@ -1,0 +1,50 @@
+BigqueryConnection:
+  type: object
+  description: Google BigQuery database connection configuration
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - service_account_key
+        - impersonation
+      default: service_account_key
+      description: "How the connection authenticates: `service_account_key`, the key in `serviceAccountKeyJson` (or,
+        with none set, the server's own application default credentials), or `impersonation`, short-lived tokens for
+        `impersonateServiceAccount`. A credential of the other method answers 400 `INVALID_REQUEST`; changing it
+        clears the other method's withheld fields."
+    defaultProjectId:
+      type: string
+      description: Default BigQuery project ID for queries
+    billingProjectId:
+      type: string
+      description: BigQuery project ID for billing purposes
+    location:
+      type: string
+      description: BigQuery dataset location/region
+    serviceAccountKeyJson:
+      type: string
+      description: JSON string containing Google Cloud service account credentials
+      writeOnly: true
+    impersonateServiceAccount:
+      type: string
+      description: Email of a Google Cloud service account this connection impersonates for every BigQuery call, via
+        short-lived tokens from the IAM Service Account Credentials API. The publisher's own credential (ADC) must
+        hold roles/iam.serviceAccountTokenCreator on the target service account, and iamcredentials.googleapis.com
+        must be enabled in the calling project. Mutually exclusive with serviceAccountKeyJson; set billingProjectId
+        explicitly, since project auto-detection resolves through the impersonated credential. Not supported on
+        DuckDB attachedDatabases entries or federated builds from a BigQuery source through DuckDB, which require a
+        service account key.
+    maximumBytesBilled:
+      type: string
+      pattern: ^[0-9]+$
+      description: The most bytes a query may bill, as a decimal string (BigQuery's int64 form); a query over it fails instead
+        of running.
+    dbmeta:
+      type: boolean
+      default: false
+      description: Copy table and column descriptions from BigQuery onto the schema as `#(dbmeta)` annotations.
+    queryTimeoutMs:
+      type: integer
+      minimum: 1
+      description: Query timeout in milliseconds.
+  additionalProperties: false

@@ -1,0 +1,6 @@
+SlotScope:
+  type: string
+  enum:
+    - package
+    - version
+  description: "What one run at a time may build: the package (`package`) or one version (`version`)."

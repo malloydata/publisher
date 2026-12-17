@@ -1,0 +1,11 @@
+Report:
+  description: A `ReportSummary` plus what a viewer needs to draw it, which is the compiled document.
+  allOf:
+    - $ref: "#/components/schemas/ReportSummary"
+    - $ref: "#/components/schemas/CompiledDocument"
+    - type: object
+      properties:
+        content:
+          type: string
+          description: The report file's whole text. On a read, present only with `?include=content`; on a write, the text to
+            write, and the one field a write sets.

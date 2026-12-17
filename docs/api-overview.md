@@ -329,8 +329,9 @@ The Console's footer **Publisher API** link opens the same explorer.
 The spec file ships inside the npm package, so every running server serves `/api-doc.yaml` even
 with no internet access. `/api-doc.html` loads the Swagger UI assets from a CDN, so in a sandbox
 that blocks CDNs the page can come up blank; the YAML is the dependable artifact. Without a
-running server, the same spec is at
-`https://raw.githubusercontent.com/malloydata/publisher/main/api-doc.yaml`.
+running server, the spec of each release ships in the npm package, at
+`https://unpkg.com/@malloy-publisher/server/dist/app/api-doc.yaml`. The repository keeps it as parts
+in [`api-doc/v0/`](../api-doc/v0/), which a build joins into `api-doc.yaml`.
 
 ![The interactive Swagger UI Publisher serves at /api-doc.html](screenshots/api-explorer.png)
 

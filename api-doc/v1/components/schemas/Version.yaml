@@ -1,0 +1,81 @@
+Version:
+  type: object
+  description: "An immutable snapshot of a package's content. Its content never changes; its lifecycle fields (`archived`,
+    `pinned`, `manifestLocation`) do, through `PATCH`. Whether a server holds it in memory is not on the record:
+    that is `VersionStatus.status`, changed with `:load` and `:unload`."
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    versionId:
+      readOnly: true
+      $ref: "#/components/schemas/VersionId"
+    origin:
+      type: string
+      enum:
+        - publish
+        - republish
+        - edit
+        - migration
+      readOnly: true
+      description: "`publish`: the author's. `republish`: a publish whose declared version already existed with
+        other content, named `<parent>+republish.N`. `edit`: a report write, named `<root>+edit.N` with `N` counted
+        against the root semantic version. `migration`: imported from a pre-v1 store."
+    parentVersionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version a server-made version was made from; undo is pointing `latestVersionId` back at it.
+    location:
+      type: string
+      x-immutable: true
+      description: Where the version was fetched from, in the form `Package.location` takes. Set on publish and never changed. Absent on the publish means
+        the package's recorded location; sent, it becomes the package's recorded `location`.
+    queryMetadata:
+      $ref: "#/components/schemas/QueryMetadata"
+      readOnly: true
+      description: The per-query metadata the version's `publisher.json` declares at its root.
+    description:
+      type: string
+      readOnly: true
+      description: The version's `publisher.json` description.
+    materialization:
+      readOnly: true
+      $ref: "#/components/schemas/MaterializationConfig"
+    archived:
+      type: boolean
+      default: false
+      description: 'Out of service: its content reads answer 410, while its record, its status and `PATCH` (`{"archived":
+        false}` restores it) stay available. Refused while it is `latest`, the last active version, or building.'
+    pinned:
+      type: boolean
+      default: false
+      description: Exempt from server-made-version retention. Set with `PATCH`.
+    manifestLocation:
+      type: string
+      description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
+        with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
+        wrote them. Absent when none is bound, and the version serves from the warehouse.
+        Set with `PATCH`; `null` clears it, and a version a host has bound stays live after a clear, a reload or
+        a restart."
+    gitCommitSha:
+      type: string
+      readOnly: true
+      description: The git commit the version was published from. Absent for a source that is not git.
+    revision:
+      $ref: "#/components/schemas/Revision"
+      readOnly: true
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the version's record (archived, pinned, its manifest binding) last changed; its content
+        never does, and loading or unloading it is not a change of the record.
+    archivedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the version was archived. Absent while it is not archived.

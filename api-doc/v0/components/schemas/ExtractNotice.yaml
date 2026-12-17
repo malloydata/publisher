@@ -1,0 +1,24 @@
+ExtractNotice:
+  type: object
+  description: A notice from the describe, which refuses nothing.
+  required: [code, message, why, path]
+  properties:
+    code:
+      type: string
+      description: "`extract-collation-order` today; an open set."
+    message:
+      type: string
+    why:
+      type: string
+    queryName:
+      type: string
+      description: The target, when it is a named query.
+    sourceName:
+      type: string
+      description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+    viewName:
+      type: string
+      description: The target's view, when it is a view of `sourceName`.
+    path:
+      type: string
+      description: The column, or a path into it.

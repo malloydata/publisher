@@ -1,0 +1,7 @@
+RetryAfter:
+  description: "Seconds to wait before retrying: on a 429 or 503, before sending the request again; on a 200 that
+    reports an unsettled state (a run `pending` or `running`, a version `in_progress`, a build plan, discovery index
+    or row count `not_started` or `in_progress`), before reading again. A hint; the state may settle sooner."
+  schema:
+    type: integer
+    minimum: 0

@@ -1,0 +1,45 @@
+DataFile:
+  type: object
+  description: A data file embedded in the version (CSV, Parquet, JSON, Excel) that its models read through the version's
+    DuckDB connection.
+  required:
+    - path
+    - format
+    - versionId
+  properties:
+    path:
+      $ref: "#/components/schemas/PathPattern"
+      description: The file's version-relative path.
+    format:
+      type: string
+      enum:
+        - csv
+        - parquet
+        - xlsx
+        - json
+      description: The file's format, from its extension, in the admin API's `ObjectSource.format` words. `json` is
+        a JSON or newline-delimited JSON file (`.json`, `.jsonl`, `.ndjson`).
+    rowCount:
+      type: integer
+      format: int64
+      description: Rows in the file. Absent until `rowCountStatus` is `ready`.
+    rowCountStatus:
+      $ref: "#/components/schemas/DerivedState"
+      default: ready
+      description: "A `DerivedState`. `ready`: `rowCount` is counted.
+        `not_started`: the version was published with `profile=light` and the file is not counted yet; this list
+        read starts the count. `in_progress`: the count is running; the 200 carries `Retry-After`, so read again
+        then. `failed`: the file could not be read (`error` says why); `rowCount` and `columns` are absent."
+    columns:
+      type: array
+      items:
+        $ref: "#/components/schemas/Column"
+    error:
+      $ref: "#/components/schemas/EmbeddedError"
+      description: Present when `rowCountStatus` is `failed`.
+      readOnly: true
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.
+  readOnly: true

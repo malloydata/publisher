@@ -1,0 +1,241 @@
+/environments/{environmentName}/packages/{packageName}/skill-sets:
+  get:
+    tags:
+      - skill-sets
+    operationId: list-skill-sets
+    summary: List the skill sets a package serves
+    description: |
+      Lists every skill set the package's `publisher.json` declares under
+      `skillSets` that is served, in name order, without skill text: each
+      one's name, description and digest. A set that failed validation is not
+      listed; the package's `warnings` say why. Empty when the manifest
+      declares none. A set is listed whether or not a workflow lists it, and
+      the `default` set, whose skills are the package's own, is listed with
+      the rest.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the load could not read the package's
+      skill sets (the walk threw, or a declared set exists but cannot be read,
+      such as `EACCES` or `EIO`): the models still serve, the message carries
+      the reason, and it lasts until the package reloads, so there is no
+      `Retry-After`.
+
+      The REST half of the `get_skill_set` MCP tool.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The skill sets the package serves
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/SkillSetSummary"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/skill-sets/{skillSetName}:
+  get:
+    tags:
+      - skill-sets
+    operationId: get-skill-set
+    summary: Get one skill set, whole
+    description: |
+      Returns one skill set: its skills' inline files and the files its
+      skills list, with `source`, which pins the package load so a caller can
+      prove which bytes it read. A set is served whole or not at all, and its
+      `digest` covers exactly what this reply carries, so two sets with the
+      same content have the same digest.
+
+      A `SKILL.md` is served as written, byte for byte, and each `SKILL.md`
+      entry carries its parsed `name` and `description` in both views.
+      **Installing a set.** An installer writes a `SKILL.md` as `name` and
+      `description` taken from the entry's fields, followed by the text after
+      the file's own frontmatter, and names any other frontmatter key the file
+      carried (`allowed-tools`, `hooks`) to the user. The text as written can
+      carry keys that grant a tool or run a command, and nothing in this route
+      removes them.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the load could not read the package's
+      skill sets (the walk threw, or a declared set exists but cannot be read,
+      such as `EACCES` or `EIO`): the models still serve, the message carries
+      the reason, and it lasts until the package reloads, so there is no
+      `Retry-After`. A name the manifest never declares is still a 404.
+
+      404 when no skill set of that name is served. `reason` says why:
+      `SKILL_SET_NOT_SERVED` when the manifest declares the set and
+      Publisher refuses it (the message is the refusal, the same text as the
+      package's `skill-set-not-served` warning for it), or refuses its whole
+      declaration, for every name (the message is the text of the package
+      warning that says so); `SKILL_SET_NOT_DECLARED` when the manifest
+      declares no set of that name.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: skillSetName
+        in: path
+        description: >-
+          Skill set name as returned by the listing, its key under
+          `skillSets` in the manifest. Names are 1-64 lowercase letters,
+          digits and single hyphens; any other value is a 404, not a 400.
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          maxLength: 64
+      - name: skills
+        in: query
+        description: >-
+          `full` (the default) returns every skill file with its text and the
+          set's `assets`. `summary` returns each file's `relative_filepath`
+          and `bytes`, plus `name` and `description` for a `SKILL.md`, and no
+          `file_contents` and no `assets`; fetch a file with
+          `GET .../skill-sets/{skillSetName}/skills/{path}`. The `digest` and
+          `source` are identical in both. Any other value, including an empty
+          one, is a 400.
+        required: false
+        schema:
+          type: string
+          enum: [full, summary]
+          default: full
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The skill set
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillSet"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/skill-sets/{skillSetName}/skills/{path}:
+  get:
+    tags:
+      - skill-sets
+    operationId: get-skill-set-file
+    summary: Get one file of a skill set
+    description: |
+      The one route that reads a single file of a package skill. Returns one
+      file of the set, named by a `<skill>/<file>` path relative to the set's
+      folder (for example `analyst-conventions/SKILL.md`) from
+      `GET .../skill-sets/{skillSetName}?skills=summary`, or from the set's
+      `assets`, with the set's `digest` and the same `source` pin as the set.
+      The path is looked up in the set's served files, never joined onto the
+      filesystem. A file from the set's `assets` listing is matched exactly
+      against the listing, then read from disk and served only if it still
+      hashes to its listed `sha256`; one that changed, or became a link, since
+      the load is a 404 that says it changed and is not served until the
+      package reloads. A text file answers with `file_contents`, as written;
+      a binary one (not UTF-8, or holding a NUL byte) has no `file_contents`
+      and answers with a `message` naming its size.
+
+      404 when the set or the file is not served. When it is the set,
+      `reason` is `SKILL_SET_NOT_SERVED` or `SKILL_SET_NOT_DECLARED`, as for
+      `GET .../skill-sets/{skillSetName}`; a file the set does not hold has no
+      `reason`.
+
+      409 `SKILL_SETS_UNAVAILABLE` when the load could not read the package's
+      skill sets, as for the set itself. A name the manifest never declares is
+      still a 404.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: skillSetName
+        in: path
+        description: >-
+          Skill set name as returned by the listing. Names are 1-64 lowercase
+          letters, digits and single hyphens; any other value is a 404, not a
+          400.
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          maxLength: 64
+      - name: path
+        in: path
+        description: >-
+          A `<skill>/<file>` path from the set's summary, or from its `assets`
+          in the full view. Slashes may be sent literally or as `%2F`; a
+          literal `%` in a name must be sent as `%25`.
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The skill set file
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SkillSetFileRead"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        $ref: "#/components/responses/Conflict"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

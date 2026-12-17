@@ -204,7 +204,7 @@ knowledge_base:
         applyTo: "packages/server/src/**"
       # The served REST API (/api/v0) and the server's lifecycle and probes.
       - files: "docs/api-overview.md"
-        applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc.yaml,admin-api-doc.yaml"
+        applyTo: "packages/server/src/controller/**,packages/server/src/routes/**,packages/server/src/server*.ts,api-doc/v0/**,admin-api-doc.yaml"
       - files: "docs/deployment.md"
         applyTo: "packages/server/src/health.ts,packages/server/src/main_server.ts,packages/server/src/server.ts"
       # The package format authors write: publisher.json, versions and annotations.

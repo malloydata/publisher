@@ -1,0 +1,232 @@
+/environments/{environmentName}/packages:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+  get:
+    operationId: list-packages
+    tags:
+      - packages
+    summary: List packages
+    description: Reads the catalog only; loads nothing.
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of packages, by name.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  post:
+    operationId: create-package
+    tags:
+      - packages
+    summary: Create a package
+    description: Records the package with its `location`. Publish its versions with `POST
+      …/packages/{packageName}/versions`, the one way a version is made. A package that already exists answers 409
+      `CONFLICT`; a body with `latestVersionId` answers 400 `INVALID_REQUEST`, since no version exists yet.
+    parameters:
+      - $ref: "#/components/parameters/idempotencyKey"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Package"
+    responses:
+      "201":
+        description: Created.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          Location:
+            $ref: "#/components/headers/Location"
+          ETag:
+            $ref: "#/components/headers/ETag"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `CONFLICT`, `IDEMPOTENCY_KEY_REUSED`."
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+
+/environments/{environmentName}/packages/{packageName}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+  get:
+    operationId: get-package
+    tags:
+      - packages
+    summary: Read a package's record
+    responses:
+      "200":
+        description: The package.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+  patch:
+    operationId: update-package
+    tags:
+      - packages
+    summary: Update a package's fields
+    description: "JSON merge-patch over `description` and `latestVersionId`. Send only the fields you are changing: a
+      read sent back without `If-Match` after a publish would move `latestVersionId` back. Send `If-Match` to make
+      moving `latestVersionId` a compare-and-swap; the target must exist (404) and not be archived (410), and
+      `latestVersionId: null` answers 400 `INVALID_REQUEST`. `location` is set on create and moves only with a publish
+      from a new location (`POST …/versions` with a body `location`); a `PATCH` that changes it answers 400. Content
+      fields are not here: scope and schedule come from a version's `publisher.json`."
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/merge-patch+json:
+          schema:
+            $ref: "#/components/schemas/Package"
+    responses:
+      "200":
+        description: Updated.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Package"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `CONFLICT`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  delete:
+    operationId: delete-package
+    tags:
+      - packages
+    summary: Delete a package and all of its versions
+    description: Deletes its versions and runs with it, so it requires `?force=true` whenever the package has a version.
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/force"
+      - $ref: "#/components/parameters/requestId"
+    responses:
+      "204":
+        description: Deleted.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `RESOURCE_NOT_EMPTY`."
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"

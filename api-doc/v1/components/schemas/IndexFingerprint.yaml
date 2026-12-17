@@ -1,0 +1,22 @@
+IndexFingerprint:
+  type: object
+  readOnly: true
+  description: "The definitional fingerprint of an `#(index)`-tagged dimension's value index: a Malloy `#(index)`
+    dimension index, not the discovery index (`…/index`). Two loads that compile the dimension's canonical index
+    query to the same SQL report the same fingerprint, so a host can reuse one index across versions and across
+    sources that extend each other. Absent when that query did not compile. It names the dimension's logical
+    definition, never the tables that serve it: which planned tables a run may change under the index is
+    `BuildPlan.indexes`."
+  required:
+    - sqlHash
+    - partitionDimensionNames
+  properties:
+    sqlHash:
+      type: string
+      description: Lowercase hex SHA-256 of the compiled index query's SQL.
+    partitionDimensionNames:
+      type: array
+      items:
+        type: string
+      description: "The dimensions the index is partitioned by: the source's required filters, in declaration order, then its
+        `#(access_filter)` term columns."

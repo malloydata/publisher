@@ -114,7 +114,7 @@ mode runs at.
 
      | Surface | Source of truth | How the old form warns |
      | --- | --- | --- |
-     | REST API | `api-doc.yaml` (clients are generated from it at build time); resources live under `/environments/...`, and `/projects/...` (`server-old.ts`) is the deprecated alias | `deprecated: true` in the spec; `Deprecation: true` and `Link; rel="deprecation"` headers |
+     | REST API | `api-doc/v0/`, joined into `api-doc.yaml` (clients are generated from it at build time); resources live under `/environments/...`, and `/projects/...` (`server-old.ts`) is the deprecated alias | `deprecated: true` in the spec; `Deprecation: true` and `Link; rel="deprecation"` headers |
      | Control-plane contract | What a host acts on: `/status` and its fields (`includeLoading`, loading versus absent), load and bind responses, which failures are a retryable 503 and which are final, an identical re-bind doing nothing | A host on the old contract keeps working |
      | MCP tools | `packages/server/src/mcp/`; `get_context` matches a hosted retrieval API's shape | Keeps working; its description names the replacement |
      | Package format | `publisher.json` keys, annotations, file types | A package warning in `service/deprecated/lints.ts` |

@@ -1,0 +1,23 @@
+MaterializationSummary:
+  type: object
+  description: >-
+    One row per thing a package materializes, with counts by state. Read
+    off the build plan, the bound tables and the serve verdicts as they
+    stand; absent when the package materializes nothing.
+  required: [mode, counts, items]
+  properties:
+    mode:
+      $ref: "#/components/schemas/MaterializationMode"
+    counts:
+      $ref: "#/components/schemas/MaterializationStateCounts"
+    items:
+      type: array
+      items:
+        $ref: "#/components/schemas/MaterializationItem"
+    hiddenItems:
+      type: integer
+      description: >-
+        Set only on `GET …/packages/{packageName}/status`: the items
+        `items` leaves out because they are not on the package's
+        published surface, by the rule `MaterializationDigest.hiddenNotServed`
+        follows. Counted, never named; `counts` still counts them.

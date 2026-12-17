@@ -162,6 +162,12 @@ jobs:
         run: |
           echo "Bun cache hit: ${{ steps.bun-cache.outputs.cache-hit }}"
           scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+      # api-doc.yaml and api-doc.v1.yaml are built from api-doc/ (the install
+      # above builds them). This checks each part (valid YAML, one schema per
+      # file, a path in the file of its tag), that every $ref resolves, and
+      # that the built files every consumer reads match the parts.
+      - name: Check the API spec parts
+        run: bun run api-doc:check
       - name: Check formatting
         run: bunx prettier './packages/**/*.{ts,tsx}' --check
       - name: Lint

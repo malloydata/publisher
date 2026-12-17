@@ -1,0 +1,23 @@
+OmittedFile:
+  type: object
+  description: >-
+    A file whose sources a build plan could not name, because the
+    planner that would have named them failed first, and a code for the
+    failure. Carries the file and a code only, never the failure's
+    message.
+  required: [file, reason]
+  properties:
+    file:
+      type: string
+      description: >-
+        The URL every sourceID declared in the file carries after its
+        `@` (`sourceName@<file>`): for a generated companion, the
+        companion's own URL, which its generated sources' sourceIDs
+        carry. Formed as the sourceIDs in `sources` are, so it matches
+        them on the same server.
+    reason:
+      type: string
+      description: >-
+        Why, as a code from the same OPEN set as
+        `OmittedSource.reason`; a client must accept a code it does not
+        know.

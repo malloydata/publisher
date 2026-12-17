@@ -1,0 +1,322 @@
+RefusedSource:
+  type: object
+  description: >-
+    One valid materialization declaration Publisher does not build here,
+    and why: the one refusal record for every mechanism (`#@ persist`,
+    `#(materialize)`, a persisted view or named query, and a rollup). It
+    is answered live, and the package carries one `*-not-built` warning
+    for it (`persist-not-built`, `materialize-not-built`,
+    `persist-view-not-built`, `persist-query-not-built` or
+    `rollup-not-built`) with this `message`. A `#@ persist`
+    source's gate refusal is computed from the SAME tier-appropriate
+    eligibility assert the build path itself enforces (the database
+    tier's post-relaxation admission for a proven row-level,
+    fully-attributed authorize gate applies here too), so a source this
+    reports as refused is refused for the tier it would actually build
+    under. A rollup's entry (`origin: rollup`) can coexist with an entry
+    of the same sourceID in `BuildPlan.sources`: the one mechanism where
+    refused-and-present-in-sources is the correct, intended state; for
+    every other a refusal means absence from `sources`.
+  required: [name, sourceID, tier, reason, message]
+  properties:
+    neverLive:
+      type: boolean
+      description: >-
+        True when the refused source's resolved `freshness.fallback`
+        refuses a live answer, derived from that policy and never from
+        its kind: a source declared `refuse` (or the retired `stale_ok`),
+        and an extract (`#(extract) into=`), which resolves to `refuse`.
+        Its readers fail closed rather than answering live while it is
+        refused. Absent means false: the refused source answers live, as
+        every other refusal does.
+    extractFinding:
+      $ref: "#/components/schemas/ExtractFinding"
+      description: >-
+        Present exactly when the refused declaration is an extract:
+        the load finding that refused it, with its fix. Its readers fail
+        `SOURCE_REFUSED` (its own `extract-*` finding) (never live), and `neverLive` is true once
+        Publisher emits it.
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup]
+      description: >-
+        The mechanism that declared it, as `PersistSourcePlan.origin` names
+        it: `persist`, `materialize`, `view`, `query`, or `rollup`. Read
+        this, not `tier`, to tell a rollup's refusal.
+    name:
+      type: string
+      description: >-
+        The declaration's name: a source's declared name, a persisted
+        view's or query's generated build source name
+        (`<source>__<view>__view`, `<query>__query`), a planned rollup's
+        generated name, or, for a rollup measure refused before its
+        rollup is planned, `<base>.<measure>`.
+    sourceID:
+      type: string
+      description: "sourceName@modelURL — matches this entry's map key."
+    modelPath:
+      type: string
+      description: >-
+        Package-relative path of the `.malloy` model that declares this
+        source, mirroring `PersistSourcePlan.modelPath`. Absent if the
+        model path could not be resolved.
+    tier:
+      type: string
+      enum: [database, extract]
+      description: >-
+        Which build path this declaration was evaluated against: `database`
+        for a table built in its own connection's database (a `#@ persist`
+        source is evaluated against the database gate, which admits a
+        proven row-level, fully-attributed gate), a rollup's included;
+        `extract` for an extract's refusal (`reason` `extract_finding` or
+        `extract_reader_stored`'s extract), whose table would be built in
+        the storage destination over its `into=` catalog. Read `origin`
+        for the mechanism.
+    reason:
+      type: string
+      enum:
+        [
+          free_parameter,
+          inherited_where_with_given,
+          merge_key_scope_unresolved,
+          authorize,
+          connection_cannot_hold_table,
+          managed_author_sql,
+          env_reference,
+          empty_storage,
+          table_name_collision,
+          current_time,
+          reads_given,
+          incremental_unsupported,
+          materialization_off,
+          multi_line_annotation,
+          build_name_collision,
+          run_target_unsupported,
+          nested_result,
+          inherited_persist,
+          inline_unsupported,
+          no_stored_columns,
+          needs_qualified_name,
+          generated_build_failed,
+          hidden_field,
+          access_filter,
+          time_zone,
+          unreadable_measure,
+          join_not_in_grain,
+          partial_name_collision,
+          given_where_over_unstored_field,
+          upstream_unread,
+          upstream_table_unusable,
+          container_not_found,
+          cross_connection_location,
+          stored_join_cycle,
+          bound_invocation_unkeyable,
+          address_unresolved,
+          extract_finding,
+          extract_reader_stored,
+          column_name_case_collision,
+          managed_build_destination_ambiguous,
+        ]
+      description: >-
+        The bounded refusal reason; `message` says the specifics.
+
+
+        `column_name_case_collision`: a `#(materialize)` source that
+        inherits a dimension named like one of its stored columns but for
+        case (`scientific_name is SCIENTIFIC_NAME` declared in a source it
+        extends), on a dialect whose table cannot hold both names. It is
+        answered live; `message` names the dimension and how to rename it.
+
+
+        `managed_build_destination_ambiguous`: a run's own refusal, on
+        `SourceFailure.refusalReason`, of a source on a connection
+        configured `managed` when more than one storage destination is
+        over its catalog and none is singled out. A managed connection's
+        tables are written with the catalog and storage credentials of
+        the storage destination over the same catalog; with two or more,
+        Publisher picks one only when exactly one also states the
+        connection's data path. `message` names the destinations. Only
+        that source is refused, never the run; it answers live until the
+        configuration leaves one destination over the catalog.
+
+
+        `extract_finding`: an extract (`#(extract) into=`) refused by a load
+        finding, which `extractFinding` carries; its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), never live.
+
+
+        `extract_reader_stored`: a stored source (`#(materialize)`, `#(rollup)`,
+        `#@ persist`) that builds on, derives from or joins a definition
+        reading an extract's target, whose table an extract's refresh would
+        not rebuild. Only that source is refused, never the package's load;
+        the package also gets a `warn` load warning with the same message,
+        under the stored source's own mechanism's code
+        (`materialize-not-built`, `rollup-not-built`,
+        `persist-view-not-built`, `persist-query-not-built` or
+        `persist-not-built`), and a query on the source runs over the
+        extract's copy, never the origin.
+
+
+        On every mechanism: `free_parameter` (the source declares a
+        parameter left unbound: a source with one is never stored,
+        whether or not its rows read it); `bound_invocation_unkeyable`
+        (the source extends a bound invocation of a source that reads
+        the parameter it binds, `s(x is 50) extend { … }`, whose build
+        cannot be keyed: write it as a query source over the invocation,
+        `s(x is 50) -> { select: * } extend { … }`, which is stored);
+        `address_unresolved` (a run's own refusal of a source whose
+        build Malloy could not key, so its content address could not be
+        resolved, of any other shape: it alone is not built,
+        and the rest of the package is); a row-level gate the
+        table could not keep, named by the gate's kind, `access_filter`
+        for a row filter (`#(access_filter)`, any of the gates that
+        refused it) and `authorize` for a lock (`#(authorize)`);
+        `reads_given`, the one reason every mechanism gives
+        for a stored result that would read a given, so its table would
+        hold one caller's rows or could not be read per caller (a given in
+        a `#@ persist` source's persisted query, in a field it declares, in
+        a join's `on:` condition or in a source it joins that is not
+        stored per caller; a persisted view or query whose result reads
+        one; a rollup whose build reads one), with `message` naming where
+        the given sits; `inherited_where_with_given` (a
+        given-reading `where:` or dimension the declaration inherits from
+        a source it is built from, in its own file or another, rather than
+        writing it in its own declaration: only the declaration's own
+        terms are re-applied over the stored table at read; move the
+        `where:` onto the persisted source to serve it from a table);
+        `given_where_over_unstored_field` (a given-reading `where:` of the
+        declaration's own over a field its table does not store, so it
+        cannot be re-applied over the table at read: a field the rollup's
+        grain drops, which adding it to the grain fixes, or on
+        `#(materialize)` a field that is not a stored dimension);
+        `merge_key_scope_unresolved` (a `merge_key=` whose caller scope
+        cannot be expressed over the stored table's own columns);
+        `connection_cannot_hold_table` (a database build on a connection
+        that cannot create tables; SQL Server today, whose connection
+        reports `canPersist: false`: the same words as the serve verdict's
+        reason for the same case); `needs_qualified_name` (a database table on
+        BigQuery, where a table needs a dataset, whose `name=` names none:
+        a `#@ persist` source, a persisted view or query, a
+        `#(materialize)` source, or a rollup whose own `name=` and base's
+        give no container; refused at plan, before any warehouse work);
+        `managed_author_sql` (a source on a connection configured
+        `managed` that carries author SQL, an `.sql()` source, a `sql_*`
+        expression or a file or URL read as a table: its table would be
+        built inside the managed catalog, which runs only SQL Malloy
+        generated);
+        `table_name_collision` (a declaration whose `name=` puts it on one
+        table with another, so neither is built; a package that declares
+        one does not load; a run also records it in its `metadata.refusedSources` for a source
+        whose readable table name another source's table already takes in
+        that run); `current_time` (the build reads the current time, `now`,
+        or keeps rows older than a moving cut-off it cannot leave out, so
+        its table would hold the rows as of the build; `now` in the
+        source's own extend block is applied at every read and is
+        admitted); `incremental_unsupported` (a valid incremental
+        declaration this deployment's dialect or destination cannot
+        honour); `upstream_unread` (a table its build reads could not be
+        read from its warehouse's catalog when the package loaded, after
+        retrying, and this process has no earlier reading of it, so its
+        content address is not known: it is not built, no run builds it,
+        and a host's instruction for it is refused, until a reload or a
+        plan refresh reads the catalog and plans it at its address; the
+        `*-not-built` warning names the table).
+        `upstream_table_unusable` (a persisted source, view, named query
+        or rollup that is built from its upstream's stored table, and
+        never by recomputing the upstream from raw, in any build, when
+        that table cannot be read where it is built: one over an upstream
+        that declares a persisted table but is itself refused, or not
+        planned, so it has none (a stored source under a dot-directory is
+        never planned), one that reads its stored upstream only through
+        another file's import (its own model must import the upstream's
+        file), or one whose upstream's table cannot be grouped from
+        exactly. `message` names the upstream and
+        why. Terminal until the model changes; the declaration is
+        answered live).
+        `container_not_found` (a database table whose `name=` places it
+        in a container its warehouse does not hold: a BigQuery dataset
+        that does not exist in the project the `name=` names, else the
+        connection's billing project, or one in another location than the connection
+        declares; a Postgres, Snowflake or DuckDB schema that does not
+        exist. Read once per connection and container when the package
+        is planned; `message` names the container, and the location for
+        a mismatch, and says to create it or change `name=`. A read that
+        fails refuses nothing, and a build checks again before it writes
+        anything. Planned again once a reload, or a plan refresh, finds
+        the container).
+        `cross_connection_location` (a BigQuery build whose
+        reads span two dataset locations, which no one query can read:
+        each distinct dataset its build reads is read once per connection
+        when the package is planned, and `message` names the locations
+        and advises declaring an `#(extract)` of each side into one
+        database. Publisher never moves a source on its own. A dataset
+        whose location cannot be read refuses nothing; other dialects are
+        not checked).
+        `stored_join_cycle` (a `#(materialize)` source whose build reads,
+        through the parent it extends and the stored sources it joins,
+        a table built from its own, so no order builds any of them
+        first: each source on the cycle is refused when the package is
+        planned and answered live; `message` lists the cycle).
+
+
+        A persisted view or named query: `materialization_off` (retained,
+        no longer produced: materialization v2 is always on),
+        `multi_line_annotation` (its `#@` line spans more than one line),
+        `build_name_collision` (its generated build source's name is one
+        the model, or another persisted view, already takes),
+        `run_target_unsupported` (its source is declared in another file,
+        is not in the model's namespace, or cannot be read),
+        `nested_result` (a result that nests, which its table cannot
+        answer yet), `access_filter` or `authorize` (it reaches a
+        row-level gate its stored result cannot keep, named by the gate's
+        kind), `reads_given` (its result reads a given),
+        `current_time` (its result reads `now`), `no_stored_columns` (it has no stage to store) and
+        `generated_build_failed` (its build does not compile on its own).
+
+
+        A `#(materialize)` source: `inherited_persist` (it inherits
+        `#@ persist`, so it is already its base's table),
+        `inline_unsupported` (an `inline=` join or pair-table layout the
+        build cannot store), `no_stored_columns` (the source has no
+        dimension to store), `needs_qualified_name` (as above),
+        `time_zone` (the source sets its own time zone, which its stored
+        columns cannot follow at read), and
+        `generated_build_failed` (Publisher could not write or compile its
+        generated build, a Publisher bug worth reporting; or its file's
+        `export { … }` list leaves it out, so its build cannot import it,
+        which `message` says: a stored source must be exported by its
+        file).
+
+
+        A `#(rollup)` rollup: `hidden_field`
+        (a measure or grain dimension the published surface hides, which a
+        rollup would publish), `access_filter` or `authorize` (a
+        row-level gate a rollup cannot re-apply to its rows, named by the
+        gate's kind as on every mechanism), `time_zone` (the source sets its own
+        time zone, so no query reads the rollup), `unreadable_measure` (a
+        measure definition outside what a rollup reads),
+        `join_not_in_grain` (a measure that aggregates through a join its
+        grain does not key, or through a fan-out join),
+        `partial_name_collision` (a field already takes the name of the
+        measure's stored partial).
+
+
+        `env_reference` and `empty_storage` are invalid annotations, which
+        fail the publish and the load, so no served package reports them;
+        the plan keeps refusing such a source as a backstop, so a plan
+        computed without the load's check can still carry one.
+    message:
+      type: string
+      description: >-
+        The full, human-readable refusal message, the text of the
+        declaration's `*-not-built` warning. For a `#@ persist` gate
+        refusal it is the same text a build attempting the source would
+        422 with.
+    freshness:
+      $ref: "#/components/schemas/Freshness"
+      description: >-
+        The freshness the refused source declares, resolved as a planned
+        source's is (source, then model file, then package). A package
+        `materialization.schedule` beside it is refused at publish as
+        beside a planned source's: a refused source declares its window
+        all the same. Absent when it declares none, or when the refusal
+        comes from an annotation finding rather than the plan.

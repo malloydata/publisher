@@ -1,0 +1,51 @@
+Report:
+  type: object
+  required: [resource, packageName, path, name, layout, title, editable]
+  description: |
+    One report in a package, as list-reports lists it: a `.malloy` file
+    whose model-level `## artifact` tag makes it one, wherever it lives
+    outside `public/`, or a `.malloynb`. See ReportManifest for the detail a viewer needs to render
+    one.
+  properties:
+    resource:
+      type: string
+      description: Resource path to the report (get-report)
+    packageName:
+      type: string
+      description: Name of the package containing this report
+    path:
+      type: string
+      description: >-
+        The report's path within its package, such as `sales/q3.malloy`.
+        Its identity, and the only thing that addresses it.
+    name:
+      type: string
+      description: >-
+        The file's basename without its extension. A display label only:
+        two reports in different directories may share it.
+    layout:
+      type: string
+      enum: [grid, linear]
+      description: >-
+        How its tiles are placed: `linear` top to bottom, one column, or
+        `grid` by `columns`, `colspan` and `break`. Decided by its tags (see
+        list-reports), never by where the file lives.
+    title:
+      type: string
+      description: >-
+        Human title: the artifact tag's `title`, else the first line of the
+        `"` notes above the tag, else,
+        for a `.malloynb`, its first markdown heading, else `name`.
+    description:
+      type: string
+      description: The report's doc comment, when it has one.
+    editable:
+      type: boolean
+      description: >-
+        Whether the builder opens it as it is: true for a `.malloy` report,
+        false for a `.malloynb`.
+    error:
+      type: string
+      description: >-
+        Error message when the report failed to compile, or its cells could
+        not be read.

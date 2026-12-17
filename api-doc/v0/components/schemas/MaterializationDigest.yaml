@@ -1,0 +1,53 @@
+MaterializationDigest:
+  type: object
+  description: >-
+    A package's `MaterializationSummary` cut down for a poll: counts of
+    every item by state, and the items that are not `bound`, or are bound
+    and answered live, each with its reason code. An item off the
+    package's published surface is counted in `hiddenNotServed` rather
+    than named. Built from the same function as the summary.
+  required: [mode, counts, hiddenNotServed, notServed]
+  properties:
+    mode:
+      $ref: "#/components/schemas/MaterializationMode"
+    counts:
+      $ref: "#/components/schemas/MaterializationStateCounts"
+    hiddenNotServed:
+      type: integer
+      description: >-
+        Items not answered from a table that `notServed` leaves out
+        because they are not on the package's published surface: no
+        `index.malloy` export names their source (a view's source, a
+        rollup's base, a named query) as declared in their file, so a
+        hidden source sharing an exported source's name elsewhere is
+        counted here. Counted, never named, since `/status` is
+        unauthenticated. A package that curates nothing, or declares
+        `queryableSources: "all"`, makes every source queryable by name,
+        so every item is named and this is 0.
+    notServed:
+      type: array
+      items:
+        type: object
+        required: [name, kind, sourceID, state, serves]
+        properties:
+          name:
+            type: string
+          kind:
+            type: string
+            enum: [persist, materialize, view, query, rollup, extract]
+          sourceID:
+            type: string
+          modelPath:
+            type: string
+          tier:
+            type: string
+            enum: [database, extract]
+          state:
+            type: string
+            enum: [bound, awaiting_build, not_buildable, refused, failed]
+          serves:
+            type: string
+            enum: [serves, after_build, live, extract, not_judged]
+          reason:
+            type: string
+            description: As `MaterializationItem.reason`; absent for an item simply awaiting its build.

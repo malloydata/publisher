@@ -1,0 +1,37 @@
+ExtractDescribeColumn:
+  type: object
+  description: One output column of the extract query, as its describe reads it.
+  required: [name]
+  properties:
+    name:
+      type: string
+      description: The output column's name.
+    code:
+      type: string
+      description: The column's Malloy expression as written, for messages.
+    projection:
+      $ref: "#/components/schemas/ExtractColumnRef"
+      description: Present when the column is a plain projection of a table column.
+    aggregate:
+      type: object
+      description: Present when the column is an aggregate (`sum`, `min`, `max` and the like) of one operand.
+      required: [fn]
+      properties:
+        fn:
+          type: string
+          description: The aggregate function.
+        operand:
+          $ref: "#/components/schemas/ExtractColumnRef"
+    calculation:
+      type: object
+      description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+      required: [functions]
+      properties:
+        functions:
+          type: array
+          items:
+            type: string
+          description: The window functions the calculation calls (`lead`), each once, outermost first.
+        wrapped:
+          type: boolean
+          description: True when the calculation is more than one call of one window function (`round(lead(x), 2)`, `lead(x) - lag(x)`).

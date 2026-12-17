@@ -1,0 +1,17 @@
+GivenValues:
+  type: object
+  description: |
+    Given *values* keyed by given name: what a caller sends, as distinct
+    from `Given`, which describes what the model *accepts*. A collection of
+    declarations is a plain array of `Given`, never this.
+
+    Values are decoded and must match the declared type: a `number` given
+    takes a JSON number, a `date` takes a bare `YYYY-MM-DD` string, a
+    `timestamp` an ISO 8601 string with no offset (`2024-01-01T12:00:00`),
+    a `timestamptz` an RFC 3339 string with its offset, the same
+    encodings a query result uses, an array a JSON array, a record a JSON object, and `null` is
+    JSON `null`. `EncodedGivenValues` is the string-encoded counterpart.
+    A missing or ill-typed value for a given the query reads answers 400
+    `INVALID_REQUEST` with `details.field: givens.<name>`, but for a given
+    a gate reads, which answers 403 `ACCESS_DENIED`.
+  additionalProperties: true

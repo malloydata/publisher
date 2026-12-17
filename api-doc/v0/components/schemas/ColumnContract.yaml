@@ -1,0 +1,73 @@
+ColumnContract:
+  type: object
+  additionalProperties: true
+  description: >-
+    What a materialized table's build recorded about each of its columns,
+    so a stored read is judged against facts recorded once at build rather
+    than probed per query. A host that stores entries keeps it as written
+    (as text is fine) and sends it back unparsed. Readers ignore keys they
+    do not know, at every level, so later releases may add keys. An entry
+    with no `contract`, an empty one, or one without `v` has no contract:
+    its table is not served from until it is rebuilt (serve verdict
+    reason `contract_missing`). A column the contract does not list is
+    treated as unknown: `compare` `none`, `gateExact` false.
+  properties:
+    v:
+      type: integer
+      description: The contract's shape version. `1`.
+    producer:
+      type: string
+      description: >-
+        The Publisher version whose build wrote it. Read only to judge a
+        string column recorded before `ContractColumn.compareFrom` was, on
+        any dialect: its `none` is taken as unread when this is a semantic
+        version before 0.18.5 by semver precedence (`0.18.5-rc.1` is
+        before), the column is stored `binary` under a binary
+        `defaultCollation`, and its source's dialect has collations
+        Publisher reads (DuckDB, Postgres, BigQuery). Otherwise, including
+        when this is absent or not a semantic version, it is taken as
+        read.
+    dialect:
+      type: string
+      description: >-
+        The dialect of the engine holding the table: its source's
+        warehouse's.
+    defaultCollation:
+      type: string
+      description: >-
+        The holding engine's default collation as the build read it,
+        normalised (`binary` for a byte-wise default). Absent when unread.
+    columns:
+      type: array
+      description: The table's columns, in table order.
+      items:
+        $ref: "#/components/schemas/ContractColumn"
+    keys:
+      type: object
+      description: >-
+        The key checks the table's build ran, each named
+        `<level>:<subject>.<keyColumn>` (or `<level>:<keyColumn>` when it
+        has no subject), with whether the key held one row per value and
+        no NULL. `leaf`: a pair table's (an `inline=` join_many's) leaf
+        key, its subject the join path (`leaf:items.options.option_id`);
+        a view built over a pair table needs it recorded as passed.
+        `rollup`: a rollup's own key, its one grain dimension, with no
+        subject (`rollup:category`). `parent`: the primary key of a query
+        source that reads the rollup through a join_many, and `stored`: a
+        stored source's own primary key, each with the source as its
+        subject, named by its sourceID with the file relative to the
+        package (`parent:orders@models/orders.malloy.id`). A rollup or
+        source check serves a join only under the key the model declares
+        now. Readers look up the names they need and never parse one;
+        an unknown name or level is ignored.
+      additionalProperties:
+        type: object
+        required: [unique]
+        properties:
+          unique:
+            type: boolean
+          level:
+            type: string
+            description: >-
+              `leaf`, `rollup`, `parent` or `stored`, as the name's
+              prefix. An open set.

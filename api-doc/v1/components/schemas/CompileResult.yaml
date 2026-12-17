@@ -1,0 +1,23 @@
+CompileResult:
+  type: object
+  description: Result of a Malloy source compilation check
+  properties:
+    problems:
+      type: array
+      description: The problems the compile found, errors and warnings; empty when it found none. The compile failed exactly
+        when a problem has `severity` `error`.
+      items:
+        $ref: "#/components/schemas/Problem"
+    sql:
+      type: string
+      description: 'Generated SQL for the compiled query. Only present with `include: ["sql"]` and compilation succeeds with a
+        runnable query.'
+    document:
+      $ref: "#/components/schemas/CompiledDocument"
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      description: The version the text was compiled against, with `latest` resolved.
+  required:
+    - problems
+    - versionId
+  readOnly: true

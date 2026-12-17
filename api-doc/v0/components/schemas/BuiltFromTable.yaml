@@ -1,0 +1,38 @@
+BuiltFromTable:
+  type: object
+  description: >-
+    One upstream table a build read (`ManifestEntry.builtFrom`).
+  required: [sourceEntityId, physicalTableName]
+  properties:
+    sourceEntityId:
+      type: string
+      description: >-
+        The upstream's CONTENT address: the key of its entry in the
+        manifest the build read.
+    physicalTableName:
+      type: string
+      description: The upstream table's logical (unquoted) name, as its entry holds it.
+    builtAt:
+      type: string
+      format: date-time
+      description: >-
+        The upstream entry's own `builtAt`: which build of that table was
+        read. Absent when its entry carries none (a reference, or an entry
+        written before 0.17.2).
+    contractDigest:
+      type: string
+      description: >-
+        A digest of the upstream table's column contract
+        (`ManifestEntry.contract`: each column's name, native type and
+        collation) as this build read it. A downstream is carried forward
+        only while its upstream's current entry still has this digest, so
+        a rebuilt or altered upstream rebuilds its readers. Absent when
+        the upstream carried no contract.
+    coveredThrough:
+      type: string
+      description: >-
+        The upstream's incremental boundary when the build read it: its
+        entry's `ledger.coveredThrough`, as canonical scalar text. Absent
+        when the upstream is not incrementally refreshed. An incremental
+        extension's range ends no later than this, so it never records
+        coverage its parent's table lacks.

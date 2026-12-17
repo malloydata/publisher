@@ -1,0 +1,27 @@
+SecureGivenSummary:
+  type: object
+  readOnly: true
+  description: >-
+    One `#(secure)` given in a package's `secureGivens`: a given whose
+    value the host sets, and the model files that surface it.
+  required:
+    - name
+    - type
+    - modelPaths
+  properties:
+    name:
+      type: string
+      description: Name as declared in the model.
+    type:
+      type: string
+      description: >-
+        The given's type, rendered exactly as `Given.type` renders it
+        (e.g. `string`, `number`, `string[]`, `filter<string>`).
+    modelPaths:
+      type: array
+      description: >-
+        Package-relative paths of the `.malloy` models and `.malloynb`
+        notebooks whose compiled givens include this given, the declaring
+        file and every file that imports it alike. Sorted, no duplicates.
+      items:
+        type: string

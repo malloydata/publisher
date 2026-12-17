@@ -1,0 +1,6 @@
+VersionId:
+  type: string
+  pattern: ^(live|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$
+  description: "A resolved version: a semantic version, or `live` for a live (watched) package, which has no stored
+    versions. `live` names content, not a record: it is never listed by `GET …/versions`, `GET …/versions/live`
+    answers 404, and `PATCH`, `DELETE`, `:load` and `:unload` on it answer 409 `PACKAGE_IS_LIVE`."

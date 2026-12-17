@@ -1,0 +1,32 @@
+EnvironmentStatus:
+  type: object
+  description: One environment on `/status`, its connections and destinations without their configuration, and every
+    package with each version this server knows.
+  required:
+    - resource
+    - name
+    - connections
+    - destinations
+    - packages
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      description: The environment's path (`environments/{environmentName}`), which `GET` reads as an `Environment`.
+      readOnly: true
+    name:
+      type: string
+    connections:
+      type: array
+      description: The environment's connections, by name, without their configuration; empty when it has none.
+      items:
+        $ref: "#/components/schemas/WarehouseHandleStatus"
+    destinations:
+      type: array
+      description: The environment's destinations, by name, without their configuration; empty when it has none.
+      items:
+        $ref: "#/components/schemas/WarehouseHandleStatus"
+    packages:
+      type: array
+      items:
+        $ref: "#/components/schemas/PackageStatus"
+  readOnly: true

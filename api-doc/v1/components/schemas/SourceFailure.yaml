@@ -1,0 +1,115 @@
+SourceFailure:
+  description: "One source that failed to materialize, and why. Kept beside the entries because a failed source names no
+    table that exists: its address is the table the source was headed for. Only an instructed or planned source,
+    which has a `sourceEntityId`, is here: on a run with `mode: auto` a refused source is not a failure but a
+    `BuildPlan.refusedSources` entry, counted in `RunOutcome.refusedCount`."
+  allOf:
+    - $ref: "#/components/schemas/TableAddress"
+    - type: object
+      required:
+        - sourceEntityId
+        - message
+      properties:
+        sourceEntityId:
+          type: string
+        sourceName:
+          type: string
+        modelPath:
+          type: string
+          description: The model file that declares the source, since a `sourceName` can repeat across model files.
+        message:
+          type: string
+          description: Why this source failed, in the words the warehouse or compiler reported, redacted against the source's
+            connection.
+        reason:
+          description: "Present when the source was refused, or failed for a reason a client may branch on: the
+            eligibility check's codes, `MANAGED_BUILD_DESTINATION_AMBIGUOUS` among them, and `EXTRACT_FINDING` for an extract's build failure. A refusal by the eligibility check, before
+            any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
+            compile-time codes, which it repeats, and the build-time ones: `EXTRACT_FINDING` (an extract's build failed;
+            `extractFinding` carries the finding, its `code` one of `ExtractFindingCode`'s build-failure codes, and
+            `message` is its message). `INCREMENTAL_MERGE_KEY_NULL` (a stored incremental build's delta held a NULL merge key, which no merge can match to a stored row, so nothing was written and the table is left as it was; not retryable, and never rebuilt in full). `CONNECTION_POOL_EXHAUSTED` (the session broker had no database session for one of the build's statements; `pool` says why, `retryAfterSeconds` when to try again; retryable). `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (as on `RefusalReason`: a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
+            failure."
+          type: string
+          enum:
+            - FREE_PARAMETER
+            - READS_GIVEN
+            - INHERITED_WHERE_WITH_GIVEN
+            - GIVEN_WHERE_OVER_UNSTORED_FIELD
+            - MERGE_KEY_SCOPE_UNRESOLVED
+            - AUTHORIZE
+            - CONNECTION_CANNOT_HOLD_TABLE
+            - BOUND_INVOCATION_UNKEYABLE
+            - ADDRESS_UNRESOLVED
+            - EXTRACT_FINDING
+            - EXTRACT_READER_STORED
+            - ACCESS_FILTER
+            - MANAGED_AUTHOR_SQL
+            - ENV_REFERENCE
+            - EMPTY_STORAGE
+            - TABLE_NAME_COLLISION
+            - CURRENT_TIME
+            - INCREMENTAL_UNSUPPORTED
+            - MULTI_LINE_ANNOTATION
+            - BUILD_NAME_COLLISION
+            - RUN_TARGET_UNSUPPORTED
+            - NESTED_RESULT
+            - INHERITED_PERSIST
+            - INLINE_UNSUPPORTED
+            - NO_STORED_COLUMNS
+            - NEEDS_QUALIFIED_NAME
+            - GENERATED_BUILD_FAILED
+            - HIDDEN_FIELD
+            - TIME_ZONE
+            - UNREADABLE_MEASURE
+            - JOIN_NOT_IN_GRAIN
+            - PARTIAL_NAME_COLLISION
+            - UPSTREAM_UNREAD
+            - UPSTREAM_TABLE_UNUSABLE
+            - CONTAINER_NOT_FOUND
+            - COLUMN_NAME_CASE_COLLISION
+            - MANAGED_BUILD_DESTINATION_AMBIGUOUS
+            - INCREMENTAL_MERGE_KEY_NULL
+            - CONNECTION_POOL_EXHAUSTED
+        retryAfterSeconds:
+          type: integer
+          description: >-
+            With `reason` `CONNECTION_POOL_EXHAUSTED`: seconds to wait before
+            building the source again, the value a 503 for the same refusal
+            sends as `Retry-After`. Absent otherwise.
+        pool:
+          type: object
+          description: >-
+            With `reason` `CONNECTION_POOL_EXHAUSTED`: the session broker's
+            account of the refusal, the shape of a 503's `pool`. Absent
+            otherwise.
+          required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+          properties:
+            connection:
+              type: string
+            lane:
+              type: string
+              enum: [query, metadata, build]
+            cap:
+              type: integer
+            inUse:
+              type: integer
+            waiting:
+              type: integer
+            waitedMs:
+              type: integer
+            cause:
+              type: string
+              enum:
+                [queue_full, cap, breaker, lane, statements, login_rate, total]
+        extractFinding:
+          $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Present on an
+            extract's build failure (`reason` `EXTRACT_FINDING`): the finding,
+            its `code` saying which, with any fix for an agent. Absent
+            otherwise.
+        callerTableId:
+          type: string
+          description: The caller's own table id from the instruction, so an orchestrator can match the failure to what it
+            dispatched.
+  readOnly: true

@@ -1,0 +1,29 @@
+SkillSetFileRead:
+  type: object
+  readOnly: true
+  description: >-
+    One skill set file or listed file, with the digest of the set it
+    belongs to and the pin of the load it was read from. A listed file that
+    is binary (not UTF-8 text, or holding a NUL byte) has no
+    `file_contents`: `message` says so and names its size.
+  properties:
+    relative_filepath:
+      type: string
+    file_contents:
+      type: string
+      description: The file as written, byte for byte.
+    message:
+      type: string
+      description: >-
+        Set instead of `file_contents` when the file is binary and so is
+        never served as a body.
+    digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+      description: The set's `digest`.
+    source:
+      $ref: "#/components/schemas/ServedSource"
+  required:
+    - relative_filepath
+    - digest
+    - source

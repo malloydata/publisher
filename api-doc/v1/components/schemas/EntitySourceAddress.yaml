@@ -1,0 +1,13 @@
+EntitySourceAddress:
+  type: object
+  readOnly: true
+  description: "The served source a non-queryable source stands for: a report's import of a served source, or a source it
+    derives from one."
+  required:
+    - modelPath
+    - sourceName
+  properties:
+    modelPath:
+      type: string
+    sourceName:
+      type: string

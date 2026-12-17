@@ -1,0 +1,9 @@
+Severity:
+  type: string
+  enum:
+    - error
+    - warn
+    - info
+    - debug
+  description: How serious a problem, warning or log message is. `error` is a failure; `warn` is valid but worth
+    attention; `info` and `debug` are for people reading logs.

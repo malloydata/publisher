@@ -1,0 +1,13 @@
+RunStatus:
+  type: string
+  enum:
+    - pending
+    - running
+    - committed
+    - failed
+    - cancelled
+  description: "Where a run is. `pending` and `running` are unsettled. `committed` is the only success: the run
+    built at least one source and recorded its manifest, and `RunManifest.failures` lists any source that did not
+    build. A run where nothing built is `failed` (`Run.error.reason` `ALL_SOURCES_FAILED` when every source failed
+    or was refused). `cancelled` is written once work has stopped, so a cancelled run builds and commits nothing
+    more. Whether a committed run's tables are served is `Run.bind`, never the status."

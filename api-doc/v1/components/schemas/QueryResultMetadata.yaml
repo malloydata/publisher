@@ -1,0 +1,52 @@
+QueryResultMetadata:
+  type: object
+  description: How a result was produced, and the row cap it was produced under.
+  required:
+    - rowLimit
+    - rowLimitSource
+    - rowLimitHit
+    - elapsedMs
+  properties:
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      description: The version that answered, with `latest` resolved, since `latest` can move between a model read and a
+        query. Always present on a query's result; on SQL, present under a version and absent at environment scope.
+    rowLimit:
+      type: integer
+      description: The most rows the result could hold.
+    rowLimitSource:
+      type: string
+      enum:
+        - query
+        - request
+        - server_default
+      description: "Where `rowLimit` came from: the query's own limit (`query`), the request's `rowLimit`
+        (`request`, which reads the server's row cap when the request asked for more), or the server's default
+        (`server_default`)."
+    rowLimitHit:
+      type: boolean
+      description: True when the result stopped at `rowLimit`, so the query has more rows than it holds.
+    elapsedMs:
+      type: integer
+      description: How long the server took to produce the result, in milliseconds.
+    path:
+      $ref: "#/components/schemas/QueryPath"
+      description: "What answered the query and why: the table that served it, every table considered with the reason each was
+        skipped, nearby tables that were not considered, how each join resolved, and the warnings on the annotations
+        the query touched. Always present on a query's result; absent on SQL, which no table serves. Replaces v0's
+        `servedFrom`, which said only where an answer came from, never why."
+      readOnly: true
+    scannedBytes:
+      type: integer
+      format: int64
+      description: Warehouse bytes scanned, as the backend reported them. Absent when not reported, never zero.
+    queryCorrelationId:
+      type: string
+      description: The id the server attached to the warehouse statement (as its query tag or label), so the warehouse's own
+        logs can be matched to this query. One request can run several statements; `X-Request-Id` names the request.
+    renderLogs:
+      type: array
+      description: The renderer's messages about the result's render tags.
+      items:
+        $ref: "#/components/schemas/Problem"
+  readOnly: true

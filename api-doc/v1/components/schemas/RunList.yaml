@@ -1,0 +1,12 @@
+RunList:
+  type: object
+  required:
+    - items
+  properties:
+    items:
+      type: array
+      items:
+        $ref: "#/components/schemas/Run"
+    nextCursor:
+      $ref: "#/components/schemas/Cursor"
+  readOnly: true

@@ -1,0 +1,7 @@
+WithheldFields:
+  type: array
+  readOnly: true
+  items:
+    type: string
+  description: "Dotted paths of the stored write-only fields this response does not return: its credentials, and settings
+    that can carry them (a connection's `setupSql`)."

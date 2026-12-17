@@ -1,0 +1,100 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+openapi: 3.1.0
+info:
+  title: Malloy Publisher - Semantic Model Serving API
+  description: |
+    The Malloy Publisher - Semantic Model Serving API provides access to Malloy packages and everything they contain.
+    A Malloy package is a directory with a `publisher.json` manifest at its root, holding Malloy models (`.malloy` files),
+    notebooks (`.malloynb` files and tagged `.malloy` files that are notebooks), embedded data (`.parquet`, `.csv`, and `.xlsx` files), and optionally an HTML data app
+    under `public/`.
+
+    ## Key Features
+
+    - **Discovery**: List environments, packages, and the models, notebooks, data apps, and data a package contains
+    - **Query Execution**: Run queries against models and compile-check Malloy without running it
+    - **Data Apps**: In-package HTML data apps served from a package's `public/` directory
+    - **Materializations**: Persist Malloy sources as tables, on a schedule or on demand
+    - **Connection Management**: Configure and test warehouse connections, and browse their schemas and tables
+    - **Watch Mode**: File watching, and a change-event stream for development workflows
+
+    ## Resource Hierarchy
+
+    The API follows a hierarchical resource structure:
+    ```
+    Server
+    ├── /status, /theme               server state, and the UI theme
+    ├── /connections/test             validate a connection config
+    ├── /watch-mode/…                 development file watching
+    └── Environments
+        ├── Connections               schemas, tables, and ad-hoc SQL
+        └── Packages
+            ├── Versions              published, immutable versions and `latest`
+            ├── Models                query and compile
+            ├── Reports               dashboards and notebooks, run as model queries
+            ├── Data Apps             static HTML data apps from public/
+            ├── Databases             embedded data files
+            ├── Materializations      persisted sources
+            ├── Connections           package-scoped connection access
+            └── Events                SSE stream of file changes
+    ```
+
+    For worked examples, see the packages this server bundles
+    (https://github.com/malloydata/publisher/tree/main/examples); the package format is documented in
+    docs/packages.md (https://github.com/malloydata/publisher/blob/main/docs/packages.md).
+  version: v0
+
+servers:
+  - url: /api/v0/
+    description: PublisherAPI server
+
+tags:
+  - name: publisher
+    description: Publisher status and health check operations
+  - name: environments
+    description:
+      Environment lifecycle management including creation, configuration,
+      and deletion of data modeling environments
+  - name: connections
+    description:
+      Database connection management for secure data source configuration
+      and access
+  - name: packages
+    description:
+      Package management for Malloy data models, including versioning and
+      distribution
+  - name: models
+    description: Malloy model access and compilation operations
+  - name: reports
+    description:
+      Reports - any `.malloy` file in a package carrying an artifact tag,
+      wherever it lives, with a linear or grid layout - their listing,
+      manifests, and cells
+  - name: data-apps
+    description:
+      In-package HTML data apps (static pages served from a package's public/
+      directory)
+  - name: skills
+    description:
+      Agent skills in force for a package - the bundled guides plus the skills
+      of the package's `default` skill set, which replace a bundled guide of the
+      same name only when that set's `overrides` lists it
+  - name: skill-sets
+    description:
+      Skill sets a package declares under `skillSets` in `publisher.json`, each
+      served whole at its own route, whether or not a workflow lists it
+  - name: workflows
+    description:
+      Workflows a package declares in `publisher.json`, resolved to their
+      instructions and the skill sets they list (served, never run)
+  - name: databases
+    description: Embedded database management and access
+  - name: watch-mode
+    description: Real-time file watching for development workflows
+  - name: materializations
+    description: Package-level materializations for persisting Malloy sources
+  - name: versions
+    description:
+      Published, immutable versions of a package, the package's `latest`
+      pointer, and each version's lifecycle (archive, manifest binding)

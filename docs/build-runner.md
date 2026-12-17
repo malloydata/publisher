@@ -59,7 +59,7 @@ on a serving Publisher, and a runner would keep it:
 | --- | --- | --- |
 | The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes (Decision 1); a signed `https://` link for a runner with no cloud credentials is a separate change (#2641) | none |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
-| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
+| `buildInstructions` | the run request body ([`BuildInstructions`](../api-doc/v0/components/schemas/BuildInstructions.yaml); v1 [`BuildInstructions`](../api-doc/v1/components/schemas/BuildInstructions.yaml)) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
 
 ## 4. Outputs

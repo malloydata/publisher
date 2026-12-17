@@ -1,0 +1,14 @@
+OverlayFile:
+  type: object
+  description: One file of a request's `files` overlay.
+  required: [path, content]
+  properties:
+    path:
+      type: string
+      description: >-
+        The file's path relative to the package root, `/`-separated, ending
+        in `.malloy` or `.malloynb`.
+      example: orders/orders.malloy
+    content:
+      type: string
+      description: The file's whole text.

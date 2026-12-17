@@ -1,0 +1,163 @@
+ExtractStatus:
+  type: object
+  description: >-
+    One extract target of
+    a loaded version, as THIS server serves it right now. Publisher is one
+    replica and reports only its own state; it knows nothing of other
+    replicas. A control plane aggregates: its activation gate, which waits
+    for an extract to be built AND bound on every serving replica, holds
+    until each serving replica's `/status` reports, for each of the
+    version's targets, `state: bound` with `generation` equal to the
+    generation the host built (so `manifestGeneration` equal to
+    `generation`), AND the version's bound-manifest digest (v0
+    `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
+    of the bytes the host wrote. The bound URI alone is not sufficient: a
+    host that rewrites one URI in place cannot tell two builds apart by
+    it.
+  required: [target, modelPath, address, state]
+  properties:
+    target:
+      type: string
+      description: The target, `<connection>.<name>` as `into=` names it.
+    queryName:
+      type: string
+      description: >-
+        The target, when it is a named query: its name. Exactly one target
+        form is present: `queryName` (a named query), `sourceName` and
+        `viewName` (a view), or `sourceName` alone (a query-shaped source).
+    sourceName:
+      type: string
+      description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+    viewName:
+      type: string
+      description: The target's view, when it is a view of `sourceName`.
+    modelPath:
+      type: string
+      description: Version-relative path of the file that declares it.
+    address:
+      type: string
+      description: >-
+        The extract's content address, as `ExtractPlan.address` names it.
+        Every replica computes the same one for a version.
+    state:
+      type: string
+      enum: [bound, awaiting_build, refused, expired, catalog_unreadable]
+      description: |
+        What a reader of the target gets here now.
+
+        * `bound`: readers compile to `physicalTableName` (generation `generation`)
+          and answer from it. A replica that has not yet found a newer
+          generation the manifest names keeps serving the one it has,
+          with `manifestGeneration` ahead of `generation` and `problem`
+          saying so.
+        * `awaiting_build`: no table is bound here: the bound manifest names
+          no generation for the target, or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`), or names one this replica did not
+          find in the destination (its `snapshot` missing from the table,
+          or not tagged with this address and generation) with none bound
+          before, or its entry was not accepted (`problem`). Readers fail 409
+          `SOURCE_REFUSED` (`load-table-unbuilt`).
+        * `refused`: a finding from the origin's state
+          (`extract-origin-unreachable`, `extract-origin-incompatible`,
+          `extract-type-unmapped`, `extract-numeric-unconstrained`,
+          `extract-collation-unacknowledged`,
+          `extract-collation-unsupported` and
+          `extract-watermark-unsupported`) when this version loaded
+          (`finding`), with no generation bound, or
+          `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (its own `extract-*` finding);
+          the file's other sources still serve. A finding from the
+          author's text or the configuration fails the package's load
+          instead (`ExtractFindingCode`). With a generation bound at its
+          current address in the manifest bound at (re)load, an extract
+          carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
+          `finding` set and a package warning naming it. Its next build
+          is not attempted when the finding is its load's column
+          prediction's (the build plan marks it refused), and fails when
+          its origin still cannot be reached or described. Under a host's
+          run, whose manifest keeps naming that generation, neither
+          changes what serves; a standalone run of every source that
+          does not build it (it skips it, or its build fails) writes no
+          entry for it, so once that manifest binds it is `refused` while
+          a load still finds the finding, while a standalone run of named
+          sources carries its entry forward unless the run attempts to
+          build it (a build of it that fails drops the entry too). Such an
+          extract is a
+          `refusedSources` entry only when its column prediction refused
+          it, since the build plan then never builds it.
+        * `expired`: the bound generation is past its freshness bound
+          (`dataAsOf` plus its `freshness.max`, or twice its freshness
+          window when it declares none). Readers fail 409
+          `SOURCE_REFUSED` with `load-table-expired` until a newer
+          generation binds.
+        * `catalog_unreadable`: the destination's catalog could not be read
+          here (a metadata read failed), and no generation was
+          served here before; `problem` names the error. What the catalog
+          holds is not known, so it is never reported as unbuilt. Readers
+          fail 503, to retry. A target that served a generation here before
+          stays `bound` to it while the catalog cannot be read, with
+          `problem` saying so.
+
+        An open set: read a value you do not know as "not serving".
+    physicalTableName:
+      type: string
+      description: >-
+        The table readers compile to here: `<address>__g<generation>`
+        for a full generation, its base's table for an incremental one.
+        Present while a generation is bound (`bound`, `expired`).
+    destination:
+      type: string
+      description: The storage destination that table lives in. Present with `physicalTableName`.
+    generation:
+      type: integer
+      format: int64
+      description: The generation bound here. Present with `physicalTableName`.
+    dataAsOf:
+      type: string
+      format: date-time
+      description: >-
+        The bound generation's `dataAsOf`, as its manifest entry carries
+        it; its age is measured from it. Present with `physicalTableName`.
+    snapshot:
+      type: integer
+      format: int64
+      description: >-
+        The DuckLake snapshot the bound generation is read at, full or
+        incremental. Present with `physicalTableName`.
+    manifestGeneration:
+      type: integer
+      format: int64
+      description: >-
+        The generation the bound manifest names for this target. Absent
+        when no bound manifest names one.
+    freshnessMaxSeconds:
+      type: integer
+      format: int64
+      description: The declaration's `freshness.max`, in seconds. Absent when it declares none.
+    expiresAt:
+      type: string
+      format: date-time
+      description: >-
+        `dataAsOf` plus the freshness bound: when the bound generation's
+        readers start failing `SOURCE_REFUSED` with `load-table-expired`.
+        Present when both are known.
+    finding:
+      $ref: "#/components/schemas/ExtractFinding"
+      description: >-
+        Why the extract was refused: present when `state` is `refused`,
+        and on a `bound` extract kept serving past a finding from the
+        origin's state.
+    findings:
+      type: array
+      items:
+        $ref: "#/components/schemas/ExtractFinding"
+      description: >-
+        Every finding of the kind `finding` is, `finding` first: present
+        with `finding`. An origin's describe may find several (one per
+        column it cannot copy exactly, each with its own `fix`), so an
+        author can fix them all in one publish.
+    problem:
+      type: string
+      description: >-
+        For a person: why the bound manifest's entry for this target was
+        not accepted, or that the generation it names
+        (`manifestGeneration`) was not found in the destination. Present
+        only then.

@@ -328,9 +328,9 @@ only v0's, at `/api-doc.yaml`, and `/api-doc.v0.yaml` does not exist yet.
 | **http://localhost:4000/api-doc.yaml**    | The v1 OpenAPI spec (feed it to codegen or Postman).      |
 | **http://localhost:4000/api-doc.v0.yaml** | The deprecated v0 spec, for clients that have not moved.  |
 
-Without a running server, the planned v1 spec is at
-`https://raw.githubusercontent.com/malloydata/publisher/main/api-doc.v1.yaml`. The v0 spec is `api-doc.yaml` in the
-repository until v1 ships and it is renamed `api-doc.v0.yaml`, which the server will serve as `/api-doc.v0.yaml`.
+The planned v1 spec is kept as parts in [`api-doc/v1/`](../api-doc/v1/), which `bun install` (or
+`bun run api-doc`) joins into `api-doc.v1.yaml`; it is not published anywhere yet. The v0 spec is `api-doc.yaml`, built
+from `api-doc/v0/`, until v1 ships and it is renamed `api-doc.v0.yaml`, which the server will serve as `/api-doc.v0.yaml`.
 
 ## Generated clients
 

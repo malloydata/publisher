@@ -1,0 +1,20 @@
+TableDescription:
+  type: object
+  description: Database table structure and metadata
+  properties:
+    name:
+      type: string
+      description: Name of the table
+    rowCount:
+      type: integer
+      format: int64
+      description: >-
+        Number of rows in the table. Omitted for every data file of a
+        package when any of its models carries an `#(access_filter)` or
+        `#(authorize)` gate, or did not compile: the count is read from the
+        raw file with no model, so no gate applies to it.
+    columns:
+      type: array
+      description: List of columns in the table
+      items:
+        $ref: "#/components/schemas/Column"

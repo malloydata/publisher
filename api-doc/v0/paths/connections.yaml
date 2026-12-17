@@ -1,0 +1,1458 @@
+/environments/{environmentName}/connections:
+  get:
+    tags:
+      - connections
+    operationId: list-connections
+    summary: List environment database connections
+    description: |
+      Retrieves a list of all database connections configured for the specified environment.
+      Each connection includes its configuration, type, and status information. This endpoint
+      is useful for discovering available data sources within an environment.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: A list of database connections in the environment
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Connection"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}:
+  get:
+    tags:
+      - connections
+    operationId: get-connection
+    summary: Get connection details
+    description: |
+      Retrieves detailed information about a specific database connection within an environment.
+      This includes connection configuration, credentials (if accessible), and metadata.
+      Useful for inspecting connection settings and troubleshooting connectivity issues.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: Connection details and configuration
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Connection"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  post:
+    tags:
+      - connections
+    operationId: create-connection
+    summary: Create a new database connection
+    description: |
+      Creates a new database connection in the specified environment, named as the path names
+      it: a body whose `name` names another connection is refused with a 400.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Connection"
+    responses:
+      "201":
+        description: Connection created successfully
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "409":
+        description: Connection already exists
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                error:
+                  type: string
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  patch:
+    tags:
+      - connections
+    operationId: update-connection
+    summary: Update an existing database connection
+    description: |
+      Updates the configuration of an existing database connection.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection to update
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              configEtag:
+                type: string
+                description: >
+                  The writer's opaque tag for the configuration this update
+                  produces. Declared here because the rest of this body is a
+                  hand-picked subset of `Connection` rather than a partial of
+                  it, and a writer that could not send the tag on the endpoint
+                  it rotates credentials through could only ever clear it —
+                  an update that omits the tag drops the stored one, since the
+                  configuration that tag described has been replaced. See the
+                  field on `Connection` for what it is and how it is compared.
+              sessionLimit:
+                type: integer
+                minimum: 1
+                description: >
+                  The `sessionLimit` of `Connection`: the most sessions this
+                  server opens on the connection's database, lowering
+                  `sessions.perDatabase` there and never raising it.
+              buildStatementTimeoutMs:
+                type: integer
+                minimum: 0
+                maximum: 2147483647
+                description: >
+                  The `buildStatementTimeoutMs` of `Connection`: a build
+                  statement's timeout on this connection, replacing
+                  `sessions.buildStatementTimeoutMs`, higher or lower.
+              pooler:
+                type: string
+                enum: [none, transaction]
+                description: >
+                  The `pooler` of `Connection`: `transaction` for a connection
+                  behind a transaction-mode pooler, which turns session reuse
+                  off.
+              proxy:
+                $ref: "#/components/schemas/ConnectionProxy"
+              postgresConnection:
+                $ref: "#/components/schemas/PostgresConnection"
+              mysqlConnection:
+                $ref: "#/components/schemas/MysqlConnection"
+              sqlserverConnection:
+                $ref: "#/components/schemas/SqlserverConnection"
+              bigqueryConnection:
+                $ref: "#/components/schemas/BigqueryConnection"
+              snowflakeConnection:
+                $ref: "#/components/schemas/SnowflakeConnection"
+              duckdbConnection:
+                $ref: "#/components/schemas/DuckdbConnection"
+              motherduckConnection:
+                $ref: "#/components/schemas/MotherDuckConnection"
+              trinoConnection:
+                $ref: "#/components/schemas/TrinoConnection"
+              databricksConnection:
+                $ref: "#/components/schemas/DatabricksConnection"
+              ducklakeConnection:
+                $ref: "#/components/schemas/DucklakeConnection"
+    responses:
+      "200":
+        description: Connection updated successfully
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+  delete:
+    tags:
+      - connections
+    operationId: delete-connection
+    summary: Delete a database connection
+    description: |
+      Permanently deletes a database connection from the environment.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection to delete
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: Connection deleted successfully
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/schemas:
+  get:
+    tags:
+      - connections
+    operationId: list-schemas
+    summary: List database schemas
+    description: |
+      Retrieves a list of all schemas (databases) available in the specified connection.
+      Each schema includes metadata such as name, description, and whether it's the default schema.
+      This endpoint is useful for exploring the database structure and discovering available data sources.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    responses:
+      "200":
+        description: A list of schemas available in the connection with metadata
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Schema"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables:
+  get:
+    tags:
+      - connections
+    operationId: list-tables
+    summary: List tables in database
+    description: |
+      Retrieves a list of all tables and views available in the specified database schema.
+      This endpoint is useful for discovering available data sources and exploring the database
+      structure. The schema must exist in the connection for this operation to succeed.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tableNames
+        in: query
+        description: |
+          List of table names to filter results. When provided, only returns metadata
+          for the specified tables. When omitted, returns all tables in the schema.
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+    responses:
+      "200":
+        description: A list of table names available in the specified schema
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Table"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}:
+  get:
+    tags:
+      - connections
+    operationId: get-table
+    summary: Get table details from database
+    description: |
+      Retrieves a table from the specified database schema.
+      This endpoint is useful for discovering available data sources and exploring the database
+      structure. The schema must exist in the connection for this operation to succeed.
+      The tablePath is the full path to the table, including the schema name. On a DuckLake
+      connection, a bare tablePath equal to schemaName reads the catalog's default schema.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tablePath
+        in: path
+        description: Full path to the table
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - name: include
+        in: query
+        description: |
+          Extra parts of the table to read. `collations` adds each column's
+          `nativeType` and `collation`, and the table's `defaultCollation`
+          (or `collationUnsupported`), `method` and `asOf`, read from the
+          connection's catalog after the table itself. Absent, the response
+          is exactly the plain table and no extra catalog read runs. A value
+          that is not one of the listed parts is a 400; so is a repeated
+          parameter.
+        required: false
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum: [collations]
+    responses:
+      "200":
+        description: Table information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Table"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+  get:
+    tags:
+      - connections
+    operationId: get-table-stats
+    summary: Read a table's row count, bytes and last modification
+    description: |
+      Reads a table's size from the connection's catalog: its row count,
+      bytes and last modification time, each null where the catalog does not
+      record it. `method` says how the numbers were read; `rowCountBand`
+      appears only where the row count is an estimate (Postgres
+      `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+      Only a table has stats (on Postgres a partitioned table, its
+      partitions summed, or a materialized view too); a view, an index or
+      an external table answers `unsupported`. On DuckDB and MotherDuck the
+      row count is counted, and that answer writes an access record with
+      `decision: "ungated"`. A caller that declines the count (the MCP
+      `search_database_schema` tool) is answered DuckDB's row-group
+      estimate instead: `method` `catalog`, with a `rowCountBand`, and no
+      access record. A DuckLake connection reads its catalog's
+      metadata tables and never counts: `method` `catalog`, no access
+      record. Every stats read holds a query slot while it runs, a DuckLake
+      one included, since it loads the catalog's shared metadata database.
+      Metadata only: no field holds a row value. Answered for
+      Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+      connections; any other answers `status` `unsupported`. A `publisher`
+      proxy connection forwards the request and relays the answer with
+      `method` `host`.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tablePath
+        in: path
+        description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+    responses:
+      "200":
+        description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TableStats"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/sqlSource:
+  post:
+    tags:
+      - connections
+    operationId: post-sqlsource
+    summary: Create SQL source from statement
+    description: |
+      Creates a Malloy source from a SQL statement using the specified database connection.
+      The SQL statement is executed to generate a source definition that can be used in Malloy models.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      description: SQL statement to fetch the SQL source
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+    responses:
+      "200":
+        description: SQL source information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SqlSource"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/extractDescribe:
+  post:
+    tags:
+      - connections
+    operationId: post-extract-describe
+    summary: Describe an extract query on the connection, for a proxy
+    description: |
+      Describes an extract
+      query on this connection for a `publisher` proxy whose remote it is:
+      each output column's origin and stored types, how its strings compare,
+      and the findings and notices. Environment-scoped only; the legacy
+      `/projects/{projectName}/connections/{connectionName}/extractDescribe`
+      alias, which a proxy's `connectionUri` reaches, answers the same. It
+      takes a query slot, as a SQL source does: 503 when none is free. An
+      origin that cannot be reached, or a describe that times out, is the
+      `extract-origin-unreachable` finding inside a 200.
+
+      On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by
+      extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
+      `multipleStatements: false` and prepared-statement metadata; Snowflake with
+      `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by
+      a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
+      `DESCRIBE QUERY`. It runs in a read-only session or
+      transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and
+      never placed in a multi-statement batch; a subquery wrap inside one statement the database
+      has verified as single is allowed.
+
+      A DuckDB, DuckLake or MotherDuck connection is refused with a 400 before anything binds,
+      `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn
+      its columns, so a describe could return what a file holds, and the environment's shared
+      DuckDB instance keeps the paths its setup reads allowed and is locked after that setup,
+      so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment), and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher
+      proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 maps locally to `extract-origin-unsupported`, which is permanent, never to `extract-origin-unreachable`. A local DuckDB or DuckLake origin is unchanged.
+
+      A proxy relays only its documented fields, dropping
+      any other. It overwrites every relayed finding's and notice's `location` and target form
+      with the values it sent, relays `message` and `why` as text only, and accepts a
+      `duckdbType` only when it is a type Publisher maps. An unknown finding code, a severity
+      other than `error`, a fix with no edit, an unknown edit kind, a `duckdbType` it does not
+      map, or any malformed field makes the whole describe `extract-origin-unreachable`, failing
+      closed. A 404 means the remote predates extracts; that, any other non-2xx but the `EXTRACT_DESCRIBE_ORIGIN_REFUSED` 400, and a timeout
+      are `extract-origin-unreachable` locally.
+      A describe whose request carries no columns fails closed as `extract-origin-unreachable`
+      too: the proxy admits no column, finding or notice it did not ask about, so it can
+      accept none.
+
+      These rules bind every implementer of the proxy client, a Credible host included.
+
+      Transport. The client sends `POST {connectionUri}/extractDescribe`, its access token
+      as a bearer token, and never follows a redirect, which would send the request, and
+      the token, elsewhere: a redirect fails as `could not connect to the remote`. It
+      reads the response as it streams and abandons it past 4,000,000 bytes (`the remote
+      answered more than it may`).
+
+      Bounds. Every list in the answer holds at most 10,000 entries, or the answer fails
+      closed, and every string is cut to 4,000 characters.
+
+      Asked columns only. A described column's name must equal a requested column name. A
+      finding's `location.column`, a notice's `path` and a string's `path` must equal a
+      requested name or sit under it (`<name>.` or `<name>[`). An edit's `column` must
+      equal a requested name exactly. A request with no columns admits none.
+
+      Closed cast set. A `set_query_column` edit's `expression` must be exactly
+      `<head>::"<type>"`. The head is the requested column's `code`, or its name when it
+      has no code, written as it is when it is a name or a call
+      (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as `(<code>)` otherwise; never the output
+      name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+
+      Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+      numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
+      or float (`float8` only). A finding may relay a cast only of a family its code
+      admits, as the client's own describe would offer one: `extract-type-unmapped` a text
+      or numeric cast, and `float8` only when the relayed column's `originType` is `real`
+      or `float4`; `extract-numeric-unconstrained` a numeric cast only;
+      `extract-collation-unacknowledged` a text cast only; any other code no
+      `set_query_column` at all. A cast that does not fit fails the whole describe as
+      `extract-origin-unreachable`.
+
+      Confirmation. Every relayed fix is `requiresConfirmation: true`, whatever the remote
+      says: whether an edit changes answers is the client's call, never the remote's.
+
+      Edits and notes. A `set_column_compare` edit is relayed only under
+      `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
+      check of the annotation, which no describe produces, so it never crosses the proxy),
+      and a cast in the same fix must be a text cast: `text`, `STRING`, `VARCHAR` or `CHAR`. Every
+      edit's `column` is an asked name and the root of the finding's `location.column`,
+      and a fix holds at most one `set_query_column`. Every
+      relayed fix's `note` is the client's own, and the remote's note is never shown: for
+      a cast with `set_column_compare`, `casts to text and declares the column
+      compare="exact": the copy compares the stored values exactly, which can answer
+      differently from the origin's comparison`; otherwise for `VARCHAR`, `the extract
+      holds the value's text, which a reader cannot compare or aggregate as the original
+      type`; for `float8`, `widens to float8: the extract holds the double nearest each
+      value, so 0.1 reads 0.10000000149011612`; and by family for any other type, text
+      `the extract holds the value's text, not the original type: a reader cannot compare
+      or aggregate it as the original type`, numeric `the extract holds the value at the
+      cast's precision and scale: digits past the scale are rounded at the origin, and a
+      value past the precision cannot be held`. A fix that only declares `compare="exact"`
+      gets the client's default compare note, `the stored copy compares the column
+      exactly; a filter, a grouping, a join or an access gate over it may answer
+      differently`. Every relayed fix needs confirmation. The `float8` gate trusts the
+      remote's `originType` (#2218's L5); the client's own note and the forced
+      confirmation cover it.
+
+      Fixed messages. A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of eight fixed messages: `the proxy names no remote connection`, `could not
+      connect to the remote`, `the remote did not answer within the describe's timeout`,
+      `the remote answered more than it may`, `the remote does not describe extracts
+      (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>` and `the remote answered something other than a description`, each `extract-origin-unreachable`. The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its
+      message `<conn> is a <dialect> connection, which an extract cannot read from` and
+      its why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck
+      connection: DuckDB reads a file at bind time to learn its columns, so a describe
+      could return what a file holds. Retrying fails the same; extract from the data's own
+      warehouse, or on the remote itself`. Every other failure maps to
+      `extract-origin-unreachable`. The detail (the URL, with its userinfo and query
+      dropped, a status, a body excerpt, a driver's text) is logged on the client's server
+      only, never handed on.
+
+      The remote's side. An unreachable origin's finding leaves the remote with one of two
+      fixed messages, `the origin refused the extract query's describe or could not be
+      reached; the remote's log has the detail` or, for a describe that ran out of time,
+      `the origin did not answer within the describe's timeout`; the driver's text goes to
+      the remote's log.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ExtractDescribeRequest"
+    responses:
+      "200":
+        description: The extract query's description
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtractDescription"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/connections/{connectionName}/sqlQuery:
+  post:
+    tags:
+      - connections
+    operationId: post-querydata
+    summary: Execute SQL query
+    description: |
+      Executes a SQL statement against the specified database connection and returns the results.
+      The results include data, metadata, and execution information.
+
+      Rows returned are capped at PUBLISHER_QUERY_MAX_ROWS (default 100,000).
+      The cap is forwarded to the connector as a rowLimit on RunSQLOptions;
+      queries that return more rows than the cap fail with HTTP 413 rather
+      than serializing the response. Set PUBLISHER_QUERY_MAX_ROWS=0 to
+      disable the cap. A caller-supplied rowLimit smaller than the cap is
+      preserved; larger values are clamped down to cap+1.
+
+      On a DuckDB-backed connection (`duckdb`, including a package's
+      `duckdb` sandbox, `ducklake` and `motherduck`), `sqlStatement` runs
+      only as a single SELECT. Any other statement, more than one
+      statement, or SQL that does not parse answers 400 before anything
+      runs. `sqlSource` and `sqlTemporaryTable` apply the same rule to the
+      caller's SQL.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      description: SQL statement to execute
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+              options:
+                type: string
+                description: Options
+              queryMetadata:
+                $ref: "#/components/schemas/QueryMetadata"
+                description: >-
+                  Per-query metadata to attach to this statement, overriding
+                  the connection default property by property. A bag that
+                  violates the contract is rejected with 400.
+                  (`options.queryMetadata` is honored too, since `options` is
+                  forwarded as `RunSQLOptions`, but this field is the
+                  documented surface and wins when both are present.)
+              queryClass:
+                $ref: "#/components/schemas/QueryClass"
+                description: >-
+                  What class of work this statement belongs to, attached as the
+                  `class` property. Defaults to `ops`: raw SQL against a
+                  connection is platform maintenance unless the caller says
+                  otherwise.
+    responses:
+      "200":
+        description: Query execution results
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryData"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/connections/{connectionName}/sqlTemporaryTable:
+  post:
+    tags:
+      - connections
+    operationId: post-temporarytable
+    summary: Create temporary table
+    description: |
+      Creates a temporary table from a SQL statement using the specified database connection.
+      Temporary tables are useful for storing intermediate results during complex queries and data processing workflows.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+    requestBody:
+      description: SQL statement to create the temporary table
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+    responses:
+      "200":
+        description: Temporary table information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemporaryTable"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+# NOTE: The GET …/connections/{connectionName}/queryData endpoint
+# was removed alongside the operational-guards changes. Use the
+# POST …/sqlQuery endpoint above instead — it accepts the SQL in
+# the request body and obeys the row, byte, and timeout caps from
+# the OOM-mitigation work.
+
+# ──────────────────────────────────────────────────────────────────
+# Per-package connection data routes.
+#
+# `duckdb` is a per-package connection (each package has its own
+# `:memory:` DuckDB rooted at the package's path), so any data-plane
+# call against `connectionName="duckdb"` needs a package context.
+# Non-`duckdb` names resolve through the package's MalloyConfig
+# wrapper, which delegates to the environment's connection registry, so
+# the same routes also work for environment-level connections looked up
+# in a package context.
+# ──────────────────────────────────────────────────────────────────
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas:
+  get:
+    tags:
+      - connections
+    operationId: list-schemas-in-package
+    summary: List database schemas (per-package)
+    description: |
+      Retrieves a list of all schemas (databases) available in the specified
+      connection, resolved in the context of the named package. Required for
+      `connectionName="duckdb"`, which is per-package; works for any other
+      connection name as well (resolution falls through to the environment).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: A list of schemas available in the connection with metadata
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Schema"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas/{schemaName}/tables:
+  get:
+    tags:
+      - connections
+    operationId: list-tables-in-package
+    summary: List tables in database (per-package)
+    description: |
+      Retrieves a list of all tables and views available in the specified
+      database schema, resolved in the context of the named package.
+
+      On a connection the
+      package extracts into, a declared target in `main` is not one of the
+      package's tables. This listing leaves it out
+      (`extract-target-introspection`).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tableNames
+        in: query
+        description: |
+          List of table names to filter results. When provided, only returns metadata
+          for the specified tables. When omitted, returns all tables in the schema.
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: A list of table names available in the specified schema
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/Table"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}:
+  get:
+    tags:
+      - connections
+    operationId: get-table-in-package
+    summary: Get table details from database (per-package)
+    description: |
+      Retrieves a table from the specified database schema, resolved in
+      the context of the named package.
+
+      On a connection the
+      package extracts into, a declared target in `main` is not one of the
+      package's tables. A read of its columns or collations answers
+      400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tablePath
+        in: path
+        description: Full path to the table
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/versionId"
+      - name: include
+        in: query
+        description: |
+          Extra parts of the table to read. `collations` adds each column's
+          `nativeType` and `collation`, and the table's `defaultCollation`
+          (or `collationUnsupported`), `method` and `asOf`, read from the
+          connection's catalog after the table itself. Absent, the response
+          is exactly the plain table and no extra catalog read runs. A value
+          that is not one of the listed parts is a 400; so is a repeated
+          parameter.
+        required: false
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum: [collations]
+    responses:
+      "200":
+        description: Table information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Table"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats:
+  get:
+    tags:
+      - connections
+    operationId: get-table-stats-in-package
+    summary: Read a table's row count, bytes and last modification (per-package)
+    description: |
+      Reads a table's size from the connection's catalog: its row count,
+      bytes and last modification time, each null where the catalog does not
+      record it. `method` says how the numbers were read; `rowCountBand`
+      appears only where the row count is an estimate (Postgres
+      `reltuples`; DuckLake where its catalog leaves deletes unaccounted).
+      Only a table has stats (on Postgres a partitioned table, its
+      partitions summed, or a materialized view too); a view, an index or
+      an external table answers `unsupported`. On DuckDB and MotherDuck the
+      row count is counted, and that answer writes an access record with
+      `decision: "ungated"`. A DuckLake connection reads its catalog's
+      metadata tables and never counts: `method` `catalog`, no access
+      record. Every stats read holds a query slot while it runs, a DuckLake
+      one included, since it loads the catalog's shared metadata database.
+      Metadata only: no field holds a row value. Answered for
+      Postgres, BigQuery, DuckDB, MotherDuck, DuckLake and Snowflake
+      connections; any other answers `status` `unsupported`. A `publisher`
+      proxy connection forwards the request and relays the answer with
+      `method` `host`.
+
+      On a connection the
+      package extracts into, a declared target in `main` is not one of the
+      package's tables. A read of its stats answers
+      400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: schemaName
+        in: path
+        description: Name of the schema
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: tablePath
+        in: path
+        description: The table, as a listing's `resource` names it, or bare (then qualified by schemaName)
+        required: true
+        schema:
+          $ref: "#/components/schemas/PathPattern"
+      - $ref: "#/components/parameters/versionId"
+    responses:
+      "200":
+        description: The answer, or `status` `unsupported` with a `reason` when this connection cannot give it
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TableStats"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/sqlSource:
+  post:
+    tags:
+      - connections
+    operationId: post-sqlsource-in-package
+    summary: Create SQL source from statement (per-package)
+    description: |
+      Creates a Malloy source from a SQL statement using the specified
+      connection, resolved in the context of the named package.
+
+      The statement reads what the connection's credentials reach, as the
+      environment-scoped route does, on a connection the package extracts
+      into (`#(extract) into=`) too: Publisher hides none of its own
+      tables, stored or extracts. A declared target's name in `main` is
+      the database's own table there, not the extract, which is read
+      through the package's models. Who may call this route is the
+      gateway's to decide.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      description: SQL statement to fetch the SQL source
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+    responses:
+      "200":
+        description: SQL source information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SqlSource"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/sqlQuery:
+  post:
+    tags:
+      - connections
+    operationId: post-querydata-in-package
+    summary: Execute SQL query (per-package)
+    description: |
+      Executes a SQL statement against the specified database connection,
+      resolved in the context of the named package, and returns the results.
+
+      Subject to the same PUBLISHER_QUERY_MAX_ROWS row cap as the
+      environment-level sqlQuery endpoint, and to the same single-SELECT
+      rule on a DuckDB-backed connection: any other statement answers 400.
+
+      The statement reads what the connection's credentials reach, as the
+      environment-scoped route does, on a connection the package extracts
+      into (`#(extract) into=`) too: Publisher hides none of its own
+      tables, stored or extracts. A declared target's name in `main` is
+      the database's own table there, not the extract, which is read
+      through the package's models. Who may call this route is the
+      gateway's to decide.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      description: SQL statement to execute
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+              options:
+                type: string
+                description: Options
+              queryMetadata:
+                $ref: "#/components/schemas/QueryMetadata"
+                description: >-
+                  Per-query metadata to attach to this statement, overriding
+                  the connection default property by property. A bag that
+                  violates the contract is rejected with 400.
+                  (`options.queryMetadata` is honored too, since `options` is
+                  forwarded as `RunSQLOptions`, but this field is the
+                  documented surface and wins when both are present.)
+              queryClass:
+                $ref: "#/components/schemas/QueryClass"
+                description: >-
+                  What class of work this statement belongs to, attached as the
+                  `class` property. Defaults to `ops`: raw SQL against a
+                  connection is platform maintenance unless the caller says
+                  otherwise.
+    responses:
+      "200":
+        description: Query execution results
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryData"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/connections/{connectionName}/sqlTemporaryTable:
+  post:
+    tags:
+      - connections
+    operationId: post-temporarytable-in-package
+    summary: Create temporary table (per-package)
+    description: |
+      Creates a temporary table from a SQL statement using the specified
+      database connection, resolved in the context of the named package.
+
+      The statement reads what the connection's credentials reach, as the
+      environment-scoped route does, on a connection the package extracts
+      into (`#(extract) into=`) too: Publisher hides none of its own
+      tables, stored or extracts. A declared target's name in `main` is
+      the database's own table there, not the extract, which is read
+      through the package's models. Who may call this route is the
+      gateway's to decide.
+    parameters:
+      - name: environmentName
+        in: path
+        description: Name of the environment
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: packageName
+        in: path
+        description: Name of the package whose connection context to use
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - name: connectionName
+        in: path
+        description: Name of the connection
+        required: true
+        schema:
+          $ref: "#/components/schemas/IdentifierPattern"
+      - $ref: "#/components/parameters/versionId"
+    requestBody:
+      description: SQL statement to create the temporary table
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              sqlStatement:
+                type: string
+    responses:
+      "200":
+        description: Temporary table information
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TemporaryTable"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+      "401":
+        $ref: "#/components/responses/Unauthorized"
+      "403":
+        $ref: "#/components/responses/Forbidden"
+      "404":
+        $ref: "#/components/responses/NotFound"
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/ConnectionUnavailable"
+      "500":
+        $ref: "#/components/responses/InternalServerError"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/ServiceUnavailable"

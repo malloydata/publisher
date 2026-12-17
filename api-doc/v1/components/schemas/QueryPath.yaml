@@ -1,0 +1,46 @@
+QueryPath:
+  type: object
+  description: "The path report: what answered a query and why. Agents read it to learn whether a materialized table
+    answered, and if not, what would let one. Tables are named by `tableId`; a source name alone is ambiguous across
+    a package's models."
+  required:
+    - query
+    - servedBy
+    - considered
+    - notConsidered
+    - joins
+    - warnings
+  properties:
+    query:
+      $ref: "#/components/schemas/QueryShape"
+      readOnly: true
+    servedBy:
+      $ref: "#/components/schemas/QueryPathServer"
+      readOnly: true
+    considered:
+      type: array
+      description: Every materialized table the router tried for this query, in the order it tried them, the one that served
+        it included. Empty when the queried source has no materialized table.
+      items:
+        $ref: "#/components/schemas/QueryPathCandidate"
+    notConsidered:
+      type: array
+      description: "Materialized tables near the queried source that the router does not try for it: a sibling's (one sharing
+        an ancestor, off the queried source's chain), or one on a source that extends the queried one. Nearest
+        first, at most ten. They say what the model has that this query cannot use, and where moving the query, or
+        an annotation, would let a table answer."
+      items:
+        $ref: "#/components/schemas/QueryPathNearby"
+    joins:
+      type: array
+      description: How each join the query used was resolved. Empty when it used none.
+      items:
+        $ref: "#/components/schemas/QueryPathJoin"
+    warnings:
+      type: array
+      description: "Why a table on the queried source's chain answers no query: the serve verdict of an annotation that is
+        well-formed but cannot be honoured here, so its source answers live. Filtered to what the caller may see.
+        Empty when there are none."
+      items:
+        $ref: "#/components/schemas/QueryPathWarning"
+  readOnly: true

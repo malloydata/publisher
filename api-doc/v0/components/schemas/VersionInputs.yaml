@@ -1,0 +1,18 @@
+VersionInputs:
+  type: object
+  description: >-
+    A published version's inputs (docs/inputs.md, §7), with the generation
+    of the binding record this server has applied to it.
+  required: [inputs, appliedGeneration]
+  properties:
+    inputs:
+      type: array
+      items:
+        $ref: "#/components/schemas/PackageInput"
+    appliedGeneration:
+      type: ["integer", "null"]
+      description: >-
+        The generation of the binding record applied (`PUT …/inputs`), or
+        null when none has been applied since the server started. A refusal
+        or heal this server reached itself is reported in `inputs` beside
+        it.

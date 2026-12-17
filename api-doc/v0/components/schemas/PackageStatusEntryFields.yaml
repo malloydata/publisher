@@ -1,0 +1,128 @@
+PackageStatusEntryFields:
+  type: object
+  description: >-
+    What a `GET /status` entry carries with `PUBLISHER_PACKAGE_INLINE_FIELDS`
+    off. Each field is declared `deprecated: false` so it overrides the
+    deprecated `Package` field of the same name the `allOf` brings in.
+  required: [name]
+  properties:
+    resource:
+      type: string
+      description: Resource path to the package
+    name:
+      type: string
+      description: Package name
+    versionId:
+      oneOf:
+        - $ref: "#/components/schemas/VersionIdPattern"
+        - type: "null"
+      description: >-
+        The version this entry describes. A versioned package is listed once
+        per version this server holds. Absent for a package without versions.
+    latestVersion:
+      oneOf:
+        - $ref: "#/components/schemas/VersionIdPattern"
+        - type: "null"
+      description: >-
+        The package's `latest` version; null while none of its versions is
+        `latest`. Absent for a package without versions.
+    loaded:
+      deprecated: false
+      type: boolean
+      description: >-
+        Set only on a version's entry: whether this server holds the version
+        in memory. A published version that is not loaded (an archived one, or
+        one not loaded since the server started) is still held, so it is still
+        listed, with `loaded: false` and only its `resource`, name, version,
+        `latestVersion`, `archived`, `status`, `notLoadedReason` and
+        `notLoadedMessage`. It loads when a request that needs its compiled
+        copy (a query, say) next names it, as `notLoadedReason` says;
+        reading the version's own resource does not load it. A version
+        listed with `loaded: false` and `archived: false` is held, not
+        lost, and needs no placement again. A new version still being
+        published (one this server does not hold yet) is listed only under
+        `includeLoading`, with `loaded: false`, no `archived`, no
+        `notLoadedReason`, and `status.loading`.
+    archived:
+      deprecated: false
+      type: boolean
+      description: >-
+        Set only on a version's entry, except one still being published:
+        whether the version is archived.
+    notLoadedReason:
+      $ref: "#/components/schemas/VersionNotLoadedReason"
+    notLoadedMessage:
+      type: string
+      description: >-
+        Present with `notLoadedReason`: why the version is not loaded, in
+        words, with the failure's own message for `load_failed` and
+        `bind_failed`.
+    describeError:
+      type: string
+      description: >-
+        Present only when building this entry threw: the error. The entry
+        then carries its name, `resource` and `status`, and, for a
+        version, what its row gives (`versionId`, `latestVersion`,
+        `archived`, `loaded`, `notLoadedReason`), but none of its
+        binding fields, so a host reads the package or version as
+        present, with its binding unknown, rather than as gone. The
+        server log has the detail.
+    status:
+      deprecated: false
+      $ref: "#/components/schemas/PackageStatus"
+    manifestBindingStatus:
+      deprecated: false
+      type: string
+      enum:
+        - unbound
+        - bound
+        - bind_failed
+      description: >-
+        Whether the configured build manifest is bound to the served models.
+        See `PackageServingState.manifestBindingStatus`, including the
+        invariant a caller reclaiming superseded tables has to hold.
+    boundManifestUri:
+      deprecated: false
+      type: ["string", "null"]
+      description: >-
+        The manifest URI actually bound to the served models; null when
+        unbound. A non-null value is a live reference. See
+        `PackageServingState.boundManifestUri`.
+    boundManifestDigest:
+      type: ["string", "null"]
+      description: >-
+        The sha256 (hex) of the bound manifest's bytes; null when
+        `boundManifestUri` is. What confirms a bind: `bound` and this equal
+        to the sha256 of the bytes the host wrote. See
+        `PackageServingState.boundManifestDigest`.
+    appliedGeneration:
+      type: integer
+      description: >-
+        Set only on a version's entry: the generation of the binding record
+        this server has applied to the version (docs/inputs.md, §3; `PUT
+        …/versions/{versionId}/inputs`). A host routes to a replica once it
+        reports the generation the host sent. Absent when none has been
+        applied since the server started.
+    extracts:
+      type: array
+      description: >-
+        One entry per extract target the version declares, as THIS
+        server serves it: its state (`bound`, `awaiting_build`, `refused`,
+        `expired`), the generation bound and its `dataAsOf`, why it is
+        refused, and the generation the bound manifest names. Publisher is one replica; a
+        control plane aggregates the entries of every serving replica
+        (`ExtractStatus` says how its activation gate reads them). Present
+        on a loaded version that declares extracts; absent otherwise, and
+        on a version whose load failed on an extract's declaration
+        finding (`loadErrors` names it).
+      items:
+        $ref: "#/components/schemas/ExtractStatus"
+    materializationDigest:
+      $ref: "#/components/schemas/MaterializationDigest"
+      description: >-
+        Set on a loaded copy that materializes anything: counts of its
+        materialized items by state, and the ones not answered from a
+        table, with reason codes. Recomputed at most every few seconds.
+        The full rows are on the reload response, `compile` at scope
+        `package`, and `GET …/packages/{packageName}/status`
+        (`materializationSummary`).

@@ -1,0 +1,22 @@
+ReadsThrough:
+  type: object
+  description: >-
+    The stored source a refused refinement is read through, and the table
+    that answers its queries.
+  required: [sourceName, sourceID]
+  properties:
+    sourceName:
+      type: string
+      description: The stored source it refines, by name.
+    sourceID:
+      type: string
+      description: >-
+        That source's identity, as `ServeVerdict.sourceID` gives one
+        (package-relative on a `MaterializationItem`, as its own
+        `sourceID` is): a name alone is ambiguous across models.
+    tableId:
+      type: string
+      description: >-
+        That source's table: its `sourceEntityId` in the build plan, the
+        `tableId` a query's `path.servedBy` names when this table answers
+        it. Absent when the plan does not address the source.

@@ -1,0 +1,46 @@
+includeHiddenFilesAndSources:
+  name: includeHiddenFilesAndSources
+  in: query
+  required: false
+  description: |
+    When true, a package with a surface (a root `index.malloy`, or a legacy
+    `explores`) is served to this request as if it had none: the models
+    list includes the files off the surface, the model GET returns them, and
+    the query route runs any model path the request names, including a
+    dashboard or notebook file, against every source, as
+    `queryableSources: "all"` does for every request. `#(authorize)` and
+    `#(access_filter)` still apply: it lifts curation, never the lock.
+
+    The model GET goes one step further than `queryableSources: "all"`: it
+    returns the file's `sourceText` even when that text names a source the
+    file does not publish. That text can include `#(authorize)`
+    expressions, `given:` defaults, connection names and raw SQL.
+
+    Only the models list, the model GET, the entities GET and the query
+    route read it. The server accepts `true` only when it runs with the
+    `rest.includeHiddenFilesAndSources` setting
+    (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`), off by
+    default; otherwise `true` is refused with 400 naming the setting, and
+    `false` or no value is answered from the surface. `/status` reports the
+    setting as `includeHiddenFilesAndSources`.
+
+    The MCP `execute_query` tool's argument of the same name runs a query
+    the way this route does. MCP offers that argument only when
+    `publisher.config.json` sets `"mcp": { "includeHiddenFilesAndSources":
+    true }`, which is for authoring servers. Without it the argument is not
+    in the tool's schema and is ignored if sent, so an agent answering
+    questions stays on the curated surface. Each switch governs only its
+    own surface. The other MCP tools and the legacy `/projects/...` aliases
+    of these routes ignore the parameter.
+
+    Like every route on this server, it is unauthenticated. A deployment
+    that turns the setting on and authenticates in front of Publisher
+    decides who may send it, and should pass it only for callers allowed to work with a package's hidden
+    files, such as its authors. A deployment that exposes the MCP port has
+    to make the same decision for the `execute_query` argument.
+
+    Only `true` and `false` are accepted. Any other value is refused with
+    400.
+  schema:
+    type: boolean
+    default: false

@@ -1,0 +1,22 @@
+TableSummary:
+  type: object
+  description: A table as a schema listing names it.
+  required:
+    - resource
+    - name
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      type: string
+    columns:
+      type: array
+      items:
+        $ref: "#/components/schemas/Column"
+      description: Present only with `?include=columns`.
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, on a read under a version; absent at environment scope.
+  readOnly: true

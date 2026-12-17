@@ -1,0 +1,47 @@
+IndexUpstreams:
+  type: object
+  readOnly: true
+  description: "One `#(index)` dimension, and the planned sources a run may change its values through: keyed like its
+    `…/entities` field (`modelPath`, `sourceName`, `fieldName`), with the two inputs a host derives an index's id
+    from (`sqlHash`, `partitionDimensionNames`). It covers every query over `sourceName` in this `modelPath` (that
+    model file's own compile; the same name reached through another file has its own entry) that reads only the
+    indexed dimension, the `partitionDimensionNames` and `count()`, under any givens, through any serving tier."
+  required:
+    - modelPath
+    - sourceName
+    - fieldName
+    - sqlHash
+    - partitionDimensionNames
+    - readsSourceEntityIds
+  properties:
+    modelPath:
+      type: string
+      description: The model file, as on `…/entities`.
+    sourceName:
+      type: string
+      description: The runnable source the index queries, as the field's `source` on `…/entities`.
+    fieldName:
+      type: string
+      description: The dimension, as the field's `name` on `…/entities`; its path from `sourceName`
+        (`customer.region`) when it is reached through a join.
+    sqlHash:
+      type: string
+      description: The dimension's `indexFingerprint.sqlHash`.
+    partitionDimensionNames:
+      type: array
+      items:
+        type: string
+      description: The dimension's `indexFingerprint.partitionDimensionNames`.
+    readsSourceEntityIds:
+      type: ["array", "null"]
+      items:
+        type: string
+      description: "The `sourceEntityId`, a key of `sources`, of every planned source whose table a run may answer
+        these queries from, transitively: through extends, joins at any depth (declared ones included), query
+        stages and `%{}` embeds, on every tier, plus every rollup over a source on that reach. Sorted. An
+        over-approximation: an extra entry costs a needless re-embed, never a stale index. `[]`: no run changes
+        this index. `null`: not known, so re-embed it after every run (a `compose()` source on the reach, an
+        upstream whose build is refused or reads a given, anything the plan could not place). In a plan that stores
+        nothing (no source planned, refused, skipped or omitted, and no rollup) nothing is walked, so a `compose()`
+        source, a walk's depth limit or a source on the reach that did not resolve gives `[]`; an unknown recorded
+        lookup or an unresolved indexed source is still `null`."

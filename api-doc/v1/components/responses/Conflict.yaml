@@ -1,0 +1,9 @@
+Conflict:
+  description: The request conflicts with the state of what it names.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

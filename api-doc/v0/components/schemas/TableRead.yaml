@@ -1,0 +1,16 @@
+TableRead:
+  type: object
+  required: [connectionName, table]
+  description: One warehouse table a persist source's build reads.
+  properties:
+    connectionName:
+      type: string
+      description: >-
+        The Malloy connection the table is read through, as the model names
+        it (the `lake` of `lake.table('orders')`).
+    table:
+      type: string
+      description: >-
+        The table path exactly as the model wrote it inside `.table('...')`
+        (e.g. `analytics.orders`), unquoted and unqualified by anything the
+        connection adds; on DuckDB it may be a file path or URL.

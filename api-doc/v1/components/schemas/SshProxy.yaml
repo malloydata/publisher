@@ -1,0 +1,45 @@
+SshProxy:
+  type: object
+  description: SSH bastion / jump-host config for reaching a database inside a private network via an SSH local
+    port-forward. Authentication is public-key only.
+  required:
+    - host
+    - username
+  properties:
+    host:
+      type: string
+      description: Bastion hostname or IP address (the SSH jump host)
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      default: 22
+      description: Bastion SSH port (defaults to 22)
+    username:
+      type: string
+      description: SSH username on the bastion
+    privateKey:
+      type: string
+      description: PEM-encoded SSH private key used to authenticate to the bastion. The customer authorizes the matching
+        public key in the bastion's authorized_keys; public-key auth only. Required on create.
+      writeOnly: true
+    privateKeyPass:
+      type: string
+      description: Passphrase for the encrypted private key, if any.
+      writeOnly: true
+    hostKey:
+      type: string
+      description: |
+        Optional pinned bastion host public key(s), as one or more OpenSSH
+        known_hosts lines (or bare base64 blobs), verified on every connect.
+        List multiple lines to pin a load-balanced/HA bastion that presents a
+        different key per backend — any listed key is accepted; a mismatch
+        fails the connection closed. Plain and hashed (`|1|…`) lines both work
+        — only the key blob is compared, never the hostname. When omitted or
+        empty the tunnel is unpinned, and the server refuses it at connect time
+        (the first query that uses it fails) unless the deployment allows an
+        unverified host key (`allow.unverifiedSshHostKey`,
+        `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`); the write itself succeeds and
+        the server logs a warning. A value that holds no usable key line is
+        refused.
+  additionalProperties: false

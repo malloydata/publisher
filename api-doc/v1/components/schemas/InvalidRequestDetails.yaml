@@ -1,0 +1,11 @@
+InvalidRequestDetails:
+  type: object
+  description: "`details` of an `INVALID_REQUEST` that one field caused, or of a `CONFLICT` over one field's value
+    (a `callerRunId` already taken in the package)."
+  required:
+    - field
+  properties:
+    field:
+      type: string
+      description: The dotted path of the request field that failed validation (`postgres.port`), or the query parameter's name.
+  readOnly: true

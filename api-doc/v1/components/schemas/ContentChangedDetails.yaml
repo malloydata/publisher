@@ -1,0 +1,10 @@
+ContentChangedDetails:
+  type: object
+  description: "`details` of a `CONTENT_CHANGED`: the hash the file has now. Read the report again, merge, and write
+    with this `contentHash`; when the file is gone from the writable version, `currentContentHash` is absent, and
+    the write that recreates it sends no `contentHash`."
+  properties:
+    currentContentHash:
+      type: string
+      description: SHA-256 (hex) of the file's current text. Absent when the file no longer exists.
+  readOnly: true

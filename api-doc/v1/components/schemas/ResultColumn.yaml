@@ -1,0 +1,21 @@
+ResultColumn:
+  type: object
+  description: "One column of a query's result. Not `Column`, whose `type` is the warehouse's own type name: this
+    `type` is the Malloy type, which says how the value is encoded."
+  required:
+    - name
+    - type
+  properties:
+    name:
+      type: string
+      description: The column's name, the key its values have in each row.
+    type:
+      type: string
+      description: "The column's Malloy type: `string`, `number`, `boolean`, `date`, `timestamp`, `timestamptz`,
+        `json`, `sql_native`, `array` or `record`. The encoding of each is on `QueryResult`."
+    fields:
+      type: array
+      description: For an `array` of records or a `record` (a `nest:`), its columns, in order. Absent otherwise.
+      items:
+        $ref: "#/components/schemas/ResultColumn"
+  readOnly: true

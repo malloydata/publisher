@@ -1,0 +1,91 @@
+DatabaseSessions:
+  type: object
+  description: >-
+    One database's sessions under the session broker
+    (`GET /api/v0/status` `databases`).
+  required:
+    [connections, open, inUse, waiting, cap, capEffective, breaker]
+  properties:
+    connections:
+      type: array
+      items:
+        type: object
+        required: [connection]
+        properties:
+          environment:
+            type: string
+            description: >-
+              The environment that names the connection. Absent for a
+              session no environment's connection owns: a connection
+              test's, or a build's own DuckDB attach.
+          connection:
+            type: string
+      description: >-
+        Every environment and connection that reaches this physical
+        database now (host, port and database name; behind an SSH
+        tunnel, the far end), each configured connection listed from
+        when its environment loads, before its first statement. The cap is per database, shared by all of
+        them, so two environments' connections of one name to different
+        databases are two entries, and two connections to one database
+        are one entry listing both. The metrics' `connection` label is
+        the first connection that reached the database.
+    open:
+      type: integer
+      description: >-
+        Sessions open: in use, idle, being reset, and reserved by DuckDB
+        attaches.
+    inUse:
+      type: integer
+      description: >-
+        Sessions taken now, every lane together: lent to a statement,
+        logging in for one, or reserved by a DuckDB attach.
+    waiting:
+      type: integer
+      description: Statements waiting for a session now.
+    cap:
+      type: integer
+      description: >-
+        The database's session cap: `sessions.perDatabase`, or the lowest
+        `sessionLimit` among its connections.
+    capEffective:
+      type: integer
+      description: >-
+        The cap in force now: `cap`, or the server's `sessions.total` where
+        that is lower, or lower still while the refusal breaker is open.
+        The lanes are read at this cap.
+    breaker:
+      type: string
+      enum: [closed, open]
+      description: >-
+        `open` after the database refused a login for lack of connections,
+        until logins that succeed have raised the cap back to `cap`.
+    findings:
+      type: array
+      description: >-
+        `sessions-cap-too-small`, once per connection whose long-lived
+        DuckDB attach (an attached Postgres database) found no room on this
+        database: such an attach holds one query session, from those above
+        the query floor only, so direct queries keep their floor, and an
+        attach past that room is refused at load. The message names the
+        cap that would hold every attach. Each package of the refused
+        connection's environment carries it too, from the refusal itself
+        (never a forecast, and never another environment's connection of
+        the same name), until the cap has room for it or the connection is
+        removed. Absent when there is none.
+      items:
+        type: object
+        required: [code, connection, cap, message]
+        properties:
+          code:
+            type: string
+          environment:
+            type: string
+            description: >-
+              The refused connection's environment. Absent for a
+              connection no environment owns.
+          connection:
+            type: string
+          cap:
+            type: integer
+          message:
+            type: string

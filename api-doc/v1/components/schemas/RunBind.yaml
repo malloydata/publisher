@@ -1,0 +1,10 @@
+RunBind:
+  type: string
+  enum:
+    - bound
+    - unbound
+    - bind_failed
+  description: "What a committed run's bind did, in `ManifestBinding.status`'s words: `bound`, the version now
+    serves the run's tables; `unbound`, the manifest is recorded and nothing was bound, as for an orchestrated run,
+    whose host binds, or a version a host has bound; `bind_failed`, binding was attempted and failed, and the
+    version keeps the bindings it had."

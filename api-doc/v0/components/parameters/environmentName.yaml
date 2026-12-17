@@ -1,0 +1,7 @@
+environmentName:
+  name: environmentName
+  in: path
+  required: true
+  description: Name of the environment
+  schema:
+    type: string

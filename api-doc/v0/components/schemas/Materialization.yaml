@@ -1,0 +1,117 @@
+Materialization:
+  type: object
+  description: A record of one materialization run for a package.
+  properties:
+    id:
+      type: string
+    environmentId:
+      type: string
+    packageName:
+      type: string
+    status:
+      $ref: "#/components/schemas/MaterializationStatus"
+    manifest:
+      oneOf:
+        - $ref: "#/components/schemas/BuildManifest"
+        - type: "null"
+      description: >-
+        Build output. Null until the tables are built (status
+        MANIFEST_ROWS_READY), and on a run that failed or was cancelled
+        before then, with one exception: a run that FAILED because every
+        source it was asked to build failed or was refused carries a
+        manifest whose `failures` holds each such source's own reason and
+        `retryable`, keyed by sourceEntityId, and whose `entries` is
+        empty. A run interrupted at MANIFEST_ROWS_READY (the server
+        stopped while it loaded its manifest) ends FAILED with its
+        manifest. Publisher never serves or binds a FAILED run's
+        manifest; a host may still bind the sources it reused, from its
+        own records. Such a manifest has no `builtAt`, since nothing was
+        built; the run's `completedAt` says when it ended.
+    startedAt:
+      type: ["string", "null"]
+      format: date-time
+    completedAt:
+      type: ["string", "null"]
+      format: date-time
+    error:
+      type: ["string", "null"]
+      description: Error message if the materialization failed
+    metadata:
+      type: ["object", "null"]
+      description: >-
+        Materialization metadata including build options, source counts,
+        and durations. Free-form object — fields such as `trigger`
+        (`on_demand` | `scheduler`, the words `RunContext.trigger` uses)
+        live here deliberately, so a strict-schema client does not need
+        to know them. Promoting any such field to a
+        top-level `Materialization` property is a breaking schema change
+        that orchestrated clients must adopt first; do not do it casually.
+        `errorRetryable` (boolean) is set on a FAILED run that built
+        nothing, the whole run's answer beside each source's own in
+        `manifest.failures`: `false` when every source failed
+        deterministically or was refused, `true` when any failure was
+        transient, with the same rules as `SourceFailure.retryable`.
+        Absent when unclassified, for a cancelled run, and from a
+        Publisher that predates it.
+        `errorAtCancel` (string) is set on a CANCELLED run whose last
+        error was not the cancellation itself: the message of the failure
+        the cancel raced, which `error` reports only as "Cancelled".
+        `keptTables` (array) is set on an auto-run that lists the tables
+        a rename or move left and Publisher keeps rather than drops (see
+        the `table-kept` warning). `deprecations` (array) is set on a run
+        whose instructions used a deprecated input it still honours, one
+        `{code, sourceEntityId, message}` per use: `code`
+        `deprecated-build-instruction-destination` (a destination on a
+        managed connection's stored table, ignored) or
+        `deprecated-extract-generation-alias` (an extract's generation
+        sent only as `extract.generation`). Refusing both is planned for
+        0.27.0.
+      additionalProperties: true
+      properties:
+        keptTables:
+          type: array
+          description: >-
+            Tables an auto-run replaced and Publisher keeps, carried
+            forward by later runs until no committed run names the table
+            in its place, the name is built again in its own place, or a
+            run finds the table gone. An older server leaves out an entry
+            whose `reason` it does not know.
+          items:
+            type: object
+            required:
+              [sourceEntityId, physicalTableName, connectionName, reason]
+            properties:
+              sourceEntityId:
+                type: string
+                description: The source the table was built for.
+              sourceName:
+                type: string
+                description: The source's name, when the run recorded it.
+              physicalTableName:
+                type: string
+                description: The kept table, as the run that built it wrote it.
+              connectionName:
+                type: string
+                description: The source's connection.
+              storageDestinationName:
+                type: string
+                description: >-
+                  The storage destination holding the table; absent for a
+                  table in the connection's own database.
+              reason:
+                type: string
+                enum: [author_name, destination_missing, may_be_served]
+                description: >-
+                  `author_name`: at an author's exact `name=`, which
+                  Publisher never drops. `destination_missing`: in a
+                  storage destination no longer configured, which
+                  Publisher cannot reach. `may_be_served`: under the
+                  table segment the source is served under now, in
+                  another place or container, so it may be the very
+                  table served, and is never dropped.
+    createdAt:
+      type: string
+      format: date-time
+    updatedAt:
+      type: string
+      format: date-time

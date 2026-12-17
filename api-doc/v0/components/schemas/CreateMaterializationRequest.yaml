@@ -1,0 +1,110 @@
+CreateMaterializationRequest:
+  type: object
+  description: >-
+    Options for starting a materialization. Two modes — (1) auto-run
+    (default), omit `buildInstructions` and the publisher self-assigns names
+    and runs all phases in one pass; (2) orchestrated build, supply
+    `buildInstructions` and the publisher builds directly into the
+    caller-assigned names from the package's already-compiled build plan
+    (read from `GET …/packages/{packageName}/build-plan` with the same
+    `versionId`).
+  properties:
+    versionId:
+      type: string
+      description: >-
+        The published version of the package to build. `latest`, omitted or
+        empty, the package's `latest` version is built. An unknown version answers 404
+        (`reason` VERSION_NOT_FOUND) and an archived one 410 (`reason`
+        VERSION_ARCHIVED). Carried in the body rather than a declared query
+        parameter because the body is optional: a new optional query
+        parameter ahead of it would move the body argument of every
+        generated client. A `?versionId=` in the URL is read too, and must
+        agree with this one when both name a version (400
+        VERSION_ID_INVALID otherwise).
+
+        The run records the version it built in `metadata.versionId`, with
+        the package's materialization scope in `metadata.scope`, which
+        decides whose tables it builds. Under `scope: "version"` each
+        version builds into tables of its own: a self-assigned name gains
+        the version and a hash of the environment, package and version as
+        a suffix (`order_summary__v1_2_0_3f9c2a1b`), so no other package's
+        version builds the same table. Under
+        `scope: "package"` (the default) the versions share the package's
+        tables, so an auto-run (no `buildInstructions`) of a version other
+        than `latest` is refused with 409 (`reason` VERSION_NOT_LATEST): it
+        would rebuild the table `latest` serves. While the package has no
+        `latest` (`explicit` promotion, before the first `PUT …/latest`),
+        an auto-run of any named version builds. Pass `buildInstructions`
+        to build any version into tables you name, other than the ones the
+        versions share. A run with `buildInstructions`, or under
+        `scope: "version"`, holds its own version's slot, so one such run is
+        active per version at a time; an auto-run under `scope: "package"`
+        writes the shared tables, so one is active per package. A second run
+        where one is already active answers 409, and so does a run with
+        `buildInstructions` that would write a table another active run of
+        the package writes. An auto-run learns its tables only when it
+        starts building, so one that would write such a table fails then.
+    buildInstructions:
+      oneOf:
+        - $ref: "#/components/schemas/BuildInstructions"
+        - type: "null"
+      description:
+        Orchestrated build. When present, the publisher creates the
+        materialization already building these caller-assigned sources
+        (table id, physical name, realization) into the exact names
+        provided — the caller derived these instructions from
+        `GET …/packages/{packageName}/build-plan` up front. Omit for auto-run (the publisher
+        self-assigns names and builds all persist sources).
+    forceRefresh:
+      type: boolean
+      default: false
+      description: >-
+        Build a new table even when a source's sourceEntityId is unchanged —
+        that is, defeat skip-if-unchanged, which would otherwise carry an
+        unchanged table forward and run no SQL for that source. Not every
+        unchanged table is carried: one whose source refreshes
+        incrementally, one past its declared freshness window, and one
+        whose stored relation reads the current time (the plan entry's
+        `asOfBuild`) are rebuilt on every run without this flag.
+
+        It means ONLY that. It never re-seeds a source declaring
+        `refresh="incremental"`: such a source is exempt from
+        skip-if-unchanged anyway (its content address does not move when its
+        data does), so there is nothing here for the flag to change, and
+        reading it as "rebuild from scratch" would make a forced run — which
+        is every scheduled fire — a full rebuild that no delta could ever
+        follow. Ask for a rebuild with `reseed`.
+
+        Has no effect at all on an orchestrated build: the host decides what
+        gets built by instructing it, so no carry-forward runs.
+    reseed:
+      type: boolean
+      default: false
+      description: >-
+        Rebuild every in-scope source declaring `refresh="incremental"` from
+        scratch, ignoring its recorded `covered_through` boundary, and
+        re-derive the boundary from the table each rebuild writes. The escape
+        hatch for a boundary or a table that is no longer trusted. Narrow it
+        with `sourceNames`.
+
+        Unlike `forceRefresh` this is about HOW an incremental source is
+        built, not whether it is built at all, which is why the two are
+        separate flags rather than one. An orchestrated caller can instead
+        set `reseed` per source on each BuildInstruction, and the two are
+        OR-ed: either asks for that source to rebuild.
+    sourceNames:
+      type: array
+      items:
+        type: string
+      description:
+        Restrict the plan/build to these persist source names. Omit = all
+        persist sources.
+    runContext:
+      oneOf:
+        - $ref: "#/components/schemas/RunContext"
+        - type: "null"
+      description: >-
+        What the caller knows about this run and the publisher does not,
+        attached as query metadata to every statement the build issues so the
+        backend's own reporting can attribute the build. Omit when there is
+        nothing to add.

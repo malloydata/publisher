@@ -1,0 +1,9 @@
+SkillOrigin:
+  type: string
+  enum:
+    - bundled
+    - package
+    - skill-set
+  description: "Where a skill came from. `bundled`: shipped with this server. `package`: a skill of the version's
+    `default` skill set; one named like a bundled skill replaces it for this package only when that set's `overrides`
+    lists the name, otherwise the bundled skill is served. `skill-set`: a skill of a skill set, on `SkillSet.skills`."

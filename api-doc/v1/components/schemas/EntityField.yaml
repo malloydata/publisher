@@ -1,0 +1,49 @@
+EntityField:
+  type: object
+  readOnly: true
+  description: One public field of a source. See `ModelEntities.fields`.
+  required:
+    - name
+    - sourceName
+    - kind
+    - definition
+    - annotations
+  properties:
+    name:
+      type: string
+      description: The field's name, or its join-qualified path (`people.name`) when it is reached through a join.
+    kind:
+      $ref: "#/components/schemas/FieldKind"
+    annotations:
+      type: array
+      items:
+        type: string
+      description: The field's annotations, trimmed, empty ones left out.
+    doc:
+      type: string
+      description: The field's `#(doc)` text, when it has any.
+    join:
+      $ref: "#/components/schemas/EntityJoin"
+      readOnly: true
+    indexFingerprint:
+      $ref: "#/components/schemas/IndexFingerprint"
+      readOnly: true
+    indexPolicy:
+      $ref: "#/components/schemas/IndexPolicy"
+      description: Present on a dimension or column that carries `#(index)`, whether or not `indexFingerprint` is, with
+        what its note declares.
+    sourceName:
+      type: string
+      description: The runnable source to query the field from. For a join field it is the source declaring the join; when
+        that source is itself reached through a join the value is dotted (`orders.customer`), the join path from the
+        runnable source at its root, which is not itself a runnable source.
+    type:
+      type: string
+      description: The field's Malloy type, when it has one.
+    definition:
+      type: string
+      description: The Malloy text that declares the field.
+    hidden:
+      type: boolean
+      default: false
+      description: The source hides the field with a `# hidden` tag. `kind` still says what the field is.

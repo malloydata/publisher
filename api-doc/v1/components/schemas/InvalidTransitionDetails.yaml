@@ -1,0 +1,9 @@
+InvalidTransitionDetails:
+  type: object
+  description: "`details` of an `INVALID_TRANSITION`: the status the run is in now. Only `update-run` answers it."
+  required:
+    - currentStatus
+  properties:
+    currentStatus:
+      $ref: "#/components/schemas/RunStatus"
+  readOnly: true

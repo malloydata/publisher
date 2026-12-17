@@ -1,0 +1,106 @@
+ManifestReference:
+  type: object
+  description: >-
+    A reference to an already-materialized persist upstream that the built
+    sources may read but which is not rebuilt in this run.
+  required: [sourceEntityId, physicalTableName]
+  properties:
+    sourceEntityId:
+      type: string
+      description: >-
+        The upstream's content id AS REPORTED BY THE PUBLISHER in
+        PersistSourcePlan.sourceEntityId. It MUST equal what the compiler
+        recomputes for the manifest lookup (mkBuildID over the upstream's
+        manifest-ignorant SQL); do not substitute any other identity here.
+    physicalTableName:
+      type: string
+      description: >-
+        Fully-qualified physical table the upstream currently serves.
+    connectionName:
+      type: string
+      description: >-
+        The connection the upstream table lives on. The publisher quotes the
+        reference for this connection's dialect when it seeds the build
+        manifest, so a downstream persist source resolves the upstream on a
+        case-folding engine (Snowflake). Optional: omit it and the reference
+        seeds unquoted (the pre-existing behavior), which fails a downstream
+        build on such an engine.
+    nativeSchema:
+      type: array
+      description: >-
+        The `nativeSchema` the upstream's build reported on its manifest
+        entry, sent back as it came. Before a build reads the referenced
+        table in place of its source, it reads the table's columns from
+        the warehouse and compares each with this type (case and spacing
+        aside). If a column was retyped or dropped since, or cannot be
+        read, the build is refused; no build recomputes the upstream from
+        its definition. Without it nothing can be checked: the build
+        reads the table unchecked, with a warning and a count
+        (`publisher_materialization_upstream_read_unchecked_total`).
+        Optional and additive.
+      items:
+        $ref: "#/components/schemas/Column"
+    dataAsOf:
+      type: string
+      format: date-time
+      description: >-
+        The upstream entry's `dataAsOf`, sent back as it came: how fresh
+        the referenced table is. A downstream with a freshness window
+        reads a referenced table only when it is fresh enough by this
+        instant; without it the table is of unknown age, and such a
+        downstream is refused rather than built from raw. Optional and
+        additive.
+    builtAt:
+      type: string
+      format: date-time
+      description: >-
+        The upstream entry's `builtAt`, sent back as it came, so a
+        downstream's `builtFrom` names which build of the table it read.
+        Optional and additive.
+    builtAddress:
+      type: [string, "null"]
+      description: >-
+        From 0.26.0: the upstream entry's `builtAddress`, sent back as
+        it came: the content address its table was built at. A reference whose
+        `builtAddress` is not its `sourceEntityId` names a table built for
+        another definition, so it neither seeds this run's builds nor is
+        carried onto its manifest, and nothing else (the bound manifest,
+        this worker's own store) stands in for it; it is logged with
+        reason `address_moved`, and a build that reads it fails as one
+        whose upstream is missing. A bound manifest entry whose
+        `builtAddress` is not its key is not read as a build's upstream
+        either. A reference without it (or with `null`) behaves as
+        before; any other value that is not a string is a 400. Optional
+        and additive.
+    contract:
+      allOf:
+        - $ref: "#/components/schemas/ColumnContract"
+      description: >-
+        The upstream entry's `contract`, sent back unparsed. A downstream
+        built over the referenced table reads it to know how the table's
+        strings compare with live, and, for a pair table, whether its leaf
+        key check passed; without it those columns are unknown, and a
+        downstream that needs them is refused. Optional and additive.
+    ledger:
+      allOf:
+        - $ref: "#/components/schemas/LedgerEntry"
+      description: >-
+        The referenced upstream's ledger entry (`ManifestEntry.ledger`),
+        exactly as the publisher reported it, sent back whole: opaque, like
+        an entry in `BuildInstructions.ledger`. Absent means unknown.
+
+        An incremental `#(materialize)` extension built in this run over a
+        referenced incremental parent reads the parent's history from it
+        (`seededBy`, `advances`, `advancedBy`) to prove it may refresh by
+        delta. Without it, on a worker whose bound manifest and own store
+        do not name the parent's current build, the extension rebuilds in
+        full (`upstream_generation_skipped`). It is preferred over both.
+
+        It must name the reference's table and source (the same
+        `connectionName`, `physicalTableName` and `sourceEntityId`). One that does not, or whose own shape is malformed
+        (see `LedgerEntry`), is dropped with a logged warning and the request
+        proceeds as if it were absent, never a 400: the extensions fall back
+        to the bound manifest's entry, then the worker's own, and rebuild in
+        full only when neither proves which build of the parent they read. Keys this release does not know are
+        kept. Unlike `BuildInstructions.ledger`, it names a table this run
+        does not build, and is never written to. Optional and additive.

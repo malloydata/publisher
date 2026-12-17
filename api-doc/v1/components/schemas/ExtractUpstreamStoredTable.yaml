@@ -1,0 +1,25 @@
+ExtractUpstreamStoredTable:
+  type: object
+  description: >-
+    An `extract.upstreams` entry of kind `stored`: a stored table an
+    extract's build read in place of the definition it stores, under
+    the strict upstream rule. Its build is the one named, and the
+    extract's `dataAsOf` is no newer than the start of the run (or
+    incremental refresh) that built it.
+  required: [kind, sourceEntityId, physicalTableName, builtAt]
+  properties:
+    kind:
+      type: string
+      enum: [stored]
+    sourceEntityId:
+      type: string
+      description: The stored table's content address, its plan entry's `sourceEntityId`.
+    physicalTableName:
+      type: string
+      description: The stored table the build read, as its manifest entry names it.
+    builtAt:
+      type: string
+      format: date-time
+      description: >-
+        Its manifest entry's `builtAt`: which build of the table the
+        extract read.

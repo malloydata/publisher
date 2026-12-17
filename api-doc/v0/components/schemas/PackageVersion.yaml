@@ -1,0 +1,117 @@
+PackageVersion:
+  type: object
+  description: >-
+    One published version of a package. Its content is immutable; what
+    changes over its life is its lifecycle state (`archived`), whether
+    it is the package's `latest`, and the build manifest it is bound to.
+  required:
+    - resource
+    - packageName
+    - id
+    - latest
+    - archived
+    - archivedAt
+    - promotedAt
+    - demotedAt
+    - contentHash
+    - manifestLocation
+    - gitCommitSha
+    - gitRef
+    - createdAt
+    - updatedAt
+  properties:
+    resource:
+      type: string
+      readOnly: true
+      description: Resource path to the version
+    packageName:
+      type: string
+      readOnly: true
+      description: The package this version belongs to
+    id:
+      $ref: "#/components/schemas/VersionIdPattern"
+      description: >-
+        The version, from the package's publisher.json: the value a
+        `versionId` names everywhere else.
+    latest:
+      type: boolean
+      readOnly: true
+      description: >-
+        Whether this is the package's `latest` version, the one served when a
+        request names no `versionId`.
+    archived:
+      type: boolean
+      readOnly: true
+      description: >-
+        False while the version is in service; true once it has been taken
+        out of service (reads that name it answer 410).
+    archivedAt:
+      type: ["string", "null"]
+      format: date-time
+      readOnly: true
+      description: When the version was archived; null while it is in service.
+    promotedAt:
+      type: ["string", "null"]
+      format: date-time
+      readOnly: true
+      description: >-
+        When the version last became the package's `latest`; null if it
+        never has.
+    demotedAt:
+      type: ["string", "null"]
+      format: date-time
+      readOnly: true
+      description: >-
+        When the version last stopped being the package's `latest`; null if
+        it never has.
+    description:
+      type: string
+      readOnly: true
+      description: The `description` from the version's publisher.json
+    location:
+      type: string
+      readOnly: true
+      description: >-
+        Where the version was published from. A version whose files are
+        missing on disk is fetched again from here, and checked against
+        `contentHash` before it is served.
+    contentHash:
+      type: string
+      readOnly: true
+      description: >-
+        SHA-256 (hex) over the version's files. Publishing the same version
+        with the same content again succeeds and changes nothing; with
+        different content it is refused with 409 VERSION_CONFLICT.
+    manifestLocation:
+      type: ["string", "null"]
+      readOnly: true
+      description: >-
+        The build manifest this version is bound to (see
+        `Package.manifestLocation`); null when it serves live. Set with
+        `PUT .../versions/{versionId}/manifest`.
+    gitCommitSha:
+      type: ["string", "null"]
+      readOnly: true
+      description: >-
+        Git commit the version was published from, when the publisher
+        recorded it. Reserved: nothing records it yet.
+    gitRef:
+      type: ["string", "null"]
+      readOnly: true
+      description: >-
+        The branch or tag a GitHub `/tree/<ref>` location was cloned at
+        when the version was published: the ref the location names, or
+        the repository's default branch when that ref is no branch or tag
+        of it, which the package then reports as a
+        `location-ref-not-found` warning. Null for any other location, and
+        for a version published before 0.27.0.
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the version was published
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the version's lifecycle state or binding last changed

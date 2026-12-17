@@ -1,0 +1,38 @@
+ExtractEdit:
+  type: object
+  description: |
+    One edit a fix makes to the model, to the target its `queryName`,
+    or `sourceName` and `viewName`, or `sourceName` names. `kind` is an
+    open set: a client ignores a fix with an edit it does not know.
+
+    * `set_query_column`: sets output `column` of the target to
+      `expression`, adding it if absent.
+    * `set_column_compare`: sets `#(column) compare=` to `value` on
+      output `column` of the target, replacing one already there.
+      `value` is `exact` today, an open set. Always
+      `requiresConfirmation`.
+  required: [kind]
+  properties:
+    kind:
+      type: string
+      enum: [set_query_column, set_column_compare]
+    queryName:
+      type: string
+      description: The target the edit applies to, when it is a named query.
+    sourceName:
+      type: string
+      description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+    viewName:
+      type: string
+      description: The target's view, when it is a view of `sourceName`.
+    column:
+      type: string
+      description: With `set_query_column` and `set_column_compare`, the output column.
+    expression:
+      type: string
+      description: With `set_query_column`, Malloy text.
+    value:
+      type: string
+      description: >-
+        With `set_column_compare`, the compare value to declare: `exact`
+        today. An open set.

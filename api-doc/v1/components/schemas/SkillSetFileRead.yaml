@@ -1,0 +1,29 @@
+SkillSetFileRead:
+  description: One file of a skill set, read by `GET …/skill-sets/{skillSetName}/skills/{path}`. A text file carries its
+    `content`; a binary one carries a `message` naming its size instead.
+  readOnly: true
+  allOf:
+    - $ref: "#/components/schemas/SkillFile"
+    - type: object
+      required:
+        - resource
+        - contentHash
+        - versionId
+      properties:
+        resource:
+          $ref: "#/components/schemas/ResourcePath"
+          readOnly: true
+          description: The file's canonical path from the API base, `environments/{environmentName}/packages/{packageName}/versions/{versionId}/skill-sets/{skillSetName}/skills/{skill}/{file}`,
+            with the resolved version id; the entry's `path` is relative to the skill's directory. A set has an address of its
+            own, so two sets that hold the same skill name have two different resources.
+        contentHash:
+          type: string
+          pattern: ^sha256:[0-9a-f]{64}$
+          description: "The skill set's `contentHash` (`sha256:<hex>`): the hash of everything the set serves, which this file is one part of."
+        message:
+          type: string
+          description: Set instead of `content` when the file is binary, and so is never served as a body.
+        versionId:
+          $ref: "#/components/schemas/VersionId"
+          readOnly: true
+          description: The version that answered, with `latest` resolved.

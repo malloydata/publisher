@@ -1,0 +1,25 @@
+TableInUseDetails:
+  type: object
+  description: "`details` of a `TABLE_IN_USE` from `drop-table`: what on this server holds the table, when one package
+    or version does. Absent when nothing on this server is named (the warehouse's dependent objects). Fix the holder,
+    then retry the drop on the same server, never another replica."
+  properties:
+    heldBy:
+      type: object
+      required: [packageName, loaded, via]
+      properties:
+        packageName:
+          type: string
+        versionId:
+          type: string
+          description: The version; absent for the package's unversioned slot.
+        loaded:
+          type: boolean
+          description: Whether a copy of it is in memory on this server.
+        via:
+          type: string
+          enum: [run, binding, manifest]
+          description: "`run`: a committed run of it names the table, or it would serve one as its newest run.
+            `binding`: a loaded copy is bound to it. `manifest`: the build manifest it binds when it loads names
+            it, cannot be read, or changed while the drop was checked."
+  readOnly: true

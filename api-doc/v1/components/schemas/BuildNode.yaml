@@ -1,0 +1,18 @@
+BuildNode:
+  type: object
+  required:
+    - sourceEntityId
+    - dependsOnSourceEntityIds
+  properties:
+    sourceEntityId:
+      type: string
+      description: The source this node builds.
+    dependsOnSourceEntityIds:
+      type: array
+      description: The `sourceEntityId`s of the sources on the tables this source reads. Sources on one table (a source and
+        its extensions) read none of each other. A source Malloy cannot plan, which is refused rather than built,
+        lists none.
+      items:
+        type: string
+  description: One source in a build graph, and the sources it must wait for.
+  readOnly: true

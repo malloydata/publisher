@@ -1,0 +1,9 @@
+schemaName:
+  name: schemaName
+  in: path
+  required: true
+  schema:
+    type: string
+    minLength: 1
+  description: A schema as the warehouse names it, percent-encoded (a BigQuery dataset is `project.dataset`). Not an
+    identifier Publisher chose, so it has no pattern.

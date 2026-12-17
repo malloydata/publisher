@@ -1,0 +1,26 @@
+AnnotatedField:
+  type: object
+  readOnly: true
+  description: >-
+    One field of a source with a fact Publisher reads from its
+    annotations: a dimension's `#(index)`, or the rollups a measure is
+    stored in.
+  required: [name, kind]
+  properties:
+    name:
+      type: string
+      description: >-
+        The field's name, or its join-qualified path (`account.region`)
+        when it is reached through a join.
+    kind:
+      type: string
+      enum: [dimension, measure]
+    indexPolicy:
+      $ref: "#/components/schemas/IndexPolicy"
+    rollups:
+      type: array
+      description: >-
+        Each rollup the build plan stores this measure in, one per grain.
+        Absent when the plan stores it in none.
+      items:
+        $ref: "#/components/schemas/FieldRollup"

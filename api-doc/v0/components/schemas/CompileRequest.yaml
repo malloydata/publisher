@@ -1,0 +1,120 @@
+CompileRequest:
+  type: object
+  description: Request body for compiling Malloy source code
+  properties:
+    source:
+      type: string
+      description:
+        Malloy source code to compile; never executed. Required at scope
+        "append" and "file"; optional at scope "package", where it acts as
+        a what-if replacement for the model in the URL.
+    scope:
+      type: string
+      enum: ["append", "file", "package"]
+      default: append
+      description: >
+        What the source means, and how far the check reaches. "append"
+        (default) appends the source to the model in the URL and compiles
+        it in that namespace — right for NEW definitions; an edit to an
+        existing definition collides ("Cannot redefine"), and diagnostic
+        positions land in the concatenated virtual file. "file" compiles
+        the source AS that model, replacing its on-disk content for the
+        check — validates an edit before saving, at true file coordinates.
+        It also runs the checks a load runs on each compiled model (a
+        retired route marker, a gated source read inside sql(), an
+        inherited gate the model cannot express), each refusal an error
+        worded as the load words it.
+        "package" runs the same worker compiler and file selection as
+        reload over every .malloy and .malloynb file, without swapping the
+        result into the served package; with a source, importers compile
+        against the replacement. It also reports the render-tag findings
+        (code "render-tag", or "render-tag-check-failed" for a model whose
+        check did not finish), the report, given and drill findings
+        (each under its own `report-…` code, docs/reports.md "Report
+        findings") and each .malloynb code cell the query
+        route would refuse (code "malloynb-cell-refused", at most 10 per
+        notebook and 50 per package, with the rest named in
+        "malloynb-cells-unlisted" summaries, one per notebook that lists
+        some and one for the notebooks past the package limit, and
+        "malloynb-cell-check-failed" for a notebook that could not be
+        checked) a reload would put on the package's warnings, at their own severity and with no
+        position, and the
+        load's verdict on the materialization annotations: each line a
+        load fails with as an error with its code, each annotation the
+        load leaves unbuilt as a warning ("file" reports the same verdict
+        when the file names a materialization route or the package plans
+        a table). The package's other warnings (storage, bound tables,
+        explores, surface and discovery warnings, among others) are not
+        reported, and neither scope runs the checks a load runs over the
+        whole package once it is built (a field outside a source's
+        #(carries), author SQL that is not one SELECT, a join inside a
+        query on an array): only a reload reports those. A source that
+        declares #(authorize) or #(access_filter) is refused with a 400 at
+        every scope; when the gate breaks the grammar the load enforces,
+        the 400 starts with the load's own refusal. Package diagnostics can name
+        files hidden from discovery. No rows or SQL are returned, and
+        caller-provided source remains subject to authorize gates.
+        includeSql is not available at "package".
+
+        "append" text is checked against the model's PUBLISHED surface, so
+        it may not declare its own data roots: import, connection.table(…),
+        connection.sql(…), given:, ##! compiler flags and the raw-SQL
+        function forms (name!type(…), sql_number, sql_string and the rest
+        of that family) are refused with a 400. Those belong in a model
+        file, so validate text declaring them at "file" or "package", which
+        are not restricted. "append" text must also stand alone as
+        top-level Malloy: a bare view:, dimension: or measure:, and anything
+        that only parses as a continuation of the model's last statement,
+        is refused with a 400, because the check reads the submitted text by
+        itself. Wrap a view body in a top-level query:, or a field in a
+        throwaway source: check is <source> extend { … }. Compiling at
+        "append" also requires the model named in the URL to load: a model
+        that does not compile is a 400 carrying that model's own problems,
+        and a model that does not exist is a 400 that deliberately says only
+        that it could not be loaded. An invalid scope value is rejected with
+        a 400 naming the valid set.
+
+        "append" text that carries a model-level `## artifact` tag is a
+        document, which other viewers run, and is also refused with a 400
+        for `# image`, `# link`, markup in a `# label`, `@env.` in an
+        annotation, an annotation the tag parser rejects or that exceeds
+        8,192 characters, `except:` or `rename:` followed by a declaration
+        of the same name in the same extend chain, and more than 1,000
+        annotations or 64 KB of them. Plain "append" text without that tag
+        keeps those tags; a model file defines them itself, and its edit is
+        checked at "file".
+    includeSql:
+      type: boolean
+      default: false
+      description: >-
+        If true, returns the generated SQL alongside compilation results
+        (only available at scope "append"/"file", when compilation succeeds
+        and the source contains a runnable query). The SQL is made only
+        from the query as governance admitted it. In a package that serves
+        no model yet there is nothing to govern the query with, so the SQL
+        is withheld and the problems carry a warning with code
+        `compile-sql-withheld`.
+    givens:
+      $ref: "#/components/schemas/GivenValues"
+    files:
+      type: array
+      description: >-
+        Package files read instead of, or beside, the package's own for this
+        compile only, at scope "file" or "package" (a 400 at "append", which
+        checks text against the package as published): an entry whose path names a package file replaces it,
+        and one naming a new file adds it, so an import of it resolves.
+        Nothing is written, cached or served to another request. At "file",
+        an entry for the model in the URL may stand in for `source`; giving
+        both is a 400. Overlay
+        files are author content, read exactly as the package's own files:
+        they are not restricted like ad-hoc text, and their `#(authorize)`
+        and `#(access_filter)` annotations gate as written, so a host must
+        offer `files` only to callers who may edit the package. An empty
+        list is no overlay. Only
+        `.malloy` and `.malloynb` files can be overlaid; data files and
+        `publisher.json` are read from the package as published. A path that
+        is absolute, has a "." or ".." segment or a backslash, names another
+        kind of file, or appears twice is a 400; more than
+        500 files or 8 MiB of text is a 413.
+      items:
+        $ref: "#/components/schemas/OverlayFile"

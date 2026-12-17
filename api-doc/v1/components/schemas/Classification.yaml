@@ -1,0 +1,25 @@
+Classification:
+  type: object
+  readOnly: true
+  required:
+    - resource
+    - sources
+    - versionId
+  description: "Server-computed, read-only, as `GET …/versions/{versionId}/classification` returns it: for each exposed
+    entry point, the classes its `#(carries)` declares and how many of its fields carry each class
+    (`#(classification)`, declared or inherited). Covers only the sources discovery shows, so it reveals nothing
+    curation hides; a source locked to every caller is left out. A field's own classes, and what they were inherited
+    from, are on its `get_context` card. `sources` is empty when no exposed field carries a class."
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    sources:
+      type: array
+      description: Sorted by model path, then name.
+      items:
+        $ref: "#/components/schemas/ClassificationSource"
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, with `latest` resolved.

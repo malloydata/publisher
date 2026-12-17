@@ -1,0 +1,21 @@
+EncodedGivenValues:
+  type: object
+  description: |
+    The same values as `GivenValues`, string-encoded: the form that survives
+    a URL. Every value is a string regardless of the given's declared type,
+    and a `filter<…>` value is the filter body rather than the `f'…'`
+    literal.
+
+    The role it names: a surface's URL parameters and the starting values a
+    document declares share this shape, so the two can merge and then be
+    decoded once against the declarations and sent as `GivenValues`.
+    `ReportCells.startingGivens` and `ReportManifest.startingGivens` are
+    both typed as it and both populated, so this schema now describes live
+    traffic rather than only the contract. A `filter<…>` value is unwrapped
+    to its body and every other type is published as declared, keyed on the
+    declared type, so a plain string default that reads like `f'x'` survives
+    untouched. The
+    `givens` query parameter is not an instance of it: that carries a
+    JSON-encoded `GivenValues`, with values typed rather than stringified.
+  additionalProperties:
+    type: string

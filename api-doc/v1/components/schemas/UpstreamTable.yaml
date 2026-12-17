@@ -1,0 +1,15 @@
+UpstreamTable:
+  description: An already-materialized upstream a run may read but does not rebuild, by its table address.
+  allOf:
+    - $ref: "#/components/schemas/TableAddress"
+    - type: object
+      required:
+        - sourceEntityId
+      properties:
+        sourceEntityId:
+          type: string
+          description: The upstream source's content address.
+        tableId:
+          type: string
+          description: The table's stable identity, the `tableId` of the manifest entry that built it, when the
+            caller has it.

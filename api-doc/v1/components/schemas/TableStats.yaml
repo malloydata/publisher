@@ -1,0 +1,55 @@
+TableStats:
+  type: object
+  description: |
+    A table's size, or `status` `unsupported` with a `reason`. Every
+    answer carries `method` and `asOf`. No field holds a row value.
+  required:
+    - status
+    - resource
+    - method
+    - asOf
+  properties:
+    status:
+      type: string
+      enum: [answered, unsupported]
+    reason:
+      type: string
+      description: Why this connection cannot answer. Present only when `status` is `unsupported`.
+    resource:
+      type: string
+      description: The table read, as its path was resolved.
+    method:
+      $ref: "#/components/schemas/MetadataMethod"
+    asOf:
+      type: string
+      format: date-time
+      description: When the answer was read.
+    rowCount:
+      type: ["integer", "null"]
+      format: int64
+      description: The table's rows; null when the catalog does not record them.
+    rowCountBand:
+      type: object
+      description: |
+        Present only when `rowCount` is an estimate (Postgres): the spread
+        of the catalog's own estimates (`reltuples`, that value scaled to
+        the table's current pages, and the statistics collector's live-row
+        count). It is not a confidence interval.
+      required:
+        - low
+        - high
+      properties:
+        low:
+          type: integer
+          format: int64
+        high:
+          type: integer
+          format: int64
+    bytes:
+      type: ["integer", "null"]
+      format: int64
+      description: The table's stored bytes (Postgres, its total relation size with indexes and TOAST); null when not recorded.
+    lastModified:
+      type: ["string", "null"]
+      format: date-time
+      description: When the table's data last changed; null when the catalog does not record it.

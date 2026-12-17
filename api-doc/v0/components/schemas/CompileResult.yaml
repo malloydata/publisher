@@ -1,0 +1,30 @@
+CompileResult:
+  type: object
+  description: Result of a Malloy source compilation check
+  properties:
+    status:
+      type: string
+      description:
+        Overall compilation status — "error" if any problems have error
+        severity
+      enum: ["success", "error"]
+    problems:
+      type: array
+      description: List of compilation problems (errors and warnings)
+      items:
+        $ref: "#/components/schemas/CompileProblem"
+    sql:
+      type: string
+      description:
+        Generated SQL for the compiled query. Only present when includeSql
+        is true and compilation succeeds with a runnable query.
+    document:
+      $ref: "#/components/schemas/CompiledDocument"
+    materializationSummary:
+      $ref: "#/components/schemas/MaterializationSummary"
+      description: >-
+        Scope `package` only, when the package materializes anything: each
+        materialized item of the package as the dry run plans it. Its
+        `serves` is `not_judged`, since a compile binds nothing; `bound`
+        and `failed` read the tables the served package has bound and its
+        last build's failures at the same address. Reload to judge serving.

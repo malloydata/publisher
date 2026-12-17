@@ -1,0 +1,70 @@
+LoadError:
+  type: object
+  description: One version on `/status` that did not load, or that serves a model older than its content (`stale`).
+  required:
+    - environmentName
+    - error
+  properties:
+    environmentName:
+      type: string
+      description: The environment the version is in.
+    packageName:
+      type: string
+      description: The package the version is of. Absent when the environment itself did not load.
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      description: The version that did not load. Absent when the failure is not one version's.
+    error:
+      description: Why the version did not load, or, when `stale`, why its newer content did not compile; `failedAt` is
+        when it failed. The same shape as `VersionStatus.error` (decision A51's C6).
+      readOnly: true
+      allOf:
+        - $ref: "#/components/schemas/EmbeddedError"
+        - type: object
+          required:
+            - failedAt
+            - reason
+          properties:
+            failedAt:
+              type: string
+              format: date-time
+              readOnly: true
+              description: When the load or compile failed.
+            reason:
+              type: string
+              enum:
+                - COMPILE_ERROR
+                - CONNECTION_AUTH_FAILED
+                - CONNECTION_FAILED
+                - CONNECTION_NOT_FOUND
+                - CONNECTION_SETUP_CRASHED
+                - INTERNAL
+              description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
+                locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
+                the load reads refused its credentials, could not be reached or does not exist;
+                `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
+            problems:
+              type: array
+              description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
+                failure has no location.
+              items:
+                $ref: "#/components/schemas/Problem"
+    stale:
+      type: boolean
+      description: "The version still serves, but not from its current state: its newer content did not compile
+        (`error` says why), or, with `transient`, the database refused what would bring it current."
+    transient:
+      type: boolean
+      description: "The database refused: a transient database error (out of sessions, shutting down, a session
+        lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
+        attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
+        the store or its manifest bind failed for that window. A wrong host or port reads as transient too,
+        so a lasting entry is most often a connection's configuration. Absent on every other failure."
+    attempts:
+      type: integer
+      description: How many attempts the transient error stopped, for a load, a rebind or a bind.
+    lastError:
+      type: string
+      description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
+  readOnly: true

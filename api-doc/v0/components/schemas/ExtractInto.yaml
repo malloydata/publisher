@@ -1,0 +1,12 @@
+ExtractInto:
+  type: object
+  readOnly: true
+  description: The target an extract's `#(extract) into=` names.
+  required: [connection, table]
+  properties:
+    connection:
+      type: string
+      description: The managed connection `into=` names.
+    table:
+      type: string
+      description: The table name `into=` names on it, as written.

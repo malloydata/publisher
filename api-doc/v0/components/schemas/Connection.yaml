@@ -1,0 +1,249 @@
+Connection:
+  type: object
+  description: >
+    Database connection configuration and metadata.
+
+    Credential fields are WRITE-ONLY. They are accepted on create and
+    update and no read returns them, so this one schema describes a
+    request body in full and a response body with its credentials
+    omitted. Omitted rather than masked, so a client cannot round-trip a
+    placeholder back into stored config as a real credential. An update
+    does not have to resend a credential it could not read; a field left
+    out keeps its stored value, a field sent replaces it, and a field sent
+    empty clears it.
+  properties:
+    resource:
+      type: string
+      description: Resource path to the connection
+    name:
+      type: string
+      description:
+        Name of the connection. The name `duckdb` is RESERVED for the
+        per-package DuckDB sandbox every loaded package gets automatically;
+        declaring an environment-level connection with that name fails the
+        whole environment at init. A flat-file (CSV/Parquet/XLSX) package
+        needs no connection entry at all — its models reach the sandbox as
+        `duckdb.table('data/…')`. Name an environment-level DuckDB
+        connection something else (e.g. `shared_duckdb`).
+    type:
+      type: string
+      description: Type of database connection
+      enum:
+        [
+          postgres,
+          bigquery,
+          snowflake,
+          trino,
+          databricks,
+          mysql,
+          sqlserver,
+          duckdb,
+          motherduck,
+          ducklake,
+          publisher,
+        ]
+    withheldFields:
+      type: array
+      items:
+        type: string
+      description: >
+        Read-only. Dotted paths of the fields this connection has stored
+        that this response does not return. In practice that is its
+        credentials, but it is any stored field the response withholds, so
+        a field the server does not publish appears here too. Names only,
+        never a value.
+
+        It exists because a client otherwise cannot tell a credential that
+        is set from one that is absent, and so cannot tell whether leaving a
+        box empty keeps something or leaves the connection without a
+        credential. An editor should read it to label the boxes that are
+        already filled. Ignored on write.
+    managed:
+      type: boolean
+      default: false
+      description: >
+        Serve this DuckLake connection as a catalog of its own tables, as an
+        orchestrator that provisions catalogs does. Two effects. Its session gets
+        `SET search_path = '<name>.main'` after the attach, so a model's
+        `<name>.table('t')`, which compiles to the bare table name, resolves
+        inside the catalog: DuckDB does not search an attached catalog for
+        an unqualified name otherwise. Each statement run on it emits a
+        `statement_usage` log record and counts in
+        `publisher_statement_usage_total`, for whoever meters the catalog.
+        And raw SQL on it runs only as a single SELECT: `sqlQuery` and
+        `sqlSource` answer 400 for anything else (another statement type, or
+        more than one statement), and `sqlTemporaryTable` answers 400 always.
+        This is a rule on statements, not on what a SELECT reads: that is
+        bounded by the catalog role and by the session's storage secret,
+        which on a managed connection attached read-only is scoped to the
+        recorded paths of the `main` schema and of the schemas
+        `ducklakeConnection.readableSchemas` lists, so a SELECT reads only
+        those schemas' files; another schema's files, and any other object
+        in the bucket, are unsigned (403). Absent or false is the
+        pre-existing behavior. Only a `ducklake` connection takes `true`:
+        on any other type the connection is refused when its configuration
+        loads, naming it.
+    fingerprint:
+      type: string
+      description: >
+        Optional, opaque, stable fingerprint of this connection's data
+        identity. It is a hash of the configuration that determines *which
+        data* the connection reaches (its data-locating settings), and
+        deliberately excludes credentials and other secret values, so it
+        stays constant across credential rotation and changes only when the
+        connection is pointed at different data. When present, it is used as
+        this connection's contribution to content-addressed build identifiers
+        so that builds re-address only when the underlying data identity
+        actually changes; consumers should treat it as an opaque token and
+        use the supplied value verbatim rather than deriving their own. This
+        field is optional — when omitted, a connection identity is derived
+        locally instead. Because the fingerprint replaces the derived digest
+        verbatim, it must vary with anything that changes which data the
+        connection can reach — including the impersonated identity: two
+        environments on the same project with different
+        impersonateServiceAccount values but the same fingerprint would
+        share persisted-table ids.
+    configEtag:
+      type: string
+      description: >
+        Optional, opaque entity tag for this connection's configuration,
+        owned by whoever wrote the connection. The server stores it
+        verbatim, returns it verbatim, and never derives, validates or
+        interprets it; it has no meaning to Publisher itself.
+
+        It exists so that a writer distributing this connection to several
+        Publishers can tell which of them are still holding the
+        configuration it last sent. The writer computes a tag over the
+        configuration it is about to send, sends the two together, and
+        compares the tag each server reports against the one it would send
+        now — the same equality-only comparison an HTTP ETag supports, and
+        no other operation is defined on it. A server that reports a
+        different tag, or none, has not been given that configuration.
+
+        Distinct from `fingerprint`, which identifies the DATA a connection
+        reaches and deliberately excludes credentials so it survives
+        rotation. This identifies the CONFIGURATION, credentials included,
+        which is what makes it able to distinguish a server holding a
+        rotated-away password from one holding the current one — a
+        distinction no read can otherwise make, since credentials are never
+        returned. The two change independently and neither substitutes for
+        the other.
+
+        It is returned on reads, because a writer that cannot read it back
+        cannot compare it. Choose the value with that in mind: a digest over
+        configuration that includes credentials does not reveal them, but it
+        COMMITS to them, and a reader who can see the other inputs has a
+        preimage with only the secret missing. If the connection is readable
+        by anyone you would not hand the credential to, use a keyed digest,
+        or keep this tag out of the reach of that reader.
+
+        A write that does not carry a tag CLEARS it, rather than inheriting
+        the stored one. The tag describes the configuration the writer that
+        set it sent; an update that replaces that configuration without
+        supplying a tag has invalidated it. This is also what keeps a writer
+        convergent when it stops sending tags — it pushes its own config, the
+        stale tag is dropped, and its next comparison agrees, where an
+        inherited tag would differ from a config that writer itself just sent
+        and make it re-push on every poll.
+    sessionLimit:
+      type: integer
+      minimum: 1
+      description: >
+        Optional. The most sessions this server opens on this connection's
+        database. It can only lower `sessions.perDatabase` there, never
+        raise it. The cap is per
+        database (host, port and database name; behind an SSH tunnel, the
+        database at the far end), shared by every connection, in any
+        environment, that names it: when several set one, the lowest wins.
+        Applies to Postgres and SQL Server connections; other types ignore it
+        for now.
+    buildStatementTimeoutMs:
+      type: integer
+      minimum: 0
+      maximum: 2147483647
+      description: >
+        Optional. The `statement_timeout`, in milliseconds, of a
+        materialization or extract build's statement on this connection's
+        database, replacing `sessions.buildStatementTimeoutMs` (60 min by
+        default) for this connection, higher or lower. A statement past it
+        is cancelled on the database and the build fails as a timed-out
+        build does. `statementTimeoutMilliseconds` still wins when it is
+        lower. `0` sets none. Applies to Postgres connections.
+    pooler:
+      type: string
+      enum: [none, transaction]
+      default: none
+      description: >
+        Optional. `transaction` declares that this connection reaches its
+        database through a transaction-mode pooler (PgBouncer in
+        transaction mode, a cloud proxy), which Publisher cannot detect.
+        Session reuse is then off: every statement gets a session of its
+        own, closed after it, and no per-session setting (a lane's
+        statement timeout, read-only, application name, and the
+        connection's own `setupSQL` and statement timeout) is applied,
+        since the pooler may run the next statement on another server
+        session; the log says so once. A catalog read still runs
+        read-only, in a transaction of its own.
+        `none`, the default, reuses sessions. Applies to Postgres
+        connections. A SQL Server connection ignores it, with a warning:
+        there is no transaction-mode pooler for SQL Server, so its
+        sessions are reused and lent with their lane's settings either
+        way. Other types ignore it for now.
+    queryMetadata:
+      $ref: "#/components/schemas/QueryMetadata"
+      description: >-
+        Default per-query metadata for every statement this connection
+        issues — the least specific layer, overridden per property by a
+        package/model/source declaration or a per-request value. Use it for
+        properties that are true of the whole connection (which deployment,
+        which team owns it). Not a secret: it round-trips like any plain
+        field and is never redacted.
+    queryMetadataEnforced:
+      $ref: "#/components/schemas/QueryMetadata"
+      description: >-
+        Per-query metadata this deployment owns: applied to every statement
+        the connection issues, NOT overridable by a package, model-file,
+        source or per-request declaration, and given up only after every
+        declared property when a bag has to shrink.
+
+        For the properties a host is billed or audited by, in a deployment
+        where writing a connection is an operator's to do and publishing a
+        package is not — so a host running one Publisher for several tenants
+        can label a connection's traffic without a tenant relabelling it as
+        someone else's, or pushing the label out of the bag by declaring
+        twenty properties of its own. That split lives in whatever fronts
+        this API: Publisher does not authenticate it, so on an unfronted
+        server the same caller can write both. The server's own context
+        (`class`, `environment`, `query_id`, …) still wins over these,
+        because it describes what the server is actually doing.
+
+        Same contract as `queryMetadata`, counted against the same
+        20-property budget. Rejected with 400 on a connection write when it
+        violates the contract, and reported as a warning when a stored config
+        loads.
+    attributes:
+      $ref: "#/components/schemas/ConnectionAttributes"
+    proxy:
+      $ref: "#/components/schemas/ConnectionProxy"
+    postgresConnection:
+      $ref: "#/components/schemas/PostgresConnection"
+    bigqueryConnection:
+      $ref: "#/components/schemas/BigqueryConnection"
+    snowflakeConnection:
+      $ref: "#/components/schemas/SnowflakeConnection"
+    trinoConnection:
+      $ref: "#/components/schemas/TrinoConnection"
+    databricksConnection:
+      $ref: "#/components/schemas/DatabricksConnection"
+    mysqlConnection:
+      $ref: "#/components/schemas/MysqlConnection"
+    sqlserverConnection:
+      $ref: "#/components/schemas/SqlserverConnection"
+    duckdbConnection:
+      $ref: "#/components/schemas/DuckdbConnection"
+    motherduckConnection:
+      $ref: "#/components/schemas/MotherDuckConnection"
+    ducklakeConnection:
+      $ref: "#/components/schemas/DucklakeConnection"
+    publisherConnection:
+      $ref: "#/components/schemas/PublisherConnection"

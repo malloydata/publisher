@@ -1,0 +1,3 @@
+Cursor:
+  type: string
+  description: Opaque position in a list. Send it back as `after` to continue; a list with no `nextCursor` is complete.

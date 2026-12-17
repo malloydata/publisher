@@ -1,0 +1,9 @@
+GatewayTimeout:
+  description: The database did not answer in time (`GATEWAY_TIMEOUT`).
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

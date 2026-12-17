@@ -1,0 +1,30 @@
+Freshness:
+  type: object
+  description: "A freshness objective: how stale a materialized source may be, and what a query does past that. Each use
+    says whose objective it is."
+  properties:
+    fallback:
+      type: string
+      enum:
+        - live
+        - refuse
+        - stale_ok
+      description: "What a query does once no stored table satisfies the source's contract (none built, or past its
+        freshness bound), in `publisher.json`'s words: `live`, read the source's own warehouse, provided its upstream
+        input is bound; `refuse`, answer 409 `SOURCE_REFUSED`. Within the bound the table serves, marked stale past its
+        window. `stale_ok` is retired in 0.25.0 and read as `refuse`."
+    windowSeconds:
+      type: integer
+      description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
+        schedules refreshes to meet it. `publisher.json` writes it as a duration (`"24h"`).
+    maxSeconds:
+      type: integer
+      format: int64
+      minimum: 1
+      description: "Present only where a declaration sets it, on the plan entry's own declaration
+        (`BuildPlanEntry.freshness`), for every kind: a stored source, a rollup, a persisted view or query, and an
+        extract. Never inherited from a model file or a package, and never on a refused source. The declaration's
+        `freshness.max=`, in seconds: the table's freshness bound, measured from its manifest entry's `dataAsOf`,
+        past which it loses its binding. The declaration alone decides it: no manifest changes it. Absent: the
+        bound is twice the freshness window, and with no window the table never expires."
+  readOnly: true

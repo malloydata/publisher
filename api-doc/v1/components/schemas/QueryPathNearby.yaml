@@ -1,0 +1,28 @@
+QueryPathNearby:
+  type: object
+  description: A materialized table near the queried source that the router does not try for this query.
+  required:
+    - tableId
+    - kind
+    - sourceName
+    - relationship
+    - built
+  properties:
+    tableId:
+      type: string
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    sourceName:
+      type: string
+      description: The source the table materializes.
+    relationship:
+      type: string
+      enum:
+        - sibling
+        - below
+      description: "`sibling`, its source shares an ancestor with the queried source but is off its chain; `below`, its source
+        extends the queried one."
+    built:
+      type: boolean
+      description: Whether the table has been built.
+  readOnly: true

@@ -1,0 +1,26 @@
+AttachedDatabase:
+  type: object
+  description: Attached DuckDB database
+  properties:
+    name:
+      type: string
+      pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"
+      example: "test_connection, _connection, test_connection_1"
+    type:
+      type: string
+      description: Type of database connection
+      enum: [bigquery, snowflake, postgres, gcs, s3, azure]
+    attributes:
+      $ref: "#/components/schemas/ConnectionAttributes"
+    bigqueryConnection:
+      $ref: "#/components/schemas/BigqueryConnection"
+    snowflakeConnection:
+      $ref: "#/components/schemas/SnowflakeConnection"
+    postgresConnection:
+      $ref: "#/components/schemas/PostgresConnection"
+    gcsConnection:
+      $ref: "#/components/schemas/GCSConnection"
+    s3Connection:
+      $ref: "#/components/schemas/S3Connection"
+    azureConnection:
+      $ref: "#/components/schemas/AzureConnection"

@@ -1,0 +1,38 @@
+CompileProblem:
+  type: object
+  description: A compilation problem reported by the Malloy compiler
+  properties:
+    message:
+      type: string
+      description: Human-readable problem description
+    severity:
+      type: string
+      description: Severity level of the problem
+      enum: ["error", "warn", "debug"]
+    code:
+      type: string
+      description: Machine-readable error code
+    model:
+      type: string
+      description:
+        Package-relative path of the model file the problem points at,
+        derived from `at.url`. Load-bearing at scope "package", where one
+        array carries every file's problems; elsewhere it says when a
+        diagnostic points at pre-existing content rather than the
+        submitted source. Absent when the location is not a package file.
+    at:
+      type: object
+      description: Source location of the problem
+      properties:
+        url:
+          type: string
+          description: >-
+            The source file, never where the server keeps it: a package
+            file's path relative to the package root, decoded
+            (`sub dir/orders.malloy`). At scope `append` the problem points
+            into a temporary compile-check overlay beside the model,
+            `__compile_check.malloy` (`model` names the model it extends).
+            A file outside the package reads `<outside package>`.
+        range:
+          type: object
+          description: Character range within the source file

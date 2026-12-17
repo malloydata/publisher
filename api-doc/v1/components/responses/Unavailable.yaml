@@ -1,0 +1,18 @@
+Unavailable:
+  description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
+    `ADMISSION_REFUSED`), or one connection's session pool is full (`CONNECTION_POOL_EXHAUSTED`), or a DuckDB instance a fatal error invalidated, or a DuckLake catalog lost from its locked instance, is being
+    replaced (`CONNECTION_REPLACING`)
+    or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
+    `Retry-After`; a hold kept only while a dead instance drains clears when the drain ends, and the server's other
+    connections are unaffected), or the server's own database could not be
+    reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
+    sent. A router reruns the request on another replica for any of the three.
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"
+    Retry-After:
+      $ref: "#/components/headers/RetryAfter"

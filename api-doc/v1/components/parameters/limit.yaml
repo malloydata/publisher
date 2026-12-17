@@ -1,0 +1,10 @@
+limit:
+  name: limit
+  in: query
+  schema:
+    type: integer
+    minimum: 1
+    maximum: 1000
+    default: 100
+  description: Page size, in base-10 digits. Any other value, an empty one included, is a 400 quoting it (decision
+    A81).

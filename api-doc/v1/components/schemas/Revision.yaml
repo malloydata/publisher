@@ -1,0 +1,8 @@
+Revision:
+  readOnly: true
+  type: integer
+  format: int64
+  minimum: 1
+  description: Optimistic-concurrency counter on every mutable resource. Every read of the resource returns it in the body
+    and as the `ETag` header (`"<revision>"`); a `PATCH` or `DELETE` may send it back as `If-Match`, and answers 412
+    `REVISION_MISMATCH` when the resource has moved on.

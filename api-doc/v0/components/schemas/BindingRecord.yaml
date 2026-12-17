@@ -1,0 +1,57 @@
+BindingRecord:
+  type: object
+  description: >-
+    A version's binding record, as its host keeps it (docs/inputs.md, §3,
+    "The binding record"): the host's `generation` and a verdict per handle.
+  required: [generation, handles]
+  additionalProperties: false
+  properties:
+    generation:
+      type: integer
+      minimum: 0
+      description: >-
+        The host's, a monotonic integer per version. A record no newer than
+        the one applied is stale.
+    handles:
+      type: array
+      items:
+        type: object
+        required: [connectionName, handle, verdict, reason]
+        properties:
+          connectionName:
+            type: string
+            minLength: 1
+          handle:
+            type: string
+            minLength: 1
+            description: >-
+              The handle as `GET …/inputs` lists it. A handle under the
+              prefix `stored:`, reserved for built tables, is refused
+              with 400.
+          verdict:
+            type: string
+            enum: [bound, refused]
+          reason:
+            type: string
+            enum: [fixture, provider, environment, runtime-default, refused, healed]
+            description: >-
+              `refused` with `verdict: refused`. With `bound`, only
+              `runtime-default` or `healed` in this release: the runtime
+              binds every handle.
+          target:
+            type: string
+            minLength: 1
+            description: >-
+              The relation the handle is bound to. In this release only the
+              one it resolves to now (a `table()` handle's own path); any
+              other is refused with 400, since a binding-target change is
+              not available yet.
+          findings:
+            type: array
+            description: >-
+              With `verdict: refused`, required and not empty: the error
+              findings that refused it, as `GET …/inputs` answers them. The
+              first is what a refused query's `finding` carries. Absent or
+              empty with `bound`.
+            items:
+              $ref: "#/components/schemas/LoadFinding"

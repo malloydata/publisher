@@ -1,0 +1,65 @@
+PostgresConnection:
+  type: object
+  description: PostgreSQL database connection configuration
+  properties:
+    authMethod:
+      type: string
+      enum:
+        - password
+        - connection_string
+      default: password
+      description: "How the connection authenticates: `password` with `host`, `port`, `database`, `user` and
+        `password`, or `connection_string`, whose `connectionString` describes the whole connection. A credential of
+        the other method answers 400 `INVALID_REQUEST`; changing it clears the other method's withheld fields."
+    host:
+      type: string
+      description: PostgreSQL server hostname or IP address
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: PostgreSQL server port number
+    password:
+      type: string
+      description: PostgreSQL password for authentication
+      writeOnly: true
+    connectionString:
+      type: string
+      description: "Complete PostgreSQL connection string, for `authMethod: connection_string`."
+      writeOnly: true
+    proxy:
+      $ref: "#/components/schemas/ConnectionProxy"
+    sslmode:
+      type: string
+      enum:
+        - disable
+        - no-verify
+        - verify-ca
+        - verify-full
+      description: TLS mode for the connection, in node-postgres's vocabulary (`no-verify` is libpq's `require`). On a
+        connection reached through a `proxy` (SSH bastion), the driver connects to a local tunnel endpoint, so the
+        cert hostname can't be checked from the tunnel address alone; use `verify-full` to check it against the real
+        host. `verify-ca` validates the server cert chain against the trusted CA bundle (e.g. the baked Amazon RDS
+        roots) without the hostname, `verify-full` validates the chain AND the hostname against the real host
+        (verified via SNI through the tunnel; requires the target's CA to be trusted by Node's bundled CA roots or
+        NODE_EXTRA_CA_CERTS), `no-verify` encrypts without verifying, and `disable` uses no TLS. An extract's build
+        of a proxied source applies the same mode through its own tunnel, `verify-full` included. Note `verify-full`
+        trusts a broader CA set than `verify-ca` here — ambient roots plus NODE_EXTRA_CA_CERTS, rather than the
+        pinned NODE_EXTRA_CA_CERTS bundle that `verify-ca` uses — so it is intentionally not a strict superset; it
+        adds the hostname check without narrowing CA trust. The server defaults it to `no-verify` when a proxy is
+        set (so a force-SSL target isn't rejected for plaintext) — a server-applied default, not a schema default.
+        On a direct connection the same modes apply against the configured host; when omitted, the deployment
+        PGSSLMODE applies. Ignored when connectionString is set, which carries its own sslmode.
+    database:
+      type: string
+      description: Name of the PostgreSQL database
+    user:
+      type: string
+      description: PostgreSQL username for authentication
+    statementTimeoutMs:
+      type: integer
+      minimum: 1
+      maximum: 2147483647
+      description: Maximum run time of each statement on the database, in milliseconds. The database cancels a statement that
+        exceeds it. When omitted, the database's own statement_timeout applies.
+  additionalProperties: false

@@ -1,0 +1,17 @@
+EntityJoin:
+  type: object
+  readOnly: true
+  description: What a join field joins. Present only on a `join` field.
+  required:
+    - nested
+  properties:
+    sourceName:
+      type: string
+      description: The source the join reads, absent for a join read straight from a table.
+    nested:
+      type: boolean
+      description: Whether the joined source exists only inside this join (an inline `extend` or a table read), so its fields
+        are listed through it.
+    modelPath:
+      type: string
+      description: Version-relative path of the file declaring that source.

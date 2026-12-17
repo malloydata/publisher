@@ -1,0 +1,47 @@
+Package:
+  type: object
+  description: "A package's identity and pointers. It holds no content: content is a Version. `PATCH` changes its
+    own fields (`description`, `latestVersionId`); `location` is set on create and moves only with a publish from a
+    new location."
+  required:
+    - name
+    - location
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      x-immutable: true
+      description: Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+      $ref: "#/components/schemas/IdentifierPattern"
+    description:
+      type: string
+      description: "The description a client set with `PATCH`, and only that: absent while none is set, so a read
+        sent back (its server-set fields stripped) never pins derived text. The latest version's `publisher.json`
+        description is `Version.description`; a reader that wants a fallback reads it there. `null` clears the one
+        set."
+    location:
+      type: string
+      x-immutable: true
+      description: Where the package's versions are fetched from, as a local path, a git or GitHub URL, a `gs://` or
+        `s3://` URI, an Azure Blob Storage `.zip` (`https://<account>.blob.core.windows.net/<container>/<path>.zip`), or a `.zip`; for a live package, the local directory the server watches and reads in place.
+        Set on create; a `PATCH` that changes it answers 400 `INVALID_REQUEST`. A publish with a body `location` publishes from it and records it here, the one way
+        to move it.
+    latestVersionId:
+      $ref: "#/components/schemas/VersionId"
+      description: The version served when a request names `latest`. Who moves it is
+        `ServerStatus.versionPromotion`; under `explicit` it is absent until one is set. Moved with `PATCH`, which
+        with `If-Match` is a compare-and-swap; moving it back to a parent version is the undo of a server-made
+        version. A create that sends it answers 400 `INVALID_REQUEST`, since no version exists yet, and so does
+        `null`, since a latest once set is moved, never cleared.
+    revision:
+      $ref: "#/components/schemas/Revision"
+      readOnly: true
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true

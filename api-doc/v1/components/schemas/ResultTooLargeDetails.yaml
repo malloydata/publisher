@@ -1,0 +1,16 @@
+ResultTooLargeDetails:
+  type: object
+  description: "`details` of a `RESULT_TOO_LARGE`: which cap the result passed. Narrow the query or lower `rowLimit`;
+    resending the same request fails the same way."
+  required:
+    - capType
+  properties:
+    capType:
+      type: string
+      enum:
+        - rows
+        - bytes
+        - unserializable
+      description: "`rows`: the server's row cap. `bytes`: the server's result-size cap, which the error's `message`
+        names in bytes. `unserializable`: a value the result holds cannot be written as JSON."
+  readOnly: true

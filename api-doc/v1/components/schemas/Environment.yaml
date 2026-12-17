@@ -1,0 +1,46 @@
+Environment:
+  type: object
+  description: A namespace for packages and connections; the unit of tenancy.
+  required:
+    - name
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      readOnly: true
+    name:
+      x-immutable: true
+      description: Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+      $ref: "#/components/schemas/IdentifierPattern"
+    readme:
+      type: string
+      description: Markdown shown on the environment's page.
+    connections:
+      type: array
+      description: On a read, the environment's connections with credentials withheld. On `PATCH`, the whole list, which
+        replaces what is stored; a connection named with no config is kept as stored. Absent means untouched.
+      items:
+        $ref: "#/components/schemas/Connection"
+    destinations:
+      type: array
+      description: "Where extracts' tables are written. Read and written as
+        `connections` is, credentials withheld on a read. A destination is not a connection: no model can name it,
+        no connection route reaches it, and its name is independent of the connections', so a connection and a
+        destination may share a name and mean two configurations of one catalog (for example a read-only reader and
+        a writer)."
+      items:
+        $ref: "#/components/schemas/Destination"
+    revision:
+      $ref: "#/components/schemas/Revision"
+      description: The environment's revision. It advances on any change to the environment's own fields, its
+        connections or its destinations, whichever route made it, so `If-None-Match` never answers 304 over a
+        changed connection and an `If-Match` push fails with 412 after a concurrent connection edit.
+      readOnly: true
+    createdAt:
+      type: string
+      format: date-time
+      readOnly: true
+    updatedAt:
+      type: string
+      format: date-time
+      readOnly: true
+      description: When the environment, one of its connections or one of its destinations last changed.

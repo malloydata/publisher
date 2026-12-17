@@ -1,0 +1,69 @@
+CompiledModel:
+  type: object
+  description: Compiled Malloy model with sources, queries, and metadata
+  properties:
+    resource:
+      type: string
+      description: Resource path to the model
+    packageName:
+      type: string
+      description: Name of the package containing this model
+    path:
+      type: string
+      description: Relative path to the model file within its package directory
+    malloyVersion:
+      type: string
+      description: Version of the Malloy compiler used to generate the model data
+    imports:
+      type: array
+      description: >-
+        The version-relative paths of the files this model imports,
+        directly; empty when it imports none. Returned whatever `include`
+        asks for.
+      items:
+        type: string
+    modelInfo:
+      type: string
+      description: >-
+        JSON string containing model metadata and structure information.
+        With `include`, returned only when it names `modelInfo`.
+    sourceInfos:
+      type: array
+      description:
+        Array of JSON strings, one Malloy `SourceInfo` for each source the
+        model can resolve. A named query is not a source and is listed in
+        `queries` only. With `include`, returned only when it names
+        `sourceInfos`.
+      items:
+        type: string
+    queries:
+      type: array
+      description: Array of named queries defined in the model
+      items:
+        $ref: "#/components/schemas/Query"
+    sources:
+      type: array
+      description: Sources defined in this model
+      items:
+        $ref: "#/components/schemas/Source"
+    givens:
+      type: array
+      description:
+        Givens (runtime parameters) declared on this model via the
+        `given:` keyword
+      items:
+        $ref: "#/components/schemas/Given"
+    sourceText:
+      type: string
+      description: >-
+        The model file's Malloy text, verbatim, so a client can show the
+        code beside the compiled view of the same file without a second,
+        differently-shaped fetch. Named `sourceText`, not `source`, because
+        `sources` on this same object are the model's Malloy sources.
+        Optional: absent from servers that predate it; omitted (with a
+        server-side warning) when the file cannot be read, so a compiled
+        model is never withheld for want of its text; and omitted when the
+        file text names a source it does not publish, on a package with a
+        surface, unless `includeHiddenFilesAndSources` is true. A
+        dashboard's text is always returned. With `include`, returned only
+        when it names `content`.

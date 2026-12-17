@@ -1,0 +1,12 @@
+SkillList:
+  type: object
+  required:
+    - items
+  properties:
+    items:
+      type: array
+      items:
+        $ref: "#/components/schemas/SkillSummary"
+    nextCursor:
+      $ref: "#/components/schemas/Cursor"
+  readOnly: true

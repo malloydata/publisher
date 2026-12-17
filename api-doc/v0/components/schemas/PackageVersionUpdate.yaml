@@ -1,0 +1,10 @@
+PackageVersionUpdate:
+  type: object
+  description: A lifecycle change to a published version
+  properties:
+    archived:
+      type: boolean
+      description: >-
+        True takes the version out of service; false puts it back.
+  required:
+    - archived

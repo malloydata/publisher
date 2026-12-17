@@ -1,0 +1,156 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/entities:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: list-entities
+    tags:
+      - discovery
+    summary: List what each model declares, for an indexer
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/includeHidden"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of per-model entity declarations, by model path.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelEntitiesList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry).
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/classification:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: get-classification
+    tags:
+      - discovery
+    summary: Read the classification summary of the version's exposed entry points
+    responses:
+      "200":
+        description: The summary.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Classification"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry).
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/index:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: get-discovery-index
+    tags:
+      - discovery
+    summary: Read the state of the version's discovery index
+    description: Never loads a version. Until the derived store is keyed by content, the state is the package's latest
+      loaded version's, whatever the path names; `versionId` and `resource` name the version whose state it is. With
+      no version of the package loaded, `status` is `not_started` and `versionId` is absent. An archived path version
+      is no exception, since the state never came from it.
+    responses:
+      "200":
+        description: The index state.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoveryIndex"
+        headers:
+          Retry-After:
+            $ref: "#/components/headers/RetryAfter"
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"

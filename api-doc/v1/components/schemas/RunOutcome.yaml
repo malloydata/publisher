@@ -1,0 +1,26 @@
+RunOutcome:
+  type: object
+  description: What a run did, counted per source; each source the run set out to build is counted once, in exactly
+    one count. Each count is 0 when none. On a cancelled or failed run, what it had done when it stopped.
+  required:
+    - builtCount
+    - reusedCount
+    - refusedCount
+    - failedCount
+  properties:
+    builtCount:
+      type: integer
+      description: Sources this run built.
+    reusedCount:
+      type: integer
+      description: "Sources whose table an earlier run built and this run kept, unchanged (`refreshed: none` included)."
+    refusedCount:
+      type: integer
+      description: "Sources the eligibility check refused, counted only here. On a run with `mode: auto` they are
+        the version's `BuildPlan.refusedSources` and are not in `RunManifest.failures`; on an orchestrated run each
+        is an instructed source, in `RunManifest.failures` with its `reason`."
+    failedCount:
+      type: integer
+      description: Sources whose build failed; each is in `RunManifest.failures`. A refused source is counted only
+        in `refusedCount`.
+  readOnly: true

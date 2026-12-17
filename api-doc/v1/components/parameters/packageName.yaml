@@ -1,0 +1,7 @@
+packageName:
+  name: packageName
+  in: path
+  required: true
+  schema:
+    $ref: "#/components/schemas/IdentifierPattern"
+  description: The package's name, unique in its environment.

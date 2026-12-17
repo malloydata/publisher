@@ -1,0 +1,6 @@
+RequestId:
+  description: "This request's id: the caller's `X-Request-Id` when it sent one, else the trace id of its W3C
+    `traceparent`, else one the server made. Every response carries it and every error body repeats it as
+    `requestId`."
+  schema:
+    type: string

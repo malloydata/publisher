@@ -1,0 +1,9 @@
+Internal:
+  description: The server failed (`INTERNAL`).
+  content:
+    application/json:
+      schema:
+        $ref: "#/components/schemas/Error"
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"

@@ -1,0 +1,28 @@
+SkillFile:
+  type: object
+  readOnly: true
+  description: One file of a skill, as the MCP skills extension lists it. A `scripts/` or `templates/` file is neither a
+    reference nor an asset, so the entry carries no kind.
+  properties:
+    path:
+      type: string
+      description: The file's path relative to the skill's directory (for example `SKILL.md`, `reference/joins.md`,
+        `scripts/run.py`).
+    digest:
+      type: string
+      pattern: ^sha256:[0-9a-f]{64}$
+      description: "`sha256:<hex>` of the file's bytes as the read serves them. Every file is served as written, so
+        these are its stored bytes, the ones a skill set's `contentHash` covers."
+    size:
+      type: integer
+      description: Size in bytes of the file as the read serves it, the bytes `digest` hashes. A text file is served
+        unchanged, so this is also the length of its `content` in UTF-8 bytes.
+    content:
+      type: string
+      description: "The file's text. Present only for a text file, and only when the read asks for it: `?include=files`
+        on a skill, a skill set or a workflow, and always on a read of the one file (`GET …/skill-sets/{skillSetName}/skills/{path}`).
+        A binary file has none."
+  required:
+    - path
+    - digest
+    - size

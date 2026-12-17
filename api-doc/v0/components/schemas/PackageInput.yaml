@@ -1,0 +1,54 @@
+PackageInput:
+  type: object
+  description: >-
+    One input a version reads, as the publish answer lists it
+    (docs/inputs.md, §3).
+  required: [connectionName, handle, kind, provider, reason, contractOrigin]
+  properties:
+    connectionName:
+      type: string
+    handle:
+      type: string
+    kind:
+      type: string
+      enum: [table, virtual, sql]
+    relation:
+      type: string
+      description: The table path the handle resolved to; absent for an `.sql()` source.
+    provider:
+      type: string
+      enum: [runtime-default]
+      description: >-
+        What supplies the relation. An open set; today every handle
+        resolves by the runtime default.
+    reason:
+      type: string
+      enum: [runtime-default, refused, healed]
+      description: >-
+        Why the handle is bound as it is (docs/inputs.md, §3): the runtime
+        default; `refused`, bound to the refusal provider because its
+        binding check fails; `healed`, bound again after a refusal. An
+        open set.
+    verdict:
+      type: string
+      enum: [bound, refused]
+      description: >-
+        Whether the handle is bound (its sources serve) or bound to the
+        refusal provider (its sources, and what depends on them, answer
+        409 SOURCE_REFUSED). Absent where nothing is enforced: a load that
+        captured the contract, or `refuseOnDrift` off.
+    contractOrigin:
+      type: string
+      enum: [declared, inferred]
+      description: >-
+        `declared` for a `virtual()::T` handle, whose author wrote the
+        type; `inferred` for one Publisher inferred at publish.
+    findings:
+      type: array
+      description: >-
+        What the binding check found when this load held the input to its
+        contract (docs/inputs.md, §4); absent when the load checked
+        nothing (a load that captured the contract). An error refuses the
+        input (`verdict: refused`); a warning refuses nothing.
+      items:
+        $ref: "#/components/schemas/LoadFinding"

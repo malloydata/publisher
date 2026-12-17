@@ -1,0 +1,220 @@
+/environments:
+  get:
+    operationId: list-environments
+    tags:
+      - environments
+    summary: List environments
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of environments, by name.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnvironmentList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  post:
+    operationId: create-environment
+    tags:
+      - environments
+    summary: Create an environment
+    parameters:
+      - $ref: "#/components/parameters/idempotencyKey"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Environment"
+    responses:
+      "201":
+        description: Created.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Location:
+            $ref: "#/components/headers/Location"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Environment"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `CONFLICT`, `IDEMPOTENCY_KEY_REUSED`."
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+
+/environments/{environmentName}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+  get:
+    operationId: get-environment
+    tags:
+      - environments
+    summary: Read an environment
+    responses:
+      "200":
+        description: The environment.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Environment"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+    parameters:
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+  patch:
+    operationId: update-environment
+    tags:
+      - environments
+    summary: Update an environment's fields
+    description: "JSON merge-patch. `connections` and `destinations` are lists, so each replaces the stored list when
+      present, which is how an orchestrator pushes its desired state: a stored entry the list does not name is
+      deleted. Each entry the list names merges into the stored one as `update-connection` does: matched by `name`, a
+      withheld field (a credential, `setupSql`) is kept unless the entry sends it or sends `null`, and an entry that
+      is exactly `{name}` keeps the stored entry whole, `configStamp` included. So an environment read and sent back,
+      its server-set fields stripped, keeps every credential, and a destination's one secret is rotated by sending it
+      alone. Use the connection routes to change one connection. Any change to the environment's connections or
+      destinations, by this route or the connection routes, advances its `revision`."
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/merge-patch+json:
+          schema:
+            $ref: "#/components/schemas/Environment"
+    responses:
+      "200":
+        description: Updated.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Environment"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `CONFLICT`."
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+  delete:
+    operationId: delete-environment
+    tags:
+      - environments
+    summary: Delete an environment and everything in it
+    description: Deletes its packages, their versions and runs, its connections and its destinations. Requires `?force=true`
+      when it has any of them, destinations included.
+    parameters:
+      - $ref: "#/components/parameters/ifMatch"
+      - $ref: "#/components/parameters/force"
+      - $ref: "#/components/parameters/requestId"
+    responses:
+      "204":
+        description: Deleted.
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `READ_ONLY`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "The request conflicts with the state of what it names. `reason`: `RESOURCE_NOT_EMPTY`."
+      "412":
+        $ref: "#/components/responses/PreconditionFailed"
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "503":
+        $ref: "#/components/responses/Unavailable"

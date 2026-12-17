@@ -1,0 +1,302 @@
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/models:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+  get:
+    operationId: list-models
+    tags:
+      - models
+    summary: List the version's model files
+    parameters:
+      - $ref: "#/components/parameters/limit"
+      - $ref: "#/components/parameters/after"
+      - $ref: "#/components/parameters/includeHidden"
+      - name: include
+        in: query
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+              - sources
+        description: "Larger parts to include. `sources`: each model's `sources`, as `get-model` lists them with no
+          `givens` filter, so a catalog of every source in the version is one call."
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: A page of models, by path.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelList"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry).
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/models/{path}:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/path"
+  get:
+    operationId: get-model
+    tags:
+      - models
+    summary: Read a model's compiled sources, queries and givens
+    description: Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry); check
+      `VersionStatus.status` first to know the cost.
+    parameters:
+      - $ref: "#/components/parameters/includeHidden"
+      - name: include
+        in: query
+        style: form
+        explode: false
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+              - content
+              - modelInfo
+              - sourceInfos
+        description: Larger parts to include.
+      - name: givens
+        in: query
+        style: deepObject
+        explode: true
+        schema:
+          $ref: "#/components/schemas/EncodedGivenValues"
+        description: "The caller's givens, as the gateway set them, one per given (`givens[region]=west`). They filter the
+          answer by access: a source whose `#(authorize)` gate cannot admit the caller on these `#(secure)` givens is
+          left out of `sources`, with the named queries over it and its `sourceInfos`; `content` and `modelInfo` are
+          not filtered. Absent, every published source is listed. The filter changes what this read shows, never
+          what a query can reach: `:query` evaluates the gate itself."
+      - $ref: "#/components/parameters/requestId"
+      - $ref: "#/components/parameters/ifNoneMatch"
+    responses:
+      "200":
+        description: The compiled model.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Model"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+          ETag:
+            $ref: "#/components/headers/ETag"
+          Cache-Control:
+            $ref: "#/components/headers/CacheControl"
+      "304":
+        $ref: "#/components/responses/NotModified"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/models/{path}:query:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/path"
+  post:
+    operationId: query-model
+    tags:
+      - models
+    summary: Run a Malloy query against the model
+    parameters:
+      - $ref: "#/components/parameters/includeHiddenResolve"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/QueryRequest"
+    responses:
+      "200":
+        description: Rows and metadata.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryResult"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused, or it crashed its connection's
+          database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
+          `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
+          `EXTRACT_REFINEMENT_REFUSED`: a refinement of an extract's target that its stored copy cannot answer.
+          `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field."
+      "409":
+        $ref: "#/components/responses/Conflict"
+        description: "An extract the query reads cannot answer. `reason`:
+          `SOURCE_REFUSED`: no table for its target here yet (finding `load-table-unbuilt`), or the extract was
+          refused when the version loaded (its own `extract-*` finding code).
+          `SOURCE_REFUSED`: its table is past its freshness bound (finding `load-table-expired`).
+          `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
+          storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
+          names the source read and no storage path."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
+          caller, or a given it reads is missing (supply the givens it reads, `Source.gates`);
+          `STORAGE_ACCESS_DENIED`, the database ran the query and storage the environment configures (a DuckLake data
+          path) refused its read, so the query is fine and the database's storage credentials are not;
+          `PATH_ACCESS_DENIED`, a path the query itself reads refused access, so the query or its grant is at fault.
+          The body never names a storage path."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`, `TABLE_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`,
+          `RESULT_TOO_LARGE`."
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+          setup crashes its database engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+        description: "The database could not be reached (`CONNECTION_FAILED`), so nothing ran; or it answered with a row
+          that does not fit the schema Malloy declared for the result (`RESULT_SHAPE_MISMATCH`), so no result was built.
+          `reason`: `CONNECTION_FAILED`, `RESULT_SHAPE_MISMATCH`."
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    description: "Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). A
+      given that is missing or does not parse as its type answers 400 `INVALID_REQUEST` with `details.field: givens.<name>`,
+      except a given a gate reads: a missing gate given answers 403 `ACCESS_DENIED`, as an unsatisfied gate does, so
+      the answer does not reveal the gate. Publisher honours `x-publisher-bypass-authorize`, which skips every gate
+      for an internal service that holds the deployment's bypass secret; a gateway strips it from every inbound
+      request (see the info text)."
+
+/environments/{environmentName}/packages/{packageName}/versions/{versionId}/models/{path}:compile:
+  parameters:
+    - $ref: "#/components/parameters/environmentName"
+    - $ref: "#/components/parameters/packageName"
+    - $ref: "#/components/parameters/versionId"
+    - $ref: "#/components/parameters/path"
+  post:
+    operationId: compile-model
+    tags:
+      - models
+    summary: Compile-check Malloy text against the model without running it
+    parameters:
+      - $ref: "#/components/parameters/includeHiddenResolve"
+      - $ref: "#/components/parameters/requestId"
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CompileRequest"
+    responses:
+      "200":
+        description: Diagnostics.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompileResult"
+        headers:
+          X-Request-Id:
+            $ref: "#/components/headers/RequestId"
+      "400":
+        $ref: "#/components/responses/BadRequest"
+        description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
+          `COMPILE_ERROR`."
+      "403":
+        $ref: "#/components/responses/Forbidden"
+        description: "Refused by policy. `reason`: `ACCESS_DENIED`, the `#(authorize)` gate refused this caller."
+      "404":
+        $ref: "#/components/responses/NotFound"
+        description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `VERSION_NOT_FOUND`."
+      "410":
+        $ref: "#/components/responses/Gone"
+      "413":
+        $ref: "#/components/responses/PayloadTooLarge"
+        description: "The request body, or on a query or SQL operation the result, exceeds a size limit. Each operation names
+          its reasons: `PAYLOAD_TOO_LARGE` is the request body (send less); `RESULT_TOO_LARGE` is the result (narrow
+          the query or lower `rowLimit`; `details.capType` says which cap). `reason`: `PAYLOAD_TOO_LARGE`."
+      "424":
+        $ref: "#/components/responses/DependencyFailed"
+        description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
+          way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
+      "429":
+        $ref: "#/components/responses/RateLimited"
+      "500":
+        $ref: "#/components/responses/Internal"
+      "502":
+        $ref: "#/components/responses/DatabaseUnreachable"
+      "503":
+        $ref: "#/components/responses/Unavailable"
+      "504":
+        $ref: "#/components/responses/GatewayTimeout"
+    description: "Loads the version when it is not loaded (a hydrate when the compiled-model store has an entry). A
+      model in the path that does not exist answers 404 `NOT_FOUND`, at every scope. A compile check ignores
+      `x-publisher-bypass-authorize`: only `:query` honours it (see the info text)."

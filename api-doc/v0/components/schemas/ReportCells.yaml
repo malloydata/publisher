@@ -1,0 +1,65 @@
+ReportCells:
+  type: object
+  description: >-
+    A `.malloynb` read as cells: its cells, unexecuted, and its model.
+    `GET …/reports/{path}` serves it for a `.malloynb` only; a `.malloy`
+    report carries its manifest instead.
+  properties:
+    type:
+      type: string
+      description: Always `notebook`. Distinguishes the payload from the
+        compiled-model shape returned by the model endpoint.
+    packageName:
+      type: string
+      description: Name of the package containing this notebook
+    modelPath:
+      type: string
+      description: Relative path to the notebook file within its package directory
+    format:
+      type: string
+      enum: ["malloynb", "malloy"]
+      description: >-
+        The file format the notebook is written in. Always `malloynb`, the
+        cell-separated format. `malloy`, a linear `.malloy` report read
+        statement by statement, is no longer returned: no route serves a
+        `.malloy` report as cells.
+    malloyVersion:
+      type: string
+      description: Version of the Malloy compiler used to generate the notebook data
+    modelInfo:
+      type: string
+      description: JSON string containing model metadata and structure information
+    notebookCells:
+      type: array
+      description: Array of notebook cells containing raw markdown and code content
+      items:
+        $ref: "#/components/schemas/NotebookCell"
+    annotations:
+      type: array
+      description: Array of file-level (##) annotations attached to the notebook.
+      items:
+        type: string
+    startingGivens:
+      allOf:
+        - $ref: "#/components/schemas/EncodedGivenValues"
+      description:
+        Starting values for the notebook's controls, from its file-level
+        tags (`## givens { … }`). URL parameters override these. Omitted
+        when the notebook declares none.
+    autorun:
+      type: boolean
+      description:
+        False batches control changes behind an Apply button instead of
+        re-running on every change. Defaults to true. Read from the
+        notebook's file-level tags (`## autorun=@false`). The same flag, with
+        the same default, that `ReportManifest.autorun` carries.
+    sources:
+      type: array
+      description: Sources defined in the notebook's model
+      items:
+        $ref: "#/components/schemas/Source"
+    queries:
+      type: array
+      description: Named queries defined in the notebook's model
+      items:
+        $ref: "#/components/schemas/Query"

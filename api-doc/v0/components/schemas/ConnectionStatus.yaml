@@ -1,0 +1,15 @@
+ConnectionStatus:
+  type: object
+  description: Result of testing a database connection
+  properties:
+    status:
+      type: string
+      description: Connection test result status
+      enum: ["ok", "failed"]
+    errorMessage:
+      type: string
+      description: >-
+        Error message if the connection test failed, empty if it
+        succeeded. A test for which this server had no free database
+        session is not a failed test: the route answers `503
+        CONNECTION_POOL_EXHAUSTED` instead.

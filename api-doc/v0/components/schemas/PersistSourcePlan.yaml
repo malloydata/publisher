@@ -1,0 +1,345 @@
+PersistSourcePlan:
+  type: object
+  required: [name, sourceID, connectionName, sourceEntityId, sql, columns]
+  properties:
+    name:
+      type: string
+    authorName:
+      type: string
+      description: >-
+        The name the author wrote, for an entry that is a persisted view's
+        or named query's generated build source (whose `name`, such as
+        `tq__v1__view` or `q1__query`, appears in no model file):
+        `<source> -> <view>` for a view (`tq -> v1`), and the query's name
+        for a named query (`q1`), whether it was declared with
+        `#(materialize)` or `#@ persist`. A host shows it in place of
+        `name`. Absent for every other entry, a plain source's included,
+        whose `name` is the author's.
+    authorTableName:
+      type: string
+      description: >-
+        For a rollup's entry (`origin` `rollup`), the `name=` its author
+        wrote on the `#(rollup)` line, exactly as written
+        (`analytics.orders_by_day`). A host may use it to name the
+        rollup's table after the author's name. `name` is unchanged: it
+        still carries the container and the name Publisher generates.
+        Absent when the `#(rollup)` writes no `name=`, and on every entry
+        that is not a rollup's.
+    neverLive:
+      type: boolean
+      description: >-
+        True when this entry's table is the only answer its readers get,
+        derived from its fallback, not its kind: an entry whose
+        `freshness.fallback` is `refuse` (or the retired `stale_ok`),
+        and an extract's table (`#(extract) into=`), which has no live
+        answer. A missing, refused or expired such table is an error
+        (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own
+        `extract-*` finding or `load-table-expired`), never a
+        fallback to the origin. Absent means false: the table is a cache
+        of a live source. A host must not plan or serve a `neverLive`
+        entry with a live fallback.
+    extract:
+      $ref: "#/components/schemas/ExtractPlan"
+      description: >-
+        Present exactly when this entry is an extract's (a named
+        query, view or query-shaped source annotated `#(extract) into=`): its target, content address
+        (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
+        `neverLive: true` once Publisher emits it.
+    sourceID:
+      type: string
+    connectionName:
+      type: string
+    dialect:
+      type: string
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup]
+      default: persist
+      description: >-
+        Which authoring annotation produced this plan entry. `persist` — the
+        meaning of an absent value, and a query-shaped source's extract
+        (below); since 0.25.0 `#@ persist` on a source is read as
+        `#(materialize)` and reported `materialize`. `materialize` —
+        `#(materialize)` on the source, or `#@ persist`, its synonym.
+        `view` and `query` — `#@ persist` on a view or a named `query:`,
+        whose generated build source this entry is. `rollup` — the
+        modeler wrote `#(rollup)` on measures of
+        `preaggregate.baseSourceName`, and the publisher SYNTHESIZED this
+        rollup source to serve them. A client must accept a value it
+        does not know as an entry that is not a rollup. An extract's entry reports its
+        target's kind: `query` for a named query, `view` for a view, and
+        `persist` for a query-shaped source, so `persist` also marks a
+        query-shaped-source extract (`extract` says which entry is an
+        extract).
+
+
+        Note that BOTH kinds carry a `#@ persist` annotation by the time they
+        reach this plan, because synthesis emits one (see `annotationFields`).
+        So this reports which surface the AUTHOR used, not which annotation
+        sits on the source — which is the question worth answering, since a
+        `rollup` entry's `name` appears in no model file and without
+        this field an operator or orchestrator sees a source nobody wrote with
+        no way to tell it from one they did.
+
+
+        Everything downstream is deliberately indifferent to it: a synthesized
+        entry is built, identified, manifested, shared and garbage-collected
+        exactly like a hand-written one.
+    preaggregate:
+      oneOf:
+        - $ref: "#/components/schemas/PreaggregatePlan"
+        - type: "null"
+      description: >-
+        What the synthesized rollup covers: the base source it was derived
+        from, the one grain it is built at, and the measures served there.
+        Present only when `origin` is `rollup`; null otherwise.
+
+
+        Coverage is complete by construction — a measure that cannot be
+        correctly re-aggregated is refused at publish rather than dropped
+        from the rollup — so there is no per-measure omission list to
+        reconcile against the model.
+    sourceEntityId:
+      type: string
+      description: >-
+        Stable, content-addressed identity of this persisted source. A
+        deterministic UUID5 derived from the source's scope, its connection
+        `fingerprint`, and its canonical compiled SQL — deliberately
+        independent of package version, so it changes only when the source's
+        data identity changes. Consumers treat it as an opaque token and use
+        the supplied value verbatim.
+    sql:
+      type: string
+      description:
+        The source's build SQL (with the build manifest applied for upstream
+        rewrites).
+    strippedTerms:
+      type: array
+      items:
+        $ref: "#/components/schemas/StrippedTerm"
+      description: >-
+        The source's extend-block `where:` conjuncts that reference a given —
+        the terms Malloy leaves OUT of the build and that must be re-applied,
+        with the caller's own values, whenever the artifact is read. Absent
+        or empty means the artifact is the whole relation and needs no
+        re-application.
+
+
+        Reported so a consumer that supplies its own serve bindings can tell
+        that this artifact is under-filtered on its own, and which givens a
+        reader has to bind for it to be served correctly. The publisher's own
+        serve path re-derives these from the compiled model rather than from
+        here.
+    refresh:
+      type: ["string", "null"]
+      description: >-
+        The source's declared `#@ persist ... refresh=...` value, reported
+        verbatim; null = unset (which means "full"). Read and VALIDATED by
+        the publisher, no longer an inert pass-through: a value outside
+        {"full", "incremental"} is a publish rejection, and
+        `refresh="incremental"` additionally requires a `watermark=` naming
+        one output dimension (see `annotationFields`). An incremental source
+        advances its serving table by a bounded delta in place instead of
+        being rebuilt, so the mode also governs the build path — which is why
+        it is validated rather than passed through.
+    asOfBuild:
+      type: boolean
+      description: >-
+        True when this source's stored relation reads the current time
+        (`now`, or a relative time filter string such as
+        `f'last 7 days'`), so its table holds the rows as of its build
+        and its answers are as of that build (a stored source, under
+        `#(materialize)` or `#@ persist`, a persisted view or a persisted
+        named query; the package carries a `materialize-reads-current-time`
+        warning for a source, and a `persist-reads-current-time` warning
+        for a `#@ persist` view or named query). Unchanged SQL does
+        not mean unchanged rows, so such a table must be rebuilt on every
+        run: a host that reuses a ready table by `sourceEntityId` must
+        not reuse this one, and a standalone run never carries it
+        forward. Absent otherwise.
+    freshnessMaxSeconds:
+      type: integer
+      format: int64
+      minimum: 1
+      description: >-
+        The declaration's `freshness.max=`, in seconds: the table's
+        freshness bound, past which it loses its binding, measured from
+        its manifest entry's `dataAsOf` (docs/inputs.md, §5, "Expiry is a
+        contract break"). Every kind declares it the same way: a
+        `#(materialize)` or `#@ persist` source, a rollup, a persisted
+        view or named query, and an extract, each on its own declaration
+        only, never inherited; a table shared by several sources takes
+        the narrowest bound, counting twice the window of a source that
+        declares no max. The declaration alone decides it: no manifest
+        entry changes it. Absent when no declaration
+        sets one: the bound is then twice the freshness window, and with
+        no window the table never expires. Past the bound a
+        warehouse-backed source answers per its `freshness.fallback`, and
+        an extract's readers are refused, 409 `SOURCE_REFUSED` with
+        `load-table-expired`.
+    freshness:
+      oneOf:
+        - $ref: "#/components/schemas/Freshness"
+        - type: "null"
+      description: >-
+        The source's EFFECTIVE freshness objective after most-specific-wins
+        resolution (source > model-file > package). Null = unset at every
+        level; the control plane applies the platform default. Reported
+        verbatim (invalid fields dropped, never defaulted). Valid in both
+        scope modes. (Per-source `sharing`/`schedule` were retired: scope is
+        a single package-level mode and a schedule is package-root-only —
+        declaring either on a source is a publish-time manifest error.)
+
+
+        A synthesized rollup (`origin: rollup`) resolves the same way,
+        with its source level being its own `freshness.window=` /
+        `freshness.fallback=` (on `#(rollup)`),
+        field by field over its base's own source-level declaration. A
+        rollup that declares nothing therefore goes stale with its base,
+        and a stale rollup is answered from the base, the same answer.
+
+        This resolution alone decides the table's freshness: the
+        manifest entries a run commits, or a host binds, carry only its
+        `dataAsOf`, and a window or fallback one carries is ignored.
+    queryMetadata:
+      oneOf:
+        - $ref: "#/components/schemas/QueryMetadata"
+        - type: "null"
+      description: >-
+        The source's EFFECTIVE per-query metadata after most-specific-wins
+        resolution per property (`#@ query_metadata.*` > model-file
+        `## query_metadata.*` > package `queryMetadata`; the package's
+        deprecated `materialization.` spelling is still read and loses to
+        the canonical one). Null = declared at no level. The
+        publisher attaches it — merged under its own context — to every
+        statement it issues while building this source AND to every query
+        served from it, and reports it here so a caller can see how the
+        source's traffic will be tagged. Reported as DECLARED, not as
+        attached: a property whose name the server owns (`class`,
+        `environment`, `package`, `model`, `source`, `trigger`, `run_id`,
+        `query_id`, `version`) appears here and is then dropped rather than
+        attached. Copying this bag onto a request does NOT reproduce that
+        drop: the reservation covers a MODEL-SIDE declaration only, so a
+        `source`, `trigger` or `run_id` sent on a request layer ATTACHES, and
+        the statement then reads, in the backend's own history, exactly like
+        a build of this source. Strip the server-owned names before reusing
+        it. Observability only: excluded from `sourceEntityId`, so editing it
+        never re-addresses the source or orphans its table.
+    columns:
+      type: array
+      description: Output schema of the source.
+      items:
+        $ref: "#/components/schemas/Column"
+    reads:
+      type: array
+      items:
+        $ref: "#/components/schemas/TableRead"
+      description: >-
+        The warehouse tables this entry's build reads, distinct and sorted
+        by connection then table: each `connection.table('...')` in the
+        source's lineage, read off the same fully inlined definition `sql`
+        and `sourceEntityId` are computed from. A table a persisted
+        upstream reads is therefore listed here too, since this source's
+        rows derive from it. A join is listed only when the build reads it
+        (a field, filter or nest of the build reaches it); a join the
+        source declares and the build never uses is not.
+
+
+        Absent when the tables cannot be known: the lineage holds an
+        `.sql()` source (its SQL text names tables Malloy does not parse)
+        or a raw SQL expression such as `sql_number()` (which may hold a
+        subquery). A host that rebuilds only the entries reading a replaced
+        table MUST treat an absent `reads` as possibly reading any table on
+        its connection, and an empty one as reading none. Not part of
+        `sourceEntityId`.
+    upstreamSchemas:
+      type: array
+      items:
+        $ref: "#/components/schemas/UpstreamTableSchema"
+      description: >-
+        Each table in `reads` with its columns' types as its warehouse's
+        catalog named them when this package was loaded (or why it could
+        not be read). Part of `sourceEntityId`: a table whose columns or
+        types change re-addresses every source that reads it, so its table
+        is rebuilt rather than carried or reused. Read at the package's
+        first load in a process and again on every explicit reload or
+        publish. Absent when `reads` is absent: such a source's address is
+        its SQL's alone.
+    annotationFields:
+      type: object
+      additionalProperties:
+        oneOf:
+          - type: string
+          - type: array
+            items:
+              type: string
+      description: >-
+        All key=value fields of the source's `#@ persist` annotation (e.g.
+        `name`). A list-valued key is a list of strings
+        (`merge_key=["order_id","region"]` appears as
+        `["order_id","region"]`); every other value is a string. The keys
+        the control plane reads, `name` and `refresh`, are always strings
+        (a list written on either is left out). A `freshness` group is never
+        a field here. The control plane uses `name` as the
+        materialized table name (it may carry a dialect container path like
+        `dataset.table`). The key set is closed: an unrecognized or retired
+        key fails the publish and the load (`persist-unknown-key`,
+        `persist-retired-key`), so a served plan carries only recognized
+        keys.
+
+
+        Recognized keys beyond `name`, read from
+        the EFFECTIVE merged tag (a source extending a persisted parent
+        inherits the parent's keys, and its own keys merge over them per key):
+
+
+        * `watermark` — one output dimension name, monotone non-decreasing.
+        Required by `refresh="incremental"`; the platform derives each
+        refresh's half-open range from it. Must be a single quoted string
+        naming a column of `columns`.
+
+
+        * `merge_key` — output dimension names, none of them the watermark,
+        as a list (`merge_key=["order_id","region"]`; a single name may be
+        written as a string). Declares row identity for a source whose rows
+        are restated with a LATER watermark value, which selects a MERGE
+        apply; omitted, the delta replaces the range instead.
+
+
+        * `lookback` — a duration (a positive whole number and one unit,
+        `s`, `m`, `h`, `d` or `w`, as in `"2d"` or `"36h"`; at most 365
+        days). Each delta of a `date` or `timestamp` watermark
+        starts that much below the newest watermark the stored table holds,
+        and the merge key matches the rows read again. Valid only with
+        `refresh="incremental"`, a `date` or `timestamp` watermark and a
+        `merge_key`; absent means no lookback.
+
+
+        All three are checked at publish: `watermark` and `merge_key`
+        against the compiled output schema, and `lookback` against its
+        grammar, its limit and the keys it requires, so a dangling or stale
+        name, or an invalid lookback, is rejected rather than deferred to a
+        build. None participates in
+        `sourceEntityId`: adding a watermark to an existing source must not
+        re-address its table.
+
+
+        For a synthesized rollup (`origin: rollup`) the annotation was
+        generated by the publisher rather than authored, so this reports what
+        synthesis emitted. It is still the annotation that governs the build,
+        which is why it is reported the same way: a rollup is an ordinary
+        persist source whose `#@ persist` nobody typed.
+    modelPath:
+      type: string
+      description: >-
+        Package-relative path of the `.malloy` model that declares this
+        source (e.g. `order_rollup.malloy`). The source's sourceID embeds an
+        absolute `file://` modelURL with no package boundary, so this is the
+        only place the relative path is exposed; callers use it to deep-link
+        the source back to its model.
+
+
+        A synthesized rollup (`origin: rollup`) is declared by no model,
+        so this is the model of its base — the file holding the
+        `#(rollup)` annotations it was synthesized from, which is where
+        an author would go to change it.

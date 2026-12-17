@@ -1,0 +1,6 @@
+Realization:
+  type: string
+  enum: [SNAPSHOT, COPY]
+  description: >-
+    COPY = CREATE TABLE AS SELECT, the only realization built. SNAPSHOT
+    (a warehouse clone or snapshot) is refused.

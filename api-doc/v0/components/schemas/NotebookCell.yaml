@@ -1,0 +1,96 @@
+NotebookCell:
+  type: object
+  description: Individual cell within a Malloy notebook
+  properties:
+    type:
+      type: string
+      enum: ["markdown", "code"]
+      description: Type of notebook cell
+    kind:
+      type: string
+      enum: ["markdown", "query", "definition"]
+      description: >-
+        What a cell is, on a cell of a compiled document
+        (`CompileResult.document.cells`), where every cell is a definition:
+        a `source:`, `import`, `query:`, `given:`, `type:` or `export`
+        statement, with type `code`, that produces no result. Absent on a
+        `.malloynb`'s cells. `markdown` and `query` are no longer returned:
+        they marked a linear `.malloy` report's prose and query cells, which
+        no route serves as cells now.
+    text:
+      type: string
+      description: Text contents of the notebook cell (either markdown or Malloy code)
+    markdown:
+      type: string
+      description:
+        On a compiled document's code cell, the prose written on the
+        `(markdown)` route in its own tag lines (`#(markdown) text` lines,
+        `#|(markdown)` … `|#` blocks), which `text` still contains. Blocks
+        join with a blank line, adjacent lines with a newline. Author
+        prose, so it is served even when `queryInfo` is withheld. Absent
+        when the cell has none.
+    proseLines:
+      type: array
+      description:
+        Present on every code cell of a compiled document, and absent on
+        a `.malloynb`'s cells or from a server that predates it. The lines of
+        `text` that hold `markdown`, as `[start, end]` pairs in file order;
+        `[]` when the cell has none. Lines are 0-based and inclusive,
+        counted on `text` split at `\n`. Strip exactly these lines to get
+        the cell's code without its prose; do not re-derive them from
+        `text`, whose first line has lost its indentation.
+      items:
+        type: array
+        minItems: 2
+        maxItems: 2
+        items:
+          type: integer
+    restricted:
+      type: boolean
+      description: >-
+        Set on a cell of a compiled document (`CompileResult.document`) whose
+        source the caller may not read. It was not compiled, so nothing else
+        is known about what it reads.
+    codeLine:
+      type: integer
+      description:
+        Present on every code cell of a compiled document, as `proseLines`
+        is. The 0-based line of `text` (split at `\n`) where the
+        statement's code starts, its first token that is neither a note nor
+        a comment, so the `source`, `run`, `given` or `import` keyword sits
+        on it.
+    caption:
+      type: string
+      description:
+        On a compiled document's code cell, the joined text of its leading
+        `#"` lines (space-joined, trimmed). Author prose, so it is served
+        even when `queryInfo` is withheld. Absent when the cell has none,
+        which is authoritative wherever `proseLines` is present.
+    newSources:
+      type: array
+      description:
+        Array of JSON strings containing SourceInfo objects made available
+        in this cell
+      items:
+        type: string
+    queryInfo:
+      type: string
+      description:
+        JSON string containing QueryInfo object for the query in this cell
+        (if the cell contains a query). On a package with a surface, left out
+        for a cell whose query reads a source the notebook may not read.
+    runQuery:
+      type: string
+      description: >-
+        On a `.malloynb` code cell, the text to send as `query` to
+        `POST …/models/{path}/query`, with the notebook's own path as the
+        model, to run the cell. It is the cell's last top-level `run:`
+        statement, up to the next top-level statement or `;`, with the
+        render tags written above it: the `#` lines and `#|` … `|#` blocks
+        between the statement before it and the `run:`, and any comment
+        among them. A `##` line or `##|` block, the notebook's own, ends
+        them. The cell's imports and declarations are left out, since the
+        notebook's path compiles every cell. Read by Publisher's own lexer,
+        so a `run:` in a comment, a string or a block annotation does not
+        count. Absent on a markdown cell, on a code cell with no `run:`, on
+        a compiled document's cells, and from a server that predates it.

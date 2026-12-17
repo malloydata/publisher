@@ -1,0 +1,29 @@
+InferredContract:
+  type: object
+  description: >-
+    One input's inferred contract (docs/inputs.md, §2): the columns of one
+    table or `.sql()` source the version depends on, captured when it was
+    published.
+  required: [connectionName, handle, kind, columns]
+  properties:
+    connectionName:
+      type: string
+    handle:
+      type: string
+      description: >-
+        The handle the read is bound by: the table path as the model
+        writes it, or `sql:<name>` for an `.sql()` source.
+    kind:
+      type: string
+      enum: [table, virtual, sql]
+      description: How the input is read.
+    columns:
+      type: array
+      description: The columns, in the names, case and order the connection reports.
+      items:
+        $ref: "#/components/schemas/InputContractColumn"
+    wholeRelation:
+      type: boolean
+      description: >-
+        The whole relation is the contract: an `.sql()` source's output, or
+        a table a raw SQL expression or a `%{}` embed reads.

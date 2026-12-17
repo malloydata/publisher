@@ -1,0 +1,15 @@
+View:
+  type: object
+  description: Named model view definition
+  properties:
+    name:
+      type: string
+      description: Name of the view
+    annotations:
+      type: array
+      description: Annotations attached to the view
+      items:
+        type: string
+  required:
+    - name
+  readOnly: true

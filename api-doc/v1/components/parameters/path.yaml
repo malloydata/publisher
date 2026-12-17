@@ -1,0 +1,11 @@
+path:
+  name: path
+  in: path
+  required: true
+  schema:
+    $ref: "#/components/schemas/PathPattern"
+  x-multi-segment: true
+  description: "A file's version-relative path, as the listing returned it. It spans the remaining segments: send
+    each `/` literally and percent-encode only within a segment (a space as `%20`). The server decodes `%2F` within
+    `{path}` as `/` and accepts both spellings, since most generated clients encode a path parameter whole; clients
+    should send `/` literally. An action's `:verb` follows the last segment."

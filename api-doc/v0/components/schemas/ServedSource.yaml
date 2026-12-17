@@ -1,0 +1,33 @@
+ServedSource:
+  type: object
+  readOnly: true
+  description: What a skill set or a workflow was read from, so a caller can prove which bytes it used.
+  properties:
+    environment:
+      type: string
+    package:
+      type: string
+    versionId:
+      $ref: "#/components/schemas/VersionIdPattern"
+      description: >-
+        The published version the reply was read from. Absent for a
+        package that has no published versions. Pass it as `?versionId=`
+        to fetch the same reply again after `latest` moves.
+    sourceContentSha:
+      type: string
+      description: >-
+        The package's `sourceContentSha` at the load this reply came from.
+        Bare hex, unlike `definitionSha` and a set's `digest`, which carry
+        the `sha256:` prefix.
+    definitionSha:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+      description: >-
+        `sha256:<hex>` over a workflow's name, description, the SHA-256 of its
+        instructions, and each listed set's name and digest, in the order
+        listed. Present on a `Workflow` and absent on a skill set. Editing
+        another workflow, or a model, does not move it.
+  required:
+    - environment
+    - package
+    - sourceContentSha

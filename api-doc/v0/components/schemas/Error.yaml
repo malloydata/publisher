@@ -1,0 +1,657 @@
+Error:
+  type: object
+  description: Standard error response format
+  properties:
+    code:
+      type: integer
+      description: HTTP status code, repeated in the body for convenience
+    message:
+      type: string
+      description: Human-readable error message describing what went wrong
+    refusalReason:
+      type: string
+      description: >-
+        With `reason: MATERIALIZATION_REFUSED`: the refusal's bounded
+        reason, from the same open set as `RefusedSource.reason`. Absent
+        otherwise.
+    capType:
+      type: string
+      description: >-
+        On a 413 for a query result over a cap: which cap. `rows`
+        (PUBLISHER_QUERY_MAX_ROWS), `bytes`
+        (PUBLISHER_QUERY_MAX_RESPONSE_BYTES) or `unserializable` (the
+        response could not be serialized at all, so no cap helps). An
+        open set: read an unrecognized value as absent. Absent otherwise.
+    pool:
+      type: object
+      description: >-
+        With `reason: CONNECTION_POOL_EXHAUSTED` from the session broker:
+        why no session of the database came free. `connection` and `lane`
+        (`query`, `metadata` or `build`) are what the statement asked for;
+        `cap` is the database's session cap in force; `inUse` and `waiting`
+        the sessions lent and the statements waiting then; `waitedMs` how
+        long it waited; `cause` what it waited on: `queue_full`, `cap`,
+        `breaker` (the cap lowered after a refused login), `lane` (its
+        lane's ceiling, or other lanes' floors), `statements`,
+        `login_rate` or `total` (the server-wide cap). Absent otherwise.
+      required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+      properties:
+        connection:
+          type: string
+        lane:
+          type: string
+          enum: [query, metadata, build]
+        cap:
+          type: integer
+        inUse:
+          type: integer
+        waiting:
+          type: integer
+        waitedMs:
+          type: integer
+        cause:
+          type: string
+          enum:
+            [queue_full, cap, breaker, lane, statements, login_rate, total]
+          description: >-
+            Stable and machine-readable. `breaker`: the database refused a
+            login for lack of connections and this server tries none until
+            its cool-down ends (the `Retry-After`); another server of the
+            same fleet meets the same database, so answer it rather than
+            retrying elsewhere. `cap` and `queue_full`: this server's
+            sessions of the database are all in use, or too many
+            statements wait for one. `lane`: the statement's lane is at
+            its ceiling, or the other lanes' floors are held. `statements`:
+            the database's statement cap. `login_rate`: the login token
+            bucket. `total`: this server's sessions across every database.
+    heldBy:
+      type: object
+      description: >-
+        With `reason: TABLE_IN_USE` from a table drop: what on this server
+        holds the table, when one package or version does. `packageName`,
+        and `versionId` for a version (absent for the package's
+        unversioned slot); `loaded`, whether a copy of it is in memory
+        here; `via`, how it holds the table: `run` (a committed run of it
+        names the table), `binding` (a loaded copy is bound to it) or
+        `manifest` (the build manifest it binds when it loads names it,
+        could not be read, or changed while the drop was checked). Absent
+        when nothing on this server is named, such as a refusal for
+        dependent objects.
+      required: [packageName, loaded, via]
+      properties:
+        packageName:
+          type: string
+        versionId:
+          type: string
+        loaded:
+          type: boolean
+        via:
+          type: string
+          enum: [run, binding, manifest]
+    activeMaterializationId:
+      type: string
+      description: >-
+        With `reason: MATERIALIZATION_CONFLICT` because a run of the
+        package is already active: that run's id, so a caller can adopt
+        it (poll it) or stop it rather than parse the message. Absent for
+        the other conflicts, and when the active run could not be read.
+    activeVersion:
+      type: string
+      description: >-
+        With `activeMaterializationId`: the version that active run
+        builds. Absent for a run of the unversioned package.
+    unbuiltReason:
+      type: string
+      description: >-
+        With `reason: INDEX_SOURCE_UNBUILT`: why the queried source's
+        stored table is not ready. `awaiting_build` (none is built yet, or none
+        is bound to the version that answered), `building` (a build of it
+        is in progress), `failed` (its last build failed) or `refused`
+        (the package's build plan refuses to build it; `refusedSources`
+        says why). An open set: read an absent or unrecognized value as
+        `awaiting_build`. Absent otherwise.
+    extractFindings:
+      type: array
+      items:
+        $ref: "#/components/schemas/ExtractDeclarationFinding"
+      description: >-
+        On a 400 refusing a package whose `#(extract)` declarations cannot
+        be bound (a publish, its dry run, a reload): each finding the
+        message lists, in its order. Absent otherwise.
+    inputFindings:
+      type: array
+      description: >-
+        With `reason: INPUTS_REFUSED` (a 424): every finding of the strict
+        load, or of a capture load whose findings refused its capture, in
+        the caller's form. With `reason: VERSION_LOAD_REFUSED` (a
+        422): the `load-curation-refused` finding of a version whose
+        `index.malloy` did not compile. Absent otherwise.
+      items:
+        $ref: "#/components/schemas/LoadFinding"
+    appliedGeneration:
+      type: integer
+      description: >-
+        With `reason: INPUTS_GENERATION_STALE` (a 409): the generation of
+        the binding record the version has applied, which the refused push
+        was not newer than. Absent otherwise.
+    finding:
+      $ref: "#/components/schemas/LoadFinding"
+      description: >-
+        With `reason: SOURCE_REFUSED` (a 409): the binding-check finding
+        that refused the source, in the caller's form (no operator
+        `detail`). With `reason: MODEL_REFUSED` (a 409): the finding that
+        refused the model file (`load-model-refused` or
+        `load-import-refused`), Malloy's message in `why`. Absent
+        otherwise.
+    extract:
+      $ref: "#/components/schemas/ExtractUnavailableDetails"
+      description: >-
+        With `reason` SOURCE_REFUSED for an extract's reader (a
+        `finding` of `load-table-unbuilt` or the extract's own
+        `extract-*` code), or EXTRACT_REFINEMENT_REFUSED (a 400): the
+        extract that refused the query, and, for a refused one, its
+        refusing finding's code. Absent otherwise.
+    cause:
+      type: string
+      enum: [memory, spill_refused]
+      description: >-
+        With `reason: QUERY_RESOURCES_EXHAUSTED`: why the query did not
+        fit, a stable set. `memory`: DuckDB ran out of the memory
+        available to the query. The limit is per instance and shared by
+        the queries running on it, so a query that fits alone can get
+        this while others hold memory; it is also the value when a spill
+        outgrew the space DuckDB may spill to. `spill_refused`: the query
+        ran in a package's sandboxed DuckDB, which may not spill (it
+        cannot write the encrypted temp file a spill needs), and it
+        needed to spill to fit; the server's warning log for it says
+        `spillRefused: true`. Absent otherwise.
+    reason:
+      type: string
+      description: |
+        Machine-readable discriminator, for callers that must branch on
+        which error they got rather than on prose. Absent unless a caller is
+        expected to act on it, so treat absence as "no special handling".
+
+        TABLE_NOT_FOUND distinguishes a table that is not in the database
+        from the other conditions that also answer 404 on these routes --
+        an environment or connection this server does not host. The former
+        says nothing about whether the caller reached the right server; the
+        latter is a routing problem worth retrying elsewhere.
+
+        CONNECTION_FAILED, on a 502, means the database could not be
+        reached (the connection was refused, reset or timed out, or the
+        server closed it), so the query never ran. The query and the model
+        are fine; retrying elsewhere will not help, and neither will
+        rewriting the query.
+
+        CONNECTION_REPLACING, on a 503 with `Retry-After: 5`, means
+        the connection's DuckDB instance was invalidated by a fatal error
+        and is being replaced, or died under this statement. The query
+        never ran to an answer, and the next one gets a fresh instance, so
+        retry shortly. The fault is this pod's own, so a router reruns the
+        query on another replica. A DuckLake catalog lost from its locked
+        instance carries the same reason and the same advice.
+
+        DUCKDB_STREAM_STALLED, on a 503 with `Retry-After: 5`, means a
+        DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`,
+        so its statement was interrupted and its connection serves the
+        next one. Retry it; if it repeats, a slow read is outlasting
+        that bound, which the operator can raise.
+
+        EXTRACT_CATALOG_UNREADABLE, on a 503 with `Retry-After: 5`, means
+        the query reads an extract whose storage destination's catalog
+        could not be read on this server just now, and no generation of
+        it was served here before (its `/status` state is
+        `catalog_unreadable`). The query is fine and the extract is not
+        known to be unbuilt; retry shortly. The refusal is the
+        destination's, not this pod's.
+
+        EXTRACT_DECLARATIONS_UNREADABLE, on a 503 with no `Retry-After`,
+        means a package-scoped route on a managed connection (its
+        connection, schema, table and SQL routes) was refused because the
+        package's `#(extract)` declarations
+        could not be read, so which tables are its extract targets is not
+        known. A retry fails the same way until the package reloads with
+        models that load.
+
+        CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
+        the connection's DuckDB instance was invalidated by a fatal error
+        and could not be closed safely, so this server does not reopen
+        that connection until it restarts or is redeployed, unless the
+        connection recovers on its own (a drain that was its only reason
+        ends) or an edit opens it fresh. Its other connections are
+        unaffected. A router reruns the query on another replica;
+        retrying here fails the same way. `/health/liveness?strict=true`
+        answers 503, and plain `/health/liveness` does not.
+
+        STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
+        server's own database (publisher.db) could not be reopened after a
+        fatal error. `/health/liveness` answers 503, so the server
+        restarts; retry after that.
+
+        ADMISSION_REFUSED, on a 503 with a `Retry-After` from 5 to 10, means this
+        server has no room for the request now: its memory limit, its
+        query concurrency or dry-run slots, its live-reload connections,
+        or the package-load memory governor. The request is fine; retry
+        it later, here or on another server.
+
+        UNAVAILABLE, on a 503 with no `Retry-After`, means a part
+        of this server is unavailable for now, and the message says which:
+        the package-load worker pool failed, or the theme store is still
+        initializing. It is not a limit, so there is nothing to raise;
+        retry shortly, and if it persists the server's log says why.
+
+        CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
+        every session this server may open to one connection's database
+        was busy for the whole wait. The message names the connection;
+        the server's other connections are unaffected. Retry it later,
+        here or on another server. A package load whose schema read waited
+        out that cap answers it too.
+
+        QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
+        the database engine could not finish the query within the memory
+        it may use: it ran out of memory, or it had to spill to disk and
+        could not (a package's sandboxed DuckDB cannot write the encrypted
+        temp file a spill needs). The query is not at fault. The limit is
+        shared by the queries on one instance, so a retry can succeed once
+        the others finish, but a query that alone needs more fails every
+        time, so retry sparingly rather than with the usual backoff. Narrow
+        the query, or raise the limit the message names:
+        PUBLISHER_DUCKDB_MEMORY_LIMIT, or
+        PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT for a stored table's
+        reads when it is set. The body's `cause` says which:
+        `memory` or `spill_refused`.
+
+        DATABASE_BUSY, on a 503 with `Retry-After: 5`, means a package
+        load's schema read found one connection's database itself out of
+        room (too many connections, out of memory, starting up, shutting
+        down or in recovery, a statement timeout) or lost its session.
+        The message names the connection. The database is shared, so
+        another server meets the same one: wait and retry.
+
+        PACKAGE_LOAD_TIMEOUT, on a 504 with no `Retry-After`, means a
+        package load (a publish, a dry run, a reload) did not finish
+        within PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS, counted from the
+        request's arrival to the commit (from when a worker took its job,
+        for a load no request waits on; from its own start, for the
+        shared first load of a published version, which a request that
+        times out stops waiting on while it keeps its own deadline), or
+        its compile ran past twice PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS.
+        It was cancelled (a git clone killed, an S3 request aborted, its
+        package-load worker job stopped, a cancel sent to the database
+        for each of its Postgres statements, which can fail to arrive; a
+        GCS download is only no longer waited on, and a statement on a
+        database other than Postgres runs to its end) and nothing was committed, save what the
+        message names (a same-version publish's new manifest location, or the input contract a
+        published version's first load captured and stored before the deadline passed): the
+        package serves what it served before. The message
+        names the phase the load was in and the setting, and ends
+        `[package-load-timeout]`. Do not retry at once in a loop: the same
+        load usually meets the same bound. A retry later can succeed when
+        the time went to waiting (another operation held the package, a
+        database was slow); otherwise raise the setting.
+
+        CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
+        the request crashed its connection's DuckDB instance (an INTERNAL
+        or FATAL error; the message names the class but not DuckDB's text,
+        which can quote a value). The connection is replaced
+        for the next request, or held down as above. Do not resend the
+        request unchanged, here or on another replica: each run takes a
+        connection down. Report it to the operator with the request.
+
+        RESULT_TRUNCATED, on a 502, means the database returned fewer rows
+        than it reported and no row limit cut them: a BigQuery answer
+        larger than one results page (about 10 MB) whose later pages were
+        not read. The query is refused rather than answered short.
+        Retrying returns the same page; select fewer columns, aggregate,
+        or return fewer rows.
+
+        RESULT_SHAPE_MISMATCH, on a 502, means the database answered but a
+        row does not fit the schema Malloy declared for the result (a value
+        of another type than its column's), so the result could not be
+        built. The query is not the caller's to fix; the server logs the
+        cause.
+
+        CONNECTION_AUTH_FAILED, on a 424, means the database rejected the
+        connection's credentials (a wrong password, an invalid key, an
+        expired token), so the query never ran. Whoever configures the
+        connection has to fix it; retrying fails the same way.
+
+        CONNECTION_NOT_FOUND, on a 424, means the model names a connection
+        the environment does not have, usually one deleted after the
+        package was loaded.
+
+        CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
+        setup (an attached database, its setup SQL, a DuckLake attach, a
+        package sandbox's session setup) crashed its DuckDB engine with an
+        INTERNAL or FATAL error; the message names the connection and the
+        class but not DuckDB's text, which can quote a value. It is the connection's
+        configuration, so no request reruns the setup and a retry fails
+        the same way and a server restart reruns the same setup, so a
+        restart helps only when the cause was outside the configuration
+        (a file the setup reads, say). Fix the connection; an edit of
+        that connection clears the latch, and an unrelated edit does not.
+        A file connection whose attach crashed also keeps its file refused
+        until a restart: a lookup of the edited connection that meets that
+        file answers 503 `CONNECTION_UNRECOVERABLE` and is listed.
+        `/status` `unrecoverable` does not list it and
+        `/health/liveness?strict=true` does not fail on it.
+
+        STORAGE_ACCESS_DENIED, on a 403, means an object store refused the
+        database's read under a data path the environment configures (a
+        DuckLake catalog's, a storage destination's): the query and the
+        model are fine, and whoever configures the database's storage
+        credentials has to fix it. PATH_ACCESS_DENIED, on a 403, means the
+        object store at a path the query or the model reads itself (a file
+        or table URL) refused access: change the path, or get the caller a
+        grant to it. Retrying either fails the same way. The body names the
+        source or connection the caller read and no storage path.
+
+        ACCESS_DENIED, on a 403, means a gate (`#(authorize)` or
+        `#(access_filter)`) refused the caller. Every gate refusal carries
+        it, including a gate that could not be decided, which fails closed
+        and answers the same: only the server's metrics and log tell those
+        apart. The one 403 an `#(access_filter)` answers with another reason
+        is INHERITED_FILTER_UNVERIFIED, below, when the model's own text
+        moved a field the filter reads: that is no refusal of the caller.
+        A 403 with any other reason is not a gate's.
+
+        INHERITED_FILTER_UNVERIFIED, on a 403, means a `where:` the queried
+        source inherits from a source it is built from could not be
+        verified to read the fields it was written against there: a field
+        it reads is defined again on the way (`rename:`, `except:`, a new
+        definition), or the check could not follow it. It also answers an
+        inherited `#(access_filter)` whose condition the model's own text
+        moved (`rename:`, `except:`, a new definition) once the caller has
+        supplied every given it reads; a caller missing one gets
+        ACCESS_DENIED, and so does a rebind written in the caller's own
+        query. It is the model's own text, not a permission rule, so givens
+        and a rewritten query do not help. The message names the source and the reason class
+        (`redefined_field`, `unrecorded_join`, `unresolved_declaration`,
+        `resolution_bound`, or `check_failed` when the check itself failed
+        unexpectedly), never the filter or the file; the server log names
+        both.
+
+        INDEX_SOURCE_UNBUILT, on a 409 from a model query, means a query
+        with `queryClass: index` was refused because the source it queries
+        declares a stored table of its own (`#(materialize)`, or its own
+        `#@ persist`, not one it only inherits) and no ready table of it is
+        bound. An index query on such a source is answered from that table
+        or not at all, never run live against the warehouse; it is
+        deferred, not wrong, and the same query succeeds once the table is
+        built. The body's `unbuiltReason` says why the table is not ready.
+        Only `queryClass: index` is refused this way: the same query in any
+        other class is answered as before. Every governance check (the
+        package's published surface, `#(authorize)`, row-level gates)
+        decides first, so a caller who may not query the source gets that
+        404 or 403 instead, never this. The message names the source as
+        the caller queried it, never a table, a path or a connection.
+
+        A query that reads an extract (a `.table()` of a target the
+        package declares with `#(extract) into=`) whose table cannot
+        answer it answers 409 SOURCE_REFUSED since 0.25.0: none for the
+        target here (`load-table-unbuilt`), refused when the package
+        loaded (the extract's own `extract-*` code), or past its
+        freshness bound (`load-table-expired`); none of
+        EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED or EXTRACT_EXPIRED is sent
+        as `reason`. An extract is
+        never answered live: not from its origin, and not from a table of
+        the managed database that shares the target's name. Each is
+        deferred, not wrong: the same query succeeds once the extract's
+        state changes.
+
+        EXTRACT_REFINEMENT_REFUSED, on a 400 from a query (in
+        development), means a refinement of an extract's target that its
+        stored copy cannot answer: it does not compile against the copy,
+        its `where:` reads an output that is not a plain projection of a
+        same-named source field, or it nests a view target or calls it on
+        an extension of its source. A call of the target itself is
+        answered from the copy. EXTRACT_TIMEZONE_REFUSED, on a 400 from a
+        query, means the query sets `timezone:` and reads
+        a stored zone-dependent truncation of an extract that cannot be
+        carried to read time; the message names the field.
+        EXTRACT_TARGET_REFUSED, on a 400 (in
+        development), means a package-scoped read of a declared target's
+        table in `main` (columns, collations, stats), which is not the
+        extract. EXTRACT_DESCRIBE_ORIGIN_REFUSED, on a 400 from the
+        proxy describe route, means the connection is
+        DuckDB, DuckLake or MotherDuck, which the route never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.  The EXTRACT_* messages name
+        the target as the model writes it (`credible.orders`) and the
+        extract's target, never a physical table.
+
+        MATERIALIZATION_REFUSED means a valid materialization declaration
+        this server will not build, and the body's `refusalReason` is the
+        refusal's `RefusedSource.reason`. Reserved: no route answers with
+        it today. The eligibility gate runs inside a materialization run,
+        after `POST …/materializations` has answered 201, so a refusal is
+        recorded on the run instead: as a `SourceFailure` with `refused`
+        and `refusalReason` on a run with `buildInstructions`, otherwise
+        in the run's `metadata.refusedSources`, or its `error` when
+        nothing else was left to build. `failures` holds one outcome per
+        address, so on a run with `buildInstructions` a refused source
+        whose address holds another outcome (a table an eligible source
+        built, another source's build failure, or another source's
+        refusal) is in `metadata.refusedSources` instead, with its own
+        reason, on a FAILED run too.
+
+        TABLE_OWNED_ELSEWHERE and TABLE_OWNERSHIP_UNVERIFIED, on a 409,
+        mean a build was refused before it wrote because its `name=` is
+        held by a table this package does not own, or because who holds
+        it could not be read; from dropping a materialized table
+        (`drop-materialized-table`), that the drop was refused for the
+        same reasons: the table is another's, or nothing proves it is
+        this package's.
+
+        TABLE_IN_USE, on a 409 from dropping a materialized table
+        (`drop-materialized-table`, or
+        `drop-storage-materialized-table`, where a loaded copy's bound
+        extract generation on the table counts), means the table may
+        still be read: a committed run of the package, of
+        any version, names a table with that name (other than the run the
+        caller named, unless that run is the one a version or the package
+        serves); a loaded copy of any package in the environment, or any
+        loaded version of one, is bound to a table with that name; a
+        registered version, loaded or not, or an unversioned package
+        binds a build manifest that names it (or that cannot be read); or
+        the warehouse refused the drop because other objects depend on
+        the table. Delete or replace that run, delete or rebind that
+        version or copy (archiving releases only a storage destination's
+        table), or drop those objects first; a manifest read that timed
+        out or met a server error is retried on the same server, while one
+        that is not there or not a manifest needs a readable binding or
+        the version removed. `heldBy` names the holder
+        when one package or version holds it; without it, the message
+        says what to do.
+
+        CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
+        manifest bind or a reload that names a `contractLocation`, means
+        the location holds no contract this server can use: nothing is
+        there, it is a directory or other non-file, it is over the size limit, what is there is not JSON or not
+        a contract, or a declared type in it is one the check cannot
+        declare; the message says which. A contract this release cannot
+        fully decode (an input it cannot read, or a later
+        `formatVersion`) is never refused: that part compiles live with
+        the warning `load-contract-unreadable`. Any other read failure (a
+        permission denial, or a timeout, network error or object store
+        408, 429 or 5xx that its retries with backoff did not clear) is a
+        500, a malformed location a 400
+        with no reason, and one outside the allowed roots 400
+        `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
+        the request names is recorded, so a location recorded before
+        stays in force: fix the location named (it must hold a contract a
+        publish or capture load returned) and send again. When the
+        recorded location can no longer be read either, run the capture
+        load (`reload=true&strict=true`) and name the location of the
+        contract it returns.
+
+        CONTRACT_LOCATION_NOT_ALLOWED, on a 400 from a placement
+        (publish), a dry run, a manifest bind or a reload that names a
+        `contractLocation`, means the location is not one this server may
+        read: it is outside its package storage and every
+        `contractLocationRoots` root, or it holds a `.` or `..` segment,
+        percent-encoding or a control character; the message says which.
+        Nothing is read or recorded. Name a location under an allowed
+        root. A location recorded earlier that the roots no longer admit
+        (after a `contractLocationRoots` change) is not refused: the
+        version compiles live, unchecked, with the warning
+        `load-contract-unreadable` saying so.
+
+        BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
+        materialization, means its body or build instructions are not a
+        run this package can take (a field of the wrong shape, an unknown
+        source, a table named twice, a ledger entry that does not fit);
+        the message names which. Retrying unchanged fails the same way.
+
+        MATERIALIZATION_CONFLICT, on a 409, means a materialization run
+        conflicts with another run or with the package's binding. Two of
+        its cases clear on their own, so retry later: a run already active
+        for the package, and a table another run is writing. Two do not
+        clear until something changes, so a retry fails the same way: an
+        auto-run of a package or version a host manifest serves (pass
+        `buildInstructions`, or clear the binding), and a run of a version
+        that is not latest touching the tables a `scope: package`
+        package's versions share (name tables of its own in
+        `buildInstructions`). The message says which. For a run already
+        active, `activeMaterializationId` and `activeVersion` name it.
+
+        MANIFEST_UNAVAILABLE, from `set-package-version-manifest` or the
+        deprecated `update-package` PATCH that names a `manifestLocation`
+        (on a versioned or an unversioned package), means the manifest
+        could not be fetched or bound, so nothing of it was applied: the
+        `manifestLocation` stays what it was (an unversioned package's
+        whole PATCH is undone, publisher.json included), and the package
+        or version serves what it served before. The message carries the
+        cause, and the status says whose it is: 400 nothing is at the
+        location, 422 what is there does not parse or is not a build
+        manifest (both the caller's input, so sending it unchanged fails
+        the same way), 503 a transient database error a retry may clear,
+        and 500 any other server-side failure.
+
+        SIMULATION_ACTIVE, on a 409, means the server runs simulated
+        materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
+        mode that makes no materialization write. It refuses a
+        materialization create, stop or delete, a materialized table
+        drop, a storage destination's table drop and file cleanup, a
+        version delete or archive, the delete of an environment or of a
+        package that has versions or run records, a publish of a version whose id a deleted version left run
+        records under, a watch-mode change, and a manifest binding
+        (`update-package` or `create-package` with a `manifestLocation`,
+        `set-package-version-manifest`). It fails the same way until the
+        server restarts without simulation.
+
+        Deliberately an open string rather than an enum. Generators render
+        an enum closed, so adding a second value here would break every
+        client generated before it -- on the one field whose purpose is to
+        grow. Callers must treat an unrecognized value as absent.
+
+        The package-version values let a caller tell "forgot to bump the
+        version" from "the model is broken", which share a status code:
+
+          * PACKAGE_VERSION_MISSING (400): a publish whose publisher.json
+            has no `version`.
+          * PACKAGE_VERSION_INVALID (400): such a publish whose `version`
+            is not a semantic version.
+          * VERSION_CONFLICT (409): that version is already published with
+            different content.
+          * PACKAGE_IS_VERSIONED (409): the package has published versions,
+            so it cannot be changed in place (a write, or registering a
+            directory under its name).
+          * PACKAGE_NAME_CASE_CONFLICT (409): a publish (or an environment
+            create's package list) names a package whose name differs only
+            in letter case from one the environment holds, its folder
+            included; the two would share a folder on a case-insensitive
+            file system. Publish under the existing spelling, or choose a
+            name that differs in more than case.
+          * PACKAGE_NOT_VERSIONED (409): a package update named a new
+            `location` for a package with no versions; new content from a
+            location is published as a version, not installed in place.
+          * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
+            again from a `location` on reload, which would discard a report
+            write or a package update's change to its settings.
+          * FILE_EXISTS (409): a report write with no `expectedHash` (a
+            create) found a file already at the path; another path may be
+            free. A stale `expectedHash` answers 409 with no `reason`.
+          * VERSION_IS_LATEST (409): the package's `latest` version cannot be
+            archived, or deleted while other versions remain.
+          * VERSION_IS_LAST_ACTIVE (409): the package's last version in
+            service cannot be archived, or deleted while archived versions
+            remain.
+          * VERSION_BUILDING (409): a materialization of the version is
+            running, so it cannot be archived or deleted yet.
+          * VERSION_ID_INVALID (400): a requested `versionId` is not a
+            semantic version.
+          * VERSION_NOT_LATEST (409): an auto-run of a version other than
+            `latest`, in a package whose versions share their tables. A
+            package with no `latest` yet refuses none.
+          * VERSION_NOT_FOUND (404): the package has no such version.
+          * VERSION_REGISTRY_UNBOUND (409): the environment's version
+            registry is not bound yet, so it cannot publish a version;
+            retry once the environment is added.
+          * VERSION_ARCHIVED (410): the version is archived.
+          * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
+            not be read when it loaded, so its skill sets and workflows
+            are not served until it reloads. Nor are the skills routes
+            and `get_skill` when it declares a `default` set, bundled
+            names included, because a `default` skill can replace a
+            bundled one.
+          * WORKFLOW_NOT_SERVED (404): the workflow routes name a workflow
+            the manifest declares and Publisher refuses, or any workflow
+            while the manifest's whole declaration is refused. The
+            message is the refusal, the same text as the package's
+            `workflow-not-served` warning for it, or of the package warning
+            that refuses the whole declaration.
+          * WORKFLOW_NOT_DECLARED (404): the workflow routes name a
+            workflow the manifest does not declare.
+          * SKILL_SET_NOT_SERVED (404): the skill set routes name a set the
+            manifest declares and Publisher refuses, or any set while the
+            manifest's whole declaration is refused. The message is the
+            refusal, the same text as the package's `skill-set-not-served`
+            warning for it, or of the package warning that refuses the whole
+            declaration.
+          * SKILL_SET_NOT_DECLARED (404): the skill set routes name a set
+            the manifest does not declare.
+          * ROLE_NOT_SERVING (403): the process runs with `role: build`,
+            which answers only the routes a host drives; send the request
+            to a process with `role: serve`.
+
+        Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
+        CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+        CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
+        EXTRACT_DECLARATIONS_UNREADABLE,
+        CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+        CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
+        RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
+        STORED_DATA_MISSING, ADMISSION_REFUSED, UNAVAILABLE,
+        CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
+        PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
+        INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
+        SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, COMPILE_SUPERSEDED, MODEL_REFUSED,
+        VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
+        EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
+        MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
+        TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
+        CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+        MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
+        VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
+        PACKAGE_NAME_CASE_CONFLICT,
+        PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
+        VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
+        VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+        VERSION_REGISTRY_UNBOUND,
+        SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
+        SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
+        ROLE_NOT_SERVING.
+    problems:
+      type: array
+      description: |
+        Present on the 400 answering ad-hoc query text that does not
+        compile: the compiler's problems, in the shape `/compile` returns.
+        Each `at.range` is located in the submitted `query` text, with
+        0-based lines and characters; `at.url` is omitted, since the text
+        has no document of its own. A problem produced by something the
+        server added to the text (an injected source filter) carries no
+        location.
+      items:
+        $ref: "#/components/schemas/CompileProblem"
+  required:
+    - message

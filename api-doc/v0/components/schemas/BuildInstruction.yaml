@@ -1,0 +1,90 @@
+BuildInstruction:
+  type: object
+  required: [sourceEntityId, materializedTableId, physicalTableName]
+  properties:
+    sourceEntityId:
+      type: string
+      description: Identifies which planned source this instruction is for
+        (matches PersistSourcePlan.sourceEntityId).
+    sourceID:
+      type: string
+      description:
+        Optional convenience echo of "sourceName@modelURL"; sourceEntityId
+        is authoritative.
+    materializedTableId:
+      type: string
+      description:
+        Caller-assigned surrogate id for the materialized table about to be
+        produced.
+    physicalTableName:
+      type: string
+      description: >-
+        Logical, fully-qualified (but unquoted) table name to create — an
+        optional dialect container path plus the table name, e.g.
+        `mydataset.engaged_events_<sourceEntityId>_v0`. The publisher dialect-quotes
+        each segment when it emits the DDL, so quote-requiring names (a
+        hyphenated BigQuery project id, a container path) are valid, and
+        echoes this logical name back in the manifest. Each segment is
+        case-exact, in the DDL and in every read of the table:
+        `analytics.orders` is `"analytics"."orders"` on Snowflake, never
+        `ANALYTICS.ORDERS`.
+    realization:
+      allOf:
+        - $ref: "#/components/schemas/Realization"
+      description: >-
+        Optional; absent means `COPY`, the only realization built.
+        `SNAPSHOT` is refused.
+    destination:
+      type: string
+      description: >-
+        An extract's instruction only: the storage destination over the
+        extract's target catalog, which its generation is written into
+        (see `ExtractInstruction`). On any other instruction it is refused
+        (400 `BUILD_INSTRUCTIONS_INVALID`, naming
+        `BuildInstruction.destination`): a stored table builds only in its
+        source's own connection, a managed database's included. An empty
+        or non-string value is refused (400 `BUILD_INSTRUCTIONS_INVALID`),
+        never read as absent.
+    generation:
+      type: integer
+      format: int64
+      minimum: 1
+      description: >-
+        The generation this build writes, for a table built in
+        generations (today an extract's): the suffix of its table's name
+        for a full generation, the next number of the address's one
+        sequence for an incremental one. Required on an extract's
+        instruction, here or as the deprecated `extract.generation`, and
+        refused (400) on any other. When both are sent they must be equal,
+        or the request answers 400. `extract.generation` is read as a
+        deprecated alias of this field: deprecated in 0.26.0, refusal
+        (400) planned for 0.27.0. A run that read it records a
+        `deprecated-extract-generation-alias` entry in its
+        `metadata.deprecations`.
+    extract:
+      $ref: "#/components/schemas/ExtractInstruction"
+      description: >-
+        The generation an
+        extract's build writes. Required on an extract's instruction and
+        refused (400) on any other; see `ExtractInstruction` for the
+        table name it requires and the write-once rule.
+    reseed:
+      type: boolean
+      default: false
+      description: >-
+        Rebuild this source from scratch even if it declares
+        `refresh="incremental"` and has a recorded `covered_through`
+        boundary: the build runs the ordinary full CTAS and the boundary is
+        re-derived from the table it writes. The escape hatch for a boundary
+        or a table that is no longer trusted.
+
+        Per-source rather than only per-request because re-seeding is a
+        per-source decision: a host may want one source rebuilt while the
+        rest advance by delta in the same run. OR-ed with the request-level
+        `reseed`, so either asks for this source to rebuild. Ignored for a
+        source that is not incremental (such a source is always built in
+        full).
+
+        Note `forceRefresh` is NOT how you ask for this, in any mode: it
+        only defeats skip-if-unchanged, which does not even run for an
+        orchestrated build.

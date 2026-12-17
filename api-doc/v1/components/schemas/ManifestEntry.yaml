@@ -1,0 +1,181 @@
+ManifestEntry:
+  description: "One source a run built, and the table it landed in. An external manifest, the file
+    `manifestLocation` names, is a JSON array of these with the read-only fields left out (`lateRows` and
+    `mergeKeyNotUnique` are not read-only: a host passes them through exactly as Publisher wrote them): each entry carries the
+    table's address (`tableName`, and `connectionName` or `destinationName`), `sourceEntityId` and `sourceName`,
+    and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
+    `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
+    `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
+    which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
+    built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
+    build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
+    `tableId` when it binds the file; a run's manifest carries `tableId` on every entry. A stored entry a run
+    built also carries `builtAddress`, which a host echoes unchanged."
+  allOf:
+    - $ref: "#/components/schemas/TableAddress"
+    - type: object
+      required:
+        - sourceEntityId
+        - sourceName
+      properties:
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The generation of a table built in generations (today an
+            extract's), as the build instruction chose it: required on an
+            extract's entry, which `ExtractManifestFields` names no
+            generation in. Publisher orders nothing by it: a host may bind
+            an older generation again (a rollback to the last good table)
+            by echoing its entry.
+        extract:
+          $ref: "#/components/schemas/ExtractManifestFields"
+          description: >-
+            Present exactly when the entry is one generation of an
+            extract's table: written by the build, stored and echoed unchanged
+            by the host. See `ExtractManifestFields` for what the rest of
+            such an entry carries.
+        sourceEntityId:
+          type: string
+          description: Content address of the source definition; the identity across plan, instructions, manifest and bindings.
+        builtAddress:
+          type: string
+          description: "From 0.26.0: the content address (`sourceEntityId`) the table was built at, written by every build of a
+            stored table, a persisted view or query, and a rollup. Not read-only: a host stores it and echoes it
+            unchanged, never computing or editing it, and never files an entry under another `sourceEntityId`. A
+            bind declines an entry whose `builtAddress` is not its `sourceEntityId`: its table was built for another
+            definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
+            follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`. An entry without it binds as
+            before. Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
+        sourceName:
+          type: string
+        modelPath:
+          type: string
+        kind:
+          $ref: "#/components/schemas/StoredKind"
+          description: "What declared the source, as on `BuildPlanEntry.kind`: `persist`, `materialize`, `view`, `query`, or
+            `rollup` for a synthesized rollup."
+        tableId:
+          type: string
+          readOnly: true
+          description: "The physical table's stable identity across the runs that write it; `tableName` is its name
+            in the warehouse. Present on every entry of a run's manifest; `drop-table` takes it."
+        callerTableId:
+          type: string
+          description: "The caller's own id for the table, from the build instruction that made it; absent for a run with `mode:
+            auto`."
+        columns:
+          type: array
+          description: The built table's columns.
+          items:
+            $ref: "#/components/schemas/Column"
+        rowCount:
+          type: integer
+          format: int64
+          description: Rows in the built table. Absent when not counted.
+        buildDurationMs:
+          type: integer
+          readOnly: true
+          description: How long this source's build took, in milliseconds.
+        scannedBytes:
+          type: integer
+          format: int64
+          readOnly: true
+          description: Warehouse bytes the build scanned, as the backend reported them, an extract's full build from its
+            origin included. Absent when not reported (a chained extract's build reads no warehouse).
+        upstreamReuse:
+          readOnly: true
+          type: string
+          enum:
+            - reused
+          description: "For a source that reads another persisted source: `reused`, every persisted upstream was read from its
+            materialized table, so the rows are consistent with those snapshots. A chained build (an extension with its
+            own table) never recomputes an upstream it reads through a named source; one that would is refused. A
+            query-shaped source over a `#(materialize)` source is not a chained build: it is built from the
+            warehouse, carries no `upstreamReuse`, and its rows can differ from that source's snapshot. Neither is an
+            extension whose walk to its nearest stored ancestor first passes a source that opts out with `#@ -persist`:
+            it is built from the warehouse. A query-shaped source that refines a
+            `#@ persist` or `#(materialize)` source inline in its own statement names no source over it, so it is
+            built from the warehouse and its rows can differ from that source's snapshot. Absent for a source that
+            reads no persisted upstream."
+        dataAsOf:
+          type: string
+          format: date-time
+          description: "The moment the table's rows reflect: when the build read the warehouse. A run sets it. An external manifest may carry it, as the run's manifest
+            reported it, and must on an extract's entry, whose age is measured from it (`ExtractManifestFields`). On any other
+            entry Publisher reads a supplied `dataAsOf` the same way, as the table's age anchor: its freshness window is
+            measured from it and the path report shows it, as v0's `ManifestEntry.dataAsOf` is read."
+        freshness:
+          $ref: "#/components/schemas/Freshness"
+          readOnly: true
+          description: "The freshness objective the entry was built under, resolved as on `BuildPlanEntry.freshness`.
+            It never carries `maxSeconds`, and enforcement never reads it: the declaration alone decides a table's
+            freshness, and one a host sends is ignored."
+        incremental:
+          $ref: "#/components/schemas/IncrementalBoundary"
+          readOnly: true
+        refreshed:
+          readOnly: true
+          type: string
+          enum:
+            - delta
+            - full
+            - none
+          description: 'What this run did to the table of a source declaring `refresh="incremental"`: advanced it in place by a
+            bounded range (`delta`), rebuilt it (`full`, which every fallback such as a missing boundary or `reseed`
+            also reports), or applied nothing because the watermark had not moved (`none`; the boundary in
+            `incremental` stays in force). Present exactly when the source refreshes incrementally.'
+        lateRows:
+          type: object
+          required:
+            - count
+            - from
+            - to
+          description: "For a source this run advanced by a delta (`refreshed: delta`): rows the source holds below
+            where the delta started reading that the stored table lacks. A delta reads from the newest watermark the
+            table holds (less the source's `lookback=`), so a row stamped below that, landing after the rows above
+            it were stored, is never read, and the table undercounts it until it is rebuilt. The check reads one
+            window directly below the delta's start, as wide as the delta's own range and capped, for a date or
+            timestamp watermark, at seven days or the source's `lookback=`, whichever is longer. Carried until the
+            source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
+            added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
+            last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
+            bound, the version warns with code `incremental-late-rows`. Not read-only: an external manifest
+            carries it, and a host passes it through exactly as Publisher wrote it, never computing or editing it;
+            one the host leaves out drops the warning. The same field as v0's."
+          properties:
+            count:
+              type: integer
+              format: int64
+              description: Source rows in the window the stored table lacks.
+            from:
+              type: string
+              description: "Where the window starts (inclusive), as the watermark's value: ISO-8601 for a date or
+                timestamp, decimal text for a number."
+            to:
+              type: string
+              description: "Where it ends (inclusive): the delta's lower bound, spelled as `from` is. The delta reads that
+                value itself, so no row at it is counted."
+        mergeKeyNotUnique:
+          type: object
+          required:
+            - mergeKeys
+          description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
+            found one key on more than one row of the source. A delta that read a repeated key was rolled back and
+            the table rebuilt in full (`refreshed: full`), or a rebuilt table held a key twice, so no boundary was
+            recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
+            that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
+            warning `incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
+            replica. On an entry the run carried without building the source, it is the earlier build's finding,
+            carried as it was, not a check this run made. Not read-only: every replica builds the warning from the
+            bound manifest's field, so an external manifest carries it, and a host passes it through exactly as
+            Publisher wrote it, never computing or editing it; one the host leaves out drops the warning. Absent
+            when the key held, when the check could not run, and for a source with no `merge_key=`. The same field
+            as v0's."
+          properties:
+            mergeKeys:
+              type: array
+              items:
+                type: string
+              description: The source's `merge_key=` dimensions, in declared order.

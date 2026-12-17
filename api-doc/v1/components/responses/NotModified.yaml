@@ -1,0 +1,7 @@
+NotModified:
+  description: The representation matches `If-None-Match`; there is no body.
+  headers:
+    X-Request-Id:
+      $ref: "#/components/headers/RequestId"
+    ETag:
+      $ref: "#/components/headers/ETag"

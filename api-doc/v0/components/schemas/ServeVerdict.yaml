@@ -1,0 +1,240 @@
+ServeVerdict:
+  type: object
+  description: >-
+    One materialized source's serve verdict: whether queries are answered
+    from its table. `reason` is an open string, so a later release can add
+    one; treat an unknown value as `live` for an unnamed cause.
+  required: [sourceName, sourceID, origin, tier, verdict, message]
+  properties:
+    freshnessWindow:
+      type: string
+      description: >-
+        A planned table's freshness window, as declared (`"1h"`). Absent
+        when it has none. Freshness design v1 resolves it from the
+        table's own `freshness.window`, else the package default
+        (`materialization.freshness.window`).
+    freshnessOrigin:
+      type: string
+      enum: [table, package]
+      description: >-
+        Where `freshnessWindow` came from: the table's own declaration
+        (`table`) or the package default (`package`). Absent with no
+        window.
+    freshnessState:
+      type: string
+      enum: [fresh, stale, expired]
+      description: >-
+        The bound table's state now: `fresh` inside its window, `stale`
+        past it and inside its bound, `expired` past its bound
+        (docs/freshness.md). Absent while no table is bound.
+    nextDueAt:
+      type: string
+      format: date-time
+      description: >-
+        When the table's next refresh is due: under the package schedule,
+        the first fire after the table was last built, so a missed fire
+        stays past due until a run builds it; else the instant its data's
+        age reaches its window (in the past when it is due now). Absent
+        when nothing here makes it due: no window and no schedule (a
+        table built once), or a schedule this server does not arm (its
+        scheduler is off, a host owns the binding, or the policy
+        disarms it, as a window beside it does).
+    lastSkipReason:
+      type: string
+      description: >-
+        Why this server's last run skipped the table's due refresh:
+        `inputs_unchanged`, a table built only from the package's own
+        stored tables, none of which had new data since its build. An
+        open string: a later release may add a reason. Cleared once a run
+        builds the table; absent when no refresh was skipped. Kept in
+        memory, so a restart clears it. Each skip is also logged as
+        `materialization.refresh.skipped`.
+    sourceName:
+      type: string
+      description: >-
+        The source's name. A rollup's is generated and names no source in
+        any model file; its message names the base it pre-aggregates.
+    sourceID:
+      type: string
+      description: The source's identity, `name@modelURL`.
+    modelPath:
+      type: string
+      description: The model file that declares it.
+    origin:
+      type: string
+      description: >-
+        The mechanism that declared the stored source: `materialize` for
+        `#(materialize)` or `#@ persist` on a source (read as
+        `#(materialize)` since 0.25.0; earlier releases reported `persist`),
+        `persist` for a source whose `#@ persist` cannot be attributed to
+        its own statement or a source it is built on,
+        `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
+        `query` for the same on a named `query:`, `rollup` for a rollup the publisher
+        synthesized (`#(rollup)`), and `extract` for an `#(extract)` (since
+        0.25.0). A string,
+        not an enum, so a new kind of variant needs no client change.
+    tier:
+      type: string
+      description: >-
+        Where its table lives: `database` (the source's own connection's
+        database), or `extract` (an `#(extract)`'s managed DuckLake
+        catalog; its verdict is `serves` while a generation of it is
+        bound that its readers accept, within its `freshness.max=`,
+        else `awaiting_build`, and its queries are never answered
+        live), in a dry run's preview and, since 0.25.0, in a served
+        package's `serveVerdicts` too. An extract refused at load has no
+        verdict; its `MaterializationItem` says why.
+    verdict:
+      type: string
+      description: >-
+        `serves`: its table is bound and queries can be answered from it.
+        `awaiting_build`: nothing is bound yet; queries are answered from
+        its table once a build binds it (unlike a `*-not-built` package
+        warning, which names a declaration that is refused and is never
+        built here). `live`: no query is answered from it, for `reason`,
+        until something changes. `extract`: a stored source refused
+        because it reads an extract's reader (`RefusedSource.reason`
+        `extract_reader_stored`), which has no table of its own and whose
+        queries are answered from the extract's copy, never live; it
+        carries no `reason` and no `fixes` (releases before 0.23.0 said
+        `live` with `reason` `refused`).
+    reason:
+      type: string
+      description: >-
+        For a `live` verdict, why: `refused` (the plan refused to build it),
+        `unreachable` (no source on the package's published surface
+        reads it), `row_level_gate` (every query through it carries an
+        `#(authorize)` or `#(access_filter)` gate its table cannot keep
+        yet), `stale` (its table is past its freshness bound: its
+        `freshness.max`, else twice its window; a table past only its
+        window still serves, marked stale),
+        `connection_cannot_hold_table` (database, on a connection whose
+        type creates no tables), `materialization_off` (a
+        `#(materialize)` source, which only the served copy reads, in a
+        package none of whose model files has a served copy: every one
+        is a notebook or a report), `served_copy` (a source the served copy
+        reads, `#(materialize)` or `#@ persist`, whose table is bound and
+        built, but no model's served copy re-roots it, so its queries are
+        answered live; `notServedIn` says where and why),
+        `contract_missing` (bound, but its manifest entry carries no
+        column contract, `ManifestEntry.contract`: built before contracts
+        were recorded, or by an older worker), `incompatible` (bound, but
+        the table no longer matches the contract its build recorded: a
+        column gone, retyped or recollated since, or the source of a
+        substituted table now declaring another type; `incompatibility`
+        says what). Both judge the table itself, never anything local to
+        one worker: a catalog read that failed or timed out leaves the
+        table unread (answered live, read again), never `incompatible`.
+        Both are non-terminal and never a plan-time refusal: a rebuild
+        fixes them, and a source with either counts as stale, so the next
+        build rebuilds it in full. `upstream_unread` is no longer a
+        serve verdict since 0.25.0, and stays in the enum for older
+        servers: a table whose upstream could not be read keeps serving
+        within its freshness bound when this process holds an earlier
+        reading of that upstream, and otherwise its source is refused
+        at plan (`RefusedSource.reason` `upstream_unread`) and answered
+        live. Each names the generation it judged in
+        `table`, so a consumer drops a verdict about a table it has since
+        replaced. An open set.
+    table:
+      type: object
+      required: [physicalTableName]
+      description: >-
+        With `contract_missing` or `incompatible` (or, from an older
+        server, `upstream_unread`): the
+        table generation the verdict judged, its `physicalTableName` and the `builtAt` its
+        entry carried (absent when the entry carried none).
+      properties:
+        physicalTableName:
+          type: string
+        builtAt:
+          type: string
+          format: date-time
+    incompatibility:
+      type: object
+      required: [code, columns]
+      description: >-
+        With `incompatible`: what changed (`column_gone`,
+        `column_retyped`, `collation_changed` or `declared_moved`; an
+        open set. `upstream_altered` is no longer produced since 0.25.0,
+        and stays for older servers) and the columns it changed. A
+        query's failed read of a table never makes it `incompatible`: it
+        leaves the table unread, answered live, until the package's
+        rebind reads its catalog and holds it to its contract.
+      properties:
+        code:
+          type: string
+        columns:
+          type: array
+          items:
+            type: string
+    notServedIn:
+      type: array
+      items:
+        $ref: "#/components/schemas/NotServedIn"
+      description: >-
+        Each model file whose served copy holds this source (declares or
+        imports it) but does not read its table, sorted by model, the same
+        for a `#(materialize)` source and a `#@ persist` one. Present
+        exactly when some model that holds the source does not read its
+        table. With a `served_copy` reason it lists every such model (a
+        model whose whole copy is off lists every stored source it holds,
+        not only the one whose join failed it; a source no model's copy
+        holds lists its declaring model, `not_rerooted`). On a `serves`
+        verdict it lists the models that answer the source's queries
+        live while another model serves it, so a consumer must read it:
+        `serves` alone does not mean every model reads the table. Absent
+        while a served copy has yet to compile. Read from the same compile
+        of record as the `served-copy-not-served` warnings, never by
+        running a query.
+    message:
+      type: string
+      description: What the verdict means for this source, in a sentence.
+    fixes:
+      type: array
+      items:
+        type: string
+      description: For a `live` verdict, the changes that would let it serve.
+    servePath:
+      type: string
+      description: >-
+        On a dry run: the path that will answer queries on this source,
+        judged by compiling the package's served copy over bindings
+        declared from the plan's output columns (no table is built):
+        `served_copy` (the served copy re-roots it on its table, or reads
+        it through a base it re-roots), `rollup` (a rollup the rollup leg
+        reads), `extract` (an `extract` verdict: the extract's copy it
+        reads), or `live`, with `servePathReason`. An open string, so a
+        later release can add a path; treat an unknown value as `live`.
+    servePathReason:
+      type: string
+      description: >-
+        Why the path is what it is, when that is not the source's own
+        table. With a `live` `servePath`: `refused` (the plan refused it),
+        `inherited_gate` (a row-level gate declared on a base the served
+        copy replaces, which it cannot graft), the served copy's reason
+        for leaving the source as written (`column_types`,
+        `fields_not_carried`, `read_terms_not_kept`, `compile_failed`, and
+        the like), the verdict's own `reason`, or `not_rerooted` when none
+        names one. With a `served_copy` `servePath`: `through_base` (an
+        extension of a re-rooted source, left as written, which reads that
+        source's table by name, a plan-refused one with `readsThrough`
+        included). An open string.
+    readsThrough:
+      $ref: "#/components/schemas/ReadsThrough"
+      description: >-
+        With a `refused` reason: present when the source has no table of
+        its own but the served copy answers its queries from the table of
+        a stored source it refines (by `extend` or rename, never across a
+        query), with that source's row-level gate applied, so a query on
+        it reports `path.servedBy.kind: materialized` with
+        `via: served_copy`. `verdict` and `reason` still describe its own
+        table, which is never built. Read off the compiled served copies
+        and the build plan as they stand, never by running a query; absent
+        when no served copy reads it through a base (the base is reached
+        across a query, the served copy declines the base or the source
+        itself for a gate, or the copy has yet to compile). On a dry run
+        it is judged from the preview's served copy, compiled over
+        bindings declared from the plan, as `servePath` is, and such a
+        source's `servePath` is `served_copy` with `servePathReason`
+        `through_base`.

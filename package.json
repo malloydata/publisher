@@ -10,6 +10,9 @@
     "node": ">=24"
   },
   "scripts": {
+    "postinstall": "bun scripts/api-doc.mjs",
+    "api-doc": "bun scripts/api-doc.mjs",
+    "api-doc:check": "bun scripts/api-doc.mjs --check",
     "clean": "bunx rimraf -g **/node_modules **/dist",
     "build:sdk": "cd packages/sdk && bun run build",
     "build:app": "cd packages/app && bun run build ",

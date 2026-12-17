@@ -1,0 +1,39 @@
+Workflow:
+  type: object
+  readOnly: true
+  description: >-
+    A workflow a package declares, resolved to its instructions and every
+    skill set it lists, whole. Adopt it only when the user asks for it by
+    name.
+  properties:
+    name:
+      type: string
+    description:
+      type: string
+    instructions:
+      type: string
+      description: The instructions file's Markdown, at most 16 KiB.
+    skillSets:
+      type: array
+      description: >-
+        Every skill set the workflow lists, whole, in the order the manifest
+        lists them. Each is byte-identical to the set route's reply minus
+        `source`.
+      items:
+        $ref: "#/components/schemas/SkillSet"
+    warnings:
+      type: array
+      description: >-
+        A `skill-shadowed` finding for each skill name two of its sets both
+        hold, whose first-listed set's copy an installer keeps. Each set's
+        own findings travel on that set.
+      items:
+        $ref: "#/components/schemas/PackageWarning"
+    source:
+      $ref: "#/components/schemas/ServedSource"
+  required:
+    - name
+    - instructions
+    - skillSets
+    - warnings
+    - source

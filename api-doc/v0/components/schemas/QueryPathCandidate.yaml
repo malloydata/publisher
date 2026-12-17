@@ -1,0 +1,88 @@
+QueryPathCandidate:
+  type: object
+  description: A materialized table that could have answered the query.
+  required: [tableId, kind, outcome]
+  properties:
+    tableId:
+      type: string
+    kind:
+      $ref: "#/components/schemas/QueryPathTableKind"
+    origin:
+      type: string
+      enum: [persist, materialize, view, query, rollup]
+      description: >-
+        The mechanism that declared the table, as `PersistSourcePlan.origin`
+        names it. `kind: materialized` is `persist` or `materialize`.
+        Absent when `kind` is `live`, or when the table's mechanism is not
+        known.
+    sourceName:
+      type: string
+      description: >-
+        The source the table materializes; for a rollup, the source it
+        rolls up, as `QueryPathNearby.sourceName`. A name to say to a
+        person, beside `tableId`, which is the table's identity. Absent
+        for a persisted view's or named query's table (the query's
+        `viewName` names it), for a source the caller cannot list, and
+        when the source is not known.
+    grain:
+      type: array
+      description: >-
+        For a rollup: the dimensions it groups by, the ones a query may
+        name (a `private` or `internal` grain dimension is left out), so
+        two rollups of one source can be told apart ("the rollup of
+        `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+        rollup of a source with a row-level gate or one read past an entry
+        point's gate, used or skipped (a gate's fields are grain
+        dimensions, and the report never names what a gate reads), and for
+        any other kind of table.
+      items:
+        type: string
+    outcome:
+      type: string
+      enum: [used, skipped]
+      description: "`used`, the table answered; `skipped`, it could not, and `reason` says why. A rollup the rollup leg tried carries that rollup's own `reason` and `detail`, so two rollups of one source skipped for different reasons report each its own; one the leg never tried carries the leg's."
+    reason:
+      $ref: "#/components/schemas/SkipReason"
+    code:
+      type: string
+      description: >-
+        For a `NOT_SERVED` skip, the serve verdict's reason the table
+        answers no query, from the same set as `QueryPathWarning.code`;
+        for a table only the served copy reads, `served_copy`
+        also when the served copy declined this query whole, such as
+        when it does not re-root the queried source (the
+        `served-copy-not-served` package warning says why). Always
+        snake_case. An open set. Absent on any other outcome, on a
+        `NOT_SERVED` skip whose verdict is not known, and on a
+        table the served copy declined for this query alone (its
+        `detail` says why).
+    detail:
+      type: string
+      description: >-
+        For a skip, the specifics, for a person, in the caller's own terms:
+        for example the field path or aggregate in the query that a rollup
+        cannot reproduce, or the field path of the queried source whose
+        comparison a stored table does not reproduce. Never a table,
+        dataset, project or connection name, and never an internal error
+        message (a compile error against the stored form, a run-time
+        storage error), which can name storage paths or synthesized
+        sources; those skips carry no detail. Absent when `outcome` is
+        `used`.
+    declineCode:
+      type: string
+      description: >-
+        For a skip a serving leg declined, the leg's own decline code: which
+        check of which leg declined the table, for example
+        `served_copy_filter_comparison` (the served copy, over the
+        query's own filters), `served_copy_result_order_comparison` (over
+        what the result groups or orders by),
+        `served_copy_row_scope_comparison` (over the source's row scope),
+        `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+        `code`, which a `NOT_SERVED` skip of the served copy reports as
+        `served_copy` whichever check declined. Always snake_case. An
+        open set: treat a code you do not know as a decline like any
+        other. Absent when `outcome` is `used`, and on a skip no leg
+        declined by code (a table not built, stale, or skipped by the
+        router before any leg tried it).
+    comparison:
+      $ref: "#/components/schemas/QueryPathComparison"

@@ -1,0 +1,13 @@
+FieldRollup:
+  type: object
+  readOnly: true
+  description: >-
+    One rollup the build plan stores a measure in: a `BuildPlanEntry`
+    with `kind: rollup` whose `rollup.measureNames` names it.
+  required: [grain]
+  properties:
+    grain:
+      type: array
+      items:
+        type: string
+      description: The entry's `rollup.grainDimensionNames`.

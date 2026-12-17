@@ -1,0 +1,42 @@
+UpstreamTableSchema:
+  type: object
+  required: [connectionName, table]
+  description: >-
+    One warehouse table a persist source's build reads, with its columns'
+    types as the warehouse's own catalog names them (`NUMERIC(12,4)`,
+    `FLOAT64`, `DOUBLE`), read when the package was loaded. Exactly one of
+    `columns` and `unread` is present.
+  properties:
+    connectionName:
+      type: string
+      description: The Malloy connection the table is read through, as in `TableRead`.
+    table:
+      type: string
+      description: The table path exactly as the model wrote it, as in `TableRead`.
+    dialect:
+      type: string
+      description: >-
+        The dialect of the connection the types are named in (`snowflake`,
+        `postgres`, `standardsql`, `duckdb`, ...): one type name means
+        different types on different dialects (Snowflake's `FLOAT` is a
+        double, DuckDB's a 4-byte float). Present with `columns`.
+    columns:
+      type: array
+      description: Each column, in catalog order, with its native type.
+      items:
+        type: object
+        required: [name, nativeType]
+        properties:
+          name:
+            type: string
+          nativeType:
+            type: string
+    unread:
+      $ref: "#/components/schemas/UnreadReason"
+      description: >-
+        Why the table has no columns here. `not_found`, `ambiguous` and
+        `unparseable` are stable and fold into the address. A failed read
+        (`connection_failed`, `timed_out`, `catalog_query_failed`,
+        `not_read`) means no earlier reading of the table was known in
+        this process; the plan refuses each source that reads it
+        (`upstream_unread`), so no address folds it.

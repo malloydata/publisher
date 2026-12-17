@@ -1,0 +1,13 @@
+MaterializationMode:
+  type: string
+  enum: [simulated, local, draft, published]
+  description: >-
+    How a package's tables came to be, so a reader never mistakes one kind
+    for another. `local`: an unversioned package (a watched one, or one
+    installed in place) whose tables this server builds itself.
+    `published`: a published version, or a package whose tables a host's
+    manifest bound. `simulated`: a package simulated materialization
+    serves, its tables predicted and never built, every query routed to
+    one answered from live.
+    `draft` is reserved for a later release. A client must accept a value
+    it does not know.

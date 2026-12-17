@@ -1,0 +1,20 @@
+Schema:
+  description: A schema name in a Connection.
+  type: object
+  properties:
+    name:
+      type: string
+      description: Name of the schema
+    default:
+      type: boolean
+      description: Whether this schema is the default schema
+    hidden:
+      type: boolean
+      description: Whether this schema is hidden
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+      readOnly: true
+      description: The version that answered, on a read under a version; absent at environment scope.
+  required:
+    - name
+  readOnly: true

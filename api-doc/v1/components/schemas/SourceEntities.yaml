@@ -1,0 +1,48 @@
+SourceEntities:
+  type: object
+  readOnly: true
+  description: What a model states about one source. See `ModelEntities.sources`.
+  required:
+    - modelPath
+    - name
+    - joinOnly
+    - agentHidden
+    - queryable
+  properties:
+    modelPath:
+      type: string
+      description: "The model file the facts are filed under: the reporting model, or, for a `joinOnly` source declared in
+        another file, that file."
+    name:
+      type: string
+      description: The source's name. Dotted (`orders.customer`) for a source that exists only inside a join.
+    joinOnly:
+      type: boolean
+      description: "Reached only through a join. Only its gates with `route: authorize` are reported."
+    doc:
+      type: string
+      description: The source's own `#(doc)` text, when it has any.
+    agentHidden:
+      type: boolean
+      deprecated: true
+      description: Always false since 0.23.0, when `#(agent-hidden)` stopped having any effect; removed no earlier than
+        0.24.0.
+    queryable:
+      type: boolean
+      description: Whether this server runs a query against the source directly. False for a source outside the package's
+        query surface.
+    servedSource:
+      $ref: "#/components/schemas/EntitySourceAddress"
+      readOnly: true
+    gates:
+      type: array
+      description: "The source's effective access gates, `#(authorize)` and `#(access_filter)` alike, told apart by each
+        gate's `route`: file-level ones first, then its own, `authorize` before `access_filter`. Absent when the
+        source has no gate."
+      items:
+        $ref: "#/components/schemas/EntityGate"
+    table:
+      $ref: "#/components/schemas/EntityTable"
+      description: The warehouse table the source reads, the same for every field of the source. Absent when the source is not
+        a table (a query or a SQL source).
+      readOnly: true

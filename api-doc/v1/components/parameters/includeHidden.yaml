@@ -1,0 +1,7 @@
+includeHidden:
+  name: includeHidden
+  in: query
+  schema:
+    type: boolean
+    default: false
+  description: Also return files and sources the package's `index.malloy` does not expose.

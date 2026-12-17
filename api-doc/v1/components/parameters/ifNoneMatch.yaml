@@ -1,0 +1,7 @@
+ifNoneMatch:
+  name: If-None-Match
+  in: header
+  required: false
+  schema:
+    type: string
+  description: An `ETag` from an earlier read. When the representation still matches, the answer is 304 with no body.

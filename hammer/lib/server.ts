@@ -48,9 +48,7 @@ export async function buildServerIfNeeded(
       const builtAt = statSync(distEntry).mtimeMs;
       const sourceAt = Math.max(
          newestMtimeMs(path.join(serverDir, "src")),
-         existsSync(path.join(repoRoot, "api-doc.yaml"))
-            ? statSync(path.join(repoRoot, "api-doc.yaml")).mtimeMs
-            : 0,
+         newestMtimeMs(path.join(repoRoot, "api-doc")),
       );
       if (builtAt >= sourceAt) {
          log.ok(`reusing existing server build (${distEntry})`);

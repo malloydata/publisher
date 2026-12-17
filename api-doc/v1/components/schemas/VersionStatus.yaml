@@ -1,0 +1,157 @@
+VersionStatus:
+  type: object
+  description: "This server's serving state for one version right now. The same schema in two reads: per version under
+    `GET /status`, and for one version at `GET …/versions/{versionId}/status`, where its status-only fields are also
+    present. Reading it never loads the version."
+  required:
+    - resource
+    - versionId
+    - status
+  properties:
+    resource:
+      $ref: "#/components/schemas/ResourcePath"
+      description: The path of this version's own status read, `…/versions/{versionId}/status`.
+      readOnly: true
+    versionId:
+      $ref: "#/components/schemas/VersionId"
+    status:
+      $ref: "#/components/schemas/DerivedState"
+      description: "The version's one serving state on this server, which is also what a content read will cost, a
+        `DerivedState`. `ready`: a compiled copy answers queries here now, even
+        while a recompile runs. `in_progress`: the first load is in progress and nothing answers yet; the 200
+        carries `Retry-After`. `not_started`: this server knows the version but has not loaded it, or unloaded it
+        (`:unload`); the next content read or `:load` loads it. `failed`: the last load failed and nothing answers;
+        `error` says why, and `/status` names it under `loadErrors`. A content read or `:load` of a `failed` version
+        tries the load again, so a fixed dependency recovers with no other step, and answers 424
+        `VERSION_LOAD_FAILED` when it fails again. Memory state is not on the version's record: `Version` carries
+        none of it."
+    loadingStartedAt:
+      type: string
+      format: date-time
+      description: When the load or recompile in progress began. Absent when none is.
+      readOnly: true
+    lastReadAt:
+      type: string
+      format: date-time
+      description: When a request last read this version here.
+      readOnly: true
+    inFlightQueryCount:
+      type: integer
+      description: Queries running against this version right now.
+    compiledFrom:
+      type: string
+      enum:
+        - compile
+        - cache
+      description: Whether the served models came from a fresh compile or from the compiled-model store.
+    compiledAt:
+      type: string
+      format: date-time
+      description: When the served models were compiled.
+      readOnly: true
+    schemaAsOf:
+      type: string
+      format: date-time
+      description: When the warehouse schema the served models carry was read. Equals `compiledAt` when that compile read
+        the warehouse's schemas, as a `:reload` always does (it bypasses the schema cache); earlier when the compile
+        reused cached schemas.
+      readOnly: true
+    compiledModelBytes:
+      type: integer
+      format: int64
+      description: Serialized size of the compiled-model entry, the cheapest honest memory proxy.
+    manifestBinding:
+      $ref: "#/components/schemas/ManifestBinding"
+      readOnly: true
+    serveVerdicts:
+      type: array
+      readOnly: true
+      description: >-
+        One verdict per table the version plans, of every kind and both
+        mechanisms, as THIS server serves it now: a stored table
+        (`#(materialize)`, a persisted view or query, a rollup) and an
+        extract (`#(extract) into=`) alike, refused ones included. Each
+        says whether readers are answered from its table and, when not,
+        why. An extract's row also carries its generation facts
+        (`generation`, `manifestGeneration`, and the full `extract`
+        detail), which a control plane's activation gate reads
+        (`ExtractStatus` says how). Publisher is one replica; a control
+        plane aggregates the rows of every serving replica. Present on a
+        loaded version that plans a table; absent otherwise. Replaces
+        the `extracts` list of earlier drafts.
+      items:
+        $ref: "#/components/schemas/ServeVerdict"
+    materializationDigest:
+      $ref: "#/components/schemas/MaterializationDigest"
+      readOnly: true
+    stale:
+      type: boolean
+      description: True while the version serves a model older than its content because the newer content failed to
+        compile; `status` stays `ready` and `error` says why. As `LoadError.stale` on `/status`.
+    unrecoverable:
+      type: boolean
+      description: "True while this version's own DuckDB sandbox answers 503 `CONNECTION_UNRECOVERABLE` and this
+        server will not reopen it until it restarts or is redeployed. Absent otherwise, as `stale` is. As
+        `WarehouseHandleStatus.unrecoverable` on a connection or destination; `GET /health/liveness?strict=true`
+        fails exactly while one is true."
+    error:
+      description: "Present when the last load or compile failed: with `status: failed`, why nothing answers; with `stale`,
+        why the newer content did not compile while the last good compile keeps serving. Absent otherwise.
+        `failedAt` is when it failed."
+      allOf:
+        - $ref: "#/components/schemas/EmbeddedError"
+        - type: object
+          required:
+            - failedAt
+            - reason
+          properties:
+            failedAt:
+              type: string
+              format: date-time
+              readOnly: true
+              description: When the load or compile failed.
+            reason:
+              type: string
+              enum:
+                - COMPILE_ERROR
+                - CONNECTION_AUTH_FAILED
+                - CONNECTION_FAILED
+                - CONNECTION_NOT_FOUND
+                - CONNECTION_SETUP_CRASHED
+                - INTERNAL
+              description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
+                locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
+                the load reads refused its credentials, could not be reached or does not exist;
+                `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
+            problems:
+              type: array
+              description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
+                failure has no location.
+              items:
+                $ref: "#/components/schemas/Problem"
+    loadId:
+      type: string
+      description: "On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+        `:reload`; left out of `GET /status`. An opaque identifier minted per load, which moves on every load and
+        reload whether or not content changed. Not a `revision`: never send it as `If-Match`."
+    contentHash:
+      type: string
+      description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+        `:reload`; left out of `GET /status`. SHA-256 (hex) over the model, workflow and skill files being served; for
+        a live package, whose version is always `live`, the receipt that an edit is served.
+    bindings:
+      type: array
+      description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answers of `:load` and
+        `:reload`; left out of `GET /status`. What this version serves per source.
+      items:
+        $ref: "#/components/schemas/Binding"
+    warnings:
+      type: array
+      description: On a version's own status read and in the answers of `:load` and `:reload`, while a compiled copy is
+        served; left out of `GET /status`. Non-fatal findings from the compile being served, as the version's
+        `publisher.json`, models and reports produced it. Every load and reload computes them again, which is why
+        they are here and not on the version's record.
+      items:
+        $ref: "#/components/schemas/Problem"
+  readOnly: true

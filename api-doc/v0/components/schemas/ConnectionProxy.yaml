@@ -1,0 +1,19 @@
+ConnectionProxy:
+  type: object
+  description:
+    Optional network proxy through which the connection is reached. Applies to
+    any connection type whose database is not directly reachable (e.g. behind a
+    bastion). The proxy is established below the driver, so the driver connects
+    to a local endpoint transparently. Modeled as a discriminated union on
+    `type` so additional proxy mechanisms can be added later. The trust
+    control is host-key pinning (fail-closed); a proxy is authorized by
+    whoever configures the connection, not by an env-flag gate.
+  required:
+    - type
+  properties:
+    type:
+      type: string
+      enum: [ssh]
+      description: Proxy mechanism. Currently only SSH local port-forwarding.
+    ssh:
+      $ref: "#/components/schemas/SshProxyConfig"
