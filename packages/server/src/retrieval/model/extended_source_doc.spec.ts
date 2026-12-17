@@ -48,6 +48,13 @@ source:
   /* a block comment
      between the two */
   block_b2 is duckdb.sql("select 2 as id")
+
+#(doc) Commented parent.
+source: commented_parent is duckdb.sql("select 1 as id")
+// /*
+source: unrelated is duckdb.sql("select 2 as id")
+// */
+  commented_child is commented_parent
 `;
 
 describe("a source's own #(doc) in the package index (#1497)", () => {
@@ -72,6 +79,14 @@ describe("a source's own #(doc) in the package index (#1497)", () => {
       expect(d.get("child_bare")).toBe("");
       expect(d.get("child_undocumented")).toBe("");
       expect(d.get("child_tagged")).not.toContain("Every order");
+   });
+
+   it("reads a block-comment opener inside a line comment as part of it", async () => {
+      // `// /*` … `// */` are two line comments, not a block: `unrelated`
+      // starts a statement between the parent's note and `commented_child`.
+      const d = await docs();
+      expect(d.get("commented_parent")).toBe("Commented parent.");
+      expect(d.get("commented_child")).toBe("");
    });
 
    it("reports a child's own doc", async () => {

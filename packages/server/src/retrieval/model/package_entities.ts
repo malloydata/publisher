@@ -397,19 +397,30 @@ function isOwnNote(
 /**
  * Whether the text between two definitions holds anything but whitespace,
  * comments, annotations and the comma that may separate two definitions of
- * one statement: a keyword (`source:`) that starts another statement.
+ * one statement: a keyword (`source:`) that starts another statement. Read
+ * token by token, so a comment opener inside another comment or an
+ * annotation (`// /*`) is part of it, not the start of a block.
  */
+// MALLOY-GAP(unfiled): each statement's range in the compiled model's IR
 function startsAnotherStatement(between: string): boolean {
-   return between
-      .replace(/\/\*[\s\S]*?\*\//g, " ")
-      .split("\n")
-      .map((line) =>
-         line
-            .replace(/(\/\/|--).*$/, "")
-            .replace(/,/g, " ")
-            .trim(),
-      )
-      .some((line) => line !== "" && !line.startsWith("#"));
+   let i = 0;
+   while (i < between.length) {
+      const pair = between.slice(i, i + 2);
+      if (/[\s,]/.test(between[i])) {
+         i += 1;
+      } else if (pair === "//" || pair === "--" || between[i] === "#") {
+         const eol = between.indexOf("\n", i);
+         if (eol < 0) return false;
+         i = eol + 1;
+      } else if (pair === "/*") {
+         const close = between.indexOf("*/", i + 2);
+         if (close < 0) return false;
+         i = close + 2;
+      } else {
+         return true;
+      }
+   }
+   return false;
 }
 
 /**
