@@ -363,8 +363,10 @@ identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
 A `PATCH` that echoes the recorded `manifestLocation` of an `https://` or Azure SAS manifest whose bare URL cannot be
 read (the host refuses it or holds nothing there, or an Azure read finds no identity) is answered unchanged, on a
-versioned and an unversioned package alike, and every other failure answers as for a new location. A `PATCH` that names
-the location again reads it afresh; it never binds a kept copy in its place.
+versioned and an unversioned package alike, and every other failure answers as for a new location. One rule covers
+every route (the versioned and the unversioned `PATCH`, and `PUT …/manifest`): naming the recorded bare location
+of a manifest bound from a signed link is an echo. It binds the copy the server kept and reads nothing in process.
+To bind a rebuilt manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 

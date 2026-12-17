@@ -332,6 +332,35 @@ describe("a package published from a signed https .zip", () => {
       expect(server.requested).toEqual([]);
    });
 
+   it("binds the kept copy, reading nothing, at a PUT that names the recorded bare location of a signed manifest again, and reads a fresh signed link", async () => {
+      await publish(SIGNED, SIGNED_MANIFEST);
+      const digestOf = async () =>
+         env.boundManifestSnapshot(
+            (await env.getVersionService()!.getLoaded(PKG, "1.0.0"))!.loaded,
+         )?.digest;
+      const kept = await digestOf();
+      expect(kept).toBeDefined();
+      server.requested.length = 0;
+
+      const echoed = await versionController.setManifest(
+         ENV_NAME,
+         PKG,
+         "1.0.0",
+         { manifestLocation: NAMED_MANIFEST },
+      );
+
+      expect(echoed.manifestLocation).toBe(NAMED_MANIFEST);
+      expect(server.requested).toEqual([]);
+      expect(await digestOf()).toBe(kept);
+
+      await versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+         manifestLocation: SIGNED_MANIFEST,
+      });
+      expect(server.requested).toEqual([
+         `/manifest.json?sig=${SIGNATURE}&exp=999`,
+      ]);
+   });
+
    it("rebinds a versioned PATCH that names an ordinary https manifest again, reading its bytes now", async () => {
       await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
       const before = await controller.getPackage(

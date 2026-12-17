@@ -10525,21 +10525,15 @@ export class Environment {
          // within the same load, reporting the binding from before it.
          await this.refusableBind(_package, async () => {
             try {
-               // Named by the request: read afresh, never bound from a kept credentialed record.
-               await this.shareManifestFetches(
-                  () =>
-                     this.bindManifest(
-                        _package,
-                        body.manifestLocation as string,
-                        "always",
-                        this.prereadOf(
-                           body.manifestLocation,
-                           options.manifestPreread,
-                        ),
-                        "refuse",
-                     ),
-                  undefined,
-                  body.manifestLocation,
+               await this.bindManifest(
+                  _package,
+                  body.manifestLocation as string,
+                  "always",
+                  this.prereadOf(
+                     body.manifestLocation,
+                     options.manifestPreread,
+                  ),
+                  "refuse",
                );
             } catch (error) {
                if (!(error instanceof ManifestBindFailedError)) throw error;
@@ -10556,20 +10550,12 @@ export class Environment {
       } else if (body.manifestLocation) {
          // May recompile, so reported as loading.
          await this.trackPackageLoad(packageName, () =>
-            this.shareManifestFetches(
-               () =>
-                  this.bindManifest(
-                     _package,
-                     body.manifestLocation as string,
-                     "always",
-                     this.prereadOf(
-                        body.manifestLocation,
-                        options.manifestPreread,
-                     ),
-                     "serve-live",
-                  ),
-               undefined,
-               body.manifestLocation,
+            this.bindManifest(
+               _package,
+               body.manifestLocation as string,
+               "always",
+               this.prereadOf(body.manifestLocation, options.manifestPreread),
+               "serve-live",
             ),
          );
       } else if (clears) {

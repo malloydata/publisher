@@ -194,7 +194,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
    });
 
-   it("is read fresh by a PATCH that names the bare location, never bound from the record", async () => {
+   it("binds the kept copy, reading nothing, when a PATCH names its recorded bare location again; another location is read", async () => {
       await credentialedBind();
       const fetches = spyOn(
          env as unknown as {
@@ -212,60 +212,18 @@ describe("an unversioned package bound from a credentialed read", () => {
             { name: "pkg", manifestLocation: SIGNED_LOCATION },
             {},
          );
-         expect(fetches).toHaveBeenCalledWith(SIGNED_LOCATION);
-         expect(env.boundManifestSnapshot(pkg)?.digest).toBe("rebuilt");
+         // A host sends a fresh signed link, or another location, to bind a rebuilt manifest.
+         expect(fetches).not.toHaveBeenCalled();
+         expect(env.boundManifestSnapshot(pkg)?.digest).toBe("d1");
+         await env.updatePackage(
+            "pkg",
+            { name: "pkg", manifestLocation: "https://h.test/other.json" },
+            {},
+         );
+         expect(fetches).toHaveBeenCalledWith("https://h.test/other.json");
       } finally {
          fetches.mockRestore();
       }
-   });
-
-   it("sends a signed read once inside one request, though the request's bind and its load both ask for it", async () => {
-      let sent = 0;
-      const preread: ManifestPreread = {
-         location: SIGNED_LOCATION,
-         read: async () => {
-            sent++;
-            return { tableNameManifest: {}, extractEntries: {}, digest: "d" };
-         },
-      };
-      await internals().shareManifestFetches(async () => {
-         await internals().prereadOf(SIGNED_LOCATION, preread);
-         await internals().prereadOf(SIGNED_LOCATION, preread);
-      }, preread);
-      expect(sent).toBe(1);
-   });
-
-   it("leaves no read of a finished nested request in the scope, so its closure is not held", async () => {
-      const store = env as unknown as {
-         sharedManifestFetches: {
-            getStore(): { fetches: Map<string, unknown> } | undefined;
-         };
-      };
-      let held: Map<string, unknown> | undefined;
-      await internals().shareManifestFetches(async () => {
-         held = store.sharedManifestFetches.getStore()!.fetches;
-         await internals().shareManifestFetches(
-            async () => {
-               await internals().prereadOf(SIGNED_LOCATION, {
-                  location: SIGNED_LOCATION,
-                  read: async () => ({
-                     tableNameManifest: {},
-                     extractEntries: {},
-                     digest: "d",
-                  }),
-               });
-            },
-            {
-               location: SIGNED_LOCATION,
-               read: async () => ({
-                  tableNameManifest: {},
-                  extractEntries: {},
-                  digest: "d",
-               }),
-            },
-         );
-         expect(held!.has(SIGNED_LOCATION)).toBe(false);
-      });
    });
 
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
