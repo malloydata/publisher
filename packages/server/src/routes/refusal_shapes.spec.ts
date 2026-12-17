@@ -37,9 +37,25 @@ const collectionReload = (route: string) => ({
       `Use GET ${route}?reload=true instead.`,
 });
 
+const reloadRemoved = {
+   code: 400,
+   message:
+      "Environment reload was removed in 0.27.0. To pick up a package's " +
+      "changed files, reload the package: GET /api/v0/environments/" +
+      "{environmentName}/packages/{packageName}?reload=true. A changed " +
+      "publisher.config.json is read when the server starts.",
+};
+
+describe("reload on one environment answers { code, message }, removed in 0.27.0", () => {
+   it.each(["true", "1"])("GET %s?reload=%s", async (value) => {
+      const res = await request(app).get(`${ENV}?reload=${value}`);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual(reloadRemoved);
+   });
+});
+
 describe("a malformed boolean query param answers { code, message }", () => {
    it.each([
-      ["GET", ENV, "reload"],
       ["GET", PKG, "reload"],
       ["GET", `${PKG}/models`, "includeHiddenFilesAndSources"],
       ["GET", `${PKG}/models/m.malloy`, "includeHiddenFilesAndSources"],
@@ -97,7 +113,7 @@ describe("reload on a collection answers { code, message }", () => {
    it.each([
       [
          `${API_PREFIX}/environments`,
-         `${API_PREFIX}/environments/{environmentName}`,
+         `${API_PREFIX}/environments/{environmentName}/packages/{packageName}`,
       ],
       [`${ENV}/packages`, `${ENV}/packages/{packageName}`],
       [`${API_PREFIX}/projects`, `${API_PREFIX}/projects/{projectName}`],
