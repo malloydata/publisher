@@ -5335,6 +5335,23 @@ class SelectionTest(SelectionBase):
         # Held-out questions are counted, never shown: the line names no answer.
         self.assertIn("rerunning 1 held-out question(s) on the model before the edits, round 1 of 2", self.err)
 
+    def test_a_confirm_rerun_the_server_reloaded_under_is_set_aside_and_the_kept_edits_served_again(self):
+        """A reload while a candidate's rerun ran stopped it, but one while a confirm check's own rerun ran did
+        not: its result was recorded and read as the base's evidence. The confirm reruns now go through the same
+        check, and the kept edits are served again after the refusal."""
+        wf = self.confirm_measured()
+        served = self.serving()
+        with mock.patch.object(record, "moved_during", lambda a, st: f"the server loaded {TARGET} again while it ran"):
+            msg = self.refused("decide")
+        self.assertIn(f"q-{wf}-k3r1b1 is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertEqual(served, ["baseline", "candidate"])
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-k3r1b1-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-k3r1b1"])
+        self.assertFalse((self.state().get("confirm") or {}).get("reruns"))
+        # Decided again with the server still: the round runs again under the same label, and is counted.
+        self.R("decide")
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-k3r1b1"])
+
     def test_a_base_try_that_fails_shows_it_never_always_passed_and_the_edits_are_kept(self):
         self.confirm_measured()
         self.serving()
@@ -7859,6 +7876,114 @@ class ServedGuardTest(Base):
         self.assertEqual(ended[-1]["reason"], "served_model_moved")
         # The same load after the run: recorded as before.
         self.fake.after_run = None
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
+        """R read the index, then the served load. A load between the two tied the index of the load before
+        to the load after, and a run that then held still was recorded with the earlier load's index. R now
+        reads the load on both sides of the index, and reads again when they differ."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        a_load, b_load = {"sourceContentSha": "c1", "servedRevision": "r1"}, {"sourceContentSha": "c1",
+                                                                              "servedRevision": "r2"}
+        self.loads = [a_load]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        whole, state = record.index_whole, record.index_state
+        inside, moved = [], []
+
+        def whole_spy(a, st):
+            inside.append(True)
+            try:
+                return whole(a, st)
+            finally:
+                inside.pop()
+
+        def state_spy(*args):
+            got = state(*args)
+            if inside and not moved:
+                moved.append(True)
+                self.loads = [b_load]  # the server loads again while R reads the index
+            return got
+        with mock.patch.object(record, "index_whole", whole_spy), mock.patch.object(record, "index_state", state_spy):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("the server loaded the target again while R read its index: R waits for it and reads again",
+                      self.err)
+        self.assertEqual(self.state()["index_load"], b_load)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_server_that_keeps_loading_while_r_reads_the_index_is_refused_before_anything_is_paid(self):
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        revs = itertools.count()
+        with mock.patch.object(record.publisher_rest, "package_identity",
+                               lambda *_: {"sourceContentSha": "c1", "servedRevision": f"r{next(revs)}"}):
+            msg = self.refused("measure")
+        self.assertIn(f"the server loaded {TARGET} again each of the 3 times R read its index", msg)
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+
+    def test_a_reload_during_a_measurement_is_caught_when_the_index_cannot_be_read(self):
+        """The index read timed out and the served load did not. R dropped the load with the index, so a
+        reload while the measurement ran went unseen. The load is now kept whether or not the index is."""
+        self.index = [OSError("timed out")]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_run_is_shared_only_after_the_server_is_seen_to_have_held_still(self):
+        """`R measure -- --share` let the runner share the run to the store before R checked that the server
+        held one model through it, so a run R then refused held its label in the store. R now tells the
+        runner not to share, and shares the run itself once it is taken."""
+        import run_store
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        shared = []
+        with mock.patch.object(run_store, "after_run", lambda cfg, run, share: shared.append((run.name, share))):
+            self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+            self.refused("measure", "--", "--share")
+            run = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1]
+            self.assertIn("--no-share", run)
+            self.assertNotIn("--share", run)
+            self.assertEqual(shared, [], "a run R refused is never shared")
+            self.fake.after_run = None
+            self.assertEqual(self.R("measure", "--", "--share")[0], 0)
+        self.assertEqual(shared, [(f"q-{wf}-1a", True)])
+
+    def test_a_refused_run_r_could_not_move_aside_is_never_recorded(self):
+        """A run the server moved under is set aside by moving its folder. When that move failed, the run stayed
+        in runs/ with its step stopped, and the next R measure read it back and recorded it. The refusal is now
+        kept before the move, and the next R measure moves it first or refuses again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.work.mkdir(parents=True, exist_ok=True)
+        (self.work / "set-aside").write_text("a file where the folder goes\n")
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertIn("R could not move its run out of the runs folder", msg)
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.fake.after_run = None
+        runs = len(self.fake.calls)
+        self.assertIn("R could not move its run out of the runs folder", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), runs, "nothing run, nothing read back")
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Once the folder can be made, the run is moved aside first, and refused as before.
+        (self.work / "set-aside").unlink()
+        self.assertIn("the run is kept in", self.refused("measure"))
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
         self.assertEqual(self.R("measure")[0], 0)
         self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
 

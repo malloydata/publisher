@@ -5933,40 +5933,79 @@ def search_mode_guard(a, st: State) -> None:
                       "begin a new run")
 
 
+def identity_or_none(base, env, target) -> dict | None:
+    """publisher_rest.package_identity, or None when the server does not say (or eval.toml names no
+    environment to ask in)."""
+    try:
+        return publisher_rest.package_identity(base, env, target) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# How many times R reads the index again when the server loaded the target while R read it.
+INDEX_READ_TRIES = 3
+
+
 def search_ready(a, st: State) -> None:
     """Before every measurement of the served model: its index is built (wait_for_index), and it searches as
-    the run pinned (search_mode_guard)."""
-    if wait_for_index(a, st):
+    the run pinned (search_mode_guard), and the index R keeps for it was read on one load (index_whole). A
+    load between the reads starts a new build, so R waits for it and reads again."""
+    for _ in range(INDEX_READ_TRIES):
+        if not wait_for_index(a, st):
+            return
         search_mode_guard(a, st)
-        index_whole(a, st)
+        if index_whole(a, st):
+            return
+        print("# the server loaded the target again while R read its index: R waits for it and reads again",
+              file=sys.stderr)
+    raise Refused(f"the server loaded {st.get('target')} again each of the {INDEX_READ_TRIES} times R read its "
+                  f"index, so no index R read belongs to one load of it. Nothing was measured and nothing was "
+                  f"paid for.",
+                  "stop whatever is saving the model's files or reloading the server, then run this again")
 
 
-def index_whole(a, st: State) -> None:
+def index_whole(a, st: State) -> bool:
     """Before every measurement of the served model, once its index has finished building: the index is
     whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
     measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
     answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
     A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
-    out: it is not this measurement's, and the runner then reads the index itself."""
+    out: it is not this measurement's, and the runner then reads the index itself.
+
+    The load the server serves is read on both sides of the index (`index_load`, which moved_during compares
+    after the run), whether or not the index could be read. False, with nothing kept, when the two differ:
+    the index may be the load before's, so the caller waits and reads again."""
     from boxes import pin_rules
     f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
 
-    def none_kept() -> None:
+    def none_kept(load: dict | None = None) -> bool:
         st.pop("index", None)
-        st.pop("index_load", None)
+        if load:
+            st["index_load"] = load
+        else:
+            st.pop("index_load", None)
         f.unlink(missing_ok=True)
         st.save()
+        return True
     try:
         import config
         cfg = config.load(a.set_dir)
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         target = st.get("target") or cfg.get("model", "package")
-        index = index_state(base, env, target)
     except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
         return none_kept()
-    kept = pin_rules.index_record(index)
+    before = identity_or_none(base, env, target)
+    try:
+        index = index_state(base, env, target)
+    except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
+        index = None
+    load = identity_or_none(base, env, target)
+    if before != load:
+        none_kept()
+        return False
+    kept = pin_rules.index_record(index) if index is not None else None
     if kept is None:
-        return none_kept()
+        return none_kept(load)
     as_is = (getattr(a, "index_as_is", "") or "").strip()
     mode = st.get("pinned_search_mode")
     why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
@@ -5985,7 +6024,6 @@ def index_whole(a, st: State) -> None:
     st["index"] = kept
     # The load the index was read on, so moved_during can tell whether the server loaded again while the
     # measurement ran (a watching server rebuilds its index on every save).
-    load = publisher_rest.package_identity(base, env, target)
     if load:
         st["index_load"] = load
     else:
@@ -5993,6 +6031,7 @@ def index_whole(a, st: State) -> None:
     f.write_text(json.dumps(kept))
     st.save()
     print(f"# {target}: {kept['line']}", file=sys.stderr)
+    return True
 
 
 def moved_during(a, st: State) -> str | None:
@@ -6002,47 +6041,119 @@ def moved_during(a, st: State) -> str | None:
     None as well when nothing was kept to compare, or the server cannot be read now (said)."""
     from boxes import pin_rules
     was, then = st.get("index_load"), (st.get("index") or {}).get("line")
-    if not was or not then:
+    if not was:
         return None
     try:
         import config
         cfg = config.load(a.set_dir)
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         target = st.get("target") or cfg.get("model", "package")
-        now = publisher_rest.package_identity(base, env, target)
-        index = pin_rules.index_record(index_state(base, env, target))
     except Exception as exc:  # noqa: BLE001
         print(f"# what the server serves could not be read after the measurement ({exc}): not compared",
               file=sys.stderr)
         return None
+    # The load first, and whether or not the index can be read: it is what says the server loaded again.
+    now = identity_or_none(base, env, target)
+    if not now:
+        print("# what the server serves could not be read after the measurement: not compared", file=sys.stderr)
     if now and now != was:
         what = ("another model" if now.get("sourceContentSha") != was.get("sourceContentSha")
                 else "the same model, loaded again, which rebuilt its index")
         return (f"the server loaded {target} again while it ran ({what}: load {str(was.get('servedRevision'))[:12]} "
                 f"became {str(now.get('servedRevision'))[:12]})")
-    if index and index.get("line") != then:
+    try:
+        index = pin_rules.index_record(index_state(base, env, target)) if then else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"# the search index could not be read after the measurement ({exc}): its line is not compared",
+              file=sys.stderr)
+        index = None
+    if then and index and index.get("line") != then:
         return f"{target}'s search index changed while it ran: it read \"{then}\" before, and \"{index['line']}\" now"
     return None
+
+
+def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task: str, label: str,
+               words_: str, again: str) -> int:
+    """Run one answer run R measures with (`EVAL run`), and take it only when the server held one model
+    through it: a run moved_during finds the server moved under is set aside and refused
+    (set_aside_moved). Every measurement R runs goes through here: a candidate's check, its reruns, and
+    the reruns a confirm check runs on its own. A run is shared to the set's [store] only after that check
+    passes, as `eval.py run` would have shared it (a record, or `--share` among the words): the runner is
+    told not to share it itself, because a run it shared before R refused it holds its label in the store.
+    The runner's exit code; the caller handles a run that wrote no run.json."""
+    share = "--share" in words
+    words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
+    rc, _ = call(words, a.env_file)
+    if not (run / "run.json").is_file():
+        return rc
+    moved = moved_during(a, st)
+    if moved:
+        set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
+    if rc == 0:
+        share_run(a, run, share)
+    return rc
+
+
+def share_run(a, run: pathlib.Path, share: bool) -> None:
+    """Share a run R took to the set's [store], by the store's own rule (run_store.after_run). Its words go to
+    stderr: stdout holds only the rows R writes. A store that refuses it is said, not fatal: the run is
+    taken here, and `eval.py push` shares it later."""
+    try:
+        import config
+        import run_store
+        with contextlib.redirect_stdout(sys.stderr):
+            run_store.after_run(config.load(a.set_dir), run, share)
+    except (SystemExit, Exception) as exc:  # noqa: BLE001
+        print(f"# {run.name} was not shared ({exc}). Share it with: eval.py push --set {a.set_dir} "
+              f"--label {run.name}", file=sys.stderr)
 
 
 def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label: str, words_: str,
                     why: str, again: str) -> None:
     """A measurement the server moved under (moved_during): its step is stopped, its run set aside in
     <workdir>/set-aside/ (so the next R measure runs it again under the same label, and nothing of it is
-    recorded or compared), and R refuses with why."""
+    recorded or compared), and R refuses with why. The refusal is kept in the state (`moved_runs`) before
+    anything is moved, so a run that could not be moved aside is still never recorded (moved_run_guard)."""
+    st.setdefault("moved_runs", {})[run.name] = why
+    st.save()
     write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
                run_id=label, label=words_)
+    archive_moved(a, st, run, label, why, again)
+
+
+def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: str) -> None:
+    """Move a run the server moved under to <workdir>/set-aside/, then refuse. Refuses either way."""
     aside = workdir(a) / "set-aside"
-    aside.mkdir(parents=True, exist_ok=True)
-    k = 1
-    while (aside / f"{run.name}-{k}").exists():
-        k += 1
-    run.rename(aside / f"{run.name}-{k}")
+    try:
+        aside.mkdir(parents=True, exist_ok=True)
+        k = 1
+        while (aside / f"{run.name}-{k}").exists():
+            k += 1
+        run.rename(aside / f"{run.name}-{k}")
+    except OSError as exc:
+        raise Refused(f"{label} is not recorded: {why}. R could not move its run out of the runs folder ({exc}), "
+                      f"so it stays in {run}, and R will not record it.",
+                      f"make {aside} a folder R can write (or move {run} out of the runs folder yourself), then "
+                      f"{again}: R moves the run aside first, then runs it again") from None
+    (st.get("moved_runs") or {}).pop(run.name, None)
     st.save()
     raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
                   f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
                   f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
                   f"it runs again on the model served then")
+
+
+def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
+    """Before a measurement reads or runs `run`: a run the server moved under whose folder R could not move
+    aside is moved now, and R refuses as it did; it is never recorded. One moved out by hand is forgotten."""
+    why = (st.get("moved_runs") or {}).get(run.name)
+    if why is None:
+        return
+    if not (run / "run.json").is_file():
+        st["moved_runs"].pop(run.name, None)
+        st.save()
+        return
+    archive_moved(a, st, run, label, why, again)
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -6514,6 +6625,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
     rc = 0
+    moved_run_guard(a, st, run, label, "R measure again")
     set_aside_unfinished(a, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
@@ -6522,7 +6634,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         words_ = measure_label(role, cand, p["n"], side, a.slice, confirm=bool(p.get("confirm")),
                                selection=p.get("selection") or "all")
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -6532,9 +6644,6 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
             write_step(a, st, seq, "ended", task, command=True, status="stopped", reason=f"exit {rc}",
                        run_id=label, label=words_)
             return rc
-        moved = moved_during(a, st)
-        if moved:
-            set_aside_moved(a, st, run, seq, task, label, words_, moved, "R measure again")
         write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
                    reason="" if rc == 0 else f"exit {rc}", run_id=label, label=words_)
     else:
@@ -8543,6 +8652,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                      len(qs))
     rc = 0
     task = st.task()
+    moved_run_guard(a, st, run, label, "R measure --rerun again")
     set_aside_unfinished(a, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
@@ -8550,7 +8660,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
         words_ = (f"Rerun {i} of {rerun_count(plan, side)} for candidate {n}, round {plan['round']}, on "
                   + ("the candidate" if side == "candidate" else "its base"))
         write_step(a, st, seq, "started", task, command=True, run_id=label, label=words_)
-        rc, _ = call(words, a.env_file)
+        rc = answer_run(a, st, words, run, seq, task, label, words_, "R measure --rerun again")
         if not (run / "run.json").is_file():
             if rc in (0, 3):
                 print(f"# {label}: no run.json, so the eval stopped for the turn. Continue next turn: "
@@ -8559,9 +8669,6 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
             write_step(a, st, seq, "ended", task, command=True, status="stopped", reason=f"exit {rc}",
                        run_id=label, label=words_)
             return rc
-        moved = moved_during(a, st)
-        if moved:
-            set_aside_moved(a, st, run, seq, task, label, words_, moved, "R measure --rerun again")
         write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
                    reason="" if rc == 0 else f"exit {rc}", run_id=label, label=words_)
     else:
@@ -11938,13 +12045,16 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             run = run_dir(a, label)
             words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
+            moved_run_guard(a, st, run, label, "R decide again")
             set_aside_unfinished(a, run, len(qs))
             seq = st.next_seq()
             st.save()
             said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "
                     f"before the edits")
             write_step(a, st, seq, "started", task, command=True, run_id=label, label=said)
-            rc, _ = call(words, a.env_file)
+            # The same check as every other measurement: a run the server moved under is set aside and R
+            # refuses (the kept edits are served again below, whatever happened).
+            rc = answer_run(a, st, words, run, seq, task, label, said, "R decide again")
             done = (run / "run.json").is_file()
             write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 and done else "stopped",
                        reason="" if rc == 0 and done else f"exit {rc}", run_id=label, label=said)
