@@ -169,11 +169,18 @@ cp -R examples/feederwatch-evals/latency/set $W/set
 export R_SET=$W/set R_OUT=$W/opt
 cd skills/eval-loop/scripts
 python3 eval.py serve truth --set $R_SET --watch-env truth   # watched: the app built into it shows
-python3 eval.py serve model --set $R_SET --watch-env local
+PUBLISHER_DUCKDB_MEMORY_LIMIT=8GB python3 eval.py serve model --set $R_SET --watch-env local
 ./R begin --task improve-latency --target feederwatch-slow --origin local
 ./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
 ./R measure --workload $R_SET/workloads/team.jsonl
 ```
+
+Start the model server with a memory limit for its DuckDB, as above. Unset, Publisher gives each
+DuckDB instance half the machine's memory divided by eight: 1.5 GB on a 24 GB laptop. The heavy
+queries here read 45 million rows and need more, so a replay then fails about a quarter of its
+queries with 503 `QUERY_RESOURCES_EXHAUSTED`. A replay with failed queries measures nothing: stop
+the server, start it again with the limit, and replay from the start. Use about a third of the
+machine's memory (`8GB` on 24 GB).
 
 Everything the run writes then stays in `$W`: the replays, the simulations and the servers' roots
 in `$W/work` (`[paths] workdir`; left unset, it is `~/.malloy-eval/set-<hash>`), R's state in

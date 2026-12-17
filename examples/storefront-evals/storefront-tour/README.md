@@ -118,6 +118,20 @@ No other question should lose its field. Beyond the three, what `R measure --sea
 depends on the searches the run's answerer sent, so it varies from run to
 run.
 
+**All of this was measured with keyword search.** The sixth and eighth paid
+runs, and the free replay above, ran with no embedding key, so a search
+matched words. With an embedding key and the server's model picking the
+fields (`PUBLISHER_RETRIEVAL_LLM_PROVIDER`), the story changes. In a local
+improve run on 2026-12-17 the copies gave the golden's value on all 42 route
+runs, so no "copies of a published source" finding appeared.
+`avg-price-paid` and `transactions-2025` were found by the first search.
+What the first search did not find was different: `top-label-items` once,
+when the answerer sent an empty search and listed the source instead, and
+`best-customers` and `top-customer-spend`, whose answers need
+`customers.customer_id` and whose searches asked only for a customer's name.
+Read the search mode `R measure --search` prints before comparing a run with
+this section.
+
 Do not fix these by hand before a run either. The miss is the measurement.
 
 ### One wrong doc, left wrong on purpose
