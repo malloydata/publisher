@@ -314,6 +314,51 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(markers)).toBe(false);
    }, 60_000);
 
+   it("a placement's marker stays while the boot could not remove its folder", async () => {
+      const { environment } = await firstBoot();
+      spy(
+         spyOn(VersionStore.prototype, "markCommitting").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      spy(spyOn(VersionStore.prototype, "remove").mockResolvedValue(undefined));
+      await expect(publish(environment, "sales", "1.0.0")).rejects.toThrow(
+         "the process died here",
+      );
+      restoreSpies();
+      await closeStore();
+
+      // The boot's cleanup cannot remove the placement's folder.
+      const sales = path.join(environmentDir(), "sales");
+      const rm = fs.promises.rm;
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation((async (
+            target: fs.PathLike,
+            options?: fs.RmOptions,
+         ) => {
+            if (String(target).startsWith(sales)) return;
+            return rm(target, options);
+         }) as typeof fs.promises.rm),
+      );
+      const first = await boot();
+      expect(first.storeRowsMissing).toBeUndefined();
+      expect(fs.existsSync(path.join(sales, "1.0.0"))).toBe(true);
+      // So its marker is kept: the folder is not settled.
+      const marker = path.join(
+         environmentDir(),
+         ".staging",
+         ".placing",
+         "sales",
+         "1.0.0",
+      );
+      expect(fs.existsSync(marker)).toBe(true);
+
+      // The next boot, which can, removes both.
+      await expectNextBootServes();
+      expect(fs.existsSync(path.join(sales, "1.0.0"))).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+   }, 60_000);
+
    it("two first publishes cut in their rows' transaction, the log replayed, are removed", async () => {
       const { environment } = await firstBoot();
       // The crash: inside the transaction, and no rollback runs.
