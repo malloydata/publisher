@@ -81,9 +81,9 @@ When a source defines a row-level ratio as a dimension (often with a docstring l
 
 - **Severity:** minor (non-blocking); major when the query has `limit:` or a report or page reads it · **Category:** queries · LLM-judgment, or a live data check
 - **Why:** rows that tie on every `order_by:` column come back in whatever order the database picks, which can change between runs. With `limit:`, the tie can change which rows come back.
-- **Detection, without data:** the `order_by:` columns do not include every `group_by:` column, or, for a `select:` query, the source's primary key and every selected column reached through an array (a path into an array gives a row per element, so the key repeats).
+- **Detection, without data:** the `order_by:` columns do not include every `group_by:` column, or, for a `select:` query, the source's primary key and every selected column reached through an array (a path into an array gives a row per element, so the key repeats). A view with `limit:` and no `order_by:` counts too: Malloy sorts it by its first measure, so check that measure the same way.
 - **Detection, with `execute_query`:** run the view without its `limit:` and compare its row count with the count of distinct `order_by:` value combinations. Any gap is a finding. With the limit in place, a tie across the cutoff is cut off and goes unseen.
-- **Fix:** add the remaining `group_by:` columns, or the key and those array columns, at the end of `order_by:`.
+- **Fix:** add the remaining `group_by:` columns at the end of `order_by:`. For a `select:` query, select the key and those array columns if they are not selected already, then add them at the end of `order_by:`: `order_by:` names only fields in the query's output, so an unselected key fails with `Unknown field ... in output space`.
 - **See:** `skill:malloy-queries` § Order By
 
 ---

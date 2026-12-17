@@ -300,7 +300,7 @@ aggregate: revenue
 order_by: region
 ```
 
-**End `order_by:` with something unique per row when the order matters.** Rows that tie on every `order_by:` column come back in whatever order the database picks, and that order can change between runs. With `limit:`, it can change which rows you get. Add the row's key last:
+**End `order_by:` with something unique per row when the order matters.** Rows that tie on every `order_by:` column come back in whatever order the database picks, and that order can change between runs. With `limit:`, it can change which rows you get. Add the `group_by:` fields last, or, in a `select:` query, a key you also select (`order_by:` names only fields in the output):
 ```malloy
 group_by: species
 aggregate: n is count()
