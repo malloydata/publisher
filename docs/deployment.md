@@ -399,6 +399,27 @@ and never carry a DuckDB message:
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
 
+## Process roles
+
+`role` (`PUBLISHER_ROLE`, `--role`, or `role` in the config) says what one process is, so a deployment can split
+the work across processes with different reach:
+
+- `serve` (the default) runs the main API, MCP and the Console.
+- `build` is a build host that serves no query. It runs the main API, but answers only the host-driven routes
+  listed under [Process roles](configuration.md#process-roles) and refuses every other with `403`
+  `ROLE_NOT_SERVING`. It mounts neither MCP nor the Console, so give it no MCP port to expose: a
+  `PUBLISHER_MCP_PORT` that is set is not bound, and the startup log says so. Set `adminApiEnabled: false` on a build
+  process, which withholds the admin API. A build process never holds the admin API's catalog credential: it
+  refuses to start with `PUBLISHER_ADMIN_CATALOG_DATABASE` set, whatever the admin port or `adminApiEnabled`. It still
+  holds the database writer role the environment push hands it, which its builds commit with.
+- `admin` runs only the admin API, for the process that holds the catalog credential
+  ([ducklake.md](ducklake.md), "Running it on its own").
+
+`servingApiEnabled` is deprecated. `servingApiEnabled: false`, as a file key, `PUBLISHER_SERVING_API_ENABLED` or
+`--no-serving-api-enabled`, is read as `role: admin` with a warning: replace it with `role: admin`. A `true` only
+warns; delete it. Given beside a `role` it disagrees with (`false` with `serve` or `build`, or `true` with
+`admin`), it fails startup, naming both. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
+
 ## Checking packages in CI
 
 To fail a pull request that breaks a model, run the server in [check mode](configuration.md#check-mode-for-ci):

@@ -194,6 +194,17 @@ def forecast_refusal(base_measurement: str, cand_measurement: str, base_scorer: 
 # settings (the answerer, its turns and effort, the judge and its prompts) reach the keep rule, whose "one
 # change" fails when anything but the model moved (keep_answer.settings_moved).
 SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
+    # How the answer Scorer read the saved judge replies (score_answer.FREE_SETTINGS). Either can be changed
+    # at score time with no judge call, so one side can be scored with another reading than its pair.
+    "answer": {
+        "tally": ("refuse", "a verdict read off the first judge reply and one read off the majority are two "
+                            "ways of scoring the same replies"),
+        "veto": ("refuse", "with the `mustNotUse` veto off, an answer the veto fails on the other side passes"),
+    },
+    "search": {
+        "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
+                            "joins, so the side read without them would show a gain or a loss no edit made"),
+    },
     "replay": {
         "cold": ("refuse", "a cold replay times the warehouse and a warm one may time its cache"),
         "as_of": ("refuse", "two replays cut off at different times read different rows"),
@@ -211,17 +222,28 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
                               "candidate undecided"),
     },
 }
+# The settings above that are the Scorer's, not the Measurement's: a pair that differs in one is fixed by
+# scoring again (box.py redo), with nothing measured again.
+SCORER_SETTINGS = ("tally", "veto", "joins")
 # A setting whose recorded value may be None ("no cut-off"): recorded is then "the key is there".
 NONE_IS_A_VALUE = ("as_of",)
+# What a side that never recorded a setting is read as, where that is known. A search Scorecard stored
+# before Score counted a field on a joined source's own card was scored without the model's joins.
+UNRECORDED = {("search", "joins"): "not_known"}
 
 
 def setting_differences(instrument: str, base: dict | None, cand: dict | None) -> list[tuple[str, object, object, str]]:
     """Each setting SETTING_RULES refuses that both sides recorded with another value: (name, the base's,
-    the candidate's, why it matters)."""
-    base, cand, out = base or {}, cand or {}, []
+    the candidate's, why it matters). A side that never recorded a setting says nothing of it, except
+    where what it ran with is known (UNRECORDED)."""
+    base, cand, out = dict(base or {}), dict(cand or {}), []
 
     def recorded(side: dict, k: str) -> bool:
         return k in side and (side[k] is not None or k in NONE_IS_A_VALUE)
+    for (of, name), value in UNRECORDED.items():
+        for side in (base, cand):
+            if of == instrument and not recorded(side, name):
+                side[name] = value
     for name, (way, why) in (SETTING_RULES.get(instrument) or {}).items():
         if way == "refuse" and recorded(base, name) and recorded(cand, name) and base[name] != cand[name]:
             out.append((name, base[name], cand[name], why))

@@ -32,11 +32,12 @@ source: a is scoped_orders extend {
 const mount = async (
    onSave?: (source: string) => Promise<void> | void,
    onEvent?: (event: ReportEvent) => void,
+   source = SOURCE,
 ) => {
-   const document = await openDocument(SOURCE);
+   const document = await openDocument(source);
    return render(
       <ReportBuilder
-         source={SOURCE}
+         source={source}
          document={document}
          {...(onSave ? { onSave } : {})}
          {...(onEvent ? { onEvent } : {})}
@@ -925,6 +926,49 @@ describe("ReportBuilder: keyboard", () => {
       expect(itemStyleOf("by_cat")).toContain("grid-column: span 7");
    });
 
+   it("reorders a tile on a report that flows with Option and the arrows (#1458)", async () => {
+      // Unequal widths, so a width left behind at its old place would show.
+      await mount(
+         undefined,
+         undefined,
+         SOURCE.replace("# colspan=6", "# colspan=4").replace(
+            "# colspan=6",
+            "# colspan=8",
+         ),
+      );
+      const order = () =>
+         screen
+            .getAllByLabelText(/^Tile /)
+            .map((each) => each.getAttribute("aria-label"));
+      expect(order()).toEqual(["Tile by_cat", "Tile by_brand"]);
+      selectTile("by_cat");
+      const step = (key: string) => {
+         const event = new KeyboardEvent("keydown", {
+            key,
+            altKey: true,
+            cancelable: true,
+         });
+         act(() => {
+            window.dispatchEvent(event);
+         });
+         return event;
+      };
+      expect(step("ArrowRight").defaultPrevented).toBe(true);
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+      // Still selected where it landed, and each width went with its tile.
+      expect(tile("by_cat").getAttribute("aria-current")).toBe("true");
+      expect(itemStyleOf("by_cat")).toContain("grid-column: span 4");
+      expect(itemStyleOf("by_brand")).toContain("grid-column: span 8");
+      // At the end the key is still the builder's, not the browser's Forward.
+      expect(step("ArrowDown").defaultPrevented).toBe(true);
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+      step("ArrowUp");
+      expect(order()).toEqual(["Tile by_cat", "Tile by_brand"]);
+      // One undo step per move.
+      fireEvent.click(button("Undo"));
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+   });
+
    it("leaves a tile's width alone while the arrow keys move it", async () => {
       await mount();
       selectTile("by_cat");
@@ -1113,6 +1157,33 @@ source: a is one extend {
       );
       expect(tile("y").getAttribute("aria-current")).toBe("true");
       expect(tile("x").getAttribute("aria-current")).toBe("false");
+   });
+
+   it("leaves a tile the grid places itself alone on a placed report", async () => {
+      // x is placed and y fills the first free cell: reordering the two would
+      // be an edit that moves nothing on the page.
+      await mountPlaced(
+         PLACED.replace(
+            '"a -> y" { row=9 col=1 colspan=6 rowspan=3 }',
+            '"a -> y" { colspan=6 rowspan=3 }',
+         ),
+      );
+      fireEvent.click(tile("y"));
+      const event = new KeyboardEvent("keydown", {
+         key: "ArrowLeft",
+         altKey: true,
+         cancelable: true,
+      });
+      act(() => {
+         window.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(button("Undo")).toHaveProperty("disabled", true);
+      expect(
+         screen
+            .getAllByLabelText(/^Tile /)
+            .map((each) => each.getAttribute("aria-label")),
+      ).toEqual(["Tile x", "Tile y"]);
    });
 
    it("leaves Option and an arrow to the browser when no placed tile is selected", async () => {

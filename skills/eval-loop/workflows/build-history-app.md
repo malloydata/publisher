@@ -72,7 +72,7 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,
    `needs -> by_entity`, `questions -> most_asked`, `domain_results -> by_domain`,
    `domain_results -> by_option`, `set_audits -> latest`, `tool_calls -> by_mode`, `search_checks -> over_time`,
-   `search_checks -> by_run`, `search_tries -> sentence`, `search_answers -> current_answered`, `search_answers -> by_status`,
+   `search_checks -> by_run`, `search_tries -> sentence`, `search_answers -> current_answered`, `search_answers -> held_out_current`, `search_answers -> by_status`,
    `model_findings -> every`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
