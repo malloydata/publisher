@@ -1313,7 +1313,7 @@ export class EnvironmentStore
       } catch (error) {
          logger.warn(
             `Could not record environment "${dbEnvironment.name}"'s path at this server root`,
-            { error },
+            { code: errorCodeOf(error) },
          );
       }
       return { ...dbEnvironment, path: derived };

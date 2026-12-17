@@ -15,6 +15,7 @@ import { promises as fsPromises } from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import { components } from "../api";
+import { logger } from "../logger";
 import { TEMP_DIR_PATH } from "../constants";
 import { BadRequestError, EnvironmentNotFoundError } from "../errors";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
@@ -1246,6 +1247,53 @@ describe("EnvironmentStore Service", () => {
             path: path.join(serverRootPath, "publisher_data", envName),
          }),
       ).toBe(true);
+   });
+
+   it("logs a failed path write-back after a root move by its code, and still serves (#2222)", async () => {
+      const envName = "moved-env-unwritable";
+      mkdirSync(path.join(serverRootPath, "publisher_data", envName), {
+         recursive: true,
+      });
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({ frozenConfig: false, environments: [] }),
+      );
+      mockDbEnvironments = [
+         {
+            id: "moved-env-unwritable-id",
+            name: envName,
+            path: path.join(
+               TEMP_DIR_PATH,
+               "a-root-that-moved-away",
+               "publisher_data",
+               envName,
+            ),
+            metadata: {},
+         },
+      ];
+      const repository = storageManager.getRepository();
+      sandbox
+         .stub(repository, "updateEnvironment")
+         .rejects(new Error("disk full at /secret/publisher.db"));
+      sandbox.stub(storageManager, "getRepository").returns(repository);
+      const warn = sandbox.spy(logger, "warn");
+
+      const newEnvironmentStore = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager,
+         }),
+      );
+      await newEnvironmentStore.finishedInitialization;
+
+      const status = await newEnvironmentStore.getStatus();
+      expect(status.environments.map((e) => e.name)).toEqual([envName]);
+      const call = warn
+         .getCalls()
+         .find((each) => String(each.args[0]).includes("Could not record"));
+      // The error's code, never its message, which can name a path.
+      expect((call?.args as unknown[] | undefined)?.[1]).toEqual({
+         code: "Error",
+      });
    });
 
    it("should report configured storage destinations on the status endpoint", async () => {
