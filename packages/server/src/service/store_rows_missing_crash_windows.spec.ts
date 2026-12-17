@@ -311,6 +311,29 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       await expectNextBootServes();
    }, 60_000);
 
+   it("a package delete stands when its cleanup cannot read which folders still have a row", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      const versions = environment.getVersionService()!;
+      await environment.deletePackage("sales", {
+         removeRecords: async () => {
+            await publish(environment, "sales", "2.0.0");
+            const removed = await s.deletePackageFromDatabase(ENV, "sales");
+            // The rows are gone; the cleanup's read of them then fails.
+            spy(
+               spyOn(versions, "listVersions").mockRejectedValue(
+                  new Error("the store did not answer"),
+               ),
+            );
+            return removed;
+         },
+      });
+      // The delete answered; the folder it could not account for is kept.
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "2.0.0"))).toBe(
+         true,
+      );
+   }, 60_000);
+
    it("a package delete whose rows' delete failed puts the folder back", async () => {
       const { environment } = await firstBoot();
       await publish(environment, "sales", "1.0.0");

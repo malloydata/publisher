@@ -11116,18 +11116,28 @@ export class Environment {
                      // A further version publishes without this lock: one
                      // placed after the folder went aside sits in a new
                      // `<pkg>/`, and its row may have gone with the delete's.
+                     // Best effort: the rows are gone, so the delete stands.
+                     // A folder kept because its owner could not be read
+                     // is the next boot's to reconcile.
                      const versionService = this.versionService;
-                     await new VersionStore(
-                        this.environmentPath,
-                     ).removeVersionsWithoutRows(
-                        packageName,
-                        async () =>
-                           new Set(
-                              (
-                                 await versionService.listVersions(packageName)
-                              ).versions.map((version) => version.dirName),
+                     await new VersionStore(this.environmentPath)
+                        .removeVersionsWithoutRows(
+                           packageName,
+                           async () =>
+                              new Set(
+                                 (
+                                    await versionService.listVersions(
+                                       packageName,
+                                    )
+                                 ).versions.map((version) => version.dirName),
+                              ),
+                        )
+                        .catch((error: unknown) =>
+                           logger.warn(
+                              "A deleted package's version folders were kept: which still have a row could not be read",
+                              { packageName, code: errorCodeOf(error) },
                            ),
-                     );
+                        );
                   } else {
                      await new VersionStore(this.environmentPath).removePackage(
                         packageName,
