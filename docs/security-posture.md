@@ -177,7 +177,8 @@ Concretely:
   allowed, since operators host packages on internal servers, so the egress policy of the network the
   server runs in is the control for the rest. The download connects to the host directly and does not
   use `HTTPS_PROXY`, so it does not pass through a proxy that would apply a policy of its own; a server
-  whose only egress is a proxy cannot fetch an https location.
+  whose only egress is a proxy cannot fetch an https location. A download is cut off after five minutes
+  without a byte and after an hour in all, so an origin that trickles bytes cannot hold a publish open.
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It

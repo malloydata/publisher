@@ -338,7 +338,9 @@ There is no directory scan: a package on disk serves only once it is registered.
   the blob, and otherwise answers 424 (an install) or 400 (a manifest echo), where a non-Azure signed link says to
   publish again. A host with no Azure identity binds again with a fresh link.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
-  egress is a proxy cannot fetch an https location. See
+  egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
+  download that trickles bytes past that is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
+  connection (five minutes) does. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with
   `{"name": "...", "location": "/absolute/path"}`. See [api-overview.md](api-overview.md). Like

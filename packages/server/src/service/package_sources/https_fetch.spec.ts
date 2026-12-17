@@ -14,6 +14,8 @@ import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import * as tls from "tls";
+import { PackageFetchFailedError } from "../../errors";
+import { HttpsArchivePackageSource } from "./https_archive_source";
 import {
    classifyFetchFailure,
    createGuardedFetch,
@@ -168,6 +170,21 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
             const { pathname, search } = new URL(req.url);
             requests.push(`${pathname}${search}`);
             if (pathname === "/ok") return new Response("fine");
+            if (pathname === "/trickle") {
+               // A few bytes every 20 ms, forever: no idle bound ever trips.
+               let timer: ReturnType<typeof setInterval>;
+               return new Response(
+                  new ReadableStream({
+                     start(controller) {
+                        timer = setInterval(
+                           () => controller.enqueue(new Uint8Array(16)),
+                           20,
+                        );
+                     },
+                     cancel: () => clearInterval(timer),
+                  }),
+               );
+            }
             if (pathname === "/denied") {
                return new Response("secret body text", { status: 403 });
             }
@@ -328,6 +345,51 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
       expect((error as Error).message).toBe(
          `Could not download the package from https://${GOOD}:${port}/upgrade.zip: HTTP 101`,
       );
+   });
+
+   it("fails a download that trickles bytes past the total deadline with ETIMEDOUT, though no idle bound trips", async () => {
+      const response = await httpsGet(
+         url(GOOD, "/trickle"),
+         "the package",
+         createGuardedFetch({
+            resolve,
+            ca: cert,
+            idleTimeoutMs: 60_000,
+            totalTimeoutMs: 300,
+         }),
+      );
+      const error = await response.arrayBuffer().then(
+         () => undefined,
+         (err: unknown) => err,
+      );
+      expect(classifyFetchFailure(error)).toBe("unreachable");
+      expect(JSON.stringify([(error as Error).message])).toMatch(
+         /ETIMEDOUT|aborted|terminated|ECONNRESET/,
+      );
+   });
+
+   it("answers an archive that trickles past the total deadline as 502 PACKAGE_FETCH_FAILED, leaving nothing behind", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "https-total-"));
+      try {
+         const source = new HttpsArchivePackageSource(
+            createGuardedFetch({
+               resolve,
+               ca: cert,
+               idleTimeoutMs: 60_000,
+               totalTimeoutMs: 300,
+            }),
+         );
+         const target = path.join(root, "pkg");
+         const error = await source
+            .fetch(url(GOOD, `/trickle?sig=${SECRET}`), target)
+            .catch((err: unknown) => err as Error);
+         expect(error).toBeInstanceOf(PackageFetchFailedError);
+         expect((error as PackageFetchFailedError).failure).toBe("unreachable");
+         expect((error as Error).message).not.toContain(SECRET);
+         expect(fs.readdirSync(root)).toEqual([]);
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
    });
 
    it("is https only", async () => {

@@ -242,10 +242,15 @@ export interface GuardedFetchOptions {
    ca?: string;
    /** How long a connection may sit without traffic before the request fails with ETIMEDOUT. */
    idleTimeoutMs?: number;
+   /** How long one request, its body read to the end included, may take before it fails with ETIMEDOUT. */
+   totalTimeoutMs?: number;
 }
 
 /** Parity with fetch's undici idle default; it resets on every byte, so a slow live transfer never trips it. */
 const IDLE_TIMEOUT_MS = 300_000;
+
+/** An hour: 2 GiB (the archive cap) at about 0.6 MiB/s, so only an origin that trickles bytes, which the idle timer never trips on, is cut off. */
+const TOTAL_TIMEOUT_MS = 3_600_000;
 
 /** An https-only fetch that connects to the address its own `lookup` checked, and never follows a redirect ({@link httpsGet} does, hop by hop). */
 export function createGuardedFetch(
@@ -286,13 +291,14 @@ export function createGuardedFetch(
          }
          // Bun's sockets never fire `timeout`, so the bound is this timer, re-armed on every chunk.
          let idle: ReturnType<typeof setTimeout> | undefined;
+         const timeout = (why: string) =>
+            request.destroy(
+               Object.assign(new Error(why), { code: "ETIMEDOUT" }),
+            );
          const arm = () => {
             clearTimeout(idle);
             idle = setTimeout(
-               () =>
-                  request.destroy(
-                     Object.assign(new Error("idle"), { code: "ETIMEDOUT" }),
-                  ),
+               () => timeout("idle"),
                options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
             );
          };
@@ -343,13 +349,22 @@ export function createGuardedFetch(
             },
          );
          arm();
+         // Never re-armed: the idle timer alone lets a trickle hold the request to the size cap.
+         const total = setTimeout(
+            () => timeout("deadline"),
+            options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS,
+         );
          // Unhandled, Node closes the socket of a 101 and settles nothing.
          request.on("upgrade", (res, socket) => {
             clearTimeout(idle);
+            clearTimeout(total);
             socket.destroy();
             reject(new UnrepresentableStatusError(res.statusCode ?? 101));
          });
-         request.on("close", () => clearTimeout(idle));
+         request.on("close", () => {
+            clearTimeout(idle);
+            clearTimeout(total);
+         });
          request.on("error", reject);
          request.end();
       });
