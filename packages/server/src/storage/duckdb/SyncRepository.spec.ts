@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+} from "bun:test";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
@@ -123,16 +130,24 @@ describe("a sync's secrets", () => {
    });
 
    it("are not rewritten by a push that echoes them, and are by one that changes them", async () => {
-      await seed([sync("a")]);
-      const [first] = await secretRows();
-      await seed([sync("a")]);
-      expect((await secretRows())[0].updated_at).toEqual(first.updated_at);
-      await seed([sync("a", "rotated-secret")]);
-      const [rotated] = await secretRows();
-      expect(JSON.parse(rotated.ciphertext)).toEqual({
-         account_sid: "rotated-secret",
-      });
-      expect(rotated.updated_at).not.toEqual(first.updated_at);
+      // Each write stamps its own moment, so a rewrite shows however fast the writes run.
+      setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      try {
+         await seed([sync("a")]);
+         const [first] = await secretRows();
+         setSystemTime(new Date("2026-01-01T00:00:01.000Z"));
+         await seed([sync("a")]);
+         expect((await secretRows())[0].updated_at).toEqual(first.updated_at);
+         setSystemTime(new Date("2026-01-01T00:00:02.000Z"));
+         await seed([sync("a", "rotated-secret")]);
+         const [rotated] = await secretRows();
+         expect(JSON.parse(rotated.ciphertext)).toEqual({
+            account_sid: "rotated-secret",
+         });
+         expect(rotated.updated_at).not.toEqual(first.updated_at);
+      } finally {
+         setSystemTime();
+      }
    });
 
    it("are refused, not read as text, when stored under a key this release cannot use", async () => {

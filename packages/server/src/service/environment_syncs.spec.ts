@@ -264,8 +264,18 @@ describe("syncs on an environment push", () => {
       const current = await openStore();
       await add(current, [
          twilio(),
-         { name: "extra", source: "builtin:url", package: "shop" },
+         {
+            name: "extra",
+            source: "builtin:url",
+            package: "shop",
+            secrets: { api_token: "extra-secret-value" },
+         },
       ]);
+      const extraRows = () =>
+         current.storageManager
+            .getDuckDbConnection()
+            .all("SELECT ref FROM secrets WHERE ref LIKE '%/extra'");
+      expect(await extraRows()).toHaveLength(1);
       fs.mkdirSync(path.join(root, "server", "p"));
       fs.writeFileSync(
          path.join(root, "server", "publisher.config.json"),
@@ -282,11 +292,7 @@ describe("syncs on an environment push", () => {
       );
       await current.getEnvironment(parseEnvironmentName(ENV), true);
       expect(await syncNames(current)).toEqual(["twilio"]);
-      expect(
-         await current.storageManager
-            .getDuckDbConnection()
-            .all("SELECT ref FROM secrets WHERE ref LIKE '%/extra'"),
-      ).toEqual([]);
+      expect(await extraRows()).toEqual([]);
    });
 
    it("refuses a bad sync name before anything is stored, naming the rule", async () => {
@@ -695,11 +701,17 @@ describe("syncs on an environment push", () => {
       it("deletes the secrets of a sync it removes: the row is gone, and a sync of that name later starts with none", async () => {
          const current = await openStore();
          await add(current, [twilio()]);
+         const secretRows = () =>
+            current.storageManager
+               .getDuckDbConnection()
+               .all("SELECT ref FROM secrets WHERE ref LIKE 'syncs/%'");
+         expect(await secretRows()).toHaveLength(1);
          await push(current, []);
          const rows = await current.storageManager
             .getDuckDbConnection()
             .all<{ n: number }>("SELECT count(*) AS n FROM syncs");
          expect(Number(rows[0].n)).toBe(0);
+         expect(await secretRows()).toEqual([]);
          await push(current, [twilio(null)]);
          expect(await secretsOf(current)).toEqual({});
       });
