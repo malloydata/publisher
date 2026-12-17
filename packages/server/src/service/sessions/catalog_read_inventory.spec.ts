@@ -42,6 +42,8 @@ const CATALOG_SQL_HELPERS: Record<string, readonly string[]> = {
       "PG_COLLATION_IDENTITY",
       "PG_DEFAULT_COLLATION_FROM",
    ],
+   // The dialect port: every dialect's catalog SQL is reached through it.
+   "service/dialects/sql/index.ts": ["sqlOf"],
 };
 
 /**
@@ -220,9 +222,15 @@ function importsOf(file: string, text: string): Map<string, Set<string>> {
    const out = new Map<string, Set<string>>();
    const add = (spec: string, names: string[]) => {
       if (!spec.startsWith(".")) return;
-      const target = path.posix.normalize(
-         path.posix.join(path.posix.dirname(file), spec) + ".ts",
+      const base = path.posix.normalize(
+         path.posix.join(path.posix.dirname(file), spec),
       );
+      // A directory import resolves to its index.
+      const target = fs.existsSync(path.join(SRC, `${base}.ts`))
+         ? `${base}.ts`
+         : fs.existsSync(path.join(SRC, base, "index.ts"))
+           ? `${base}/index.ts`
+           : `${base}.ts`;
       const set = out.get(target) ?? new Set<string>();
       for (const n of names) set.add(n);
       out.set(target, set);
@@ -349,6 +357,20 @@ describe("the catalog-read inventory (k)", () => {
          const names = importsOf(file, line).get(module);
          expect(names?.has(ALL) || names?.has("ownedTableProbeSql")).toBe(true);
       }
+   });
+
+   it("catches a new direct importer of the dialect port with no verdict", () => {
+      const file = "service/materialization/run/new_reader.ts";
+      const module = "service/dialects/sql/index.ts";
+      // `../../dialects/sql` resolves to the directory's index.
+      const names = importsOf(
+         file,
+         'import { sqlOf } from "../../dialects/sql";',
+      ).get(module);
+      expect(CATALOG_SQL_HELPERS[module]?.some((h) => names?.has(h))).toBe(
+         true,
+      );
+      expect(file in INVENTORY).toBe(false);
    });
 
    it("catches a new importer of a catalog-SQL helper with no verdict", () => {
