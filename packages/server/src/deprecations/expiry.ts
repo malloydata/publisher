@@ -51,11 +51,12 @@ export function entryProblems(entry: Deprecation, today: string): string[] {
    if (isRelease(entry.removeIn) && !/^\d+\.\d+\.0$/.test(entry.removeIn)) {
       problems.push(`${at} removeIn ${entry.removeIn} is not a minor (x.y.0)`);
    }
+   // A deprecation warns in at least one release before the one removing it.
    if (
       isRelease(entry.removeIn) &&
-      compareReleases(entry.removeIn, entry.deprecatedIn) < 0
+      compareReleases(entry.removeIn, entry.deprecatedIn) <= 0
    ) {
-      problems.push(`${at} removeIn is before deprecatedIn`);
+      problems.push(`${at} removeIn is not after deprecatedIn`);
    }
    if (entry.uses.length === 0 && !entry.uncountedBecause) {
       problems.push(`${at} counts nothing and does not say why`);

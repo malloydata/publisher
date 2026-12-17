@@ -136,9 +136,11 @@ describe("the deprecation register", () => {
          expect(problems({})).toEqual([]);
       });
 
-      it("refuses a removal at a patch, or before the deprecation", () => {
+      it("refuses a removal at a patch, or at or before the deprecation", () => {
          expect(problems({ removeIn: "0.28.1" })).toHaveLength(1);
          expect(problems({ removeIn: "0.26.0" })).toHaveLength(1);
+         // No window at all: deprecated in the release that removes it.
+         expect(problems({ removeIn: "0.27.0" })).toHaveLength(1);
       });
 
       it("refuses an uncounted entry that does not say why", () => {

@@ -150,7 +150,7 @@ export const DEPRECATIONS = [
       oldForm: "`origin`/`kind` `persist` on plans, entries and bindings",
       replacement: "`materialize`",
       stage: "accepted",
-      deprecatedIn: "0.27.0",
+      deprecatedIn: "0.26.3",
       removeIn: "0.27.0",
       waitsOn: {
          party: SERVICE,
