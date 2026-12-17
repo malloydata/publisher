@@ -161,7 +161,11 @@ import {
    resolvePackageLocation,
 } from "./package_sources";
 import { sessionBroker } from "./sessions/instance";
-import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
+import {
+   environmentKeyOf,
+   type EnvironmentKey,
+   packageKeyOf,
+} from "./registry_keys";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -2896,7 +2900,8 @@ export class EnvironmentStore
     * Never loads, so it cannot bring back an environment that was removed.
     */
    public peekEnvironment(name: string): Environment | undefined {
-      return this.environments.get(environmentKeyOf(name));
+      const environment = this.environments.get(environmentKeyOf(name));
+      return environment?.deleting ? undefined : environment;
    }
 
    public async getEnvironment(
@@ -2910,6 +2915,19 @@ export class EnvironmentStore
       const environment = this.environments.get(
          environmentKeyOf(environmentName),
       );
+      // Being deleted: not found from the delete's start (SD-F7).
+      if (environment?.deleting) {
+         throw new EnvironmentNotFoundError(
+            `Environment "${environmentName}" is being deleted.`,
+            {
+               environmentName,
+               availableEnvironments: [...this.environments.values()]
+                  .filter((e) => !e.deleting)
+                  .map((e) => e.getEnvironmentName())
+                  .sort(),
+            },
+         );
+      }
       // The built-in environment is not in the config to reload from: a
       // reload answers it as it is.
       if (
@@ -3410,6 +3428,23 @@ export class EnvironmentStore
       }
 
       const environmentPath = environment.metadata?.location;
+      // Lookups answer 404 from here (composite 1, SD-F7). Then every
+      // package is deleted as `DELETE …/packages/{pkg}` deletes it: its
+      // runs aborted and settled, and its warehouse tables dropped before
+      // anything of it goes, failing closed. A package that cannot be
+      // reclaimed fails the environment's delete: the environment returns
+      // to live with whatever is left, and a retry finishes it.
+      environment.markDeleting(true);
+      try {
+         // No package write starts from here; one admitted before it (a
+         // publish that resolved the environment first) finishes before
+         // the packages are listed, so none lands after.
+         await environment.drainPackageWrites();
+         await this.deleteEveryPackage(environment);
+      } catch (error) {
+         environment.markDeleting(false);
+         throw error;
+      }
       // Its node dies once this, and whatever waits on its lock, is done.
       this.environmentNodes.markDeleting(environmentName);
 
@@ -3437,6 +3472,99 @@ export class EnvironmentStore
       }
 
       return environment;
+   }
+
+   /**
+    * An environment delete's step (c): delete each of its packages, fail
+    * closed, as a package delete does: every package registered, every
+    * package row, and every package a run record still names (the owed runs
+    * of a package deleted before), so nothing it owns outlives it. Throws
+    * `DELETE_INCOMPLETE` naming the environment when one cannot be.
+    */
+   private async deleteEveryPackage(environment: Environment): Promise<void> {
+      // Listed again until a listing finds no name not yet deleted: a
+      // package a listing missed is deleted by the next. A name listed
+      // again (an orchestrated run's record, which the reclaim keeps) is
+      // not deleted twice.
+      let done = new Set<string>();
+      for (;;) {
+         const deleted = await this.deleteEveryPackageOnce(environment, done);
+         if (deleted.size === 0) return;
+         done = new Set([...done, ...deleted]);
+      }
+   }
+
+   /**
+    * One listing of {@link deleteEveryPackage}: deletes each package found
+    * that `done` does not hold, and returns the names it deleted.
+    */
+   private async deleteEveryPackageOnce(
+      environment: Environment,
+      done: ReadonlySet<string>,
+   ): Promise<Set<string>> {
+      const deletedNow = new Set<string>();
+      const environmentName = environment.getEnvironmentName();
+      const repository = this.storageManager.getRepository();
+      const row = await repository.getEnvironmentByName(environmentName);
+      // One spelling per folded name (SD-A6): the registered one, else the
+      // row's, else the first run record's. Another spelling of it, which
+      // only a run record can hold (one written before 0.27), would fail
+      // the delete's spelling check on every retry, so its runs are
+      // reclaimed under that name, under the package's lock, instead.
+      const spelled = new Map<string, string>();
+      const variants: string[] = [];
+      const add = (name: string) => {
+         const key = packageKeyOf(name);
+         const held = spelled.get(key);
+         if (held === undefined) spelled.set(key, name);
+         else if (held !== name && !variants.includes(name)) {
+            variants.push(name);
+         }
+      };
+      environment.registeredPackageNames().forEach(add);
+      if (row) {
+         for (const pkg of await repository.listPackages(row.id)) {
+            add(pkg.name);
+         }
+         for (const run of await repository.listEnvironmentMaterializations(
+            row.id,
+         )) {
+            add(run.packageName);
+         }
+      }
+      const steps = [
+         ...[...spelled.values()].map((name) => ({ name, variant: false })),
+         ...variants.map((name) => ({ name, variant: true })),
+      ].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const { name: packageName, variant } of steps) {
+         if (done.has(packageName)) continue;
+         deletedNow.add(packageName);
+         try {
+            if (variant) {
+               await environment.withPackageLock(packageName, async () => {
+                  await this.hooks.packageReclaim?.(environment, packageName);
+               });
+               continue;
+            }
+            await environment.deletePackage(packageName, {
+               removeRecords: () =>
+                  this.deletePackageFromDatabase(environmentName, packageName),
+            });
+         } catch (error) {
+            if (
+               error instanceof PackageVersionError &&
+               error.reason === "DELETE_INCOMPLETE"
+            ) {
+               throw new PackageVersionError(
+                  "DELETE_INCOMPLETE",
+                  `Environment ${environmentName} was not deleted: ${error.message} ` +
+                     `The packages deleted before it stay deleted; delete the environment again to finish.`,
+               );
+            }
+            throw error;
+         }
+      }
+      return deletedNow;
    }
 
    public static async reloadEnvironmentManifest(

@@ -219,8 +219,9 @@ table and owned-name locks. Two rules hold today and are kept by the design:
   lock for an unversioned package) on purpose, so a query sent after `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
-- **Runs settle before locks.** A package delete aborts the package's runs and waits for them with no lock held, then takes its locks. A version reclaim aborts nothing: with no lock held it waits for the version's registered builds to settle (`versionBuildsSettled`), then takes its locks. A version delete first cancels the version's own active auto-runs (`cleanUpDeletedVersion` → `stopVersionRuns`) and then reclaims; an orchestrated run is left to the caller that instructed it. An environment delete does not settle its packages' runs yet; that is SD-F7,
-  planned for 0.27.0.
+- **Runs settle before locks.** A package delete aborts the package's runs and waits for them with no lock held, then takes its locks. A version reclaim aborts nothing: with no lock held it waits for the version's registered builds to settle (`versionBuildsSettled`), then takes its locks. A version delete first cancels the version's own active auto-runs (`cleanUpDeletedVersion` → `stopVersionRuns`) and then reclaims; an orchestrated run is left to the caller that instructed it. Since 0.27.0 an environment delete
+  (SD-F7) marks the environment deleting, so its lookups answer 404, and then deletes each package as a package delete
+  does, runs settled first; a package that cannot be reclaimed returns the environment to live and fails the delete.
 
 These locks are maps keyed by name, and the order is enforced by review, comments and one check, `assertNoOwnedNameHeld`: the table lock and the
 owned-name lock refuse to be taken under an owned-name lock, throwing under test and logging an error in

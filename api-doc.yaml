@@ -384,6 +384,15 @@ paths:
         Permanently deletes an environment and all its associated resources including packages,
         connections, and metadata. This operation cannot be undone, so use with caution.
         The environment must exist and be accessible for deletion.
+
+        Since 0.27.0 the delete leaves nothing the environment owns and fails closed. From its
+        start the environment answers 404 to every lookup. Each package is then deleted as
+        `DELETE .../packages/{packageName}` deletes it: its running builds stopped, and the
+        tables its auto-runs built dropped before anything of it is removed (a host's tables
+        are left). If a package cannot be reclaimed (a build still running, a table that
+        cannot be dropped or whose ownership cannot be read), the request answers 503
+        `DELETE_INCOMPLETE`: the packages deleted before it stay deleted, the environment is
+        served again with the rest, and deleting it again finishes the job.
       parameters:
         - name: environmentName
           in: path
@@ -407,7 +416,16 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+          description: >-
+            `DELETE_INCOMPLETE`: a package of the environment could not be
+            reclaimed (a build still running, or a table it owns could not be
+            dropped or its ownership could not be read). The environment is
+            served again with what is left; delete it again to finish. Any
+            other 503 is the server's own (see ServiceUnavailable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/connections:
     get:

@@ -120,6 +120,14 @@ export interface VersionHost<P> {
    /** Refuse new work under memory pressure (503). */
    admit(packageName: string, reason: string): void;
    /**
+    * Run one whole publish as a package write of the environment: refused
+    * with 404 once the environment's delete has started, which waits for it
+    * otherwise (Environment.withPackageWrite).
+    */
+   withPackageWrite?<T>(fn: () => Promise<T>): Promise<T>;
+   /** 404 once the environment's delete has started; checked under a lock. */
+   assertAcceptingPackageWrites?(): void;
+   /**
     * Run `fn`, one whole publish, with the package reported as loading: from
     * the download until it settles or rolls back, as an install is. A read
     * that finds the publish between its compile and its commit then sees a
@@ -809,11 +817,13 @@ export class VersionService<P = unknown> {
             options,
          );
       // One deadline from the fetch to the commit (package_load_deadline.ts).
-      return withPackageLoadDeadline(packageName, () =>
-         host.trackPublish
-            ? host.trackPublish(packageName, publish)
-            : publish(),
-      );
+      const tracked = () =>
+         withPackageLoadDeadline(packageName, () =>
+            host.trackPublish
+               ? host.trackPublish(packageName, publish)
+               : publish(),
+         );
+      return host.withPackageWrite ? host.withPackageWrite(tracked) : tracked();
    }
 
    /**
@@ -928,6 +938,9 @@ export class VersionService<P = unknown> {
       const { packageName, versionId, dirName } = staged;
       return this.withVersionWrite(packageName, versionId, async () => {
          const host = this.requireHost();
+         // Under the version's lock: an environment delete that began while
+         // this waited refuses it.
+         host.assertAcceptingPackageWrites?.();
          const store = this.requireStore();
          const existing = await this.registry.getVersion(
             this.environmentId,
