@@ -251,15 +251,18 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
       },
    );
 
+   // Resolved, as zip.ts passes it: an unresolved POSIX root never prefixes a win32 path.
+   const ROOT = path.resolve("/work/target");
    it.each([
       ["../evil.txt", true],
       ["a/../../evil.txt", true],
       ["/abs/evil.txt", true],
+      [path.join(ROOT, "a.txt"), true],
       ["a\u0000b", true],
       ["a/../b.txt", false],
       ["a/b.txt", false],
    ])("escapesRoot names %j as outside the target: %p", (name, outside) => {
-      expect(escapesRoot("/work/target", name)).toBe(outside);
+      expect(escapesRoot(ROOT, name)).toBe(outside);
    });
 
    it("an archive holding a symbolic link", async () => {
