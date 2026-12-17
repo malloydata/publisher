@@ -680,6 +680,22 @@ export const DEPRECATIONS = [
       docs: "docs/materialization-migration.md",
    },
    {
+      id: "incremental-step-ledger-reasons",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm:
+         "the `reason` label values `ledger_unreadable`, `ledger_unheld`, `plan_error` and `merge_key_not_unique` on `publisher_materialization_incremental_step_total`",
+      replacement:
+         "none: retired with the per-process ledger, they are never counted, and stay known for one release so a query on them reads zero",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "never emitted: no step is counted under them since the ledger was retired",
+      docs: "docs/configuration.md",
+   },
+   {
       id: "freshness-check-warnings",
       kind: "deprecation",
       surface: "log-code",

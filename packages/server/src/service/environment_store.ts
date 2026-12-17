@@ -54,6 +54,7 @@ import {
    PublisherConfigError,
    withFilesystemPath,
    PackageLoadTimeoutError,
+   PackageVersionError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -63,6 +64,7 @@ import {
    assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
+   caseVariantPairOf,
    lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
@@ -128,8 +130,10 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
-import { runStoreBindingResolverFor } from "./versions/materialization_scope";
-import { keptTablesResolverFor } from "./materialization";
+import {
+   keptTablesResolverFor,
+   runStoreBindingResolverFor,
+} from "./materialization";
 import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
@@ -154,12 +158,14 @@ import {
    isGitHubURL,
    isLocalPath,
    PackageSources,
+   type PackageFetched,
    type PackageSourceClients,
    gitHubTreeRef,
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
 import { sessionBroker } from "./sessions/instance";
+import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -674,7 +680,8 @@ export class EnvironmentStore
       StatusReader
 {
    public serverRootPath: string;
-   private environments: Map<string, Environment> = new Map();
+   /** The environment registry (§1.1), keyed as spelled (registry_keys.ts). */
+   private environments: Map<EnvironmentKey, Environment> = new Map();
    /**
     * Environments that were configured but did not load, keyed by name: the
     * only record that one is missing rather than never asked for, since a
@@ -908,13 +915,17 @@ export class EnvironmentStore
     * it to start watching before the server reads as ready.
     */
    public setReadyGate(
-      gate: (environments: ReadonlyMap<string, Environment>) => Promise<void>,
+      gate: (
+         environments: ReadonlyMap<EnvironmentKey, Environment>,
+      ) => Promise<void>,
    ): void {
       this.readyGate = gate;
    }
 
    private readyGate:
-      | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
+      | ((
+           environments: ReadonlyMap<EnvironmentKey, Environment>,
+        ) => Promise<void>)
       | null = null;
 
    /**
@@ -1057,9 +1068,10 @@ export class EnvironmentStore
       );
       try {
          let mountErrors: ReadonlyMap<string, string> = new Map();
+         let gitRefs: ReadonlyMap<string, string> = new Map();
          if (remote.length > 0) {
             try {
-               ({ mountErrors } = await this.loadEnvironmentIntoDisk(
+               ({ mountErrors, gitRefs } = await this.loadEnvironmentIntoDisk(
                   environmentName,
                   remote,
                   mountRoot,
@@ -1114,6 +1126,11 @@ export class EnvironmentStore
                         ),
                      {
                         sourceLocation,
+                        // Cloned with the others at this location, before
+                        // the publish copies the package from the clone.
+                        ...(gitRefs.has(configured.name)
+                           ? { gitRef: gitRefs.get(configured.name) }
+                           : {}),
                         promotion: getVersionPromotionMode(),
                         validate: (loaded) => formatPublishRejections(loaded),
                      },
@@ -1259,7 +1276,10 @@ export class EnvironmentStore
       // Only record an environment that is genuinely absent. A throw from the
       // tail of setup can land here after the environment is live; recording
       // it would contradict `environments` and never be cleared.
-      if (environmentName && !this.environments.has(environmentName)) {
+      if (
+         environmentName &&
+         !this.environments.has(environmentKeyOf(environmentName))
+      ) {
          // Redacted: bound for an HTTP response body.
          this.failedEnvironments.set(
             environmentName,
@@ -1463,7 +1483,10 @@ export class EnvironmentStore
             environmentInstance.registerConfiguredPackage(pkg.name);
          });
 
-         this.environments.set(dbEnvironment.name, environmentInstance);
+         this.environments.set(
+            environmentKeyOf(dbEnvironment.name),
+            environmentInstance,
+         );
 
          await environmentInstance.loadRegisteredPackages();
       } catch (error) {
@@ -1560,6 +1583,13 @@ export class EnvironmentStore
       const initialTime = performance.now();
 
       try {
+         // A config declaring two packages whose names differ only in case
+         // fails the boot before the store is opened or reset (SD-A6).
+         refuseCaseVariantConfigPackages(
+            await EnvironmentStore.reloadEnvironmentManifest(
+               this.serverRootPath,
+            ),
+         );
          await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
@@ -1574,6 +1604,15 @@ export class EnvironmentStore
          this.configTakesBuiltinName = environmentManifest.environments.some(
             (e) => takesBuiltinName(e.name),
          );
+         // Before anything is restored or written: a store holding two
+         // packages whose names differ only in case fails the boot (SD-A6).
+         // Opening it has applied this release's migrations, as every boot
+         // does; with --init its rows were reset, so there is none to check.
+         if (!reInit) {
+            await refuseCaseVariantStorePackages(
+               this.storageManager.getRepository(),
+            );
+         }
 
          await this.cleanupAndCreatePublisherPath();
          if (reInit) {
@@ -1830,8 +1869,10 @@ export class EnvironmentStore
       } catch (error) {
          // A throw before the store opened never reached setup's own cleanup.
          noLogsStore();
-         const environment = this.environments.get(LOGS_ENVIRONMENT);
-         this.environments.delete(LOGS_ENVIRONMENT);
+         const environment = this.environments.get(
+            environmentKeyOf(LOGS_ENVIRONMENT),
+         );
+         this.environments.delete(environmentKeyOf(LOGS_ENVIRONMENT));
          await environment?.closeAllConnections().catch((closeError) =>
             logger.warn("Logs environment's connections not closed", {
                code: errorCodeOf(closeError),
@@ -1933,7 +1974,7 @@ export class EnvironmentStore
       this.storeRowsMissing = this.storeRowsMissing.filter(
          (folder) =>
             !this.environments
-               .get(folder.environment)
+               .get(environmentKeyOf(folder.environment))
                ?.isPackageServing(folder.package),
       );
    }
@@ -2112,10 +2153,10 @@ export class EnvironmentStore
       packageName: string,
       packageLocation: string,
       targetPath: string,
-   ): Promise<void> {
+   ): Promise<PackageFetched> {
       // A package load's fetch, cancelled with the load.
       enterLoadPhase("fetching the package");
-      await this.packageSources.fetchForPublish(
+      const fetched = await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
@@ -2123,6 +2164,7 @@ export class EnvironmentStore
          packageLoadSignal(),
       );
       throwIfLoadAborted();
+      return fetched;
    }
 
    /**
@@ -2623,7 +2665,7 @@ export class EnvironmentStore
                // with its own versionId), not once as its latest.
                const versionEntries =
                   (await this.environments
-                     .get(environment.name ?? "")
+                     .get(environmentKeyOf(environment.name ?? ""))
                      ?.listVersionEntries(options)) ?? new Map();
                const packages =
                   versionEntries.size === 0
@@ -2820,7 +2862,7 @@ export class EnvironmentStore
       >,
    ): void {
       this.environments
-         .get(candidate.environmentName)
+         .get(environmentKeyOf(candidate.environmentName))
          ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
@@ -2897,7 +2939,7 @@ export class EnvironmentStore
     * Never loads, so it cannot bring back an environment that was removed.
     */
    public peekEnvironment(name: string): Environment | undefined {
-      return this.environments.get(name);
+      return this.environments.get(environmentKeyOf(name));
    }
 
    public async getEnvironment(
@@ -2908,7 +2950,9 @@ export class EnvironmentStore
       // The sink-side check (path_safety.ts); the brand says it already ran.
       assertSafePackageName(environmentName);
 
-      const environment = this.environments.get(environmentName);
+      const environment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       // The built-in environment is not in the config to reload from: a
       // reload answers it as it is.
       if (
@@ -2928,7 +2972,9 @@ export class EnvironmentStore
       // Serialize so concurrent requests do not create the environment twice,
       // nor load it while a create, update or delete of it runs.
       const run = this.withEnvironmentLock(environmentName, async () => {
-         const existingEnvironment = this.environments.get(environmentName);
+         const existingEnvironment = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
          if (existingEnvironment !== undefined && !reload) {
             return existingEnvironment;
          }
@@ -3105,7 +3151,10 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      const existingEnvironment = this.environments.get(environmentName);
+      refuseCaseVariantPackageList(environment.packages || []);
+      const existingEnvironment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       if (!existingEnvironment && syncPath === "request") {
          // Refused on a create only: a configured pair that loads today keeps
          // loading, with a warning (getProcessedPublisherConfig).
@@ -3150,7 +3199,10 @@ export class EnvironmentStore
                      ),
                },
             );
-            this.environments.set(environmentName, updatedEnvironment);
+            this.environments.set(
+               environmentKeyOf(environmentName),
+               updatedEnvironment,
+            );
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
@@ -3158,7 +3210,10 @@ export class EnvironmentStore
          }
          const updatedEnvironment =
             await existingEnvironment.update(environment);
-         this.environments.set(environmentName, updatedEnvironment);
+         this.environments.set(
+            environmentKeyOf(environmentName),
+            updatedEnvironment,
+         );
          if (storageDestinationsAreFallback) {
             updatedEnvironment.markStorageDestinationsUnknown();
          }
@@ -3227,7 +3282,7 @@ export class EnvironmentStore
          );
          throw error;
       }
-      this.environments.set(environmentName, newEnvironment);
+      this.environments.set(environmentKeyOf(environmentName), newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
 
@@ -3277,7 +3332,9 @@ export class EnvironmentStore
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
       return this.withEnvironmentLock(environmentName, async () => {
-         const existingEnvironment = this.environments.get(environmentName);
+         const existingEnvironment = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
          if (!existingEnvironment) {
             throw new EnvironmentNotFoundError(
                `Environment ${environmentName} not found`,
@@ -3300,7 +3357,10 @@ export class EnvironmentStore
                   ),
             },
          );
-         this.environments.set(environmentName, updatedEnvironment);
+         this.environments.set(
+            environmentKeyOf(environmentName),
+            updatedEnvironment,
+         );
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
@@ -3397,7 +3457,9 @@ export class EnvironmentStore
    private async deleteEnvironmentLocked(
       environmentName: string,
    ): Promise<Environment | undefined> {
-      const environment = this.environments.get(environmentName);
+      const environment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       if (!environment) {
          return;
       }
@@ -3406,7 +3468,7 @@ export class EnvironmentStore
 
       await environment.closeAllConnections();
 
-      this.environments.delete(environmentName);
+      this.environments.delete(environmentKeyOf(environmentName));
       // Its lost-row records (#2345) go with it: a recovered package's would
       // read as lost again, and the folders the others name are removed below.
       this.storeRowsMissing = this.storeRowsMissing.filter(
@@ -3566,6 +3628,8 @@ export class EnvironmentStore
             environmentName,
          );
       const mountErrors = new Map<string, string>();
+      // The ref each package's GitHub clone came from (PackageFetched.gitRef).
+      const gitRefs = new Map<string, string>();
 
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
@@ -3631,13 +3695,16 @@ export class EnvironmentStore
          // location, while a failed extract must not strand its siblings.
          let downloaded = true;
          try {
-            await this.downloadOrMountLocation(
+            const { gitRef } = await this.downloadOrMountLocation(
                groupedLocation,
                tempDownloadPath,
                environmentName,
                "shared",
                packagesForLocation.map((p) => p.name),
             );
+            if (gitRef !== undefined) {
+               for (const p of packagesForLocation) gitRefs.set(p.name, gitRef);
+            }
          } catch (error) {
             downloaded = false;
             this.recordMountFailure(
@@ -3827,7 +3894,7 @@ export class EnvironmentStore
          }
       }
 
-      return { path: absoluteTargetPath, mountErrors };
+      return { path: absoluteTargetPath, mountErrors, gitRefs };
    }
 
    private async downloadOrMountLocation(
@@ -3836,7 +3903,7 @@ export class EnvironmentStore
       environmentName: string,
       packageName: string,
       packageNames?: string[],
-   ) {
+   ): Promise<PackageFetched> {
       const selected = this.packageSources.forConfiguredLocation(
          location,
          targetPath,
@@ -3848,11 +3915,13 @@ export class EnvironmentStore
       }
       try {
          logger.info(selected.starting);
-         await selected.source.fetch(selected.location, targetPath, {
-            environmentName,
-            packageName,
-            progress: { environmentName, packageNames },
-         });
+         return (
+            (await selected.source.fetch(selected.location, targetPath, {
+               environmentName,
+               packageName,
+               progress: { environmentName, packageNames },
+            })) ?? {}
+         );
       } catch (error) {
          const errorData = extractErrorDataFromError(error);
          logger.error(
@@ -3881,4 +3950,77 @@ function versionContractStoreOf(
       repository.deleteVersionContract
       ? (repository as VersionContractStore)
       : undefined;
+}
+
+/**
+ * Refuse a boot whose config or store holds, in one environment, two packages
+ * whose names differ only in letter case (SD-A6). A package is keyed by its
+ * folded name, and on a case-insensitive file system the two share one
+ * folder, so neither can be served safely. No package row or file is
+ * changed: the operator removes or renames one and starts again.
+ */
+function refuseCaseVariantPair(
+   where: string,
+   environment: string,
+   pair: string[],
+): never {
+   throw new Error(
+      `Environment ${environment} ${where} two packages whose names differ only in letter case, ` +
+         `${pair[0]} and ${pair[1]}. A package is identified by its name in any case, and on a ` +
+         `case-insensitive file system the two would share one folder. Remove or rename one ` +
+         `of them, then start the server again.`,
+   );
+}
+
+/** The config's half of {@link refuseCaseVariantPair}, run before the store opens. */
+function refuseCaseVariantConfigPackages(
+   config: ProcessedPublisherConfig,
+): void {
+   // Two entries with one name are one environment: their packages are
+   // checked together. Environment names are not folded.
+   const packagesOf = new Map<string, string[]>();
+   for (const environment of config.environments) {
+      packagesOf.set(environment.name, [
+         ...(packagesOf.get(environment.name) ?? []),
+         ...environment.packages.map((p) => p.name),
+      ]);
+   }
+   for (const [environment, names] of packagesOf) {
+      const pair = caseVariantPairOf(names);
+      if (pair) {
+         refuseCaseVariantPair(
+            "in publisher.config.json declares",
+            environment,
+            pair,
+         );
+      }
+   }
+}
+
+/** The store's half of {@link refuseCaseVariantPair}, run before any restore. */
+async function refuseCaseVariantStorePackages(
+   repository: ResourceRepository,
+): Promise<void> {
+   for (const row of await repository.listEnvironments()) {
+      const packages = await repository.listPackages(row.id);
+      const pair = caseVariantPairOf(packages.map((p) => p.name));
+      if (pair) refuseCaseVariantPair("in publisher.db holds", row.name, pair);
+   }
+}
+
+/**
+ * Refuse an environment create whose package list names two packages whose
+ * names differ only in letter case (SD-A6): 409 `PACKAGE_NAME_CASE_CONFLICT`, as a publish of
+ * either beside the other is.
+ */
+function refuseCaseVariantPackageList(packages: { name?: string }[]): void {
+   const pair = caseVariantPairOf(
+      packages.flatMap((p) => (p.name === undefined ? [] : [p.name])),
+   );
+   if (pair) {
+      throw new PackageVersionError(
+         "PACKAGE_NAME_CASE_CONFLICT",
+         `Packages ${pair[0]} and ${pair[1]} differ only in letter case, and the two would share a folder on a case-insensitive file system. Keep one of them, or rename one so the names differ in more than case.`,
+      );
+   }
 }

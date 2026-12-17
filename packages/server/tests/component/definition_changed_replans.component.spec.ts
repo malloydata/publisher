@@ -30,7 +30,7 @@ import {
    DEFINITION_REPLAN_BACKOFF_MS,
    type Package,
 } from "../../src/service/package";
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type {
    Materialization,
    ResourceRepository,

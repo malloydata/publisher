@@ -52,7 +52,7 @@ import {
    ServingReader,
    tableNamesIn,
    WRITES_TABLES_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type {
    MaterializationEnvironment,
    MaterializationHost,
@@ -62,7 +62,7 @@ import type {
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import { isManagedCatalog } from "./managed_build";
 import type { ApiConnection } from "../../model";
-import { noteDeprecated } from "../../../deprecations/notes";
+import { noteDeprecated } from "../../../deprecation_notes";
 import {
    BuildInstruction,
    BuildPlan,
@@ -103,6 +103,7 @@ import type {
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
 import {
+   indexBoundLedger,
    incrementalRunContext,
    type IncrementalRunContext,
 } from "./incremental_build";
@@ -159,7 +160,7 @@ import type { SkipReason } from "./skip_unchanged_inputs";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
@@ -195,7 +196,7 @@ export interface RunCollaborators {
    ): Promise<void>;
    /** An auto-run's instructions (run_instructions.ts). */
    deriveSelfInstructions: typeof deriveSelfInstructions;
-   /** The run's incremental context, over the service's ledger store. */
+   /** The run's incremental context. */
    incrementalRunContext(
       compiled: RunPlan,
       run: Parameters<typeof incrementalRunContext>[1],
@@ -237,7 +238,8 @@ interface CreateMaterializationOptions {
    /**
     * The caller-supplied incremental ledger (each entry a
     * `ManifestEntry.ledger` an earlier run reported). When present, even
-    * empty, it replaces the local store for the whole run.
+    * empty, it is the whole ledger for the run; absent, each boundary is
+    * read off the bound manifest.
     * Orchestrated-only; validated at create time.
     */
    ledger?: LedgerEntry[];
@@ -835,7 +837,7 @@ export class MaterializationService {
          runBuild: (...args) => this.runBuild(...args),
          deriveSelfInstructions,
          incrementalRunContext: (compiled, run) =>
-            incrementalRunContext(compiled, run, this.repository),
+            incrementalRunContext(compiled, run),
          executeInstructedBuild: (...args) =>
             new InstructedBuild({
                buildOneSource: (...a) =>
@@ -1230,7 +1232,7 @@ export class MaterializationService {
             `Package ${packageName} serves an older model than its files: its last reload refused them. Fix the files and reload the package, then run again.`,
          );
       }
-      // Whose tables a version's run builds (see materialization_scope).
+      // Whose tables a version's run builds (see domain/serving_line.ts).
       const scope =
          version !== null
             ? (pkg.getPackageMetadata().scope ?? "package")
@@ -1527,8 +1529,8 @@ export class MaterializationService {
                         forceRefresh,
                         reseed,
                         buildInstructions,
-                        // Orchestrated-only: an auto-run depends on the
-                        // local store, which a supplied ledger would replace.
+                        // Orchestrated-only: an auto-run reads its
+                        // boundaries off its own committed manifests.
                         ledger: orchestrated ? options.ledger : undefined,
                         ...(orchestrated && options.malformedLedger?.length
                            ? { malformedLedger: options.malformedLedger }
@@ -1633,7 +1635,15 @@ export class MaterializationService {
             },
          );
          if (incremental) {
-            withBoundTables(incremental, pkg, opts.ledger === undefined);
+            withBoundTables(incremental, pkg, {
+               echoed: opts.ledger !== undefined,
+               orchestrated,
+            });
+            await this.withReseedRecords(incremental, {
+               environmentId,
+               packageName,
+               id,
+            });
          }
 
          const derived = await this.withUntouchedCarried(
@@ -2013,10 +2023,16 @@ export class MaterializationService {
                ...(incremental.boundEntries ?? []),
                ...incrementalEntriesOf(newest),
             ]);
+            // Each source's boundary is its newest entry's, read through
+            // supersession: never the package binding's, which may name a
+            // table another version has since rebuilt under another
+            // definition (a delta onto it would mix the two).
+            incremental.boundLedger = indexBoundLedger(
+               Object.values(incrementalPriors),
+            );
          }
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
-         let advanced: Record<string, ManifestEntry>;
          let resettleSkips: (() => Record<string, SkipReason>) | undefined;
          const freshness = declaredFreshnessIndex(
             pkg.getBuildPlan({ mechanism: "stored" }),
@@ -2040,7 +2056,6 @@ export class MaterializationService {
             confirmExists = {},
             renamed = [],
             rebuiltToVerify,
-            advanced,
             skipped = {},
             resettleSkips,
          } = await deriveHoldingCarried(
@@ -2084,12 +2099,6 @@ export class MaterializationService {
             hold,
             packageName,
          ));
-         // A delta advances only a table that read held: one whose ledger
-         // names any other (a seed whose run never committed, a destination
-         // it left) is reseeded (`ledger_unheld`).
-         if (incremental) {
-            incremental.heldAdvanced = new Map(Object.entries(advanced ?? {}));
-         }
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -2192,6 +2201,35 @@ export class MaterializationService {
     * package's shared tables, also mark older entries superseded and rebind
     * the other loaded versions.
     */
+   /**
+    * Where an incremental run records each full rebuild before its swap
+    * (`noteReseed`, RESEEDED_TABLES_KEY), and, for a host's run that echoes
+    * no ledger, the bound boundaries less any built before a run here
+    * rebuilt its table in full. A standalone run's boundaries are read
+    * through the same records later (newestIncrementalEntries).
+    */
+   private async withReseedRecords(
+      incremental: IncrementalRunContext,
+      run: { environmentId: string; packageName: string; id: string },
+   ): Promise<void> {
+      const { environmentId, packageName, id } = run;
+      incremental.noteReseed = (physicalTableName) =>
+         this.claims.recordReseed(id, physicalTableName);
+      if (!incremental.boundLedger || !incremental.boundEntries) return;
+      const rebuiltSince = await this.committer.reseededAfter(
+         environmentId,
+         packageName,
+         id,
+      );
+      incremental.boundLedger = indexBoundLedger(
+         [...incremental.boundEntries.values()].filter(
+            (e) =>
+               !e.ledger ||
+               !rebuiltSince(e.ledger.physicalTableName, e.builtAt),
+         ),
+      );
+   }
+
    private async claimRunTables(
       run: RunScope,
       target: RunTarget,
@@ -3302,15 +3340,17 @@ function priorMergeKeysOf(
  * its checks: what earlier deltas found missing (a delta or skip carries it
  * until a rebuild), each bound entry's build, each repeated merge key with
  * the build it is of (from this one snapshot: `boundEntries` is later
- * merged with newer store entries) and, for a standalone run, which build
- * of its parent's table each incremental extension last read, when the
- * local ledger store cannot say (a caller's ledger carries it,
- * incremental_build.ts).
+ * merged with newer store entries) and, when the caller echoed no ledger,
+ * which build of its parent's table each incremental extension last read
+ * (an echoed entry carries it, incremental_build.ts). A host's run that
+ * echoed no ledger reads its boundaries off what the host bound
+ * (`boundLedger`); a standalone run reads them later, off the store
+ * (deriveRunInstructions).
  */
 function withBoundTables(
    incremental: IncrementalRunContext,
    pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
-   standalone: boolean,
+   run: { echoed: boolean; orchestrated: boolean },
 ): void {
    const bound = pkg.boundTables?.();
    incremental.priorLateRows = bound?.boundLateRows();
@@ -3321,7 +3361,12 @@ function withBoundTables(
       bound?.boundMergeKeysNotUnique(),
       incremental.boundEntries,
    );
-   if (standalone) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed && run.orchestrated && incremental.boundEntries) {
+      incremental.boundLedger = indexBoundLedger(
+         incremental.boundEntries.values(),
+      );
+   }
 }
 
 /**

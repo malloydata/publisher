@@ -72,6 +72,8 @@ function serverWith(frozen: boolean) {
       },
    };
    const environment = {
+      assertPackageSpelling: async () => {},
+      assertNoPackageCaseConflict: async () => {},
       getVersionService: () => versions,
       getPackageStatus: () => ({}),
       describePackage: async () => ({ name: "pkg", versionId: "1.0.0" }),

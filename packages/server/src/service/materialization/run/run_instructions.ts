@@ -52,7 +52,7 @@ import {
 import { logger } from "../../../logger";
 import { errMessage } from "../../../utils";
 import { recordEligibilityRefused } from "./run_telemetry";
-import type { WriteTarget } from "../../versions/materialization_scope";
+import type { WriteTarget } from "../domain/serving_line";
 import {
    assertNoUnboundParameter,
    assertPlacementNamed,
@@ -889,7 +889,7 @@ interface SelfInstructionOptions {
    incompatible?: ReadonlySet<string>;
    /**
     * Each incremental source's newest entry from any committed run, by
-    * address (materialization_scope.ts, `newestIncrementalEntries`): the
+    * address (domain/serving_line.ts, `newestIncrementalEntries`): the
     * table a delta advances when `priorEntries` has no entry for it (a run
     * of other named sources left it out). It decides only whether that
     * table is advanced or reseeded, and is held to its contract like any
