@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
+import { GetObjectCommand, type _Object, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
 import { PackageNotFoundError } from "../../errors";
@@ -110,25 +110,38 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      const objects = await unlessAborted(
-         s3Client.listObjectsV2(
-            {
-               Bucket: bucketName,
-               Prefix: prefix,
-            },
-            abort,
-         ),
-         signal,
-      );
+      // Every object under the prefix, page by page: a listing answers at
+      // most 1,000 keys.
+      const objects: _Object[] = [];
+      let continuationToken: string | undefined;
+      do {
+         const page = await unlessAborted(
+            s3Client.listObjectsV2(
+               {
+                  Bucket: bucketName,
+                  Prefix: prefix,
+                  ...(continuationToken
+                     ? { ContinuationToken: continuationToken }
+                     : {}),
+               },
+               abort,
+            ),
+            signal,
+         );
+         objects.push(...(page.Contents ?? []));
+         continuationToken = page.IsTruncated
+            ? page.NextContinuationToken
+            : undefined;
+      } while (continuationToken);
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
-      if (!objects.Contents || objects.Contents.length === 0) {
+      if (objects.length === 0) {
          throw new PackageNotFoundError(
             `Package ${packageName} not found in ${s3Path}`,
          );
       }
-      const entries = objects.Contents.flatMap((object) => {
+      const entries = objects.flatMap((object) => {
          const key = object.Key;
          if (!key) return [];
          // Strip a leading `/`, as for GCS.

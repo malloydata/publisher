@@ -455,3 +455,37 @@ describe("S3PackageSource folder downloads (#2643)", () => {
       expect(sent).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
    });
 });
+
+describe("S3PackageSource folder listing (#2644)", () => {
+   it("follows the listing past its first page of 1,000 keys", async () => {
+      const pages = [
+         Array.from({ length: 1000 }, (_, i) => `pkg/a/m${i}.malloy`),
+         Array.from({ length: 3 }, (_, i) => `pkg/b/m${i}.malloy`),
+      ];
+      const inputs: Record<string, unknown>[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async (input: Record<string, unknown>) => {
+               inputs.push(input);
+               const page = input.ContinuationToken === "page-2" ? 1 : 0;
+               return {
+                  Contents: pages[page].map((Key) => ({ Key })),
+                  IsTruncated: page === 0,
+                  NextContinuationToken: page === 0 ? "page-2" : undefined,
+               };
+            },
+            send: async () => ({ Body: body("x", false) }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(inputs).toEqual([
+         { Bucket: "bucket", Prefix: "pkg" },
+         { Bucket: "bucket", Prefix: "pkg", ContinuationToken: "page-2" },
+      ]);
+      expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
+      expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
+   });
+});

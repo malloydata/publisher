@@ -42,10 +42,15 @@ export class GcsPackageSource implements PackageSource {
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
       // The client takes no signal: a cancelled fetch stops waiting on it.
-      const [files] = await unlessAborted(
+      const [listed] = await unlessAborted(
          this.client().bucket(bucketName).getFiles({ prefix }),
          signal,
       );
+      // An archive is the one object its key names, not every key it
+      // prefixes (`sales.zip.bak`).
+      const files = isCompressedFile
+         ? listed.filter((file) => file.name === prefix)
+         : listed;
       if (files.length === 0) {
          throw new PackageNotFoundError(
             `Package ${packageName} not found in ${gcsPath}`,
@@ -60,19 +65,15 @@ export class GcsPackageSource implements PackageSource {
                await fs.promises.mkdir(path.dirname(archivePath), {
                   recursive: true,
                });
-               await settledOrThrow(
-                  files.filter((file) => !file.name.endsWith("/")),
-                  signal,
-                  async (file, group) => {
-                     // Not started once cancelled: only a download already
-                     // running is left to finish unwaited.
-                     group.throwIfAborted();
-                     return fs.promises.writeFile(
-                        archivePath,
-                        await unlessAborted(file.download(), group),
-                     );
-                  },
-               );
+               await settledOrThrow(files, signal, async (file, group) => {
+                  // Not started once cancelled: only a download already
+                  // running is left to finish unwaited.
+                  group.throwIfAborted();
+                  return fs.promises.writeFile(
+                     archivePath,
+                     await unlessAborted(file.download(), group),
+                  );
+               });
             },
             signal,
          );

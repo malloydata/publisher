@@ -9,6 +9,11 @@ import * as path from "path";
 import { GcsPackageSource } from "./gcs_source";
 import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
+const FIXTURE_ZIP = path.join(
+   __dirname,
+   "../../../tests/fixtures/publish-locations/zips/sales-1.0.0.zip",
+);
+
 describe("GcsPackageSource cancellation", () => {
    it("stops waiting on the GCS client, which takes no signal, when the load is cancelled", async () => {
       // A listing that never answers: only the load's signal ends the fetch.
@@ -213,6 +218,40 @@ describe("GcsPackageSource folder downloads (#2643)", () => {
          expect(peak).toBeGreaterThan(1);
          expect(peak).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
          expect(fs.readdirSync(target).length).toBe(names.length);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource listing (#2644)", () => {
+   it("downloads the one archive a .zip location names, not another key it prefixes", async () => {
+      const downloaded: string[] = [];
+      const file = (name: string) => ({
+         name,
+         download: async () => {
+            downloaded.push(name);
+            return [fs.readFileSync(FIXTURE_ZIP)];
+         },
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [file("pkgs/sales.zip"), file("pkgs/sales.zip.bak")],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const target = path.join(dir, "pkg");
+         await new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkgs/sales.zip",
+            target,
+            { environmentName: "env", packageName: "pkg" },
+         );
+         expect(downloaded).toEqual(["pkgs/sales.zip"]);
+         expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
