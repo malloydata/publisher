@@ -23,6 +23,7 @@ import {
 import type { BindingRecord } from "../inputs/binding_record";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -87,11 +88,13 @@ function host(): VersionHost<Loaded> {
       applyBindingRecord: () => {},
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => fn(),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
    };
 }
 

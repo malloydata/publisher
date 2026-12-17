@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { syncDirectory, writeFileDurably } from "../durable_file";
 import type { PackageFetched } from "../package_sources";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -30,6 +31,56 @@ const STAGING_DIR_NAME = ".staging";
  * startup unless the package has versions by then.
  */
 const LEGACY_DIR_NAME = ".legacy";
+/**
+ * Under `.staging/`: one file per version folder a publish has placed and
+ * not yet settled, at `.placing/<pkg>/<dir>`. A crash in that window leaves
+ * a version folder no row may name; its marker says how far the publish got
+ * (#2345). It holds {@link PLACING} from the placement, and
+ * {@link COMMITTING} from just before the row's transaction: a `placing`
+ * marker proves the row never committed, and a `committing` one proves
+ * nothing on its own (see {@link PendingPhase}).
+ */
+export const PENDING_PLACEMENTS_DIR = path.join(STAGING_DIR_NAME, ".placing");
+const PLACING = "placing";
+const COMMITTING = "committing";
+/**
+ * How far a pending placement got. `placing`: its row's transaction never
+ * began, so the folder is provably uncommitted. `committing`: it may have
+ * committed, which only rows read after a replayed write-ahead log settle.
+ * A marker that reads as anything else (a torn write) is `committing`.
+ */
+export type PendingPhase = typeof PLACING | typeof COMMITTING;
+
+/**
+ * Each pending placement under `environmentPath`, by package then version
+ * folder, with its {@link PendingPhase}.
+ */
+export async function readPendingPlacements(
+   environmentPath: string,
+): Promise<Map<string, Map<string, PendingPhase>>> {
+   const root = path.join(environmentPath, PENDING_PLACEMENTS_DIR);
+   const pending = new Map<string, Map<string, PendingPhase>>();
+   const packages = await fs.promises
+      .readdir(root, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
+   for (const entry of packages) {
+      if (!entry.isDirectory()) continue;
+      const phases = new Map<string, PendingPhase>();
+      const markers = await fs.promises
+         .readdir(path.join(root, entry.name))
+         .catch(() => [] as string[]);
+      for (const dirName of markers) {
+         // A write in flight (writeFileDurably's temporary file).
+         if (dirName.startsWith(".")) continue;
+         const content = await fs.promises
+            .readFile(path.join(root, entry.name, dirName), "utf8")
+            .catch(() => "");
+         phases.set(dirName, content === PLACING ? PLACING : COMMITTING);
+      }
+      pending.set(entry.name, phases);
+   }
+   return pending;
+}
 
 /**
  * A version folder name: `versionDirName` of a semantic version, so the
@@ -152,13 +203,33 @@ export class VersionStore {
    /**
     * Move a staged tree into `<pkg>/<dir>/`. Write-once: a folder already
     * there is never replaced, and the staged tree is discarded instead.
-    * Returns whether this call placed it.
+    * Returns whether this call placed it. `pending`, for a placement whose
+    * row is not yet committed: its marker is written first, as `placing`,
+    * and stays until {@link settle} or {@link remove}.
     */
-   async place(staged: StagedVersion): Promise<boolean> {
+   async place(
+      staged: StagedVersion,
+      options: { pending?: boolean } = {},
+   ): Promise<boolean> {
       const target = this.versionPath(staged.packageName, staged.dirName);
       if (await exists(target)) {
          await this.discard(staged);
          return false;
+      }
+      if (options.pending) {
+         const marker = this.pendingMarker(staged.packageName, staged.dirName);
+         // A settle of another version can remove the emptied folder between
+         // the two calls; then the folder is made again.
+         for (let attempt = 1; ; attempt++) {
+            await fs.promises.mkdir(path.dirname(marker), { recursive: true });
+            try {
+               await fs.promises.writeFile(marker, PLACING);
+               break;
+            } catch (err) {
+               if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+               if (attempt >= 3) throw err;
+            }
+         }
       }
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(
@@ -168,17 +239,69 @@ export class VersionStore {
       return true;
    }
 
+   /**
+    * A pending placement's row is about to be written: from here its marker
+    * no longer proves the row never committed (#2345). Called just before
+    * the transaction, so a failure here leaves a `placing` marker.
+    */
+   async markCommitting(packageName: string, dirName: string): Promise<void> {
+      const marker = this.pendingMarker(packageName, dirName);
+      // On disk, with the folders that hold it, before the transaction: a
+      // boot that finds its row and a `placing` marker, or none, would read
+      // a committed version as one that never committed.
+      for (const dir of [
+         this.environmentPath,
+         path.join(this.environmentPath, STAGING_DIR_NAME),
+         path.join(this.environmentPath, PENDING_PLACEMENTS_DIR),
+      ]) {
+         await syncDirectory(dir);
+      }
+      await writeFileDurably(marker, COMMITTING);
+   }
+
    /** Whether a version's folder is on disk. */
    async isPlaced(packageName: string, dirName: string): Promise<boolean> {
       return exists(this.versionPath(packageName, dirName));
    }
 
    /**
+    * A pending placement's row committed: its marker goes, and the folders
+    * that held it once they are empty, so a settled publish leaves nothing.
+    */
+   async settle(packageName: string, dirName: string): Promise<void> {
+      const marker = this.pendingMarker(packageName, dirName);
+      await removeQuietly(marker);
+      // rmdir refuses a folder that is not empty: another placement's marker.
+      for (const dir of [
+         path.dirname(marker),
+         path.dirname(path.dirname(marker)),
+      ]) {
+         await fs.promises.rmdir(dir).catch(() => {});
+      }
+   }
+
+   /**
     * Remove one version's folder. Only for a version with no registry row: a
-    * placement whose publish failed, or an orphan.
+    * placement whose publish failed, or an orphan. A pending marker goes only
+    * once the folder is known to be gone, so a folder a failed remove leaves,
+    * or one that cannot be read, keeps it.
     */
    async remove(packageName: string, dirName: string): Promise<void> {
       await removeQuietly(this.versionPath(packageName, dirName));
+      if (await isAbsent(this.versionPath(packageName, dirName))) {
+         await this.settle(packageName, dirName);
+      }
+   }
+
+   private pendingMarker(packageName: string, dirName: string): string {
+      assertSafePackageName(packageName);
+      assertSafeDirName(dirName);
+      return safeJoinUnderRoot(
+         this.environmentPath,
+         PENDING_PLACEMENTS_DIR,
+         packageName,
+         dirName,
+      );
    }
 
    /** Remove every version folder of a package, with the package folder. */
@@ -386,15 +509,12 @@ export class VersionStore {
     *    own: a new package's first publish placed it and crashed before its
     *    commit wrote the rows. A real package always has its own
     *    publisher.json, and a symlink (a watch mount) is never touched.
+    *  - Last, a pending placement's marker goes once a row owns its folder
+    *    or the folder is known to be gone, and is kept otherwise.
     */
    async cleanup(
       versionedPackages: Map<string, Set<string>>,
       packagesWithRows?: Set<string>,
-      /**
-       * Keep the version and package folders no row owns: the store lost
-       * rows (#2345), so they may be all that is left of what it held.
-       */
-      options: { keepUnowned?: boolean } = {},
    ): Promise<void> {
       const allHeld = (await this.listHeldLegacy()).sort(heldLastFirst);
       const newest = new Map<string, (typeof allHeld)[number]>();
@@ -431,16 +551,6 @@ export class VersionStore {
          }
       }
 
-      if (options.keepUnowned) {
-         logger.warn(
-            "Keeping the version and package folders no row owns: the store lost rows",
-            {
-               code: "store_rows_missing",
-               environmentPath: this.environmentPath,
-            },
-         );
-         return;
-      }
       for (const [packageName, owned] of versionedPackages) {
          let entries: fs.Dirent[];
          try {
@@ -465,6 +575,37 @@ export class VersionStore {
 
       if (packagesWithRows)
          await this.removeUnownedPlacements(packagesWithRows);
+      await this.settleResolvedPlacements(versionedPackages);
+   }
+
+   /**
+    * See cleanup: each pending placement's marker goes once its placement is
+    * settled, its row found or its folder known to be gone. Not before: a
+    * boot cut earlier leaves the marker for the next boot's check (#2345).
+    */
+   private async settleResolvedPlacements(
+      versionedPackages: Map<string, Set<string>>,
+   ): Promise<void> {
+      for (const [packageName, phases] of await readPendingPlacements(
+         this.environmentPath,
+      )) {
+         for (const dirName of phases.keys()) {
+            try {
+               if (
+                  versionedPackages.get(packageName)?.has(dirName) ||
+                  (await isAbsent(this.versionPath(packageName, dirName)))
+               ) {
+                  await this.settle(packageName, dirName);
+               }
+            } catch (err) {
+               logger.warn("Could not settle a pending placement's marker", {
+                  packageName,
+                  dirName,
+                  error: err,
+               });
+            }
+         }
+      }
    }
 
    /** See cleanup: a crashed first publish's folder, with no package row. */
@@ -653,6 +794,17 @@ async function exists(target: string): Promise<boolean> {
       .lstat(target)
       .then(() => true)
       .catch(() => false);
+}
+
+/**
+ * Whether `target` is known to be gone: a read that fails for any reason
+ * but ENOENT (a permission error) leaves it unknown, so not absent.
+ */
+async function isAbsent(target: string): Promise<boolean> {
+   return fs.promises.lstat(target).then(
+      () => false,
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT",
+   );
 }
 
 async function removeQuietly(target: string): Promise<void> {

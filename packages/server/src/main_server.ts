@@ -110,6 +110,7 @@ import {
    trackBackgroundWork,
    trackBackgroundWorkAfter,
 } from "./service/background_work";
+import { locks } from "./service/locks";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -535,11 +536,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
          // Counted for the memory governor until its drops settle.
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.reclaimVersionTables(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.reclaimVersionTables(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -552,11 +555,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.cleanUpDeletedVersion(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.cleanUpDeletedVersion(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -851,6 +856,39 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             ),
          ),
       );
+      // A boot refused because publisher.db lost rows its package folders
+      // still name, or because an interrupted write left something it cannot
+      // settle safely (#2345), has printed PUBLISHER_INIT_FAILED; it ends the
+      // process, non-zero, through the shutdown that closes the store. The
+      // close matters: a refused boot that left a log behind would read to
+      // the next boot as a crash, whose cleanup may remove a lost package's
+      // only folder, instead of being refused again.
+      void Promise.all([
+         environmentStore.finishedInitialization,
+         whenListening([
+            mainServer,
+            ...(mcpServer ? [mcpServer] : []),
+            ...otherServers,
+         ]),
+      ]).then(() => {
+         if (
+            !environmentStore.storeRowsMissing &&
+            !environmentStore.recoveryUnsettled
+         ) {
+            return;
+         }
+         process.exitCode = 1;
+         void drainAndShutdown(
+            mainServer,
+            mcpServer ?? null,
+            // Nothing was served, so nothing to drain or wait out.
+            0,
+            0,
+            otherServers,
+            closableStore(environmentStore),
+            1,
+         );
+      });
       return {
          rest: mainServer,
          mcp: mcpServer ?? null,

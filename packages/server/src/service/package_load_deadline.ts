@@ -34,6 +34,7 @@ import {
    withSessionScope,
    withSessionScopeSync,
 } from "./sessions/scope";
+import type { Lock } from "./locks";
 
 /** One load's deadline, shared by every entry nested in it. */
 interface LoadDeadline {
@@ -419,18 +420,18 @@ export function logLoadFailure(
  * never held. Outside a load, the wait is as long as it takes.
  */
 export async function runExclusiveUnlessAborted<T>(
-   mutex: { acquire(): Promise<() => void> },
+   lock: Pick<Lock, "acquire"> & Partial<Pick<Lock, "holding">>,
    phase: string,
    fn: () => Promise<T>,
 ): Promise<T> {
-   const release = await waitUnlessAborted(phase, mutex.acquire(), (late) =>
+   const release = await waitUnlessAborted(phase, lock.acquire(), (late) =>
       late(),
    );
    try {
       // Granted just as the load was cancelled: the lock goes back without
       // the work starting.
       throwIfLoadAborted();
-      return await fn();
+      return await (lock.holding ? lock.holding(fn) : fn());
    } finally {
       release();
    }

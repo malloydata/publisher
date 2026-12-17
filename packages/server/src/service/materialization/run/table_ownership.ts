@@ -79,7 +79,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
 import { type ManifestEntry, entryDestination } from "../domain/types";
-import { capabilitiesOf } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
    OWNED_TABLE_MARK,
@@ -87,7 +87,7 @@ import {
    parseOwnedTableMark,
 } from "./table_mark_sql";
 import { ownedTableProbeSql, tableCommentSql } from "./warehouse_sql";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock, LockOrderError } from "../../locks";
 import {
    atTableSite,
    type TableSite,
@@ -117,7 +117,7 @@ export { TableOwnershipError };
  * or environments may reach one schema under different names, and an
  * over-wide key only serializes.
  */
-const OWNED_NAME_LOCK = new KeyedLock();
+const OWNED_NAME_LOCK = new KeyedLock("tableName");
 
 /**
  * The owned-name holds of this async context, each marked released once
@@ -160,25 +160,23 @@ export async function withOwnedNameLockOrRefuse<T>(
    fn: () => Promise<T>,
 ): Promise<T> {
    assertNoOwnedNameHeld("owned-name");
-   const acquired = OWNED_NAME_LOCK.tryAcquire(leafKey(physicalTableName));
+   const key = leafKey(physicalTableName);
+   const acquired = OWNED_NAME_LOCK.tryAcquire(key);
    if (!acquired) throw busy();
    const release = await acquired;
    const hold = { held: true };
    try {
-      return await ownedNameHolds.run(hold, fn);
+      return await OWNED_NAME_LOCK.holding(key, () =>
+         ownedNameHolds.run(hold, fn),
+      );
    } finally {
       hold.held = false;
       release();
    }
 }
 
-/** A lock taken out of the run's order (run/README.md); thrown under test. */
-export class LockOrderError extends Error {
-   constructor(message: string) {
-      super(message);
-      this.name = "LockOrderError";
-   }
-}
+/** A lock taken out of the order (service/locks); thrown under test. */
+export { LockOrderError };
 
 /**
  * Refuse, under test, taking the `lock` lock while an owned-name lock is
@@ -284,6 +282,23 @@ export function ownedTableMarkSql(
       segments,
       ownedTableComment(owner, location),
       dialect,
+   );
+}
+
+/**
+ * The mark of `owner`'s on the extract table `table` of `site`'s schema,
+ * written in a build's transaction. It names no `table=`: the location is
+ * unreadable until the commit, so {@link markedFor} never takes it as proof.
+ */
+export function ownedTableMarkStatement(
+   site: { destinationName: string; schema: string },
+   table: string,
+   owner: string,
+): string {
+   return ownedTableMarkSql(
+      [site.destinationName, site.schema, table],
+      owner,
+      STORAGE_DIALECT,
    );
 }
 

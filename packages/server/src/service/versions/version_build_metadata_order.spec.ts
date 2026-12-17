@@ -14,6 +14,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 // Two versions that differ only in build metadata (`1.0.0+a`, `1.0.0+b`) share
 // semver precedence, so neither is higher: the later PUBLISH is ordered first
@@ -45,11 +46,13 @@ function host(): VersionHost<Loaded> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_pkg, fn) => lock.runExclusive(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
    };
 }
 

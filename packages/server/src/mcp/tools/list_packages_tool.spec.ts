@@ -130,16 +130,23 @@ describe("list_packages", () => {
          ]);
       });
 
-      it("answers not found for a package the environment does not list", async () => {
-         for (const scope of [
-            { environment: "ok", package: "nope" },
-            { environment: "elsewhere", package: "sales" },
-         ]) {
+      it("answers PACKAGE_NOT_FOUND for a package the environment does not list, and ENVIRONMENT_NOT_FOUND for an environment not served", async () => {
+         for (const [scope, error, reason] of [
+            [
+               { environment: "ok", package: "nope" },
+               "Resource not found: package 'nope' in environment 'ok'",
+               "PACKAGE_NOT_FOUND",
+            ],
+            [
+               { environment: "elsewhere", package: "sales" },
+               "Resource not found: environment 'elsewhere'",
+               "ENVIRONMENT_NOT_FOUND",
+            ],
+         ] as const) {
             const result = await listPackages(store, scope);
             expect(result.isError).toBe(true);
-            expect(parse(result).error).toBe(
-               `Resource not found: package '${scope.package}' in environment '${scope.environment}'`,
-            );
+            expect(parse(result).error).toBe(error);
+            expect(parse(result).reason).toBe(reason);
          }
       });
 

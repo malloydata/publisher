@@ -51,7 +51,17 @@ on a serving Publisher, and a runner would keep it:
   manifest entry ([supplying the ledger yourself](materialization.md#supplying-the-ledger-yourself)).
 - **Tables an instructed build writes are the host's to collect**
   ([standalone vs. hosted](materialization.md#standalone-vs-hosted-control-plane-deployments),
-  "Physical-table GC").
+  "Physical-table GC"). An extract's generation tables and each address's head table carry the
+  package's ownership mark, as every database-tier build's tables do, so an admin table write into one
+  answers `409 TABLE_OWNED_ELSEWHERE`, from an admin-only process too; the host drops them through the
+  serving API's `drop-storage-materialized-table`, not by writing them.
+- **A lost install answers by what is missing.** A request that names an environment or package this
+  process does not hold answers `404` with `reason` `ENVIRONMENT_NOT_FOUND` or `PACKAGE_NOT_FOUND`,
+  never a bare `404`, so a runner whose install was lost (a restart, a fresh process) is told so and
+  the host publishes the package again. `PACKAGE_NOT_FOUND` means only that the environment does not hold
+  the package; a package that exists without the version is `VERSION_NOT_FOUND`. The manifest bind
+  (`PUT …/versions/{version}/manifest`) answers each of the three, and `MANIFEST_UNAVAILABLE`, never
+  `404`, when the manifest cannot be fetched; a malformed request to it is `400 INVALID_REQUEST`.
 
 ## 3. Inputs
 

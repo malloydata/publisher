@@ -4,9 +4,10 @@
 /**
  * SD-P1 (docs/design/server-domain.md §1.1, §1.2, §5.2): the registry keys and
  * the package registry. The environment codec keeps the name as spelled in
- * 0.27.0 (SD-Q1); the package codec folds it (SD-A6, switching SD-Q2's); a package has one node while it is registered, updated in place, and
- * a node that leaves is dead for good. Its `scope` stays unset until SD-K-D5
- * (SD-Q3).
+ * 0.27.0 (SD-Q1); the package codec folds it (SD-A6, switching SD-Q2's); a
+ * package has one node while it is registered, updated in place, and a node
+ * that leaves is dead for good. Its `scope` is its latest version's, set at
+ * publish and when latest moves (SD-K-D5); a bare node has none.
  */
 
 import fs from "fs";
@@ -15,6 +16,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
    bootDomainServer,
    type DomainServer,
+   settlesWithin,
 } from "../test_helpers/domain_harness";
 import { PackageRegistry } from "./package_node";
 import { environmentKeyOf, packageKeyOf } from "./registry_keys";
@@ -68,17 +70,72 @@ describe("the package registry", () => {
       expect([a.life, b.life]).toEqual(["dead", "dead"]);
       expect(registry.get("a")).toBeUndefined();
    });
+
+   // SD-P2a review: a node whose lock is held when the environment closes
+   // is not dead yet, so a later lock of the name still waits for it.
+   it("keeps a held node deleting when the environment closes, until its last release", async () => {
+      const registry = new PackageRegistry();
+      const held = registry.ensure("a");
+      const idle = registry.ensure("b");
+      const first = await registry.acquire("a");
+      const release = await first.granted;
+      registry.removeAll();
+      expect(held.life).toBe("deleting");
+      expect(idle.life).toBe("dead");
+      const second = await registry.acquire("a");
+      expect(second.node).toBe(held);
+      expect(await settlesWithin(second.granted, 100)).toBe(false);
+      release();
+      registry.settle(held);
+      expect(held.life).toBe("deleting");
+      const releaseSecond = await second.granted;
+      releaseSecond();
+      registry.settle(held);
+      expect(held.life).toBe("dead");
+   });
+   // #2345's placement lock is a field of the node (SD-P2a): held, it keeps a
+   // removed node deleting, so a later placement of the name still waits.
+   it("keeps a node whose placement lock is held deleting, until its release", async () => {
+      const registry = new PackageRegistry();
+      const node = registry.ensure("sales");
+      const release = await node.placementLock.acquire();
+      expect(node.inUse).toBe(true);
+      registry.remove("sales");
+      expect(node.life).toBe("deleting");
+      release();
+      registry.settle(node);
+      expect(node.life).toBe("dead");
+   });
+
+   // SD-P2a review: a node still deleting (its lock held) that a publish of
+   // another spelling registers again takes that spelling, so the package is
+   // found under the name it was published as. A live node keeps its own.
+   it("gives a deleting node the spelling that registers it again", async () => {
+      const registry = new PackageRegistry();
+      const node = registry.ensure("Sales");
+      const held = await registry.acquire("Sales");
+      const release = await held.granted;
+      registry.remove("Sales");
+      expect(node.life).toBe("deleting");
+
+      expect(registry.ensure("sales")).toBe(node);
+      expect(node.life).toBe("live");
+      expect(node.name).toBe("sales");
+      expect(registry.ensure("SALES")).toBe(node);
+      expect(node.name).toBe("sales");
+      release();
+   });
 });
 
 describe("an environment's package nodes", () => {
-   it("give a versioned package one node across publishes, set latest and archive, with scope unset", async () => {
+   it("give a versioned package one node across publishes, set latest and archive, with its latest's scope", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       await server.settle();
       const node = org.packageNode("anchor")!;
       expect(node).toBeDefined();
       expect(node.life).toBe("live");
-      expect(node.scope).toBeUndefined();
+      expect(node.scope).toBe("package");
 
       await server.packages.addPackage("org", {
          name: "anchor",
@@ -91,7 +148,7 @@ describe("an environment's package nodes", () => {
       await server.settle();
       expect(org.packageNode("anchor")).toBe(node);
       expect(node.life).toBe("live");
-      expect(node.scope).toBeUndefined();
+      expect(node.scope).toBe("package");
    });
 
    it("let a deleted package's node die, and give its republish a new one", async () => {

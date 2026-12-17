@@ -4,7 +4,7 @@
 import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
-import { EnvironmentNotFoundError } from "../../errors";
+import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
@@ -63,7 +63,7 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { environmentName, signal }: PackageFetchOptions,
+      { packageName, signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       // Each request is aborted with the load, and the load does not wait
@@ -96,8 +96,8 @@ export class S3PackageSource implements PackageSource {
                signal,
             );
             if (!item.Body) {
-               throw new EnvironmentNotFoundError(
-                  `Environment ${environmentName} not found in ${s3Path}`,
+               throw new PackageNotFoundError(
+                  `Package ${packageName} not found in ${s3Path}`,
                );
             }
             await writeBody(item.Body, zipFilePath);
@@ -120,8 +120,8 @@ export class S3PackageSource implements PackageSource {
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
       if (!objects.Contents || objects.Contents.length === 0) {
-         throw new EnvironmentNotFoundError(
-            `Environment ${environmentName} not found in ${s3Path}`,
+         throw new PackageNotFoundError(
+            `Package ${packageName} not found in ${s3Path}`,
          );
       }
       // Every file's directory work settles before a failure is answered,

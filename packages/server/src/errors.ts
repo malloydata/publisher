@@ -108,6 +108,9 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
+   // 404: the environment, or the package, the request names is not served.
+   | "ENVIRONMENT_NOT_FOUND"
+   | "PACKAGE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -244,6 +247,10 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 409: a publish, an unarchive or a move of `latest` to a version whose
+   // materialization scope differs from the package's (SD-K-D5);
+   // `packageScope` and `requestedScope` name the two.
+   | "PACKAGE_SCOPE_CONFLICT"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -341,6 +348,9 @@ export type PackageVersionErrorReason =
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
    | "VERSION_ARCHIVED"
+   // 400: the manifest bind's request is malformed (a body or a location no
+   // manifest can be at); resending it unchanged fails the same way.
+   | "INVALID_REQUEST"
    // A publish whose package name differs only in letter case from a
    // package the environment holds (SD-A6): the two would share a folder on
    // a case-insensitive file system.
@@ -360,6 +370,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
+      INVALID_REQUEST: 400,
       PACKAGE_NAME_CASE_CONFLICT: 409,
    };
 
@@ -608,28 +619,17 @@ export function statementRejection(
    return undefined;
 }
 
-/**
- * The 400s {@link statementRejection} answered for a statement the database
- * refused over the rows it read. Their message can quote the value a cast
- * refused, and a given's value is a literal in the statement, so the access
- * record keeps {@link STATEMENT_DATA_RECORDED_TEXT} for them, as it keeps a
- * connection error's generic text; the caller is answered the message.
- */
-const statementDataRejections = new WeakSet<Error>();
-
 /** What the access record says for an error {@link isStatementDataRejection} names. */
 export const STATEMENT_DATA_RECORDED_TEXT =
    "The database refused a value the statement read.";
 
 function statementDataRejection(message: string): InvalidArgumentError {
-   const error = new InvalidArgumentError(message);
-   statementDataRejections.add(error);
-   return error;
+   return new StatementDataRejection(message);
 }
 
 /** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
 export function isStatementDataRejection(error: unknown): boolean {
-   return error instanceof Error && statementDataRejections.has(error);
+   return error instanceof StatementDataRejection;
 }
 
 /** Whether `error` is Snowflake failing the statement over the data it read. */
@@ -861,6 +861,10 @@ export interface ErrorDetailFields {
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
    activeVersion?: string;
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope of the package's `latest`. */
+   packageScope?: "package" | "version";
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope the refused version declares. */
+   requestedScope?: "package" | "version";
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -1036,6 +1040,11 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const scopes = row.scopes?.(e);
+   if (scopes !== undefined) {
+      fields.packageScope = scopes.packageScope;
+      fields.requestedScope = scopes.requestedScope;
+   }
    const active = row.active?.(e);
    if (active !== undefined) {
       fields.activeMaterializationId = active.materializationId;
@@ -1356,6 +1365,16 @@ export class InvalidArgumentError extends BadRequestError {
       return "invalid_argument";
    }
 }
+
+/**
+ * A 400 {@link statementRejection} answers for a statement the database
+ * refused over the rows it read: a class, not a module-level set of errors
+ * (SD-K-D2). Its message can quote the value a cast refused, and a given's
+ * value is a literal in the statement, so the access record keeps
+ * {@link STATEMENT_DATA_RECORDED_TEXT} for it, as it keeps a connection
+ * error's generic text; the caller is answered the message.
+ */
+class StatementDataRejection extends InvalidArgumentError {}
 
 /**
  * A dashboard write was refused because the text does not compile; the message
@@ -3113,6 +3132,29 @@ export class VersionLoadRefusedError extends Error {
    }
 }
 
+/**
+ * A version whose materialization scope differs from the package's (SD-K-D5):
+ * `scope` is one package attribute, the scope of its `latest`, so a publish,
+ * an unarchive or a move of `latest` to a version declaring the other scope
+ * is refused (with no `latest`, a publish is compared with the unarchived
+ * versions). 409 `PACKAGE_SCOPE_CONFLICT`, with
+ * `packageScope` and `requestedScope`.
+ */
+export class PackageScopeConflictError extends Error {
+   get kind(): "package_scope_conflict" {
+      return "package_scope_conflict";
+   }
+
+   constructor(
+      message: string,
+      readonly packageScope: "package" | "version",
+      readonly requestedScope: "package" | "version",
+   ) {
+      super(message);
+      this.name = "PackageScopeConflictError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3995,6 +4037,7 @@ interface ErrorByKind {
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
+   package_scope_conflict: PackageScopeConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
@@ -4131,6 +4174,7 @@ const ERROR_CLASSES: {
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
+   package_scope_conflict: PackageScopeConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
@@ -4269,6 +4313,13 @@ export interface ErrorMapping<E> {
    active?: (
       error: E,
    ) => { materializationId: string; version?: string } | undefined;
+   /** The HTTP body's `packageScope` and `requestedScope`, beside `reason: PACKAGE_SCOPE_CONFLICT`. */
+   scopes?: (error: E) =>
+      | {
+           packageScope: "package" | "version";
+           requestedScope: "package" | "version";
+        }
+      | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4586,10 +4637,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
+      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
+   package_not_found: {
+      ...NOT_FOUND,
+      reason: "PACKAGE_NOT_FOUND",
+      mcpSetup: "package",
+   },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
@@ -4940,6 +4996,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   package_scope_conflict: {
+      status: 409,
+      reason: "PACKAGE_SCOPE_CONFLICT",
+      scopes: (error) => ({
+         packageScope: error.packageScope,
+         requestedScope: error.requestedScope,
+      }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
+         ],
+      },
+   },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",

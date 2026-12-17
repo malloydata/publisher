@@ -317,6 +317,7 @@ describe.skipIf(!url)("extract builds", () => {
             getEnvironmentPath: () => root.dir,
          },
          managedSchemas: async () => new Set(["main"]),
+         owner: "env/pkg",
       };
    });
 
