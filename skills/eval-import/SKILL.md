@@ -1,6 +1,6 @@
 ---
 name: eval-import
-description: 'Turn a list of questions in any shape (JSONL, CSV, a spreadsheet, a doc, production logs) into an eval set, sorted by what came with each question, sealed so a later edit shows. Never marks a golden verified or invents a question. Use when questions arrive from outside.'
+description: 'Turn a list of questions in any shape (JSONL, CSV, a spreadsheet, a doc, production logs) into an eval set, sorted by what came with each question, sealed so a later edit shows. Never marks a golden that holds a value verified, or invents a question. Use when questions arrive from outside.'
 ---
 
 # Import questions into an eval set
