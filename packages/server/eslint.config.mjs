@@ -555,15 +555,18 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
       "SD-P1b",
    "service/materialization/run/table_claims.ts -> service/versions/run_history":
       "SD-P1b",
-   // R17 (SD-R15): a schedule compares versions with the semver leaf, which
-   // has no versions/ dependency of its own and moves to service/core/.
+   // R17 (SD-R15): a schedule compares versions with the semver leaf. SD-P1b
+   // lands SD-R15, so it takes this edge too: the leaf moves out of
+   // versions/ or the comparison is passed in.
    "service/materialization/run/schedule_eligibility.ts -> service/versions/semver":
-      "SD-P1L",
+      "SD-P1b",
    // R19 (SD-R17): today's locks (section 2.1), each a mutex of its own.
    // SD-P2a makes every lock a field taken through service/locks/, with the
    // mutex-import lint. SD-L0 on the store; SD-L2 and SD-L1 on the
    // environment; SD-L3 and SD-L3' on the version service; SD-L4 and SD-L5
-   // in the run's KeyedLock.
+   // in the run's KeyedLock; SD-L8 (themeStore, rank 85) on the theme store.
+   // Section 5.2 names no phase for the theme store's own lock; SD-P2a's
+   // "every lock a field (section 2.1)" covers it, since 2.1 ranks it.
    "service/environment.ts -> async-mutex": "SD-P2a",
    "service/environment_store.ts -> async-mutex": "SD-P2a",
    "service/materialization/run/keyed_lock.ts -> async-mutex": "SD-P2a",

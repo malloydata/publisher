@@ -855,9 +855,10 @@ describe("import-direction allowlist", () => {
       expect(listed.filter((k) => !actual.includes(k))).toEqual([]);
       for (const slice of Object.values(allowlist)) {
          // An architecture-plan slice, a materialization phase 5 step, or a
-         // server-domain phase (docs/design/server-domain.md, section 5.2).
+         // live server-domain phase (docs/design/server-domain.md, section
+         // 5.2; SD-P2b, SD-P4 and SD-P9 are dropped, SD-Q11).
          expect(slice).toMatch(
-            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5|SD-P\d+[a-z]?L?)$/,
+            /^(U[1-4]|D[1-6]|V[1-5]|C[1-4]|L|R|2[a-r]|2g\.[1-4]|5|SD-P(1|1L|1b|2a|2c|3|5|6|7|8))$/,
          );
       }
    });
