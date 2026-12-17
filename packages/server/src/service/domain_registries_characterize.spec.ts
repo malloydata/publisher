@@ -20,6 +20,7 @@ import {
    settlesWithin,
 } from "../test_helpers/domain_harness";
 import { parseEnvironmentName } from "./identity";
+import { EnvironmentRegistry } from "./environment_node";
 import { KeyedLock } from "./locks";
 import { TableClaims } from "./materialization/run/table_claims";
 import { withOwnedNameLock } from "./materialization/run/table_ownership";
@@ -81,9 +82,10 @@ describe("the environment registry", () => {
       expect(server.store.peekEnvironment("Org")).toBeUndefined();
    });
 
-   // SD-F8 (0.26.1, #2632), kept by SD-P2a (SD-Q14): SD-L0 is keyed by the
-   // name as spelled, but a create reserves its node under the registry's
-   // lock, which refuses a case variant of a create in flight.
+   // SD-F8 (0.26.1, #2632), kept by SD-P2a (SD-Q14): a create holds SD-L0,
+   // a field of the folded name's node, so the second of two concurrent
+   // case-variant creates waits, meets the first one's environment and is
+   // refused, as it is in turn.
    it("refuses the second of two concurrent case-variant creates", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const results = await Promise.allSettled([
@@ -99,6 +101,54 @@ describe("the environment registry", () => {
       expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
       expect(server.store.peekEnvironment("Sales")).toBeDefined();
       expect(server.store.peekEnvironment("sales")).toBeUndefined();
+   });
+
+   // SD-F8 (0.26.1, #2632), kept by SD-P2a (SD-Q14): SD-L0 is a field of
+   // one node per folded name, so `Prod` and `prod`, one folder on a
+   // case-insensitive disk, never run a load, reload, PATCH or delete side
+   // by side.
+   it("folds SD-L0: a lock held under one spelling holds back a reload of another", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const store = server.store as unknown as {
+         withEnvironmentLock(
+            name: string,
+            fn: () => Promise<void>,
+         ): Promise<void>;
+      };
+      const held = gate();
+      const entered = gate();
+      const holding = store.withEnvironmentLock("ORG", async () => {
+         entered.open();
+         await held.promise;
+      });
+      await entered.promise;
+      const reload = server.store.getEnvironment(
+         parseEnvironmentName("org"),
+         true,
+      );
+      expect(await settlesWithin(reload, 200)).toBe(false);
+      held.open();
+      await holding;
+      await reload;
+      // The node outlives the ORG lock: a spelling of it is registered.
+      expect(
+         registryNodes(server.store, "environmentNodes").get("org")?.life,
+      ).toBe("live");
+   });
+
+   it("keeps an environment's lock node live while any spelling of it is registered", async () => {
+      const registry = new EnvironmentRegistry((key) => key === "prod");
+      const nodes = registryNodes({ registry }, "registry");
+      expect(
+         await serializes(
+            (fn) => registry.run("Prod", fn),
+            (fn) => registry.run("prod", fn),
+         ),
+      ).toBe(true);
+      expect(nodes.get("prod")?.life).toBe("live");
+      await registry.run("Other", async () => {});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([...nodes.keys()]).toEqual(["prod"]);
    });
 
    it("keeps one object across a PATCH and a reload", async () => {

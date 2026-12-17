@@ -124,7 +124,7 @@ import {
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
-import { EnvironmentRegistry } from "./environment_node";
+import { EnvironmentRegistry, environmentLockKeyOf } from "./environment_node";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
@@ -713,16 +713,17 @@ export class EnvironmentStore
     */
    public storeUnusable: StoreUnusableError | undefined;
    /**
-    * The environments' nodes, each carrying its environment's lock (SD-Q14),
-    * keyed by the name as spelled (SD-Q1). Every load, reload, create,
-    * update and delete of an environment takes its node's lock (see
-    * {@link withEnvironmentLock}), so none of them interleaves with another.
-    * A create also takes the registry's own lock, which refuses a case
-    * variant another create is making (SD-F8); otherwise `Prod` and `prod`
-    * do not serialize.
+    * The environments' lock nodes (SD-Q14), one per folded name: environment
+    * names are unique without regard to case for locking, so `Sales` and
+    * `sales` queue on one lock (SD-F8), though the registry keeps each as
+    * spelled (SD-Q1). Every load, reload, create, update and delete of an
+    * environment takes it (see {@link withEnvironmentLock}), so none of them
+    * interleaves with another.
     */
-   private readonly environmentNodes = new EnvironmentRegistry((name) =>
-      this.environments.has(environmentKeyOf(name)),
+   private readonly environmentNodes = new EnvironmentRegistry((key) =>
+      [...this.environments.keys()].some(
+         (name) => environmentLockKeyOf(name) === key,
+      ),
    );
    /** The reload of each name in flight, which a concurrent reload shares. */
    private environmentReloads = new Map<string, Promise<Environment>>();
@@ -2968,19 +2969,17 @@ export class EnvironmentStore
    }
 
    /**
-    * Run `fn` holding the environment's lock, a field of its node (see
-    * `environmentNodes`). Not reentrant. A node that is never registered
-    * dies once nobody holds or waits on its lock, so a name that never
-    * resolves leaves nothing behind; a later caller makes a new one.
-    * `create` refuses, under the registry's lock, a case variant of a
-    * create in flight (SD-F8).
+    * Run `fn` holding the environment's lock, a field of its folded name's
+    * node (see `environmentNodes`). Not reentrant. A node no spelling of
+    * which is registered dies once nobody holds or waits on its lock, so a
+    * name that never resolves leaves nothing behind; a later caller makes a
+    * new one.
     */
    private withEnvironmentLock<T>(
       environmentName: string,
       fn: () => Promise<T>,
-      create?: (beingCreated: string[]) => void,
    ): Promise<T> {
-      return this.environmentNodes.run(environmentName, fn, create);
+      return this.environmentNodes.run(environmentName, fn);
    }
 
    /**
@@ -2995,8 +2994,9 @@ export class EnvironmentStore
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
     *
-    * It holds the environment's mutex (see `environmentMutexes`), so a create
-    * never interleaves with another create of the name, in any letter case,
+    * It holds the environment's lock, on its folded name's node (see
+    * `environmentNodes`), so a create never interleaves with another create
+    * of the name, in any letter case,
     * nor with its update or delete: a second create of `Sales` or `sales`
     * meets the first one's environment, as it would had it come after.
     * `environmentLockHeld` is for the caller already holding it.
@@ -3011,34 +3011,15 @@ export class EnvironmentStore
          if (options.environmentLockHeld) {
             return this.addEnvironmentUncounted(...args);
          }
-         // Before the mutex: the boot's own adds, which initialization
+         // Before the lock: the boot's own adds, which initialization
          // waits for, take it too.
          if (!skipInitialization) await this.finishedInitialization;
          // A name that is not a string is refused by the body as a 400; it
          // is never coerced here, where a hostile one could throw.
          const lockName =
             typeof environment?.name === "string" ? environment.name : "";
-         // A create from a request refuses a case variant of an environment
-         // another create is making, under the registry's lock (SD-F8); the
-         // body repeats the check against those already loaded.
-         const refusesCaseVariant =
-            !skipInitialization &&
-            (options.syncPath ?? "request") === "request";
-         return this.withEnvironmentLock(
-            lockName,
-            () => this.addEnvironmentUncounted(...args),
-            refusesCaseVariant
-               ? (beingCreated) => {
-                    if (this.environments.has(environmentKeyOf(lockName))) {
-                       return;
-                    }
-                    assertNoCaseVariantEnvironment(lockName, [
-                       ...this.environments.keys(),
-                       ...this.failedEnvironments.keys(),
-                       ...beingCreated,
-                    ]);
-                 }
-               : undefined,
+         return this.withEnvironmentLock(lockName, () =>
+            this.addEnvironmentUncounted(...args),
          );
       });
    }
@@ -3058,7 +3039,7 @@ export class EnvironmentStore
          syncPath = (skipInitialization
             ? "boot"
             : "request") as EnvironmentSyncPath,
-         // Read by addEnvironment: the caller holds the environment's mutex.
+         // Read by addEnvironment: the caller holds the environment's lock.
          environmentLockHeld: _environmentLockHeld = false,
       }: {
          storageDestinationsAreFallback?: boolean;
@@ -3266,7 +3247,7 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      // Under the environment's mutex, so a delete either lands first (and
+      // Under the environment's lock, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
       return this.withEnvironmentLock(environmentName, async () => {
@@ -3384,14 +3365,14 @@ export class EnvironmentStore
       // server skips, would own their tables.
       refuseUnderSimulation("deleting an environment");
       assertSafePackageName(environmentName);
-      // Under the environment's mutex: an update, load or create of it in
+      // Under the environment's lock: an update, load or create of it in
       // flight finishes first, and none starts until the delete is done.
       return this.withEnvironmentLock(environmentName, () =>
          this.deleteEnvironmentLocked(environmentName),
       );
    }
 
-   /** {@link deleteEnvironment}, holding the environment's mutex. */
+   /** {@link deleteEnvironment}, holding the environment's lock. */
    private async deleteEnvironmentLocked(
       environmentName: string,
    ): Promise<Environment | undefined> {
