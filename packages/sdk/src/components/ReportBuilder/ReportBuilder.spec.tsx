@@ -32,11 +32,12 @@ source: a is scoped_orders extend {
 const mount = async (
    onSave?: (source: string) => Promise<void> | void,
    onEvent?: (event: ReportEvent) => void,
+   source = SOURCE,
 ) => {
-   const document = await openDocument(SOURCE);
+   const document = await openDocument(source);
    return render(
       <ReportBuilder
-         source={SOURCE}
+         source={source}
          document={document}
          {...(onSave ? { onSave } : {})}
          {...(onEvent ? { onEvent } : {})}
@@ -926,7 +927,15 @@ describe("ReportBuilder: keyboard", () => {
    });
 
    it("reorders a tile on a report that flows with Option and the arrows (#1458)", async () => {
-      await mount();
+      // Unequal widths, so a width left behind at its old place would show.
+      await mount(
+         undefined,
+         undefined,
+         SOURCE.replace("# colspan=6", "# colspan=4").replace(
+            "# colspan=6",
+            "# colspan=8",
+         ),
+      );
       const order = () =>
          screen
             .getAllByLabelText(/^Tile /)
@@ -946,9 +955,10 @@ describe("ReportBuilder: keyboard", () => {
       };
       expect(step("ArrowRight").defaultPrevented).toBe(true);
       expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
-      // Still selected where it landed, and its width went with it.
+      // Still selected where it landed, and each width went with its tile.
       expect(tile("by_cat").getAttribute("aria-current")).toBe("true");
-      expect(itemStyleOf("by_cat")).toContain("grid-column: span 6");
+      expect(itemStyleOf("by_cat")).toContain("grid-column: span 4");
+      expect(itemStyleOf("by_brand")).toContain("grid-column: span 8");
       // At the end the key is still the builder's, not the browser's Forward.
       expect(step("ArrowDown").defaultPrevented).toBe(true);
       expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
