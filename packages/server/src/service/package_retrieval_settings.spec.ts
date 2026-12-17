@@ -48,6 +48,7 @@ describe("publisher.json retrieval block", () => {
          DEFAULT_PER_SOURCE_SETTINGS,
       );
       expect(DEFAULT_PER_SOURCE_SETTINGS).toEqual({
+         keyphrases: "auto",
          values: true,
          valueCap: 5_000,
          valueEmbeddings: true,
@@ -67,7 +68,7 @@ describe("publisher.json retrieval block", () => {
          'Invalid publisher.json retrieval.perSource.values: expected true or false, got "yes". Fix: "values": true',
       );
       expect(() => parsePackageRetrieval({ perSource: { window: 3 } })).toThrow(
-         "Invalid publisher.json retrieval.perSource: unknown key 'window'. Valid keys: values, valueCap, valueEmbeddings, judge, perTarget,",
+         "Invalid publisher.json retrieval.perSource: unknown key 'window'. Valid keys: keyphrases, values, valueCap, valueEmbeddings, judge, perTarget,",
       );
    });
 
@@ -169,11 +170,11 @@ describe("keys of the retrieval block that an earlier release read", () => {
       const warnings = ignoredRetrievalWarnings(OLD_BLOCK);
       expect(warnings).toEqual([
          "publisher.json retrieval.representation no longer does anything and is ignored: the search index no longer keeps a per-entity text representation. Fix: remove the key.",
-         "publisher.json retrieval.keyphrases no longer does anything and is ignored: the search index writes a keyphrase for a field with a long doc or none whenever an LLM is configured, and no setting turns that off. Fix: remove the key.",
+         "publisher.json retrieval.keyphrases no longer does anything and is ignored: retrieval.perSource.keyphrases now switches the index's keyphrases. Fix: remove the key.",
          "publisher.json retrieval.refine no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
          "publisher.json retrieval.rerank no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
          "publisher.json retrieval.sourceMatch no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
-         "publisher.json retrieval.prompts.keyphrase no longer does anything and is ignored: the keyphrase prompt is fixed, so it matches the hosted index's. Fix: remove the key.",
+         "publisher.json retrieval.prompts.keyphrase no longer does anything and is ignored: the keyphrase prompt is fixed and no longer configurable. Fix: remove the key.",
          "publisher.json retrieval.prompts.refine no longer does anything and is ignored: the refine step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
          "publisher.json retrieval.prompts.rerank no longer does anything and is ignored: the rerank step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
          "publisher.json retrieval.prompts.sourceMatch no longer does anything and is ignored: the source match step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
@@ -354,6 +355,52 @@ describe("prompt file", () => {
       expect(again.prompts.judge?.hash).not.toBe(s.prompts.judge?.hash);
    });
 
+   it("reads keyphrases as auto, true or false, and needs an LLM for true", () => {
+      expect(
+         parsePackageRetrieval({ perSource: { keyphrases: false } }).perSource
+            ?.keyphrases,
+      ).toBe(false);
+      expect(
+         parsePackageRetrieval({ perSource: {} }).perSource?.keyphrases,
+      ).toBe("auto");
+      const on = parsePackageRetrieval({ perSource: { keyphrases: true } });
+      expect(() =>
+         assertRequiredStagesAvailable({ ...on, prompts: {} } as never, false),
+      ).toThrow("retrieval.perSource.keyphrases: true needs an LLM");
+      expect(() =>
+         assertRequiredStagesAvailable({ ...on, prompts: {} } as never, true),
+      ).not.toThrow();
+   });
+
+   it("reads questions and docParts both false, the old way to keep content off the chat provider, as keyphrases false", () => {
+      expect(
+         ignoredRetrievalWarnings({
+            perSource: { questions: false, docParts: false },
+         }),
+      ).toEqual([
+         'publisher.json retrieval.perSource.questions and retrieval.perSource.docParts are both false, which is read as retrieval.perSource.keyphrases: false: no field\'s content goes to the chat provider at index time. Fix: replace them with "keyphrases": false.',
+      ]);
+      expect(
+         parsePackageRetrieval({
+            perSource: { questions: false, docParts: false },
+         }).perSource?.keyphrases,
+      ).toBe(false);
+      expect(
+         parsePackageRetrieval({ perSource: { questions: false } }).perSource
+            ?.keyphrases,
+      ).toBe("auto");
+      // A keyphrases key the package also sets wins.
+      expect(
+         parsePackageRetrieval({
+            perSource: {
+               questions: false,
+               docParts: false,
+               keyphrases: "auto",
+            },
+         }).perSource?.keyphrases,
+      ).toBe("auto");
+   });
+
    it("loads the removed index steps' keys and prompts, and warns that each does nothing", () => {
       const raw = {
          perSource: { questions: true, docParts: false },
@@ -364,8 +411,8 @@ describe("prompt file", () => {
       );
       expect(parsePackageRetrieval(raw).promptPaths).toEqual({});
       expect(ignoredRetrievalWarnings(raw)).toEqual([
-         "publisher.json retrieval.perSource.questions no longer does anything and is ignored: the search index no longer writes questions. Fix: remove the key.",
-         "publisher.json retrieval.perSource.docParts no longer does anything and is ignored: the search index no longer splits docs: a field's whole doc is searched. Fix: remove the key.",
+         "publisher.json retrieval.perSource.questions no longer does anything and is ignored: the search index no longer writes questions. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time. Fix: remove the key.",
+         "publisher.json retrieval.perSource.docParts no longer does anything and is ignored: the search index no longer splits docs. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time. Fix: remove the key.",
          "publisher.json retrieval.prompts.docParts no longer does anything and is ignored: the search index no longer splits docs: a field's whole doc is searched. Fix: remove the key.",
          "publisher.json retrieval.prompts.questions no longer does anything and is ignored: the search index no longer writes questions. Fix: remove the key.",
       ]);

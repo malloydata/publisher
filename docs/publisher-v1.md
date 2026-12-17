@@ -621,7 +621,7 @@ A crash before step 3 leaves `staging` rows and a run whose lease expires; the r
 
 | Table | Key | Owner (what GC walks) | Freshness |
 |---|---|---|---|
-| `doc_parts`, `node_questions` | `item_key` = sha256 of the input, plus model and prompt hash (already so, `retrieval/llm/llm_cache.ts:112-117`) | `derived_refs(effective_tree, kind, key)` | content-addressed, never stale |
+| `field_keyphrases` | `input_hash` = sha256 of the prompt and the field's own inputs, with `model` beside it (`retrieval/index/keyphrases.ts`) | `derived_refs(effective_tree, kind, key)` | content-addressed, never stale |
 | `source_summaries` | `input_hash` (already so, `retrieval/search/source_summaries.ts:479-510`) | `derived_refs` | never stale |
 | `catalog_embeddings`, `value_embeddings` | `content_hash` + `embedding_model` (already so, `retrieval/index/vectors.ts:140-171`) | `derived_refs` | never stale |
 | `dimension_values` | `(connection_fingerprint, source_entity_id, dimension_key)` | `derived_refs` by `source_entity_id` | **warehouse data**: carries `fetched_at`; refreshed when older than `retrieval.values.ttl` or on an explicit rebuild, instead of on every reload |

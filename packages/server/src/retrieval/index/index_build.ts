@@ -8,8 +8,8 @@
  *   catalog -> keyphrases -> value index -> vectors -> value vectors ->
  *   keyword index
  *
- * The index is the one the hosted get_context builds: a field is embedded
- * by its keyphrase alone (keyphrases.ts), a source is never embedded, and
+ * A field is embedded by its keyphrase alone (keyphrases.ts), a source is
+ * never embedded, and
  * keywords are scored over weighted name, summary and doc columns
  * (keyword.ts).
  *
@@ -70,6 +70,13 @@ import {
  */
 const UNSERVED_COPIES = 3;
 
+/**
+ * How long after a build that left keyphrases unwritten (the per-sync call
+ * budget ran out, or the provider failed) a request starts the next one,
+ * which writes more of them.
+ */
+const KEYPHRASE_RETRY_MS = 60 * 60 * 1000;
+
 /** What the build did, for the load log and the index-status endpoint. */
 interface PerSourceBuildReport {
    catalog: CatalogReport;
@@ -114,6 +121,12 @@ export interface PerSourceIndex {
     * again (value_refresh.ts), in epoch ms; absent with none.
     */
    valuesDueAt?: number;
+   /**
+    * When a build should try again for the keyphrases this one could not
+    * write (the call budget ran out, or the provider failed), in epoch ms;
+    * absent when none is missing for that reason.
+    */
+   keyphrasesDueAt?: number;
    /** One-line summary by source key, when stored. */
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
@@ -186,24 +199,37 @@ export async function buildPerSourceIndex(args: {
    const budget =
       args.budget ?? new SyncRequestBudget(args.llm?.maxCallsPerSync ?? 0);
 
-   // Keyphrases: the one text embedded per field.
+   // Keyphrases: the one text embedded per field. Written by the model only
+   // when the package allows it and something will embed them.
+   const keyphraseLlm =
+      args.llm && settings.keyphrases !== false && args.provider
+         ? args.llm
+         : undefined;
+   const noKeyphraseLlm = !args.llm
+      ? "no LLM is configured"
+      : settings.keyphrases === false
+        ? "retrieval.perSource.keyphrases is false"
+        : "no embedding provider is configured: a keyphrase is only embedded";
    const kp = await resolveKeyphrases({
       catalog,
       db,
       environmentName,
       packageName,
-      ...(args.llm
+      ...(keyphraseLlm
          ? {
               llm: {
-                 chat: args.llm.chat,
-                 concurrency: args.llm.concurrency,
+                 chat: keyphraseLlm.chat,
+                 concurrency: keyphraseLlm.concurrency,
                  budget,
               },
            }
-         : {}),
+         : { noLlmReason: noKeyphraseLlm }),
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
    });
    const keyphrases = kp.keyphrases;
+   const keyphrasesDueAt = kp.incomplete
+      ? Date.now() + KEYPHRASE_RETRY_MS
+      : undefined;
 
    // Value index.
    let values = new ValueIndex([]);
@@ -302,8 +328,8 @@ export async function buildPerSourceIndex(args: {
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
    });
 
-   // Keyword index: the hosted index's weighted columns, fields and sources
-   // apart. A field's readable name is its name, as it is hosted.
+   // Keyword index: weighted columns, fields and sources apart. A field's
+   // name is its first two columns, at two weights.
    const fieldKeywords = new KeywordIndex(
       FIELD_KEYWORD_WEIGHTS,
       searched
@@ -370,6 +396,7 @@ export async function buildPerSourceIndex(args: {
       keyword,
       values,
       ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+      ...(keyphrasesDueAt !== undefined ? { keyphrasesDueAt } : {}),
       summaries,
       provider: args.provider,
       report,

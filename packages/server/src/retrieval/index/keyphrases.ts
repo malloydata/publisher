@@ -2,33 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One keyphrase per field: the only text the search index embeds for it, as
- * the hosted get_context's index does.
+ * One keyphrase per field: the only text the search index embeds for it.
  *
  * - A field whose doc is short (at most 8 words, or 12 for a view) is its own
  *   keyphrase.
  * - Any other field, one with no doc included, gets a keyphrase the chat
- *   model writes from the field's name, kind, type, doc and code and the names
- *   of the other fields of its source (llm/prompts/keyphrase.ts).
- * - A field reached through a join is the same field on the source the join
- *   is made from, so it takes that field's keyphrase.
+ *   model writes from the field's name, kind, type, doc and code, the file
+ *   that defines its source and the names of its source's other fields
+ *   (llm/prompts/keyphrase.ts).
+ * - With no chat model, a package that turned keyphrases off
+ *   (`retrieval.perSource.keyphrases: false`), a local model whose context
+ *   cannot hold the prompt, a failed call or a spent call budget, such a
+ *   field is searched by its doc's first sentence, or its name in words.
  *
- * A written keyphrase is stored by the hash of everything the model was shown
- * (`field_keyphrases`), so a build reuses it until those inputs change, and
- * putting an edit back finds the phrase written before the edit.
+ * A written keyphrase is stored by the hash of what the model was shown about
+ * the field itself (`field_keyphrases`), so a build reuses it until those
+ * inputs change, and putting an edit back finds the phrase written before the
+ * edit. The names of the source's other fields are shown to the model but are
+ * not part of that hash: adding a field does not write every other field's
+ * keyphrase again.
  *
- * Where Publisher differs from the hosted index, on purpose:
- *
- * - With no chat model, or when its calls fail or the build's call budget runs
- *   out, a field's keyphrase is its doc (or its name in words, with no doc).
- *   The hosted index fails the build instead.
- * - A written keyphrase is never shown as the field's doc. The hosted index
- *   copies it into an empty description.
+ * A written keyphrase is only searched: it is never shown as the field's doc.
  */
 
-import { createHash } from "crypto";
 import type { ChatModel } from "../llm/types";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import { logger } from "../../logger";
 import { publicMessage } from "../../service/http_retry";
 import { LlmJsonError } from "../llm/json";
 import {
@@ -42,13 +41,22 @@ import {
    renderKeyphrasePrompt,
    type KeyphraseInputs,
 } from "../llm/prompts/keyphrase";
-import { nodeKeyOf, type Catalog, type CatalogNode } from "../model/catalog";
+import type { Catalog, CatalogNode } from "../model/catalog";
+import { scrubForEgress } from "../shared";
 import { humanizeName } from "./embedding_index";
+import {
+   SOURCE_SUMMARY_MAX_FIELD_DOC_CHARS,
+   SOURCE_SUMMARY_MAX_FIELDS,
+   SOURCE_SUMMARY_SMALL_CONTEXT_PROMPT_CHARS,
+} from "./source_summaries";
+import { sha256 } from "./vectors";
 
 /** A doc of at most this many words is the field's keyphrase as written. */
 export const KEYPHRASE_DOC_MAX_WORDS = 8;
 /** The same, for a view. */
 export const KEYPHRASE_VIEW_DOC_MAX_WORDS = 12;
+/** A field's code is cut to this many characters in the prompt. */
+export const KEYPHRASE_MAX_CODE_CHARS = 1_000;
 /** A stored keyphrase no build has used for this long is deleted. */
 const UNUSED_KEYPHRASE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Most tokens one keyphrase reply may take. */
@@ -60,8 +68,6 @@ export interface KeyphraseReport {
    fields: number;
    /** Fields whose short doc is their keyphrase. */
    fromDoc: number;
-   /** Fields that took the keyphrase of the field a join reaches. */
-   fromJoined: number;
    /** Model-written keyphrases found stored. */
    reused: number;
    /** Model-written keyphrases this build wrote. */
@@ -79,7 +85,7 @@ export function keyphraseNodes(catalog: Catalog): CatalogNode[] {
    return [...catalog.nodes.values()].filter((n) => n.kind !== "source");
 }
 
-/** The words of a doc, split as the hosted index splits them. */
+/** The words of a doc, split on whitespace. */
 function wordCount(doc: string): number {
    return doc.split(/\s+/).filter(Boolean).length;
 }
@@ -95,33 +101,16 @@ export function docKeyphrase(node: CatalogNode): string | undefined {
    return wordCount(doc) <= max ? doc : undefined;
 }
 
-/** The keyphrase of a field with no model one: its doc, or its name in words. */
+/**
+ * The keyphrase of a field with no model one: its doc's first sentence (a
+ * long doc's later sentences are usually rules, "exclude test orders", that
+ * say nothing about what the field is), or its name in words with no doc.
+ */
 export function fallbackKeyphrase(node: CatalogNode): string {
    const doc = node.doc.replace(/\s+/g, " ").trim();
-   return doc || humanizeName(node.name) || node.name;
-}
-
-/**
- * The field a join reaches, when this node is a copy of one on the source the
- * join is made from. Undefined for any other node.
- */
-function joinedOriginal(
-   catalog: Catalog,
-   node: CatalogNode,
-): CatalogNode | undefined {
-   if (!node.joinedSourceKey) return undefined;
-   // The name below the join: `home.state` for `customer.home.state` reached
-   // through `customer`, so a record member never takes the keyphrase of a
-   // top-level field of the same leaf name.
-   const below =
-      node.joinPath && node.name.startsWith(`${node.joinPath}.`)
-         ? node.name.slice(node.joinPath.length + 1)
-         : (node.fieldPath?.at(-1) ?? node.name.split(".").at(-1));
-   if (!below) return undefined;
-   const original = catalog.nodes.get(
-      nodeKeyOf(node.kind, node.joinedSourceKey, below),
-   );
-   return original && original !== node ? original : undefined;
+   if (doc === "") return humanizeName(node.name) || node.name;
+   const end = doc.search(/[.!?](\s|$)/);
+   return end === -1 ? doc : doc.slice(0, end + 1);
 }
 
 /** The group each kind's names are listed under in the schema the prompt shows. */
@@ -134,18 +123,20 @@ const SCHEMA_GROUPS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Each source's own field names, grouped by kind, as compact JSON: the
- * schema the hosted prompt shows. A field reached through a join is not
- * listed.
+ * Each source's own field names, grouped by kind, as compact JSON, at most
+ * {@link SOURCE_SUMMARY_MAX_FIELDS} of them. A field reached through a join
+ * is not listed.
  */
-function schemaBySource(
-   catalog: Catalog,
-): Map<string, { json: string; hash: string }> {
+function schemaBySource(catalog: Catalog): Map<string, string> {
    const groups = new Map<string, Record<string, string[]>>();
+   const counts = new Map<string, number>();
    for (const node of catalog.nodes.values()) {
       if (node.kind === "source" || node.joinPath) continue;
       const group = SCHEMA_GROUPS[node.kind];
       if (!group) continue;
+      const count = counts.get(node.sourceKey) ?? 0;
+      if (count >= SOURCE_SUMMARY_MAX_FIELDS) continue;
+      counts.set(node.sourceKey, count + 1);
       const bySource = groups.get(node.sourceKey) ?? {
          Columns: [],
          Dimensions: [],
@@ -156,20 +147,20 @@ function schemaBySource(
       bySource[group]!.push(node.name);
       groups.set(node.sourceKey, bySource);
    }
-   // Hashed once per source: a field's key names its source's hash rather
-   // than the whole list, so a large source costs one hash, not one a field.
    return new Map(
-      [...groups].map(([key, value]) => {
-         const json = JSON.stringify(value);
-         return [key, { json, hash: sha256(json) }];
-      }),
+      [...groups].map(([key, value]) => [key, JSON.stringify(value)]),
    );
 }
 
 /** The hash of the fixed prompt text, so a change to it sends every field again. */
 const PROMPT_HASH = sha256(`${KEYPHRASE_SYSTEM}\u0000${KEYPHRASE_PROMPT}`);
 
-/** What the prompt is filled with for one field. */
+/** Cut a text to at most `max` characters. */
+function cut(text: string, max: number): string {
+   return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
+
+/** What the prompt is filled with for one field, each part bounded. */
 function inputsFor(
    catalog: Catalog,
    node: CatalogNode,
@@ -184,18 +175,25 @@ function inputsFor(
       name: node.name,
       type: node.kind,
       dataType: node.dataType ?? "unknown",
-      description: node.doc,
+      description: cut(
+         scrubForEgress(node.doc),
+         SOURCE_SUMMARY_MAX_FIELD_DOC_CHARS,
+      ),
       schema: schema ?? "",
       modelFilePath: definedIn ?? "unknown",
-      code: node.code ?? "No code, this is a raw database column",
+      code: node.code
+         ? cut(node.code, KEYPHRASE_MAX_CODE_CHARS)
+         : "No code, this is a raw database column",
    };
 }
 
 /**
- * The key a written keyphrase is stored under: everything the model is
- * shown, with the source's field list as its hash.
+ * The key a written keyphrase is stored under: the fixed prompt and what the
+ * model is shown about the field itself. The source's field list is left out
+ * on purpose: adding, removing or renaming one field must not send every
+ * other field of the source again.
  */
-function inputKey(inputs: KeyphraseInputs, schemaHash: string): string {
+function inputKey(inputs: KeyphraseInputs): string {
    return sha256(
       JSON.stringify([
          PROMPT_HASH,
@@ -204,15 +202,10 @@ function inputKey(inputs: KeyphraseInputs, schemaHash: string): string {
          inputs.type,
          inputs.dataType,
          inputs.description,
-         schemaHash,
          inputs.modelFilePath,
          inputs.code,
       ]),
    );
-}
-
-function sha256(text: string): string {
-   return createHash("sha256").update(text).digest("hex");
 }
 
 /** Check a keyphrase reply: one JSON object with a non-empty `keyphrase`. */
@@ -232,6 +225,8 @@ function keyphraseOf(value: unknown): string {
 /**
  * The keyphrase of every field of `catalog`, by node key. Never throws for a
  * model failure: a field it could not get one for falls back to its doc.
+ * `incomplete` is true when fields fell back because the call budget ran out
+ * or the provider failed, so a later build may still write them.
  */
 export async function resolveKeyphrases(args: {
    catalog: Catalog;
@@ -246,50 +241,52 @@ export async function resolveKeyphrases(args: {
    /** Why there is no `llm`, for the report. */
    noLlmReason?: string;
    shouldStop?: () => boolean;
-}): Promise<{ keyphrases: Map<string, string>; report: KeyphraseReport }> {
+}): Promise<{
+   keyphrases: Map<string, string>;
+   report: KeyphraseReport;
+   incomplete: boolean;
+}> {
    const { catalog, db, environmentName, packageName } = args;
    const nodes = keyphraseNodes(catalog);
    const keyphrases = new Map<string, string>();
    const report: KeyphraseReport = {
       fields: nodes.length,
       fromDoc: 0,
-      fromJoined: 0,
       reused: 0,
       written: 0,
       fallback: 0,
    };
+   // A local model's default context cannot hold the fixed prompt (about
+   // 13,000 characters): it would cut it without saying so, and the cut
+   // reply would be stored. Such a server writes no keyphrase.
+   const smallContext = args.llm?.chat.provider === "ollama";
+   const llm = smallContext ? undefined : args.llm;
+   const noLlmReason = smallContext
+      ? `a local model's context (about ${SOURCE_SUMMARY_SMALL_CONTEXT_PROMPT_CHARS} characters) cannot hold the keyphrase prompt`
+      : (args.noLlmReason ?? "no LLM is configured");
 
    // Which fields need a model keyphrase, and what each would be shown. With
    // no LLM nothing is keyed: every such field falls back below.
-   const schemas = args.llm ? schemaBySource(catalog) : new Map();
-   const joined: Array<{ node: CatalogNode; original: CatalogNode }> = [];
+   const schemas = llm ? schemaBySource(catalog) : new Map<string, string>();
    const wanted = new Map<
       string,
-      { inputs?: KeyphraseInputs; nodes: CatalogNode[] }
+      { inputs: KeyphraseInputs; nodes: CatalogNode[] }
    >();
    const unkeyed: CatalogNode[] = [];
-   const model = args.llm
-      ? `${args.llm.chat.provider}:${args.llm.chat.model}`
-      : "";
+   const model = llm ? `${llm.chat.provider}:${llm.chat.model}` : "";
    for (const node of nodes) {
-      const original = joinedOriginal(catalog, node);
-      if (original) {
-         joined.push({ node, original });
-         continue;
-      }
       const short = docKeyphrase(node);
       if (short !== undefined) {
          keyphrases.set(node.key, short);
          report.fromDoc += 1;
          continue;
       }
-      if (!args.llm) {
+      if (!llm) {
          unkeyed.push(node);
          continue;
       }
-      const schema = schemas.get(node.sourceKey);
-      const inputs = inputsFor(catalog, node, schema?.json);
-      const hash = inputKey(inputs, schema?.hash ?? "");
+      const inputs = inputsFor(catalog, node, schemas.get(node.sourceKey));
+      const hash = inputKey(inputs);
       const entry = wanted.get(hash) ?? { inputs, nodes: [] };
       entry.nodes.push(node);
       wanted.set(hash, entry);
@@ -299,7 +296,7 @@ export async function resolveKeyphrases(args: {
    // model. A row is keyed by its inputs, so a row for inputs seen before
    // (an edit put back) is found again.
    const stored = new Map<string, string>();
-   if (args.llm && wanted.size > 0) {
+   if (llm && wanted.size > 0) {
       const rows = await db.all<{ input_hash: string; keyphrase: string }>(
          `SELECT input_hash, keyphrase FROM field_keyphrases
           WHERE environment_name = ? AND package_name = ? AND model = ?`,
@@ -321,8 +318,8 @@ export async function resolveKeyphrases(args: {
       report.reused += entry.nodes.length;
    }
 
-   if (args.llm && pending.length > 0) {
-      const llm = args.llm;
+   let incomplete = false;
+   if (llm && pending.length > 0) {
       let failure: unknown;
       let unusable: unknown;
       let capped = false;
@@ -331,45 +328,55 @@ export async function resolveKeyphrases(args: {
          llm.concurrency,
          async (hash) => {
             const entry = wanted.get(hash)!;
+            let keyphrase: string;
             try {
                const reply = await llm.budget.spend((onRequest) =>
                   llm.chat.completeJson({
                      system: KEYPHRASE_SYSTEM,
                      // Rendered only for a field that is sent.
-                     prompt: renderKeyphrasePrompt(entry.inputs!),
+                     prompt: renderKeyphrasePrompt(entry.inputs),
                      maxTokens: KEYPHRASE_MAX_TOKENS,
                      validate: keyphraseOf,
                      onRequest,
                   }),
                );
-               // A stopping build may be writing for a model already
-               // replaced: it keeps what it got and stores nothing.
-               if (!args.shouldStop?.()) {
-                  await db.run(
-                     `INSERT INTO field_keyphrases (environment_name, package_name, input_hash, model, keyphrase, used_at)
-                      VALUES (?, ?, ?, ?, ?, ?)
-                      ON CONFLICT (environment_name, package_name, input_hash) DO UPDATE SET
-                        model = EXCLUDED.model, keyphrase = EXCLUDED.keyphrase, used_at = EXCLUDED.used_at`,
-                     [
-                        environmentName,
-                        packageName,
-                        hash,
-                        model,
-                        reply.value,
-                        new Date().toISOString(),
-                     ],
-                  );
-               }
-               for (const node of entry.nodes) {
-                  keyphrases.set(node.key, reply.value);
-               }
-               report.written += entry.nodes.length;
+               keyphrase = reply.value;
             } catch (error) {
                if (error instanceof SyncBudgetReached) capped = true;
                // A reply the model could not make usable is this field's
                // problem: it falls back alone, and the rest are still sent.
                else if (error instanceof LlmJsonError) unusable ??= error;
                else failure ??= error;
+               return;
+            }
+            // The reply is kept whatever happens to its row below.
+            for (const node of entry.nodes) keyphrases.set(node.key, keyphrase);
+            report.written += entry.nodes.length;
+            // A stopping build may be writing for a model already replaced:
+            // it keeps what it got and stores nothing.
+            if (args.shouldStop?.()) return;
+            try {
+               await db.run(
+                  `INSERT INTO field_keyphrases (environment_name, package_name, input_hash, model, keyphrase, used_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (environment_name, package_name, input_hash) DO UPDATE SET
+                     model = EXCLUDED.model, keyphrase = EXCLUDED.keyphrase, used_at = EXCLUDED.used_at`,
+                  [
+                     environmentName,
+                     packageName,
+                     hash,
+                     model,
+                     keyphrase,
+                     new Date().toISOString(),
+                  ],
+               );
+            } catch (error) {
+               // Not stored: this build serves it, and the next writes it.
+               logger.warn("[get_context] A keyphrase could not be stored", {
+                  environmentName,
+                  packageName,
+                  error: error instanceof Error ? error.message : String(error),
+               });
             }
          },
          // The provider is down or refusing, or the budget is spent: more
@@ -379,8 +386,9 @@ export async function resolveKeyphrases(args: {
       const first = failure ?? unusable;
       if (first !== undefined) report.failure = publicMessage(first);
       if (capped) report.skipped = "the per-sync LLM call limit ran out";
+      incomplete = capped || failure !== undefined;
    } else if (unkeyed.length > 0) {
-      report.skipped = args.noLlmReason ?? "no LLM is configured";
+      report.skipped = noLlmReason;
    }
 
    // Every field still without one falls back to its doc.
@@ -395,31 +403,25 @@ export async function resolveKeyphrases(args: {
          report.fallback += 1;
       }
    }
-   for (const { node, original } of joined) {
-      keyphrases.set(
-         node.key,
-         keyphrases.get(original.key) ?? fallbackKeyphrase(original),
-      );
-      report.fromJoined += 1;
-   }
 
-   if (args.llm && !args.shouldStop?.()) {
+   if (llm && !args.shouldStop?.()) {
       await touchAndPrune(db, environmentName, packageName, [...stored.keys()]);
    }
-   return { keyphrases, report };
+   return { keyphrases, report, incomplete };
 }
 
 /**
- * Mark the stored rows this build reused as used now, and delete the
+ * Mark the stored rows this build reused as used now, and delete this
  * package's rows no build has used for {@link UNUSED_KEYPHRASE_TTL_MS}.
+ * Exported for its spec.
  */
-async function touchAndPrune(
+export async function touchAndPrune(
    db: DuckDBConnection,
    environmentName: string,
    packageName: string,
    reused: readonly string[],
+   now: Date = new Date(),
 ): Promise<void> {
-   const now = new Date();
    const CHUNK = 500;
    for (let i = 0; i < reused.length; i += CHUNK) {
       const chunk = reused.slice(i, i + CHUNK);

@@ -7,7 +7,7 @@
  *
  * Only a `dimensional_value` target reads it: its text ("Denver") nominates
  * the dimensions that store that value and answers with the stored string.
- * Values come only from the data, as in the hosted index: a value a
+ * Values come only from the data: a value a
  * doc lists ("one of DTC, B2B, Amazon") is found through the doc's words in
  * the keyword index, not here.
  *

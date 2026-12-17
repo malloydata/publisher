@@ -31,7 +31,8 @@ import {
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createHash } from "crypto";
 
-function sha256(text: string): string {
+/** Hex sha256 of a text: the content hash of an embedded row, and of a keyphrase's inputs. */
+export function sha256(text: string): string {
    return createHash("sha256").update(text).digest("hex");
 }
 

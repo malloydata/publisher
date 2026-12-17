@@ -24,7 +24,7 @@
  * value lists for the target, and each value it matched names the example.
  *
  * A `source` target's hits are sources. A source has no embedding row of
- * its own (as in the hosted index), so its closeness list ranks the
+ * its own, so its closeness list ranks the
  * keyphrase rows of every field of it, of any kind, and folds each to its
  * source (the source's best field); its keyword list ranks the sources' own
  * name, one-line summary and doc.

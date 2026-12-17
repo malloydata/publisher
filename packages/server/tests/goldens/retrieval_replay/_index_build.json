@@ -69,7 +69,6 @@
       "keyphrases": {
         "fields": 5,
         "fromDoc": 4,
-        "fromJoined": 0,
         "reused": 0,
         "written": 1,
         "fallback": 0
@@ -183,7 +182,6 @@
       "keyphrases": {
         "fields": 79,
         "fromDoc": 50,
-        "fromJoined": 0,
         "reused": 0,
         "written": 29,
         "fallback": 0

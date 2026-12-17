@@ -47,6 +47,8 @@ export type PerSourceState =
          * behind this one, re-reading only the dimensions due.
          */
         valuesDueAt?: number;
+        /** See PerSourceIndex.keyphrasesDueAt: a request after it rebuilds. */
+        keyphrasesDueAt?: number;
         /**
          * Builds in a row that left values unread. Each doubles the wait
          * before the next ({@link valueRetryDelayMs}).

@@ -69,10 +69,22 @@ describe("find", () => {
       expect(r.candidates[0].key).toBe("join:flights@travel.malloy:origin");
    });
 
+   it("nominates an untagged dimension for a value target by a word its doc holds, with no value matched", () => {
+      // is_fulfilled has no #(index) and no stored value; its doc says the
+      // order "has shipped". A value its doc names is found this way only.
+      const [r] = run([target(0, "dimensional_value", "shipped")]);
+      const hit = r.candidates.find(
+         (c) => c.key === "dimension:orders@shop.malloy:is_fulfilled",
+      );
+      expect(hit).toBeDefined();
+      expect(hit!.ranks.keyword).toBeDefined();
+      expect(hit!.values).toBeUndefined();
+   });
+
    it("finds all four start dates, which the index cannot rank apart", () => {
       const [r] = run([target(1, "dimension", "start date")]);
       // None has a doc, so each one's keyphrase is "start date" and its
-      // keywords are its name: a tie, as in the hosted index. The
+      // keywords are its name: a tie. The
       // judge, which sees each source, tells them apart.
       expect(new Set(top(r, 4))).toEqual(
          new Set([

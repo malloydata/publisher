@@ -353,10 +353,12 @@ function readyState(
       index.vectors.size > 0 ? (lastWrite ?? Date.now()) : undefined;
    const values = index.report.values;
    const valuesDueAt = index.valuesDueAt;
+   const keyphrasesDueAt = index.keyphrasesDueAt;
    const synced = {
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lacked && (lacked.embedding || lacked.llm) ? { lacked } : {}),
       ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
+      ...(keyphrasesDueAt !== undefined ? { keyphrasesDueAt } : {}),
    };
    const failed = "failed" in values ? values.failed : [];
    if (failed.length === 0) return { status: "ready", index, ...synced };
@@ -799,6 +801,11 @@ function rebuildDue(
       // failed rebuild's cool-down still ahead waits first.
       (state.valuesDueAt !== undefined &&
          Date.now() >= state.valuesDueAt &&
+         (state.rebuildAt === undefined || Date.now() >= state.rebuildAt)) ||
+      // Keyphrases the last build could not write (its call budget ran out,
+      // or the provider failed) are tried again.
+      (state.keyphrasesDueAt !== undefined &&
+         Date.now() >= state.keyphrasesDueAt &&
          (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
    const arrived =
       arrivedSince(state.lacked, current) &&

@@ -61,7 +61,7 @@ const IGNORED_RETRIEVAL_KEYS: Readonly<Record<string, string>> = {
    representation:
       "the search index no longer keeps a per-entity text representation.",
    keyphrases:
-      "the search index writes a keyphrase for a field with a long doc or none whenever an LLM is configured, and no setting turns that off.",
+      "retrieval.perSource.keyphrases now switches the index's keyphrases.",
    refine:
       "the engine's judge step replaces it (retrieval.perSource.judge turns that step off).",
    rerank:
@@ -72,8 +72,7 @@ const IGNORED_RETRIEVAL_KEYS: Readonly<Record<string, string>> = {
 
 /** Keys of `retrieval.prompts` that an earlier release read and this one does not. */
 const IGNORED_PROMPT_KEYS: Readonly<Record<string, string>> = {
-   keyphrase:
-      "the keyphrase prompt is fixed, so it matches the hosted index's.",
+   keyphrase: "the keyphrase prompt is fixed and no longer configurable.",
    docParts:
       "the search index no longer splits docs: a field's whole doc is searched.",
    questions: "the search index no longer writes questions.",
@@ -106,6 +105,13 @@ export interface SourceSummaryConfig {
  * ranking step runs.
  */
 export interface PerSourceSettings {
+   /**
+    * Index-time keyphrases written by the LLM for a field whose doc is long
+    * or missing (retrieval/index/keyphrases.ts). `false` keeps the package's
+    * docs, code and field names off the chat provider at index time: each
+    * such field is searched by its doc, or its name in words.
+    */
+   keyphrases: StageEnabled;
    /** The value index of `#(index)` dimensions. */
    values: boolean;
    /** Most distinct values indexed per dimension, the most frequent kept. */
@@ -162,16 +168,18 @@ const IGNORED_PER_SOURCE_KEYS: readonly string[] = [
 
 /**
  * Keys of `retrieval.perSource` that switched an index-time step this release
- * removed, so the index matches the hosted one. Each still loads and
- * is reported, with the sentence that says what happened to its step.
+ * removed. Each still loads and is reported, with the sentence that says
+ * what happened to its step; both set to false read as `keyphrases: false`.
  */
 const RETIRED_INDEX_STEP_KEYS: Readonly<Record<string, string>> = {
-   questions: "the search index no longer writes questions.",
+   questions:
+      "the search index no longer writes questions. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time.",
    docParts:
-      "the search index no longer splits docs: a field's whole doc is searched.",
+      "the search index no longer splits docs. retrieval.perSource.keyphrases: false keeps a package's content off the chat provider at index time.",
 };
 
 export const DEFAULT_PER_SOURCE_SETTINGS: PerSourceSettings = {
+   keyphrases: "auto",
    values: true,
    valueCap: 5_000,
    valueEmbeddings: true,
@@ -344,8 +352,18 @@ function parsePerSource(raw: unknown): PerSourceSettings {
    );
    const int = (key: keyof PerSourceSettings, min: number, max: number) =>
       perSourceNumber(obj, key, { min, max, integer: true });
+   // A package written for the release before switched its index-time LLM
+   // steps off with both of these; it keeps its content off the chat
+   // provider now, as keyphrases: false.
+   const optedOut =
+      obj.keyphrases === undefined &&
+      obj.questions === false &&
+      obj.docParts === false;
    return {
       // Unset means the default, which for these three is "auto".
+      keyphrases: optedOut
+         ? false
+         : parseEnabled(obj.keyphrases, "retrieval.perSource.keyphrases"),
       values: perSourceBoolean(obj, "values"),
       valueCap: int("valueCap", 1, 1_000_000),
       valueEmbeddings: perSourceBoolean(obj, "valueEmbeddings"),
@@ -480,11 +498,23 @@ export function ignoredRetrievalWarnings(raw: unknown): string[] {
             );
          }
       }
-      for (const [key, why] of Object.entries(RETIRED_INDEX_STEP_KEYS)) {
-         if ((perSource as Record<string, unknown>)[key] !== undefined) {
-            warnings.push(
-               ignoredKeyWarning(`retrieval.${blockName}.${key}`, why),
-            );
+      const block = perSource as Record<string, unknown>;
+      if (
+         block.keyphrases === undefined &&
+         block.questions === false &&
+         block.docParts === false
+      ) {
+         // The one use left of the old pair: it switches keyphrases off.
+         warnings.push(
+            `publisher.json retrieval.${blockName}.questions and retrieval.${blockName}.docParts are both false, which is read as retrieval.${blockName}.keyphrases: false: no field's content goes to the chat provider at index time. Fix: replace them with "keyphrases": false.`,
+         );
+      } else {
+         for (const [key, why] of Object.entries(RETIRED_INDEX_STEP_KEYS)) {
+            if (block[key] !== undefined) {
+               warnings.push(
+                  ignoredKeyWarning(`retrieval.${blockName}.${key}`, why),
+               );
+            }
          }
       }
    }
@@ -587,6 +617,13 @@ export function assertRequiredStagesAvailable(
          `Invalid publisher.json retrieval.sourceSummary.enabled: true needs an LLM, and this server has none configured. ` +
             `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
             `or set "enabled": "auto" (on only when an LLM is configured) or false.`,
+      );
+   }
+   if (retrieval.perSource?.keyphrases === true) {
+      fail(
+         `Invalid publisher.json retrieval.perSource.keyphrases: true needs an LLM, and this server has none configured. ` +
+            `Fix: set retrieval.llm in publisher.config.json and PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment, ` +
+            `or set "keyphrases": "auto" (on only when an LLM is configured) or false.`,
       );
    }
 }

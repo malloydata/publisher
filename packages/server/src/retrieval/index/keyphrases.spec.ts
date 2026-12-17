@@ -18,11 +18,18 @@ import {
    type Catalog,
    type CatalogNode,
 } from "../model/catalog";
-import { docKeyphrase, keyphraseNodes, resolveKeyphrases } from "./keyphrases";
+import {
+   docKeyphrase,
+   keyphraseNodes,
+   resolveKeyphrases,
+   touchAndPrune,
+} from "./keyphrases";
 
 const SALES = "measure:orders@shop.malloy:sales";
 const FULFILLED = "dimension:orders@shop.malloy:is_fulfilled";
 const SALES_DOC = "Order amount in dollars. Exclude test orders when summing.";
+/** What a field with no model keyphrase is searched by: its doc's first sentence. */
+const SALES_FALLBACK = "Order amount in dollars.";
 
 async function catalogOf(files = PER_SOURCE_FILES): Promise<Catalog> {
    const { pkgIndex } = await compilePerSourceFixture(files);
@@ -88,14 +95,14 @@ describe("field keyphrases", () => {
       expect(docKeyphrase(node("dimension", 0))).toBeUndefined();
    });
 
-   it("sends every field with a long doc or none to the model, with the hosted prompt's inputs", async () => {
+   it("sends every field with a long doc or none to the model, with the prompt's inputs", async () => {
       const catalog = await catalogOf();
       const chat = keyphraseChat();
       const { keyphrases, report } = await resolve(catalog, chat);
 
       expect(keyphrases.get(FULFILLED)).toBe("The order has shipped.");
       expect(keyphrases.get(SALES)).toBe("kp sales.");
-      // The chat client adds its JSON-only line after the hosted system text.
+      // The chat client adds its JSON-only line after the keyphrase system text.
       expect(chat.systems.every((s) => s?.startsWith(KEYPHRASE_SYSTEM))).toBe(
          true,
       );
@@ -104,9 +111,9 @@ describe("field keyphrases", () => {
       expect(
          [...keyphrases.keys()].every((k) => !k.startsWith("source:")),
       ).toBe(true);
-      expect(
-         report.fromDoc + report.fromJoined + report.written + report.fallback,
-      ).toBe(report.fields);
+      expect(report.fromDoc + report.written + report.fallback).toBe(
+         report.fields,
+      );
       expect(report.fallback).toBe(0);
 
       const sales = promptFor(chat.prompts, "sales")!;
@@ -137,91 +144,6 @@ describe("field keyphrases", () => {
       );
    });
 
-   it("gives a field reached through a join the keyphrase of the field it reaches", async () => {
-      const long =
-         "A doc long enough that the model writes this field's keyphrase.";
-      const field = (over: Partial<CatalogNode>): CatalogNode =>
-         ({
-            kind: "dimension",
-            modelPaths: ["m.malloy"],
-            doc: long,
-            dependsOn: [],
-            uses: [],
-            indexed: false,
-            entities: [],
-            ...over,
-         }) as CatalogNode;
-      const original = field({
-         key: "dimension:customers@m.malloy:state",
-         name: "state",
-         source: "customers",
-         sourceKey: "customers@m.malloy",
-      });
-      const copy = field({
-         key: "dimension:orders@m.malloy:customer.state",
-         name: "customer.state",
-         source: "orders",
-         sourceKey: "orders@m.malloy",
-         joinPath: "customer",
-         joinedSourceKey: "customers@m.malloy",
-         fieldPath: ["customer", "state"],
-      });
-      const catalog = {
-         nodes: new Map([
-            [original.key, original],
-            [copy.key, copy],
-         ]),
-      } as unknown as Catalog;
-      const chat = keyphraseChat();
-      const { keyphrases, report } = await resolve(catalog, chat);
-      expect(chat.prompts).toHaveLength(1);
-      expect(keyphrases.get(copy.key)).toBe("kp state.");
-      expect(keyphrases.get(original.key)).toBe("kp state.");
-      expect(report.fromJoined).toBe(1);
-   });
-
-   it("gives a record member reached through a join the keyphrase of that member, not of a top-level field with the same leaf", async () => {
-      const long =
-         "A doc long enough that the model writes this field's keyphrase.";
-      const field = (over: Partial<CatalogNode>): CatalogNode =>
-         ({
-            kind: "dimension",
-            modelPaths: ["m.malloy"],
-            doc: long,
-            dependsOn: [],
-            uses: [],
-            indexed: false,
-            entities: [],
-            source: "customers",
-            sourceKey: "customers@m.malloy",
-            ...over,
-         }) as CatalogNode;
-      const topLevel = field({
-         key: "dimension:customers@m.malloy:state",
-         name: "state",
-         doc: "Billing state, written out in full for every customer here.",
-      });
-      const member = field({
-         key: "dimension:customers@m.malloy:home.state",
-         name: "home.state",
-      });
-      const copy = field({
-         key: "dimension:orders@m.malloy:customer.home.state",
-         name: "customer.home.state",
-         source: "orders",
-         sourceKey: "orders@m.malloy",
-         joinPath: "customer",
-         joinedSourceKey: "customers@m.malloy",
-         fieldPath: ["customer", "home", "state"],
-      });
-      const catalog = {
-         nodes: new Map([topLevel, member, copy].map((n) => [n.key, n])),
-      } as unknown as Catalog;
-      const { keyphrases } = await resolve(catalog, keyphraseChat());
-      expect(keyphrases.get(copy.key)).toBe("kp home.state.");
-      expect(keyphrases.get(topLevel.key)).toBe("kp state.");
-   });
-
    it("lets one field's unusable reply fall back alone, and still sends the rest", async () => {
       // `sales` always gets a reply with no keyphrase, the repair included.
       const chat = scriptedChat((prompt) => {
@@ -236,13 +158,12 @@ describe("field keyphrases", () => {
       expect(resolved.report.failure).toContain("did not return usable JSON");
       // Both copies of sales (orders, orders_public) fall back; nothing else.
       expect(resolved.report.fallback).toBe(2);
-      expect(resolved.keyphrases.get(SALES)).toBe(SALES_DOC);
+      expect(resolved.keyphrases.get(SALES)).toBe(SALES_FALLBACK);
       expect(resolved.report.written).toBe(
-         resolved.report.fields -
-            resolved.report.fromDoc -
-            resolved.report.fromJoined -
-            2,
+         resolved.report.fields - resolved.report.fromDoc - 2,
       );
+      // One bad reply is the field's own problem: a later build need not run.
+      expect(resolved.incomplete).toBe(false);
    });
 
    it("reuses a stored keyphrase until its inputs change, and finds it again when an edit is put back", async () => {
@@ -280,28 +201,33 @@ describe("field keyphrases", () => {
       expect(back.keyphrases).toEqual(before.keyphrases);
    });
 
-   it("falls back to the doc, or the name in words, when the model fails, and says why", async () => {
+   it("falls back to the doc's first sentence, or the name in words, when the provider fails, says why, and asks for a later build", async () => {
       const failing = scriptedChat(() => {
          throw new Error("rate limited");
       });
-      const { keyphrases, report } = await resolve(
+      const { keyphrases, report, incomplete } = await resolve(
          await catalogOf(),
          failing as unknown as ReturnType<typeof keyphraseChat>,
       );
       expect(report.failure).toContain("rate limited");
       expect(report.written).toBe(0);
       expect(report.fallback).toBeGreaterThan(0);
-      expect(keyphrases.get(SALES)).toBe(SALES_DOC);
+      expect(incomplete).toBe(true);
+      // The rule sentence after the first is not searched.
+      expect(keyphrases.get(SALES)).toBe(SALES_FALLBACK);
       expect(
          keyphrases.get("dimension:orders@shop.malloy:customer_email"),
       ).toBe("customer email");
    });
 
    it("falls back with no LLM, and stores nothing", async () => {
-      const { keyphrases, report } = await resolve(await catalogOf());
+      const { keyphrases, report, incomplete } = await resolve(
+         await catalogOf(),
+      );
       expect(report.skipped).toBe("no LLM is configured");
       expect(report.written).toBe(0);
-      expect(keyphrases.get(SALES)).toBe(SALES_DOC);
+      expect(incomplete).toBe(false);
+      expect(keyphrases.get(SALES)).toBe(SALES_FALLBACK);
       const rows = await db.all("SELECT 1 FROM field_keyphrases");
       expect(rows).toHaveLength(0);
    });
@@ -317,5 +243,117 @@ describe("field keyphrases", () => {
       expect(chat.prompts.length).toBeGreaterThan(0);
       const rows = await db.all("SELECT 1 FROM field_keyphrases");
       expect(rows).toHaveLength(0);
+   });
+
+   it("sends nothing again when a field is added to a source, though every prompt lists the source's fields", async () => {
+      await resolve(await catalogOf(), keyphraseChat());
+      const added = {
+         ...PER_SOURCE_FILES,
+         "shop.malloy": PER_SOURCE_FILES["shop.malloy"]!.replace(
+            "  measure: net_sales",
+            "  #(doc) The order's channel.\n  dimension: channel is status\n  measure: net_sales",
+         ),
+      };
+      expect(added["shop.malloy"]).not.toBe(PER_SOURCE_FILES["shop.malloy"]);
+      const after = keyphraseChat();
+      const { report } = await resolve(await catalogOf(added), after);
+      expect(after.prompts).toHaveLength(0);
+      expect(report.written).toBe(0);
+   });
+
+   it("keeps a reply it could not store, and serves it", async () => {
+      const failingWrites = new Proxy(db, {
+         get(target, prop, receiver) {
+            if (prop === "run") {
+               return async (sql: string, params?: unknown[]) => {
+                  if (/INSERT INTO field_keyphrases/.test(sql))
+                     throw new Error("disk full");
+                  return target.run(sql, params as never);
+               };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+         },
+      });
+      const chat = keyphraseChat();
+      const { keyphrases, report, incomplete } = await resolveKeyphrases({
+         catalog: await catalogOf(),
+         db: failingWrites,
+         environmentName: "env",
+         packageName: "fixture",
+         llm: {
+            chat: chat.model,
+            concurrency: 2,
+            budget: new SyncRequestBudget(1_000),
+         },
+      });
+      expect(keyphrases.get(SALES)).toBe("kp sales.");
+      expect(report.failure).toBeUndefined();
+      expect(report.fallback).toBe(0);
+      expect(incomplete).toBe(false);
+   });
+
+   it("writes no keyphrase with a local model whose context cannot hold the prompt", async () => {
+      const chat = keyphraseChat();
+      const local = Object.create(chat.model, {
+         provider: { value: "ollama" },
+      }) as typeof chat.model;
+      const { keyphrases, report } = await resolveKeyphrases({
+         catalog: await catalogOf(),
+         db,
+         environmentName: "env",
+         packageName: "fixture",
+         llm: {
+            chat: local,
+            concurrency: 2,
+            budget: new SyncRequestBudget(10),
+         },
+      });
+      expect(chat.prompts).toHaveLength(0);
+      expect(report.skipped).toContain("a local model's context");
+      expect(keyphrases.get(SALES)).toBe(SALES_FALLBACK);
+   });
+
+   it("reuses a stored keyphrase only from the model that wrote it", async () => {
+      await resolve(await catalogOf(), keyphraseChat());
+      const other = keyphraseChat();
+      const switched = Object.create(other.model, {
+         model: { value: "another-model" },
+      }) as typeof other.model;
+      const { report } = await resolveKeyphrases({
+         catalog: await catalogOf(),
+         db,
+         environmentName: "env",
+         packageName: "fixture",
+         llm: {
+            chat: switched,
+            concurrency: 2,
+            budget: new SyncRequestBudget(1_000),
+         },
+      });
+      expect(report.reused).toBe(0);
+      expect(other.prompts.length).toBe(report.written);
+      expect(report.written).toBeGreaterThan(0);
+   });
+
+   it("prunes only this package's rows that no build used for 30 days, and keeps the ones it reused", async () => {
+      const now = new Date("2026-12-17T00:00:00Z");
+      const old = "2026-10-01T00:00:00Z";
+      const row = (pkg: string, hash: string) =>
+         db.run(
+            `INSERT INTO field_keyphrases VALUES ('env', ?, ?, 'm', 'kp', ?)`,
+            [pkg, hash, old],
+         );
+      await row("fixture", "stale");
+      await row("fixture", "reused");
+      await row("other", "stale");
+      await touchAndPrune(db, "env", "fixture", ["reused"], now);
+      const left = await db.all<{ package_name: string; input_hash: string }>(
+         "SELECT package_name, input_hash FROM field_keyphrases ORDER BY package_name, input_hash",
+      );
+      expect(left).toEqual([
+         { package_name: "fixture", input_hash: "reused" },
+         { package_name: "other", input_hash: "stale" },
+      ]);
    });
 });

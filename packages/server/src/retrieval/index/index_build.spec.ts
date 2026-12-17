@@ -41,7 +41,7 @@ describe("keyword index", () => {
    });
 
    it("ranks by weighted BM25 within what `allow` admits", () => {
-      // A field's columns: name, name again (the hosted readable name), doc.
+      // A field's columns: name, name again at a lower weight, doc.
       const field = (key: string, name: string, doc: string) => ({
          key,
          columns: [name, name, doc],
@@ -158,13 +158,14 @@ describe("index build", () => {
             (facets) => facets.length === 1 && facets[0]!.facet === "keyphrase",
          ),
       ).toBe(true);
-      // With no LLM: a short doc as written; a long one whole, rule included.
+      // With no LLM: a short doc as written; a long one's first sentence.
       expect(first.report.keyphrases.skipped).toBe("no LLM is configured");
       expect(
          first.keyphrases.get("dimension:orders@shop.malloy:is_fulfilled"),
       ).toBe("The order has shipped.");
+      // A long doc without a model: its first sentence, not its rule.
       expect(first.keyphrases.get("measure:orders@shop.malloy:sales")).toBe(
-         "Order amount in dollars. Exclude test orders when summing.",
+         "Order amount in dollars.",
       );
       const second = await build();
       expect(second.report.vectors).toMatchObject({
@@ -387,6 +388,37 @@ describe("index build", () => {
             "The value vectors step failed after embedding 0 of 4 new rows (0 reused): rate limited.",
          );
       });
+   });
+
+   it("sends no keyphrase to the model when the package turns keyphrases off, or nothing would embed them", async () => {
+      const chat = scriptedChat(() => JSON.stringify({ keyphrase: "kp." }));
+      const llm = { chat: chat.model, concurrency: 2, maxCallsPerSync: 100 };
+      const off = await buildPerSourceIndex({
+         pkgIndex: fixture.pkgIndex,
+         db,
+         provider: stubEmbeddingProvider(),
+         environmentName: "env",
+         packageName: "fixture",
+         settings: { ...DEFAULT_PER_SOURCE_SETTINGS, keyphrases: false },
+         llm,
+      });
+      expect(chat.prompts).toHaveLength(0);
+      expect(off.report.keyphrases.skipped).toBe(
+         "retrieval.perSource.keyphrases is false",
+      );
+      const unembedded = await buildPerSourceIndex({
+         pkgIndex: fixture.pkgIndex,
+         db,
+         provider: null,
+         environmentName: "env",
+         packageName: "fixture",
+         settings: DEFAULT_PER_SOURCE_SETTINGS,
+         llm,
+      });
+      expect(chat.prompts).toHaveLength(0);
+      expect(unembedded.report.keyphrases.skipped).toContain(
+         "no embedding provider",
+      );
    });
 
    it("embeds the keyphrase the model writes for a field with a long doc or none", async () => {

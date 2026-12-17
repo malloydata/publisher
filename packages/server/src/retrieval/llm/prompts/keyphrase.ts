@@ -3,9 +3,9 @@
 
 /**
  * The keyphrase prompt (retrieval/index/keyphrases.ts): one short phrase per
- * field, which is the only text embedded for it. The wording is the hosted
- * index's keyphrase prompt, kept word for word so the two indexes embed the
- * same phrase for the same field. Change it there and here together.
+ * field, which is the only text embedded for it. The prompt is fixed: a
+ * package cannot replace it, so a stored keyphrase is reused only while the
+ * text here is unchanged (its hash is part of the key).
  *
  * The `##NAME##` placeholders are filled by {@link renderKeyphrasePrompt}.
  */

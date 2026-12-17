@@ -415,11 +415,10 @@ index and no model, and works in every state. The engine answers in six steps, e
 
 The engine builds its own index when a package loads (and on reload): a catalog of the package, a
 keyphrase for each field (see [Field keyphrases](#field-keyphrases)), a keyword index, a value index
-of `#(index)` dimensions and the embedding vectors. It is the index the hosted `get_context`
-builds. A field is embedded by its keyphrase alone. A source is not embedded. The keyword index scores
-a field by its name (weight 1.0, and again at 0.4, as the hosted index weighs a readable name that is
-the name itself) and its doc (0.2), and a source by its name (1.0), one-line summary (0.4) and doc
-(0.2), each part by BM25.
+of `#(index)` dimensions and the embedding vectors. A field is embedded by its keyphrase alone. A
+source is not embedded. The keyword index scores a field by its name (weight 1.4) and its doc (0.2),
+and a source by its name (1.0), one-line summary (0.4) and doc (0.2), each part by BM25. The index
+matches the one the hosted `get_context` builds, so a package is found the same way on both.
 It is built in the background, one package at a time across the whole server, because the embedding
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
 embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
@@ -520,7 +519,7 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `llm.baseUrl`                                                       | Required for `openai-compatible`. Defaults: `openai` `https://api.openai.com/v1`, `ollama` `http://localhost:11434/v1`, `anthropic` `https://api.anthropic.com`, `google` `https://generativelanguage.googleapis.com`.                 |
 | `llm.projectId`, `llm.location`                                     | Required for `vertex` (for example `us-central1`, or `global`).                                                                                                                                                                        |
 | `llm.timeoutMs` / `concurrency`                                     | Per-attempt timeout (default `30000`) and how many calls run at once (default `4`). A `get_context` judge attempt gets a fifth of it, at least 6 s (see "The judge").                                                                 |
-| `llm.maxCallsPerSync`                                               | Spend ceiling. At most this many chat requests in one index build, across source summaries and the index-time question and doc-part steps (default `300`). A retry and the re-ask that repairs a JSON reply each count. A package cannot raise it. |
+| `llm.maxCallsPerSync`                                               | Spend ceiling. At most this many chat requests in one index build, across source summaries and keyphrases (default `300`). A retry and the re-ask that repairs a JSON reply each count. A package cannot raise it. |
 | `llm.maxCallsPerRequest`                                            | Spend ceiling. At most this many chat calls in one `get_context` request (default `20`; a positive integer). A package cannot raise it. A pick call it refuses is a failed call (see "The judge").                                                                              |
 | `embedding.provider`                                                | One of `openai`, `openai-compatible`, `ollama`, `google`, `vertex` (Anthropic has no embeddings API). Omitted: the `EMBEDDING_*` variables decide, as before.                                                                          |
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
@@ -700,8 +699,8 @@ fixed (HTTP 424, like any unusable publisher.json).
 `sourceMatch`, and the prompts `prompts.keyphrase`, `prompts.refine`, `prompts.rerank` and
 `prompts.sourceMatch` belong to the search that this engine replaced. `prompts.docParts` and
 `prompts.questions` belong to index steps this release removed. `keyphrases` and `prompts.keyphrase`
-switched and worded the keyphrases of an earlier search: the keyphrases this index writes have no
-switch, and their prompt is fixed so it stays the hosted one. A package that still sets one
+switched and worded the keyphrases of an earlier search: `perSource.keyphrases` switches the
+keyphrases this index writes, and their prompt is fixed. A package that still sets one
 loads, whatever the value; the key is ignored (a prompt file it names is not read), and the package's
 `warnings` carry one entry for each, naming the key and saying it no longer does anything. Remove them:
 they are deprecated, and a later release refuses them like any other unknown `retrieval` key
@@ -724,10 +723,10 @@ The `perSource` keys, with their defaults. Before this release the block was nam
 `reachDepth`, `contenderShare`, `collapseCopies`, `joinedCopies`, `unservedCopies`, `alsoLikely`,
 `alsoLikelyTwins`, `twinRule`, `readingsRule`, `splitBundles`, `splitItemPicks`, `dateRange`,
 `questionsPrompt`, `questionsPerNode` and `judgeLlm` tuned the search modes this engine replaced;
-`questions` and `docParts` switched index steps this release removed, so the index matches the hosted
-one. A
-package that still sets one loads, whatever the value; the key is ignored, and the package's
-`warnings` carry one entry for each, naming the key. Remove them.
+`questions` and `docParts` switched index steps this release removed. A package that still sets one
+loads, whatever the value; the key is ignored, and the package's `warnings` carry one entry for each,
+naming the key. Remove them. The one exception: `questions` and `docParts` both `false`, which kept a
+package's content off the chat provider at index time, are read as `keyphrases: false`, with a warning.
 
 
 ### The judge
@@ -868,30 +867,42 @@ with the first line of its doc. Listings (a `source` target with no text) are un
 
 ### Field keyphrases
 
-A field's keyphrase is the only text the index embeds for it, as in the hosted index:
+A field's keyphrase is the only text the index embeds for it:
 
 1. A field whose doc is at most 8 words (12 for a view) is its own keyphrase.
-2. Any other field, one with no doc included, gets a keyphrase from the LLM: one call per field, with
-   the hosted index's prompt, word for word. The model is shown the source's name, the field's name,
-   kind, data type, doc and code (or `No code, this is a raw database column`), the model file that
-   defines the source, and the names of the source's other fields, grouped by kind. Nothing else is sent:
-   no values and no access predicate. The reply is `{"keyphrase": "..."}`.
-3. A field reached through a join is the same field on the source it reaches, so it takes that field's
-   keyphrase.
+2. Any other field, one with no doc included, gets a keyphrase from the LLM: one call per field, with a
+   fixed prompt. The model is shown the source's name, the field's name, kind, data type, doc (cut to
+   500 characters) and code (cut to 1,000, or `No code, this is a raw database column`), the model file
+   that defines the source, and the names of the source's other fields, grouped by kind (at most 200).
+   Nothing else is sent: no values and no access predicate. The reply is `{"keyphrase": "..."}`.
+3. Without a model keyphrase, a field is searched by its doc's first sentence (a long doc's later
+   sentences are usually rules, which say nothing about what the field is), or its name in words. That
+   happens with no LLM; with `perSource.keyphrases: false`; with no embedding provider, since nothing
+   would embed a keyphrase; with a local model (`llm.provider` `ollama`), whose default context cannot
+   hold the prompt; when a call fails; and when the build's `retrieval.llm.maxCallsPerSync` runs out.
 
-A written keyphrase is stored in `field_keyphrases` by the hash of everything the model was shown, so
-a reload or restart sends nothing for an unchanged field, and a change sends only the fields it
-touches. A doc edit changes only that field. A field added, removed or renamed changes the field names
-every other field of its source is shown, so all of them are sent again. A stored keyphrase is kept
-after its inputs change, so putting an edit back finds the earlier one; a build deletes the package's
-keyphrases no build has used for 30 days.
+A model-written keyphrase is only searched: it is never shown as the field's doc.
 
-Where Publisher differs from the hosted index: with no LLM, or when the calls fail or the build's
-`retrieval.llm.maxCallsPerSync` runs out, a field's keyphrase is its doc, or its name in words with no
-doc, and the build goes on (the hosted index fails the build). A model-written keyphrase is only
-searched: an undocumented field's card shows no doc (the hosted index shows the keyphrase as its
-description). The calls count against `retrieval.llm.maxCallsPerSync` with the source summaries, so a
-large package may take more than one build to get every keyphrase.
+`perSource.keyphrases` in a package's `publisher.json` is `auto` (the default: on when an LLM is
+configured), `true` (the package does not load on a server with no LLM) or `false`. `false` keeps the
+package's docs, code and field names off the chat provider at index time. A package written for the
+release before, with `questions` and `docParts` both `false`, reads as `false`.
+
+**Cost.** A written keyphrase is stored in `field_keyphrases` by the hash of what the model was shown
+about the field itself, so a reload or restart sends nothing for an unchanged field:
+
+- A first build sends one call for each field with a long doc or none. On the FeederWatch package that
+  was 53 calls, and the build took about as long as before (18 to 20 seconds).
+- A doc edit sends one call for that field, on each source that has it (a source and its extensions).
+- Adding, removing or renaming a field sends nothing for the other fields: the names of a source's
+  fields are shown to the model but are not part of a keyphrase's key.
+- Putting an edit back sends nothing: a stored keyphrase is kept after its inputs change. A build
+  deletes the package's keyphrases no build has used for 30 days.
+
+The calls count against `retrieval.llm.maxCallsPerSync` with the source summaries. A build that runs
+out, or whose provider fails, serves the fields it could not write by their doc, and the first
+`get_context` call an hour or more later starts the next build, which reuses every stored keyphrase
+and writes more.
 
 ### Dimension value search
 
@@ -909,8 +920,11 @@ still be offered for it. Its card then carries no `values`, and a warning says i
 
 **Which values are searched.** The index build reads the distinct values of `#(index)` dimensions, on
 the sources **Access** below allows, through the same call `execute_query` uses. A value a doc lists
-("one of DTC, B2B, Amazon") is not a stored value: a value target finds it through the doc's words in
-the keyword index, as in the hosted index. It matches a phrase against the stored values: the same string, the
+("one of DTC, B2B, Amazon") is not a stored value. A value target can still find the field through
+the doc's words in the keyword index, as a field is offered for any value target, but no value is matched
+or confirmed, and a word the keyword index splits differently (`B2B` is indexed as `b2`, `b`) is not
+found. Tag the dimension `#(index)` to have its values stored. The build matches a phrase against the
+stored values: the same string, the
 same after case, accents, punctuation and spacing, a partial phrase, and a typo (one edit in a word of 4
 or 5 letters, two in a longer one). With an embedding provider they are also matched by meaning, and
 are sent to that provider. Tagging a dimension `#(index)` is what allows the values read from its data

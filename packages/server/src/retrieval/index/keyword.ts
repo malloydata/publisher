@@ -8,16 +8,15 @@
  * "sales", keywords find `cust_id` for "customer id" and a rare word a
  * vector smears. Rebuilt in memory when the catalog is; nothing is stored.
  *
- * It matches the hosted get_context's index: each document has weighted
- * columns, each column is
- * scored by BM25 on its own, and a document's score is the weighted sum.
+ * Each document has weighted columns, each column is scored by BM25 on its
+ * own, and a document's score is the weighted sum.
  *
- * - A field: its name (1.0), its name again as the hosted readable name,
- *   which is the name itself (0.4), and its full doc (0.2).
+ * - A field: its name, in two columns (1.0 and 0.4, so a name match weighs
+ *   1.4), and its full doc (0.2).
  * - A source: its name (1.0), its one-line summary (0.4) and its doc (0.2).
  *
- * Fields and sources are separate indexes, as they are hosted, so a field's
- * words never change how a source scores.
+ * Fields and sources are separate indexes, so a field's words never change
+ * how a source scores.
  *
  * Names are split the way a person reads them (`cust_id` is "cust id",
  * `totalSales` is "total sales"), words are lowercased and reduced by a
@@ -166,9 +165,9 @@ export class KeywordIndex {
    }
 }
 
-/** The hosted index's field columns: name, readable name (the name), doc. */
+/** A field's columns: name, name again, doc. */
 export const FIELD_KEYWORD_WEIGHTS = [1.0, 0.4, 0.2] as const;
-/** The hosted index's source columns: name, one-line summary, doc. */
+/** A source's columns: name, one-line summary, doc. */
 export const SOURCE_KEYWORD_WEIGHTS = [1.0, 0.4, 0.2] as const;
 
 /** The catalog's two keyword indexes, searched as one: a target admits one kind or the other. */

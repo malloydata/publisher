@@ -19,17 +19,18 @@ the full note for each change.
 
 ### `get_context`'s search index (#2646)
 
-`get_context` builds the same index as the hosted `get_context`. Each field is embedded by one keyphrase:
-its doc when the doc is at most 8 words (12 for a view), otherwise a phrase the chat model writes. A source
-is not embedded. Search results change.
+Each field is embedded by one keyphrase: its doc when the doc is at most 8 words (12 for a view),
+otherwise a phrase the chat model writes. A source is not embedded. Search results change. See
+[configuration.md, Field keyphrases](configuration.md#field-keyphrases).
 
 | In `publisher.json` or a model | 0.26.x | 0.27.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | `retrieval.fcj` | The search engine's settings | Read as `retrieval.perSource`, with a warning; when both are set, `perSource` wins and the warning says so | Rename the key to `perSource` | #2646 |
-| `retrieval.perSource.questions`, `retrieval.perSource.docParts` (or under `fcj`) | Switched the generated questions and the LLM doc split | Load, do nothing, and warn | Remove them | #2646 |
+| `retrieval.perSource.questions`, `retrieval.perSource.docParts` (or under `fcj`) | Switched the generated questions and the LLM doc split; both `false` kept the package's content off the chat provider at index time | Load and warn. Both `false` read as `keyphrases: false`; otherwise they do nothing | Remove them; to keep content off the chat provider, set `retrieval.perSource.keyphrases: false` | #2646 |
+| What the chat provider receives at index time | A field's doc and name, and source summaries' field lists; no code | Also each field's code (cut to 1,000 characters) and the file that defines its source, for a field with a long doc or none | To send none of it, set `retrieval.perSource.keyphrases: false` | #2646 |
 | `retrieval.prompts.questions`, `retrieval.prompts.docParts` | Replaced those steps' instructions | Load, do nothing (the file is not read), and warn | Remove them | #2646 |
-| A value listed in a field's doc ("one of DTC, B2B, Amazon") | Stored in the value index, so a `dimensional_value` target matched it as a value | Not stored: a value target finds the field through the doc's words, by keyword | To have it matched as a stored value, tag the dimension `#(index)` | #2646 |
-| A field with a doc over 8 words (12 for a view), or none, on a server with a chat model | No call of its own | One chat call per field, stored by its inputs and reused until they change; counted against `retrieval.llm.maxCallsPerSync` with the source summaries, so a large package may take more than one build to get every keyphrase, using the doc until then | Nothing; raise `maxCallsPerSync` for a large package if a build report says `the per-sync LLM call limit ran out` | #2646 |
+| A value listed in a field's doc ("one of DTC, B2B, Amazon") | Stored in the value index, so a `dimensional_value` target matched it as a value | Not stored. A value target can still find the field by a word of its doc, by keyword only, with no value matched or confirmed; a word the keyword index splits differently (`B2B`) is not found | To have it matched as a stored value, tag the dimension `#(index)` | #2646 |
+| A field with a doc over 8 words (12 for a view), or none, on a server with a chat model and an embedding provider | No call of its own | One chat call per field, stored by its inputs and reused until they change; counted against `retrieval.llm.maxCallsPerSync` with the source summaries. A build that runs out serves the rest by their doc's first sentence, and a `get_context` call an hour or more later starts the build that writes more | Nothing; raise `maxCallsPerSync` for a large package if a build report says `the per-sync LLM call limit ran out` | #2646 |
 
 ## 2. API clients and hosts
 
@@ -40,7 +41,8 @@ is not embedded. Search results change.
 | `engine` on a ranked `get_context` answer, its `retrieval_trace` and the index status | `"fcj"` | `"per-source"` | Compare with `"per-source"` | #2646 |
 | `GET …/packages/{pkg}/embedding-index`, and the inline `embeddingIndex`: the engine's state object | `fcj` | `perSource` | Read `perSource` | #2646 |
 | `get_context`'s full trace (`X-Publisher-Retrieval-Trace: full`) | `retrieval_trace_full.fcj` | `retrieval_trace_full.perSource` | Read `perSource`, falling back to `fcj` for an older server | #2646 |
-| The index build's report (the state object's `build`, and the build log line) | `questions`, `docParts`; `values.valuesFromDocs` | `keyphrases` (`fields`, `fromDoc`, `fromJoined`, `reused`, `written`, `fallback`, `skipped`, `failure`); no `valuesFromDocs` | Read `keyphrases` | #2646 |
+| The index build's report (the state object's `build`, and the build log line) | `questions`, `docParts`; `values.valuesFromDocs` | `keyphrases` (`fields`, `fromDoc`, `reused`, `written`, `fallback`, `skipped`, `failure`); no `valuesFromDocs` | Read `keyphrases` | #2646 |
+| `totalEntities` in the index status's vector progress | Every catalog node, sources included | Fields only: a source has no embedding row | Compare `embeddedEntities` with the new total | #2646 |
 
 ## 3. Operators
 
