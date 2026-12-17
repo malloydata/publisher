@@ -87,8 +87,10 @@ jobs:
             Lint and check formatting
             npx test
             bun-direct test
-            Cross Platform Tests / Linux: server unit (1/2)
-            Cross Platform Tests / Linux: server unit (2/2)
+            Cross Platform Tests / Linux: server unit (1/4)
+            Cross Platform Tests / Linux: server unit (2/4)
+            Cross Platform Tests / Linux: server unit (3/4)
+            Cross Platform Tests / Linux: server unit (4/4)
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
 
   lint:

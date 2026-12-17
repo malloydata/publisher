@@ -34,7 +34,7 @@ suites, the skills, examples, scripts, CLI and create-malloy-package tests, and 
 integration and scaffolder e2e suites. Its callers pick one of two shapes with its inputs:
 
 - **`linux: true`** (`build.yml`, every PR, queue entry and push to `main`): the Linux suites a merge
-  waits for, split into parallel jobs: `Linux: server unit (1/2, 2/2)` and
+  waits for, split into parallel jobs: `Linux: server unit (1/4..4/4)` and
   `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. **`linux_slow: true`** adds
   `Linux: server component (1/3..3/3)` and `Linux: server integration`, behind a roll-up of their
   own, `Linux: server component and integration`, which no ruleset requires: `build.yml` asks for
