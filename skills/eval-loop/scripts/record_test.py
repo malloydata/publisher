@@ -8210,6 +8210,24 @@ class ServedGuardTest(Base):
         self.assertTrue((self.work / "set-aside" / f"{label}-1" / "events.jsonl").is_file())
         self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
 
+    def test_a_partial_run_r_cannot_move_aside_is_refused_with_the_path(self):
+        """A partial run with no mark is moved aside before it runs again. A folder R could not move crashed R
+        with an OSError; now R refuses and names the move to make by hand."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        run = self.work / "runs" / label
+        run.mkdir(parents=True)
+        (run / "events.jsonl").write_text("{}\n")  # a turn's answers, with no mark from before it began
+        with mock.patch.object(pathlib.Path, "rename", side_effect=OSError("read-only file system")):
+            msg = self.refused("measure")
+        self.assertIn(f"{label} stopped part way", msg)
+        self.assertIn("read-only file system", msg)
+        self.assertIn(f"move {run} to", msg)
+        self.assertTrue((run / "events.jsonl").is_file())
+
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before
         to the load after, and a run that then held still was recorded with the earlier load's index. R now

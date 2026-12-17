@@ -6222,11 +6222,17 @@ def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> 
             # The runner stopped for a turn, and R has no mark from before the run began (a resume from
             # rows): the answers it has may come from another model, so the run starts again.
             aside = workdir(a) / "set-aside"
-            aside.mkdir(parents=True, exist_ok=True)
             k = 1
             while (aside / f"{run.name}-{k}").exists():
                 k += 1
-            run.rename(aside / f"{run.name}-{k}")
+            try:
+                aside.mkdir(parents=True, exist_ok=True)
+                run.rename(aside / f"{run.name}-{k}")
+            except OSError as exc:
+                raise Refused(f"{label} stopped part way, and R has no record of the load it began on, so its "
+                              f"answers so far cannot be used. R could not move it out of the runs folder ({exc}).",
+                              f"move {run} to {aside / f'{run.name}-{k}'} yourself (or make {aside} a folder R "
+                              f"can write), then {again}: the run starts again") from None
             print(f"# {label}: the runner stopped part way, and R has no record of the load it began on: "
                   f"its answers so far are moved to {aside / f'{run.name}-{k}'} and the run starts again",
                   file=sys.stderr)
