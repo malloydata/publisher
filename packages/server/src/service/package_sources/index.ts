@@ -77,8 +77,8 @@ export interface SelectedPackageSource {
  * the two callers have always differed: a configured package
  * ({@link forConfiguredLocation}) resolves a relative local path and refuses
  * a location no source claims, while a publish ({@link fetchForPublish})
- * treats any `https://` or `git@` location, bar a non-GitHub `.zip`, as a
- * GitHub clone and only an absolute path as local.
+ * clones only a GitHub location (`git@github.com:` or an https URL on
+ * github.com) and reads only an absolute path as local.
  */
 export class PackageSources {
    readonly git: GitPackageSource;
@@ -238,7 +238,7 @@ export class PackageSources {
       // The schemes are case-insensitive, as a URL's are.
       const scheme = (name: string) =>
          packageLocation.slice(0, name.length).toLowerCase() === name;
-      // Both before the Git branch, which takes any other https:// location.
+      // The archive sources first; only a GitHub location is cloned.
       if (isHttpsArchiveURL(packageLocation)) {
          await this.httpsArchive.fetch(packageLocation, targetPath, {
             signal,
