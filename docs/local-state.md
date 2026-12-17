@@ -163,8 +163,9 @@ commits, so every other kept version in it goes with it.
 
 A reported package in the layout before versions (reported only when its environment has no row) has
 its `publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
-`<copy>/` itself. If that `publisher.json` has no `version`, add one (for example `"1.0.0"`) first:
-a publish without one is refused with `PACKAGE_VERSION_MISSING`.
+`<copy>/` itself. If that `publisher.json` has no `version`, or one that is not semver, set one (for
+example `"1.0.0"`) first: a publish without one is refused with `PACKAGE_VERSION_MISSING`, and one with
+a non-semver `version` with `PACKAGE_VERSION_INVALID`.
 
 What the boot does not catch, or does not keep:
 
