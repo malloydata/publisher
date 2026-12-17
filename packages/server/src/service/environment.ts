@@ -4641,6 +4641,8 @@ export class Environment {
                   : undefined,
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
+            adoptBoundVersion: (loaded) => this.markHostOwned(loaded, true),
+            isHostMarkFailure: (error) => this.isHostMarkFailure(error),
             downloaderFor: (packageName, location) =>
                rowHooks().downloaderFor(packageName, location),
             admit: (packageName, reason) =>
@@ -7268,6 +7270,34 @@ export class Environment {
       });
    }
 
+   /** The failures of a strict owner write: see {@link hostMarkFailure}. */
+   private readonly hostMarkFailures = new WeakSet<object>();
+
+   /**
+    * A strict owner write the store refused, as the request answers it: a
+    * transient store error is 503 (retry), any other the server's 500; the
+    * message names what failed, the host mark, never the manifest.
+    */
+   private hostMarkFailure(
+      packageName: string,
+      versionId: string,
+      cause: unknown,
+   ): Error {
+      const message = `The store could not record that a host owns version ${versionId} of package ${packageName}, so nothing of the request was applied: ${errMessage(cause)}`;
+      const error = isTransientDatabaseError(cause)
+         ? new ServiceUnavailableError(message, { cause })
+         : new Error(message, { cause });
+      this.hostMarkFailures.add(error);
+      return error;
+   }
+
+   /** Whether `error` is a strict owner write the store refused. */
+   public isHostMarkFailure(error: unknown): boolean {
+      return typeof error === "object" && error !== null
+         ? this.hostMarkFailures.has(error)
+         : false;
+   }
+
    /**
     * The one writer of a version's owner (§1.4.3, SD-I10): the slot's
     * `owner`, the loaded copy's mark, and the row's `owner` (with
@@ -7301,7 +7331,17 @@ export class Environment {
       // (SD-I10). Otherwise a load's mark of what the row should say: kept
       // in memory, and the row written again at the next bind.
       if (options.strict) {
-         await this.recordHostOwned(packageName, versionId, true);
+         try {
+            await this.recordHostOwned(packageName, versionId, true);
+         } catch (error) {
+            // A lenient mark a load left unrecorded goes too: memory says
+            // what the row says (SD-I10).
+            if (slot.ownerUnrecorded) {
+               slot.owner = STANDALONE;
+               slot.ownerUnrecorded = false;
+            }
+            throw this.hostMarkFailure(packageName, versionId, error);
+         }
          copy?.markHostOwned();
          slot.owner = to;
          return;
@@ -7498,7 +7538,11 @@ export class Environment {
    private async bindVersionManifest(
       loaded: Package,
       manifestPath: string | null,
-      options: { refuseOnFailure?: boolean; withoutFetch?: boolean } = {},
+      options: {
+         refuseOnFailure?: boolean;
+         withoutFetch?: boolean;
+         strictOwner?: boolean;
+      } = {},
    ): Promise<void> {
       const packageName = loaded.getPackageName();
       if (options.withoutFetch && manifestPath) {
@@ -7543,8 +7587,9 @@ export class Environment {
                } catch (error) {
                   loaded.updateStoredMetadata({ manifestLocation: previous });
                   if (
-                     error instanceof ManifestBindFailedError &&
-                     error.applied
+                     (error instanceof ManifestBindFailedError &&
+                        error.applied) ||
+                     this.isHostMarkFailure(error)
                   ) {
                      await this.restoreBinding(loaded, before);
                   }
@@ -7554,14 +7599,24 @@ export class Environment {
          } else if (manifestPath) {
             await this.trackPackageLoad(
                packageName,
-               () =>
-                  this.bindManifest(
-                     loaded,
-                     manifestPath,
-                     "if-changed",
-                     undefined,
-                     "serve-live",
-                  ),
+               async () => {
+                  try {
+                     await this.bindManifest(
+                        loaded,
+                        manifestPath,
+                        "if-changed",
+                        undefined,
+                        "serve-live",
+                        { strictOwner: options.strictOwner },
+                     );
+                  } catch (error) {
+                     // Bound, but not recorded as the host's: undone.
+                     if (this.isHostMarkFailure(error)) {
+                        await this.restoreBinding(loaded, before);
+                     }
+                     throw error;
+                  }
+               },
                versionScope(loaded),
             );
          } else {
@@ -9309,7 +9364,12 @@ export class Environment {
        * it, which never holds back on a transient read (what serves while
        * it runs is the refused bind's state, not a binding to keep).
        */
-      options: { restoring?: boolean; fromRetry?: boolean } = {},
+      options: {
+         restoring?: boolean;
+         fromRetry?: boolean;
+         /** Adopt the version strictly once bound (see markHostOwned). */
+         strictOwner?: boolean;
+      } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
       // What this attempt binds, for its transient retry: the location until
@@ -9451,15 +9511,20 @@ export class Environment {
             this.transientRetries.succeeded(retryKey);
             this.dropBindAttempt(retryKey);
          });
-         recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
-         // nothing. A bind a host asked for (one that refuses) adopts the
-         // version as composite 9 does, its row first and strictly: a store
-         // that cannot record it refuses the bind, which is undone, so the
-         // row and memory never disagree about who owns it. A load's bind of
-         // a manifest the row names records what the row should already say.
-         await this.markHostOwned(pkg, onFailure === "refuse");
+         // nothing. A bind a host asked for (one that refuses, or a
+         // re-publish naming it: `strictOwner`) adopts the version row first
+         // and strictly: a store that cannot record it fails the bind, which
+         // its caller undoes, so the row and memory never disagree about who
+         // owns it. A load's bind of a manifest the row names records what
+         // the row should already say.
+         await this.markHostOwned(
+            pkg,
+            onFailure === "refuse" || options.strictOwner === true,
+         );
+         // Counted once the bind stands: a failed mark counts as failed only.
+         recordManifestBind("bound");
          // What it bound, for a refused bind's restore (restoreBinding).
          // Last, after every step that can still refuse the bind, so a
          // refused manifest never stands in for the one before it.
@@ -9495,6 +9560,23 @@ export class Environment {
          // never as a bind failure that serves live.
          const loadSignal = packageLoadSignal();
          if (loadSignal?.aborted && err === loadSignal.reason) throw err;
+         // The manifest bound; the store could not record that a host owns
+         // the version. Neither served live nor refused as a manifest: the
+         // caller undoes the bind and answers the store's failure.
+         if (this.isHostMarkFailure(err)) {
+            recordManifestBind("failed");
+            logger.warn(
+               "A build manifest bound, but the store could not record that a host owns the version; the bind is undone",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  versionId: pkg.getVersionId(),
+                  manifestLocation,
+                  error: errMessage(err),
+               },
+            );
+            throw err;
+         }
          // The new database tables serve, the extracts did not bind, and
          // the tables before could not be put back: a partial bind, never
          // reported bound to the manifest (its extracts did not land) nor

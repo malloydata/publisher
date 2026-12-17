@@ -2867,7 +2867,9 @@ paths:
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
         `manifestEntryCount` describe that previous binding. A manifest that binds makes the version
         host-owned, recorded in the store first: when the store cannot record it, the bind is
-        refused as one that threw (500, the store's error in the message), and undone in the same way. One exception: when the failure came
+        undone in the same way and the request fails, saying the store could not record that a host
+        owns the version (with no `reason`): 503 when the store's error was transient, which a retry
+        may clear, else 500. One exception: when the failure came
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.

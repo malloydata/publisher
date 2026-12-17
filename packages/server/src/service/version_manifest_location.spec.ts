@@ -1478,6 +1478,39 @@ describe("the registry row's host mark", () => {
       expect(env.isHostOwned(loaded)).toBe(true);
    });
 
+   for (const resident of [true, false]) {
+      it(`fails a re-publish naming a manifest whose host mark cannot be written, a copy ${resident ? "loaded" : "not loaded"}, leaving nothing of it`, async () => {
+         const id = await publishLive("1.0.0");
+         if (!resident) versions().cache.evict(PKG, "1.0.0");
+         const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+            async () => {
+               throw new Error("store write failed (injected)");
+            },
+         );
+         let refused: unknown;
+         try {
+            refused = await publish(
+               "1.0.0",
+               writeManifest("host.json", id, "summary_host"),
+            ).catch((error: unknown) => error);
+         } finally {
+            failing.mockRestore();
+         }
+         expect(refused).toBeInstanceOf(Error);
+         // The host mark failed, not the manifest: the message says which.
+         expect((refused as Error).message).toContain(
+            "could not record that a host owns",
+         );
+         expect((refused as Error).message).not.toContain("could not be bound");
+         const row = await versions().getVersion(PKG, "1.0.0");
+         expect(row.manifestPath).toBeNull();
+         expect(row.hostOwned).toBe(false);
+         const after = await loadedVersion("1.0.0");
+         expect(env.isHostOwned(after)).toBe(false);
+         expect(tableOf(after, id)).toBeUndefined();
+      });
+   }
+
    it("fails a host's bind whose host mark cannot be written, leaving the version as it was, and binds at the next one", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
@@ -1503,6 +1536,9 @@ describe("the registry row's host mark", () => {
       // is put back on what a standalone version binds: its own store.
       expect(refused).toBeInstanceOf(Error);
       expect((refused as Error).message).toContain("store write failed");
+      expect((refused as Error).message).toContain(
+         "could not record that a host owns",
+      );
       const row = await versions().getVersion(PKG, "1.0.0");
       expect(row.hostOwned).toBe(false);
       expect(row.manifestPath).toBeNull();
