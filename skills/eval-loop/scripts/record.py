@@ -2260,7 +2260,7 @@ def write_facts(a) -> None:
         return
     local = False
     try:
-        local = (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
+        local = holds_whole_record(out)
         # A local record's batches are loaded by nobody: their load lines are not printed.
         with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
             fill_facts(out, whole=local)
@@ -2277,6 +2277,12 @@ def write_facts(a) -> None:
         except (KeyError, ValueError, TypeError, OSError) as again:
             print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
                   file=sys.stderr)
+
+
+def holds_whole_record(out: pathlib.Path) -> bool:
+    """Whether the out folder holds the target's whole record, so every fact can be worked out from it. A local
+    record's does. A hosted run's holds its own rows only (write_facts)."""
+    return (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -13333,6 +13339,17 @@ def cmd_override(a) -> int:
         raise Refused(said, fix or "--outcome right") from exc
     if not a.reviewer or not (a.why or "").strip():
         raise Refused("an override names who decided and why.", "--reviewer <name> --why '<one line>'")
+    # The answer's stored outcome is filled from this out folder's rows (write_facts). A hosted run's folder holds
+    # its own runs only: an override of an earlier run would be stored and change nothing anyone reads.
+    out = pathlib.Path(a.out)
+    if not holds_whole_record(out) and not read_rows(out, "measurement", run_id=a.run):
+        mine = sorted({m["run_id"] for m in read_rows(out, "measurement")})
+        raise Refused(f"run {a.run} was not measured by this workflow run, and on a hosted record R fills an "
+                      f"answer's stored outcome from this run's own rows. The override would be stored, but "
+                      f"{a.run}'s answers, counts and page would not change.",
+                      "override an answer of a run this workflow measured ("
+                      + (", ".join(mine) if mine else "none yet") + "). An earlier run of a hosted record "
+                      "cannot be corrected from a later run")
     n = int(st.get("override_n", 0)) + 1
     st["override_n"] = n
     st.save()

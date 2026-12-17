@@ -237,7 +237,9 @@ answerer: `R measure` refuses otherwise.
 - **A person corrects a verdict**: `R override --run R --qid Q --outcome
   pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
   the answer and its golden in the app; you never do. The judge's row stays,
-  and the history reads the person's outcome (`scorer` reads `person`).
+  and the history reads the person's outcome (`scorer` reads `person`). On a
+  hosted record it corrects only a run the open workflow measured: R fills the
+  stored outcome from that run's own rows, so it refuses an earlier run.
 - **A measurement that must not count**: `R void --run <run_id> --why
   "<text>"` adds a `workflow_event` row of kind `measurement_void`. It refuses a run of the open check
   (`R check --abandon` drops that whole check) and a run the next decision

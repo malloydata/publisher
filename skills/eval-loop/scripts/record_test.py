@@ -10262,6 +10262,28 @@ class OverrideTest(Base):
         self.assertEqual([r["passed"] for r in m], [len(QIDS)])
 
 
+    def test_a_hosted_override_of_an_earlier_run_is_refused(self):
+        # A hosted run's out folder holds its own rows, and the stored outcome is filled from them. An override of
+        # a run an earlier workflow measured would be stored and change nothing, so it is refused.
+        said = ("--reviewer", "a person", "--why", "the golden rounds; the answer is right")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
+        self.R("measure")
+        (first,) = {r["run_id"] for r in self.rows("opt_measurement__")}
+        self.R("end")
+        shutil.move(str(self.out), str(self.tmp / "first"))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match"}
+        self.R("measure")
+        (own,) = {r["run_id"] for r in self.rows("opt_measurement__")}
+        msg = self.refused("override", "--run", first, "--qid", "q1", "--outcome", "pass", *said)
+        self.assertIn(f"run {first} was not measured by this workflow run", msg)
+        self.assertIn(own, msg)
+        self.assertEqual(self.rows("opt_answer_override__"), [])
+        # An answer of this run's own measurement is corrected, and its stored outcome says so at once.
+        self.R("override", "--run", own, "--qid", "q1", "--outcome", "pass", *said)
+        (v,) = [v for v in record.read_rows(self.out, "verdict") if v["qid"] == "q1"]
+        self.assertEqual((v["outcome"], v["outcome_now"], v["overridden_by"]), ("fail", "pass", "a person"))
+
     def test_an_override_sets_a_framework_outcome_with_a_reason(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q2": "no_match"}
