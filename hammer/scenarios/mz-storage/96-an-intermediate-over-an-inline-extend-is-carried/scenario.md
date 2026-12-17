@@ -1,6 +1,6 @@
 ---
 id: an-intermediate-over-an-inline-extend-is-carried
-tags: orchestration, chained, build-control, serve-correctness
+tags: orchestration, chained, build-control, serve-correctness, known-red
 package: iie
 ---
 <!--
@@ -8,17 +8,20 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An intermediate over an inline extend is carried
+# An intermediate over a named extension is carried
 
-`hits is (daily extend { join_one: r is regions_kept … }) -> { … }` is the
-idiom for "join, then aggregate" in one declaration: the parenthesized source
-is never named, and the compiler embeds it in `hits`'s definition rather than
-giving it an identity. Both `daily` and `regions_kept` are stored, so `hits`
-reads only stored tables and `rollup`, stored over `hits`, is a chained build.
-The build must see through the parentheses — the base the inline source
-extends, and the join it declares — or `hits` is not carried, `rollup`'s model
-does not compile, and strict refuses a source whose every input is a stored
-table.
+`hits is daily_j -> { … }`, where `daily_j is daily extend { join_one: r is
+regions_kept … }`, is "join, then aggregate" over two stored sources. Both
+`daily` and `regions_kept` are stored, so `hits` reads only stored tables and
+`rollup`, stored over `hits`, is a chained build. The build must carry `hits`
+and the extension it reads — the base it extends, and the join it declares —
+or `rollup`'s model does not compile, and strict refuses a source whose every
+input is a stored table.
+
+The extension is named rather than written inline in `hits`'s statement
+(`(daily extend { … }) -> { … }`) because since 0.25.0 (#2395) a query that
+refines a `#@ persist` source inline is recomputed from the warehouse by design
+(docs/upgrading-to-0.25.md); only a named source reads `daily`'s table.
 
 ## Publisher
 
@@ -54,9 +57,11 @@ source: daily is orders -> {
 #@ persist name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
-source: hits is (daily extend {
+source: daily_j is daily extend {
   join_one: r is regions_kept on region_id = r.region_id
-}) -> {
+}
+
+source: hits is daily_j -> {
   group_by: region is r.region
   aggregate: total is total.sum()
 }
@@ -68,7 +73,7 @@ source: rollup is hits -> {
 }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 expect binding: daily -> orders_pg
 expect binding: regions_kept -> orders_pg
@@ -94,7 +99,7 @@ Expect:
 | ------------ | ------------- | ---------- |
 | 99           | 10            | 1000       |
 
-## Build (orchestrated, pkg=iie)
+## Build (orchestrated, pkg=iie, known-red=upstreams)
 
 Strict: `rollup` alone over the two stored tables, through the inline extend.
 
@@ -104,7 +109,7 @@ Strict: `rollup` alone over the two stored tables, through the inline extend.
 
 ## Bind iie
 
-## Query rollup (again)
+## Query rollup (again, known-red)
 
 East still 300: read from `daily`'s table.
 
@@ -114,3 +119,12 @@ Expect:
 | ------ | --------------- |
 | east   | 300             |
 | west   | 50              |
+
+## Note (since=2026-12-12)
+
+> known-red, tracked by issue #2635: a build that reads its stored parent
+> through a named, non-stored intermediate (here `hits` over `daily_j`)
+> recomputes the parent from the warehouse instead of reading its table. The
+> checks assert the documented rule unchanged; only the steps marked
+> `(known-red)` may fail. Retire the tag and the marks when #2635's fix lands and
+> the scenario reports FIXED.

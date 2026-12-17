@@ -3,6 +3,9 @@
 
 // A stored row's shape: what the store reads and writes, never the API's.
 
+/** What made a version: docs/publisher-v1.md's `versions.origin`. */
+export type VersionOrigin = "publish" | "republish" | "edit" | "migration";
+
 /** Why a missing version's folder is not fetched again (Version.restoreStatus). */
 export type VersionRestoreStatus = "hash_mismatch";
 
@@ -57,6 +60,19 @@ export interface Version {
    updatedAt: Date;
    /** Each update adds 1; v1's ETag, and the If-Match a write names. */
    revision: number;
+   /**
+    * The server's order of the package's versions: a publish takes the
+    * package's highest plus one. Null on a row the release before inserted
+    * after a rollback: that row keeps no number, and the next publish takes
+    * the highest the package has.
+    */
+   seq: number | null;
+   /** What made the version (docs/publisher-v1.md, the versions table). */
+   origin: VersionOrigin;
+   /** The version this one was made from; null for a publish. */
+   parentVersion: string | null;
+   /** Kept by retention whatever its age. */
+   pinned: boolean;
 }
 
 /** What a publish records; the rest of a Version is set by the registry. */

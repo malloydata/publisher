@@ -8,7 +8,7 @@
  * entries are kept whole for their serve bindings. Read by environment.ts when
  * it binds a package's manifest, and by the manifest committer.
  *
- * Reads the manifest from a file, GCS, S3 or https location; logs and skips an entry
+ * Reads the manifest from a file, GCS, S3, Azure Blob Storage or https location; logs and skips an entry
  * that recorded a failed source or names no table. Never filters on freshness,
  * which the serve path does per query.
  */
@@ -17,6 +17,11 @@ import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { TablePath } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
+import {
+   azureBlobObjectStream,
+   isAzureBlobURL,
+   isAzureNotFound,
+} from "../../azure_blob";
 import { createHash } from "crypto";
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
@@ -85,7 +90,9 @@ export function isManifestNotFound(error: unknown): boolean {
       // @aws-sdk/client-s3
       e.name === "NoSuchKey" ||
       e.name === "NoSuchBucket" ||
-      e.$metadata?.httpStatusCode === 404
+      e.$metadata?.httpStatusCode === 404 ||
+      // @azure/storage-blob: BlobNotFound, ContainerNotFound
+      isAzureNotFound(error)
    );
 }
 
@@ -197,8 +204,9 @@ export const MANIFEST_HTTPS_FOR_TESTS = {
 };
 
 /**
- * Read the raw bytes of a manifest URI (gs://, s3://, https://, file://, or
- * local path), as the object stores them: what the digest covers. GCS's
+ * Read the raw bytes of a manifest URI (gs://, s3://, an Azure Blob Storage
+ * URL, https://, file://, or local path), as the object stores them: what the
+ * digest covers. GCS's
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes. With `signal`, the
  * read stops when it aborts: the request and the download, not only the
@@ -236,6 +244,16 @@ export async function readManifestBytes(
          throw new Error(`Empty S3 response for manifest URI: ${uri}`);
       }
       return res.Body.transformToByteArray();
+   }
+   if (isAzureBlobURL(uri)) {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of (await azureBlobObjectStream(
+         uri,
+         signal,
+      )) as AsyncIterable<Uint8Array | string>) {
+         chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      }
+      return Buffer.concat(chunks);
    }
    if (uri.startsWith("https://")) {
       const response = await httpsGet(
@@ -332,7 +350,7 @@ export class LocationNotAFileError extends Error {
 }
 
 /**
- * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
+ * Read `uri` (gs://, s3://, Azure, file://, or a local path) as `readManifestBytes`
  * does, streamed: refused once it passes `maxBytes`, and refused after
  * `timeoutMs` whatever the read is waiting on, the request aborted and any
  * stream or file opened then or later closed. A local location must be a
@@ -372,6 +390,8 @@ export async function readLocationBounded(
          );
          if (!res.Body) throw new Error(`Empty S3 response for ${uri}`);
          stream = res.Body as NodeJS.ReadableStream;
+      } else if (isAzureBlobURL(uri)) {
+         stream = await azureBlobObjectStream(uri, abort.signal);
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
          const handle = await fs

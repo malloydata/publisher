@@ -6,6 +6,12 @@ import { Storage } from "@google-cloud/storage";
 import * as path from "path";
 import { simpleGit } from "simple-git";
 import { redactLocation } from "../../redaction";
+import {
+   type AzureBlobServiceFactory,
+   defaultAzureBlobService,
+   isAzureBlobURL,
+} from "../azure_blob";
+import { AzureBlobPackageSource } from "./azure_source";
 import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
@@ -23,6 +29,7 @@ export {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
+export { isAzureBlobURL } from "../azure_blob";
 export { isGCSURL } from "./gcs_source";
 export {
    assertNoGitHubQuery,
@@ -45,6 +52,8 @@ export interface PackageSourceClients {
    gcsClient?: Storage;
    s3Client?: S3;
    fetch?: HttpsFetch;
+   /** Builds a storage account's Blob client from its endpoint URL. */
+   azureBlobService?: AzureBlobServiceFactory;
    simpleGit?: typeof simpleGit;
 }
 
@@ -72,6 +81,7 @@ export class PackageSources {
    readonly gcs: GcsPackageSource;
    readonly s3: S3PackageSource;
    readonly httpsArchive: HttpsArchivePackageSource;
+   readonly azure: AzureBlobPackageSource;
    readonly local = new LocalPackageSource();
 
    constructor(
@@ -92,12 +102,15 @@ export class PackageSources {
                followRegionRedirects: true,
             })),
       );
+      this.azure = new AzureBlobPackageSource(
+         clients.azureBlobService ?? defaultAzureBlobService,
+      );
    }
 
    /**
     * How to bring a configured `location` to `targetPath`, chosen by its
-    * scheme: GCS, GitHub, S3, an https `.zip`, then an absolute or relative
-    * local path.
+    * scheme: GCS, GitHub, S3, Azure Blob Storage, an https `.zip`, then an
+    * absolute or relative local path.
     * Undefined for any other form.
     */
    forConfiguredLocation(
@@ -147,6 +160,16 @@ export class PackageSources {
          };
       }
 
+      if (isAzureBlobURL(location)) {
+         return {
+            source: this.azure,
+            location,
+            action: "download Azure archive",
+            subject: named,
+            starting: `Downloading Azure archive from "${named}" to "${targetPath}"`,
+         };
+      }
+
       if (isLocalPath(location)) {
          const packagePath: string = this.resolveLocalPath(location);
          return {
@@ -163,8 +186,8 @@ export class PackageSources {
 
    /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
-    * gs:// or s3:// prefix (or .zip), a signed https .zip, or an absolute
-    * local directory or .zip.
+    * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip, a signed https
+    * .zip, or an absolute local directory or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
     */
    async fetchForPublish(
@@ -175,7 +198,10 @@ export class PackageSources {
       signal?: AbortSignal,
    ): Promise<void> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
-      if (isHttpsArchiveURL(packageLocation)) {
+      if (isAzureBlobURL(packageLocation)) {
+         // Before the Git branch, which takes any other https:// location.
+         await this.azure.fetch(packageLocation, targetPath, opts);
+      } else if (isHttpsArchiveURL(packageLocation)) {
          await this.httpsArchive.fetch(packageLocation, targetPath, {
             signal,
          });

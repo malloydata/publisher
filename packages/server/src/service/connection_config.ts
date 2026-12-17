@@ -759,8 +759,8 @@ export function validateStorageDestinations(
          // The full credential check, which validateConnectionShape cannot
          // afford (its throw fails a whole environment): a destination is only
          // attached at its first BUILD, so a missing credential would surface
-         // hours after the config change. Both arms, in the attach path's
-         // precedence (attachDuckLakeWithMode takes s3 over gcs).
+         // hours after the config change. Every arm, in the attach path's
+         // precedence (attachDuckLakeWithMode takes s3 over gcs over azure).
          const storage = destination.ducklakeConnection?.storage;
          if (storage?.s3Connection) {
             resolveCloudStorageCredentials(
@@ -780,6 +780,16 @@ export function validateStorageDestinations(
                type: "gcs",
                gcsConnection: storage.gcsConnection,
             });
+         } else if (storage?.azureConnection) {
+            resolveCloudStorageCredentials(
+               {
+                  name,
+                  type: "azure_storage",
+                  azureStorageConnection: storage.azureConnection,
+               },
+               // The operator's own configuration, as for S3 above.
+               "storage-destination",
+            );
          }
       } catch (error) {
          rejected.push({ name, reason: (error as Error).message });

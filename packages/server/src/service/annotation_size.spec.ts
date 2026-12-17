@@ -269,13 +269,21 @@ describe("annotationLimitProblem", () => {
       expect(scanned).toBeLessThanOrEqual(2 * text.length);
    });
 
+   // The best of three: a refusal that parsed first is slow every time, while
+   // a runner busy with two other suites slows one try now and then. A single
+   // try failed a macOS gate at 211 ms against 200 for a refusal a laptop
+   // makes in about 17 ms.
    it("is fast on a megabyte of annotation", () => {
       const text = `# ${properties(100_000)}\n`;
-      const started = performance.now();
-      expect(() => assertAnnotationsWithinLimits([text])).toThrow(
-         BadRequestError,
-      );
-      expect(performance.now() - started).toBeLessThan(fastMs);
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) {
+         const started = performance.now();
+         expect(() => assertAnnotationsWithinLimits([text])).toThrow(
+            BadRequestError,
+         );
+         best = Math.min(best, performance.now() - started);
+      }
+      expect(best).toBeLessThan(fastMs);
    });
 });
 

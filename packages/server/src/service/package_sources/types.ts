@@ -96,7 +96,8 @@ export async function settledOrThrow<T>(
 
 /**
  * One way of bringing a package location to a directory on disk: a git
- * clone, a GCS or S3 prefix (or .zip), or a local directory (or .zip).
+ * clone, a GCS, S3 or Azure Blob Storage prefix (or .zip), or a local
+ * directory (or .zip).
  * `fetch` replaces whatever `targetDir` held with the package's files.
  */
 export interface PackageSource {

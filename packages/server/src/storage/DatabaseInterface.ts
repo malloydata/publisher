@@ -28,6 +28,7 @@ export type { StorageDestination } from "./records/storage_destination";
 export type {
    NewVersion,
    Version,
+   VersionOrigin,
    VersionRestoreStatus,
 } from "./records/version";
 

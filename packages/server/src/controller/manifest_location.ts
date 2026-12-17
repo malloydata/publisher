@@ -5,6 +5,7 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { BadRequestError } from "../errors";
 import { redactLocation } from "../redaction";
+import { isAzureBlobObject, isAzureBlobURL } from "../service/azure_blob";
 import {
    fetchManifestEntries,
    type ManifestPreread,
@@ -12,12 +13,14 @@ import {
 
 /** What a `manifestLocation` that is refused is told it may be. */
 export const MANIFEST_LOCATION_FORMS =
-   "a gs:// or s3:// URI, an https:// URL, a file:// URL or an absolute path to a build manifest";
+   "a gs:// or s3:// URI, an https:// URL (an Azure Blob Storage one, https://<account>.blob.core.windows.net/<container>/<path>, takes no query), a file:// URL or an absolute path to a build manifest";
 
 /**
  * Whether `value` names a build manifest this server can read: a gs:// or
  * s3:// URI, an https:// URL (a signed one, for a caller with no cloud
- * identity), a file:// URL, or an absolute path (a manifest on a mounted
+ * identity; an Azure Blob Storage URL must name a blob and carry no query: a
+ * SAS token would be stored and returned with the version), a file:// URL, or
+ * an absolute path (a manifest on a mounted
  * volume), which are what the manifest loader reads. A relative path is not:
  * it would resolve against the server's working directory, which the caller
  * cannot know, so a manifest named that way could bind on one server and fail
@@ -26,6 +29,8 @@ export const MANIFEST_LOCATION_FORMS =
  */
 export function isManifestLocation(value: string): boolean {
    if (/^(gs|s3):\/\/[^/]+\/./.test(value)) return true;
+   // Before any other https URL: Azure's own rules (no query) apply to its hosts.
+   if (isAzureBlobURL(value)) return isAzureBlobObject(value);
    if (/^https:\/\/[^/?#\s]+/i.test(value)) return URL.canParse(value);
    if (value.startsWith("file://")) {
       try {

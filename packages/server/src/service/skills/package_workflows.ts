@@ -302,6 +302,8 @@ export interface ServedSkill {
    catalog: SkillCatalogEntry;
    /** Reads a path of `catalog.files`; never joins a caller's path onto the filesystem. */
    read(path: string): Promise<SkillFileRead>;
+   /** Text files the package publishes, with the same byte pins its reader uses. */
+   textResources?(): ReadonlyMap<string, { size: number; digest: string }>;
 }
 
 /** One listed file: its path is `<skill>/<path>`, relative to its skill set. */
@@ -1156,10 +1158,29 @@ export function packageSkill(
       f.relative_filepath.slice(read.dirName.length + 1);
    const binary = new Set(read.listed.filter((f) => f.binary).map(inSkill));
    const listedShas = new Map(read.listed.map((f) => [inSkill(f), f.sha256]));
+   let textResources:
+      | ReturnType<NonNullable<ServedSkill["textResources"]>>
+      | undefined;
    return {
       name: read.meta.name,
       description: read.meta.description,
       catalog: read.catalog,
+      textResources() {
+         return (textResources ??= new Map(
+            Object.entries(read.catalog.files)
+               .filter(([relative]) => !binary.has(relative))
+               .map(([relative, { size }]) => [
+                  relative,
+                  {
+                     size,
+                     digest:
+                        SHA_PREFIX +
+                        (listedShas.get(relative) ??
+                           sha256(texts.get(relative)!)),
+                  },
+               ]),
+         ));
+      },
       async read(relative) {
          const text = texts.get(relative);
          if (text !== undefined) return { text };

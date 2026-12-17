@@ -715,6 +715,8 @@ describe("an https .zip location", () => {
          "https://github.com/o/r/archive/main.zip",
          "https://GITHUB.com/o/r/archive/main.zip",
          "https://github.com:443/o/r.zip",
+         // Azure Blob Storage has its own source, which refuses a query.
+         "https://acct.blob.core.windows.net/packages/pkg.zip",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(false);
       }

@@ -9,7 +9,7 @@
  * or when the client of a publish or reload goes away, the load's signal
  * aborts, and everything the load is doing stops:
  *
- * - its fetch (git, GCS, S3), which takes the signal;
+ * - its fetch (git, GCS, S3, Azure), which takes the signal;
  * - its wait for the package lock ({@link waitUnlessAborted});
  * - its package-load job, removed from the queue or its worker terminated
  *   (`PackageLoadPool.loadPackage`);

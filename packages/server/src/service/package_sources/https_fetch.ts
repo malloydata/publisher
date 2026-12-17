@@ -46,7 +46,7 @@ const TRANSIENT_S3_NAMES = new Set([
 
 /** Network and TLS failures a read can end in: a retry may clear them. */
 const TRANSPORT_CODE =
-   /^(?:ECONN[A-Z]+|ETIMEDOUT|ESOCKETTIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|EPROTO|UND_ERR_[A-Z_]+|ERR_SOCKET_[A-Z_]+|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_[A-Z0-9_]+|ERR_TLS_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
+   /^(?:ECONN[A-Z]+|ETIMEDOUT|ESOCKETTIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|EPROTO|UND_ERR_[A-Z_]+|ERR_SOCKET_[A-Z_]+|REQUEST_SEND_ERROR|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_[A-Z0-9_]+|ERR_TLS_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
 
 /**
  * The one classifier of a failed location read, for an https download, an
@@ -55,7 +55,7 @@ const TRANSPORT_CODE =
  * forbidden address and a host that does not resolve. Unreachable: a 408, a
  * 429, a 5xx, a reset, a timeout, a TLS certificate error. The status is read
  * off the error or its cause chain: `status`, an SDK's
- * `$metadata.httpStatusCode`, a gaxios `response.status` or a numeric `code`.
+ * `$metadata.httpStatusCode` or `statusCode`, a gaxios `response.status` or a numeric `code`.
  * An SDK error marked `$retryable` or carrying a throttling or timeout S3 name
  * is unreachable whatever status it answers (S3 answers a `RequestTimeout` with
  * a 400). An {@link HttpFetchError} is a transport failure whatever it carries. Anything else with neither a
@@ -86,6 +86,8 @@ export function classifyFetchFailure(
          (current.response as { status?: unknown } | undefined)?.status,
          (current.$metadata as { httpStatusCode?: unknown } | undefined)
             ?.httpStatusCode,
+         // @azure/storage-blob's RestError
+         current.statusCode,
          current.code,
       ].find((value) => typeof value === "number") as number | undefined;
       if (status !== undefined) {

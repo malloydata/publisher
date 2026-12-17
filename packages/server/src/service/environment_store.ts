@@ -629,7 +629,7 @@ const VERSION_HOOKS = [
 ] as const;
 
 /**
- * Seams for tests: replace the metadata store, or the git, GCS or S3 client
+ * Seams for tests: replace the metadata store, or the git, GCS, S3 or Azure client
  * the package sources use.
  */
 export interface EnvironmentStoreDeps extends PackageSourceClients {
@@ -724,7 +724,7 @@ export class EnvironmentStore
    private started = false;
    private isInitialized: boolean = false;
    public storageManager: StorageManager;
-   /** Brings a package location (git, GCS, S3, local, zip) to disk. */
+   /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
    private hooks: EnvironmentHooks = {
@@ -1013,7 +1013,7 @@ export class EnvironmentStore
     * Publish each configured package as the version its publisher.json
     * declares (see addConfiguredEnvironment). A local location (a directory
     * or a .zip) is published straight from where it is, so it is copied
-    * once. The remote ones (GitHub, gs://, s3://) are mounted first, by the
+    * once. The remote ones (GitHub, gs://, s3://, Azure) are mounted first, by the
     * loop an unversioned environment mounts its packages with
     * (loadEnvironmentIntoDisk), into a folder under the environment's
     * `.staging`: a location holding several packages is downloaded once, with
@@ -2017,14 +2017,18 @@ export class EnvironmentStore
       }
       connectionSaveFailureCounter().add(1, { path: syncPath });
       const error = new ConnectionSaveError(
-         `Environment "${environmentName}"'s connections and storage destinations were not saved; nothing of them changed. Retry the request.`,
+         `Environment "${environmentName}"'s connections and storage destinations were not saved. The environment serves them now, but they will be missing after a restart. Retry the request to save them.`,
          environment.listApiConnections().map((c) => c.name as string),
       );
       logger.error(
          syncPath === "request"
             ? `Environment "${environmentName}" was created, but its connections did not save`
             : `Loaded environment "${environmentName}", but its connections did not save to the store`,
-         { environmentName, error: listsFailed },
+         {
+            environmentName,
+            code: errorCodeOf(listsFailed),
+            ...extractErrorDataFromError(listsFailed),
+         },
       );
       if (syncPath === "request") throw error;
    }
@@ -3174,7 +3178,11 @@ export class EnvironmentStore
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
-            { environmentName, error },
+            {
+               environmentName,
+               code: errorCodeOf(error),
+               ...extractErrorDataFromError(error),
+            },
          );
          throw new ConnectionSaveError(
             `Environment "${environmentName}" was not updated: its change could not be saved, and nothing changed. Retry the request.`,
@@ -3334,6 +3342,8 @@ export class EnvironmentStore
       packageNames: string[],
       mountErrors: Map<string, string>,
    ): void {
+      // Without a query or fragment, where a token would be (an Azure SAS
+      // token, which the fetch refuses, arrives here as written).
       logger.error(
          `Failed to download or mount location "${redactLocation(location)}"`,
          extractErrorDataFromError(error),
@@ -3660,7 +3670,7 @@ export class EnvironmentStore
       );
       if (!selected) {
          const named = redactLocation(location);
-         const errorMsg = `Invalid package path: "${named}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
+         const errorMsg = `Invalid package path: "${named}". Must be an absolute mounted path or a GCS, S3, Azure Blob Storage or GitHub URI, or an https URL of a .zip.`;
          logger.error(errorMsg, { environmentName, location: named });
          throw new PackageNotFoundError(errorMsg);
       }
