@@ -166,6 +166,13 @@ export function assertNoDropTables(
             "with that name in any place.",
       );
    }
+   if (parsed.ok) {
+      throw new BadRequestError(
+         `dropTables=false was removed in 0.27.0: a materialization delete is ` +
+            `record-only and takes no dropTables. Fix: ${req.method} ${req.path} ` +
+            `(omit dropTables).`,
+      );
+   }
    throw new BadRequestError(
       `Invalid dropTables value ${JSON.stringify(raw)}: a materialization ` +
          `delete is record-only and takes no dropTables. Fix: ` +

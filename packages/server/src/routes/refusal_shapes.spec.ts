@@ -97,13 +97,27 @@ describe("dropTables=true on a materialization delete answers { code, message }"
    );
 });
 
-describe("any other dropTables, false included, answers a fix that omits it", () => {
+describe("dropTables=false answers that 0.27.0 removed it, with a fix that omits it", () => {
+   it.each([`${PKG}/materializations/m1`, `${LEGACY_PKG}/materializations/m1`])(
+      "DELETE %s?dropTables=false",
+      async (path) => {
+         const res = await request(app).delete(`${path}?dropTables=false`);
+         expect(res.status).toBe(400);
+         expect(res.body).toEqual({
+            code: 400,
+            message:
+               `dropTables=false was removed in 0.27.0: a materialization ` +
+               `delete is record-only and takes no dropTables. Fix: DELETE ` +
+               `${path} (omit dropTables).`,
+         });
+      },
+   );
+});
+
+describe("any other dropTables answers a fix that omits it", () => {
    it.each([
       [`${PKG}/materializations/m1`, "1"],
       [`${LEGACY_PKG}/materializations/m1`, "yes"],
-      // Accepted and ignored until 0.27.0.
-      [`${PKG}/materializations/m1`, "false"],
-      [`${LEGACY_PKG}/materializations/m1`, "false"],
    ])("DELETE %s?dropTables=%s", async (path, value) => {
       const res = await request(app).delete(`${path}?dropTables=${value}`);
       expect(res.status).toBe(400);

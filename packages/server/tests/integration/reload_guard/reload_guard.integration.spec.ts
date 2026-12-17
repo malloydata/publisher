@@ -203,7 +203,7 @@ describe("collection routes refuse ?reload", () => {
       it("refuses any other dropTables, false included, with a fix that omits it", async () => {
          // The malformed-boolean fix would suggest dropTables=true, which is
          // refused too; an old client following it would loop. dropTables=false
-         // was accepted and ignored until 0.27.0.
+         // was accepted and ignored until 0.27.0, and says so.
          for (const value of ["1", "yes", "false"]) {
             const path = `/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1`;
             const res = await fetch(`${baseUrl}${path}?dropTables=${value}`, {
@@ -211,8 +211,12 @@ describe("collection routes refuse ?reload", () => {
             });
             expect(res.status).toBe(400);
             const json = (await res.json()) as { message: string };
+            const lead =
+               value === "false"
+                  ? `dropTables=false was removed in 0.27.0`
+                  : `Invalid dropTables value "${value}"`;
             expect(json.message).toBe(
-               `Invalid dropTables value "${value}": a materialization delete ` +
+               `${lead}: a materialization delete ` +
                   `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
                   `(omit dropTables).`,
             );
