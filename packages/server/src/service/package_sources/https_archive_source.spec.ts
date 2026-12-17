@@ -955,47 +955,34 @@ describe("a package fetched from a remote location may not name an https manifes
    };
    afterEach(() => zipServer?.stop());
 
-   it("refuses the install of a package whose publisher.json names one, with a 400 and no request to it", async () => {
-      const target = path.join(root, "staged");
-      const error = await failure(
-         withManifest("https://10.0.0.5/x.json").fetchForPublish(
-            "env",
-            "sales",
-            SIGNED,
-            target,
-         ),
-      );
-      expect(error).toBeInstanceOf(BadRequestError);
-      expect(error.message).toContain("manifestLocation");
-      // The one request was the archive's own.
+   it("refuses a mounted tree whose publisher.json names one, with a 400 and no request to it, upper case included", async () => {
+      for (const manifestLocation of [
+         "https://10.0.0.5/x.json",
+         "HTTPS://10.0.0.5/x.json",
+      ]) {
+         const target = path.join(root, `mounted-${manifestLocation.length}`);
+         const sources = withManifest(manifestLocation);
+         await sources.fetchForPublish("env", "sales", SIGNED, target);
+         const error = await failure(
+            sources.assertNamesNoHttpsManifest(target),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect(error.message).toContain("manifestLocation");
+      }
+      // The one request was the archive's own, twice.
       expect(zipServer.requested).toEqual([`/sales.zip?sig=${SECRET}&exp=999`]);
    });
 
-   it("refuses one written in upper case, and one named by a configured location's tree", async () => {
-      const target = path.join(root, "staged");
-      await failure(
-         withManifest("HTTPS://10.0.0.5/x.json").fetchForPublish(
-            "env",
-            "sales",
-            SIGNED,
-            target,
-         ),
+   it("installs a tree whose publisher.json names one when a version or a reload places it, since neither binds that field", async () => {
+      const target = path.join(root, "published");
+      await withManifest("https://10.0.0.5/x.json").fetchForPublish(
+         "env",
+         "sales",
+         SIGNED,
+         target,
       );
-      const configured = path.join(root, "configured");
-      fs.mkdirSync(configured);
-      fs.writeFileSync(
-         path.join(configured, "publisher.json"),
-         publisherJson("https://10.0.0.5/x.json"),
-      );
-      expect(
-         await failure(
-            Promise.resolve().then(() =>
-               withManifest("gs://b/m.json").assertNamesNoHttpsManifest(
-                  configured,
-               ),
-            ),
-         ),
-      ).toBeInstanceOf(BadRequestError);
+      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
+      expect(zipServer.requested).toEqual([`/sales.zip?sig=${SECRET}&exp=999`]);
    });
 
    it("installs one that names a gs:// manifest, or none", async () => {

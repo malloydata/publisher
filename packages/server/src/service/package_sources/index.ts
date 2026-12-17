@@ -191,10 +191,11 @@ export class PackageSources {
 
    /**
     * Refuse a package tree fetched from a remote location whose publisher.json
-    * names an https `manifestLocation`: the server would request it at every
-    * load, so package content could aim it at an internal host. Only a request
-    * to this server names an https manifest. A local directory is the
-    * operator's own and is not checked.
+    * names an https `manifestLocation`: a package with no versions binds that
+    * field at every load, so package content could aim the server at an
+    * internal host. Only a request to this server names an https manifest.
+    * A local directory is the operator's own and is not checked, and a
+    * published version or a reload is not either: neither binds the field.
     */
    async assertNamesNoHttpsManifest(treeRoot: string): Promise<void> {
       let read;
@@ -262,13 +263,10 @@ export class PackageSources {
          // the install stages nothing and fails with a bare ENOENT rename.
          // Same pairing as isLocalPath.
          await this.local.fetch(packageLocation, targetPath, opts);
-         return;
       } else {
          throw new BadRequestError(
             `Unsupported package location "${redactLocation(packageLocation)}": use an absolute path, a GitHub, gs://, s3://, Azure Blob Storage or https URL, or an https URL of a .zip.`,
          );
       }
-      // A local directory is the operator's own; anything fetched is package content.
-      await this.assertNamesNoHttpsManifest(targetPath);
    }
 }
