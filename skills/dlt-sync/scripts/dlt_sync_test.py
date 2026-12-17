@@ -1239,6 +1239,16 @@ class CancelTests(unittest.TestCase):
         # Only `planned` lines before it: the child may have written none past the two read above when the cancel won the lock.
         self.assertLessEqual({line["type"] for line in lines[:-1]}, {"planned"})
 
+    def test_a_cancel_after_the_run_finished_writes_no_second_terminal_event(self):
+        for outcome in ("done", "failed"):
+            out = io.StringIO()
+            wire = dlt_sync.Wire(out)
+            wire.emit("finished", outcome=outcome, **({"code": "source-error"} if outcome == "failed" else {}))
+            with unittest.mock.patch.object(dlt_sync.os, "_exit") as leave:
+                dlt_sync.cancel_run(wire, lambda: None)
+            self.assertEqual([json.loads(line)["outcome"] for line in out.getvalue().splitlines()], [outcome])
+            leave.assert_called_once_with(0)
+
     def test_the_watcher_takes_the_wire_lock_in_a_thread_and_never_in_a_handler(self):
         # A handler runs on the thread that may hold the lock mid-emit, and deadlocks; the watcher waits for it instead.
         child = self.flooding_child()

@@ -852,12 +852,14 @@ class Wire:
     def __init__(self, out: TextIO) -> None:
         self.out = out
         self.lock = threading.Lock()
+        self.ended = False  # `finished` was written: the run's one terminal event, which a cancel must not follow
 
     def emit(self, kind: str, **fields: Any) -> None:
         line = json.dumps({"type": kind, **fields}, separators=(",", ":")) + "\n"
         with self.lock:
             self.out.write(line)
             self.out.flush()
+            self.ended = self.ended or kind == "finished"
 
     def stream_failed(self, stream: str, index: int | None, code: str) -> None:
         self.emit("stream_failed", stream=stream, range=index, code=known_code(code))
@@ -883,9 +885,10 @@ def cancel_run(wire: Wire, cleanup: Callable[[], None]) -> None:
     """Leaves between two events: empties dlt's working directory and reports `cancelled` if the host still reads (the host removes staging)."""
     with wire.lock:
         cleanup()
-        with contextlib.suppress(OSError, ValueError):
-            wire.out.write(json.dumps({"type": "finished", "outcome": "cancelled"}, separators=(",", ":")) + "\n")
-            wire.out.flush()
+        if not wire.ended:
+            with contextlib.suppress(OSError, ValueError):
+                wire.out.write(json.dumps({"type": "finished", "outcome": "cancelled"}, separators=(",", ":")) + "\n")
+                wire.out.flush()
         os._exit(0)
 
 
