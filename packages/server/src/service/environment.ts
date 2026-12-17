@@ -3009,13 +3009,21 @@ export class Environment {
                await fs.promises.rm(dir, { recursive: true, force: true });
                continue;
             }
-            for (const entry of await fs.promises.readdir(dir)) {
+            const entries = await fs.promises.readdir(dir).catch((error) => {
+               if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                  return [] as string[];
+               }
+               throw error;
+            });
+            for (const entry of entries) {
                if (kept.includes(entry)) continue;
                await fs.promises.rm(safeJoinUnderRoot(dir, entry), {
                   recursive: true,
                   force: true,
                });
             }
+            // Gone too when nothing was kept in it.
+            await fs.promises.rmdir(dir).catch(() => {});
          } catch (err) {
             logger.warn(`Failed to sweep stale ${dirName} dir at ${dir}`, {
                error: err,
