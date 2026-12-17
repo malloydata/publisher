@@ -10612,8 +10612,10 @@ class SchemaTest(unittest.TestCase):
         # An improve run's baseline check, shown even when it is INVALID.
         for m in ("baseline_low", "baseline_high", "baseline_out_of", "baseline_valid", "baseline_checks"):
             self.assertIn(m, row)
-        self.assertIn("baseline_valid is count() { where: role = 'baseline' and verdict = 'VALID' }", model)
-        # The run's numbers are computed once a run, in a source of their own that the runs table joins.
+        # The run's numbers are stored on its workflow row (loop_rules.run_numbers), and the runs table joins
+        # the source that reads them.
+        from boxes import facts as fact_columns
+        self.assertIn("baseline_valid", [c for c, *_ in fact_columns.COLUMNS["workflow"]])
         self.assertIn("join_one: facts is run_facts on facts.workflow_run_id = workflow_run_id", model)
         self.assertIn("group_by: workflow_run_id, check_n, cause, owner",
                       self.view_body(model, "flips", "by_class"))

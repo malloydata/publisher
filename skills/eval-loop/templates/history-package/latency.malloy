@@ -271,19 +271,17 @@ source: option_choice is option_candidates -> {
       order_by: candidate_id }
 }
 
-#(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did. `simulated_at` is when `R options` recorded its simulation.
+#(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did: the stored candidate_id and candidates (propose_rules.option_writers). `simulated_at` is when `R options` recorded its simulation.
 source: options is option extend {
   primary_key: `key`
   join_one: ch is option_choice on ch.target = target and ch.option_id = `option` and ch.simulation_id = simulation_id
-  join_one: s is candidate_status on s.candidate_id = ch.candidate_id
+  join_one: s is candidate_status on s.candidate_id = candidate_id
   dimension:
-    candidate_id is ch.candidate_id
     candidate_status is pick s.status when s.candidate_id is not null else null
     candidate_status_label is pick s.status_label when s.candidate_id is not null else null
-    candidates is ch.candidates ?? 0
     candidates_words is ch.candidates_words
     #(doc) A candidate wrote it.
-    chosen is ch.candidate_id is not null
+    chosen is candidate_id is not null
   measure: option_count is count()
   view: by_option is {
     select: workflow_run_id, run_id, simulation_id, `option`, kind, `source`, grain, measures, covered,
@@ -337,21 +335,9 @@ source: option_rows is option_query extend {
   }
 }
 
-#(doc) The latency candidate that wrote each simulated option: a kept one first, then the newest. Read from the candidates and whether each was kept, so the forecast pages need no candidate's status.
-source: option_writer is candidate_shown extend {
-  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
-} -> {
-  where: kind = 'latency' and (option_id ?? '') != ''
-  group_by: target, option_id, simulation_id, candidate_id, kept_first is pick 1 when kc.kept else 0
-  calculate: nth is row_number() { partition_by: target, option_id, simulation_id; order_by: kept_first desc, candidate_id desc }
-} -> {
-  where: nth = 1
-  select: target, option_id, simulation_id, candidate_id
-}
-
 #(doc) The simulator's forecast for each option a candidate wrote, per query.
 source: chosen_option_rows is option_query extend {
-  join_one: w is option_writer on w.target = target and w.option_id = `option` and w.simulation_id = simulation_id
+  join_one: w is option on w.`option` = `option` and w.simulation_id = simulation_id
 } -> {
   where: w.candidate_id is not null
   select: target, candidate_id is w.candidate_id, simulation_id, `option`, query_id, source_name, times_run, before_ms,
@@ -403,33 +389,11 @@ source: domain_measured is domain_result -> {
     measured_meets is meets, measured_run_id is run_id
 }
 
-#(doc) The simulation each target's domain pages show: the one whose option its newest kept latency change wrote (the candidate's simulation_id), else its newest simulation (simulated_at, then its id).
-source: shown_simulation is domain_result extend {
-  join_one: ks is candidate extend {
-    join_one: kc is candidate_kept on kc.candidate_id = candidate_id
-  } -> {
-    where: kind = 'latency' and kc.kept and simulation_id != ''
-    group_by: simulation_id
-    aggregate: kept_writer is max(candidate_id)
-  } on ks.simulation_id = simulation_id
-} -> {
-  where: recorded_from = 'forecast'
-  group_by: target, simulation_id, simulated_at, kept_writer is ks.kept_writer ?? ''
-  calculate: nth is row_number() {
-    partition_by: target
-    order_by: kept_writer desc, simulated_at desc, simulation_id desc
-  }
-} -> {
-  where: nth = 1
-  select: target, simulation_id
-}
-
 #(doc) Each option's result per analytical domain (record.py's `domain_result`, domains.py): the domain's targets, what the option delivers, and whether it meets them. A report's load time is an estimate. `measured_*` is what a replay of the same option measured, when one did. `newest`: from the target's newest simulation (`simulated_at`, when `R options` recorded it).
 source: domain_results is domain_result extend {
   primary_key: `key`
   join_one: o is option on o.simulation_id = simulation_id and o.`option` = `option`
   join_one: m is domain_measured on m.simulation_id = simulation_id and m.`option` = `option` and m.`domain` = `domain`
-  join_one: ns is shown_simulation on ns.target = target
   where: recorded_from = 'forecast'
   dimension:
     build_ms_per_day is o.build_ms_per_day
@@ -440,8 +404,8 @@ source: domain_results is domain_result extend {
     measured_report_load_ms is m.measured_report_load_ms
     measured_meets is m.measured_meets
     measured_run_id is m.measured_run_id
-    #(doc) From the simulation the target's domain pages show (shown_simulation): the one its newest kept latency change's option came from, else its newest.
-    newest is (simulation_id = ns.simulation_id) ?? false
+    #(doc) From the simulation the target's domain pages show (the option's stored `shown`, propose_rules.shown_simulation): the one its newest kept latency change's option came from, else its newest.
+    newest is o.shown ?? false
   #(doc) Per domain, the option the newest simulation picked: the target and the result side by side, its cost a day in time and bytes, and where it serves from. Its price is in cost.malloy's domain_costs, not here.
   view: by_domain is {
     where: newest and chosen

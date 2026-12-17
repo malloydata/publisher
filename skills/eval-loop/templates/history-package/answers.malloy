@@ -44,7 +44,7 @@ source: answer_scorecard is scorecard extend {
   select: scorecard_id, measurement_id, named_run, routes_id
 }
 
-#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (record.py answer_override: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
+#(doc) One row per answer of a measurement the workflow named: its verdict, as a person's override corrected it (the stored outcome_now and overridden_by, score_rules.outcome_now: the person's outcome replaces the judge's, and its scorer reads `person`; the judge's own outcome stays beside it), and what the answerer did. The tries are separate runs, so `attempt` is 0. `try_outcome` is the try's outcome (score_rules.TRY_OUTCOMES, by name: the person's when the override states one), `wrong_tag` how a wrong one was wrong, `route_check` whether its final query took one of the golden's routes, `stale_routes` that it was right and search returned what its query read while the routes said search missed, and `routes_id` the routes Score read, or the same model version's stored routes when the record does not hold those (answer_scorecard).
 source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
@@ -55,12 +55,12 @@ source: answer is verdict extend {
   select:
     `key` is concat(s.named_run, '|', qid, '|0'), run_id is s.named_run, workflow_run_id is m.workflow_run_id,
     target is m.target, qid, attempt is 0, split, verdict is judge_verdict,
-    outcome_code is o.outcome ?? outcome,
+    outcome_code is outcome_now,
     passed is
       pick o.outcome = 'pass' when o.outcome is not null
       pick null when counts = false
-      pick true when outcome = 'pass'
-      pick false when outcome = 'fail'
+      pick true when outcome_now = 'pass'
+      pick false when outcome_now = 'fail'
       else null,
     golden_revision, doubted is (flags ?? '') ~ '%doubted%', no_golden, final_query is i.final_query,
     answer_text is i.answer_text, judge_reason, `seconds` is i.`seconds`, turns is i.turns, tool_calls is i.tool_calls,
@@ -74,7 +74,7 @@ source: answer is verdict extend {
     searches, listings,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
-    judge_outcome is outcome, overridden_by is o.reviewer, override_reason is o.reason,
+    judge_outcome is outcome, overridden_by, override_reason is o.reason,
     try_outcome is pick o.try_outcome when (o.try_outcome ?? '') != '' else try_outcome ?? '',
     wrong_tag is pick o.wrong_tag ?? '' when (o.try_outcome ?? '') != '' else wrong_tag ?? '',
     route_check is route_check ?? '', stale_routes is stale_routes ?? false, routes_id is s.routes_id ?? ''
@@ -543,7 +543,7 @@ source: question_stability is answer extend {
   }
 }
 
-#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` had an outcome (right, wrong, or left for a person by judges that were not sure), `right_tries` were right: the tries as the loop's own reading of a question counts them (changes.malloy check_question_tries).
+#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` had an outcome (right, wrong, or left for a person by judges that were not sure), `right_tries` were right: the tries as the loop's own reading of a question counts them (compare_rules.check_reading).
 source: model_question_tries is answer extend {
   join_one: m is measurement_named on m.run_id = run_id
 } -> {

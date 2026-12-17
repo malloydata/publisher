@@ -29,7 +29,7 @@ source: checks is check extend {
   primary_key: `key`
   join_one: r is check_run_lists on r.workflow_run_id = workflow_run_id and r.check_n = check_n
   join_one: fm is measurement_named on fm.run_id = r.first_run
-  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
+  join_one: kc is candidate on kc.candidate_id = candidate_id
   dimension:
     #(doc) The check's result as R prints it: VALID, INVALID, or unverified.
     verdict is pick 'VALID' when result = 'valid' pick 'INVALID' when result = 'invalid' else result

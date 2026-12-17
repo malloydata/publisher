@@ -4,14 +4,12 @@
 import "record.malloy"
 import "candidates.malloy"
 
-#(doc) A measurement the workflow named, of its loop's full instrument: an answer run (kind quality) or a replay (kind latency). A measurement box.py made alone (its run_id is its Measurement's id) is not a quality or latency number: the search check and the simulation have sources of their own. An empty instrument is a row R wrote before its measurements were values.
+#(doc) A measurement the workflow named, of its loop's full instrument, with its stored facts (boxes/facts.py): `voided` (by `R void --run`: its rows stay and its own page shows them, but no number, chart or "latest" reads it) and `in_use` (it measured the model people use: decide_rules.measures_model_in_use). Its loop: an answer run (kind quality) or a replay (kind latency). A measurement box.py made alone (its run_id is its Measurement's id) is not a quality or latency number: the search check and the simulation have sources of their own. An empty instrument is a row R wrote before its measurements were values.
 source: measurement_named is measurement extend {
   where: (measurement_id ?? '') != run_id
     and ((kind = 'quality' and (instrument ?? '') = '' | 'answer')
       or (kind = 'latency' and (instrument ?? '') = '' | 'replay'))
   join_one: void is measurement_void on void.run_id = run_id
-  #(doc) Voided by `R void --run`: its rows stay and its own page shows them, but no number, chart or "latest" reads it.
-  dimension: voided is void.run_id is not null
   #(doc) Why it was voided, as the person who voided it said.
   dimension: void_why is void.why
   #(doc) When it was voided.
@@ -22,12 +20,6 @@ source: measurement_named is measurement extend {
   dimension: selection_read is pick selection when (selection ?? '') != '' else 'all'
   #(doc) A full measurement: the stored column (record.full_measurement), else, on a row written before it, the same test: no rerun, every question, and it ran to the end.
   dimension: is_full is `full` ?? (rerun is null and selection_read = 'all' and status = 'complete')
-  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
-  #(doc) A measurement of the model people use: a baseline or plain measure, one linked to no candidate, or a candidate's that was kept. After a kept change, its candidate's own check is the first measurement of the model in use; the measurement of a change that was not kept never is. checks.malloy reads a check the same way.
-  dimension: in_use is
-    pick (kc.kept ?? false) when role = 'candidate'
-    pick true when (role ?? '') = '' or role = 'baseline'
-    else (candidate_id ?? '') = '' or (kc.kept ?? false)
 }
 
 #(doc) Each target's first workflow run with a baseline of each kind: its baseline measured the model before any change.

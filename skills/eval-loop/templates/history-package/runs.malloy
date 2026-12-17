@@ -109,71 +109,21 @@ source: run_title is run_task_rows -> {
   aggregate: title is string_agg(pick task_label when first else lower(task_label), ', then ') { order_by: seq }
 }
 
-#(doc) When each workflow run's last step ended, or started when it recorded no end.
-source: run_ended is steps -> {
-  group_by: workflow_run_id
-  aggregate: ended_at is max(ended_at ?? started_at)
-}
-
-#(doc) Each workflow run's checks that were not voided, counted: a quality number counts only from a VALID check of every question (a focus check answered fewer); the baseline check of an improve run is carried whatever its verdict, to be shown marked.
-source: run_checks is checks extend {
-  join_one: rc is check_right_counts on rc.check_key = concat(workflow_run_id, '|', check_n::string)
-} -> {
-  where: not voided
-  group_by: workflow_run_id
-  aggregate:
-    // questions right on every try of the check (check_right_counts): the run's answers right, in whole questions
-    quality_right_every is min(rc.right_every) { where: verdict = 'VALID' and selection = 'all' }
-    quality_right_some is max(rc.right_some) { where: verdict = 'VALID' and selection = 'all' }
-    baseline_right_every is min(rc.right_every) { where: role = 'baseline' }
-    baseline_right_some is max(rc.right_some) { where: role = 'baseline' }
-    quality_low is min(passed_low) { where: verdict = 'VALID' and selection = 'all' }
-    quality_high is max(passed_high) { where: verdict = 'VALID' and selection = 'all' }
-    quality_out_of is max(cases) { where: verdict = 'VALID' and selection = 'all' }
-    checks_valid is count() { where: verdict = 'VALID' }
-    checks_invalid is count() { where: verdict = 'INVALID' }
-    checks_unverified is count() { where: verdict = 'unverified' }
-    checks_total is count()
-    baseline_low is min(passed_low) { where: role = 'baseline' }
-    baseline_high is max(passed_high) { where: role = 'baseline' }
-    baseline_out_of is max(cases) { where: role = 'baseline' }
-    baseline_valid is count() { where: role = 'baseline' and verdict = 'VALID' }
-    baseline_checks is count() { where: role = 'baseline' }
-}
-
-#(doc) Each workflow run's usable replays (measured something: complete, timed, not voided), newest first.
-source: run_replay_rank is measurement_counted -> {
-  where: usable_replay
-  group_by: workflow_run_id, run_id, started_at, total_ms, queries, p50_ms, p95_ms
-  calculate: newest is row_number() { partition_by: workflow_run_id; order_by: started_at desc }
-}
-
-#(doc) Each workflow run's measurements that were not voided, counted, and where they ran (from the rows that say: one run may replay here and on a host). Its latency is its latest replay that measured something.
+#(doc) Each workflow run's measurements that were not voided, counted, and where they ran (from the rows that say: one run may replay here and on a host).
 source: run_measured is measurement_counted -> {
   group_by: workflow_run_id
   aggregate:
     measurements_taken is count()
     measured_hosts is string_agg_distinct(host, '|') { where: host != ''; order_by: host }
-} extend {
-  join_one: r is run_replay_rank -> { where: newest = 1; select: * } on r.workflow_run_id = workflow_run_id
 }
 
-#(doc) Each workflow run's steps counted: workflow steps that stopped or recorded no end (a command that failed inside a workflow that went on is not one), steps running, and workflow steps that ended done.
-source: run_step_counts is steps -> {
-  group_by: workflow_run_id
-  aggregate:
-    steps_stopped is count() { where: not command and (status = 'stopped' | 'lost') }
-    steps_running is count() { where: status = 'running' }
-    workflows_done is count() { where: not command and status = 'done' }
-}
-
-#(doc) Every number the runs table shows for one workflow run, computed once. With no check, replay, candidate, log sample or simulated option beside its done workflow steps, a run did nothing.
+#(doc) Every number the runs table shows for one workflow run: the run's numbers as stored on its row (loop_rules.run_numbers, written at `R end`), and plain counts of its other rows. With no check, replay, candidate, log sample or simulated option beside its done workflow steps, a run did nothing.
 source: run_facts is workflow extend {
   primary_key: workflow_run_id
-  join_one: k is run_checks on k.workflow_run_id = workflow_run_id
   join_one: m is run_measured on m.workflow_run_id = workflow_run_id
+  // The run's latest usable replay, the stored latency_run_id: how many queries it timed.
+  join_one: lr is measurement_totals on lr.run_id = latency_run_id
   join_one: f is flips -> { group_by: workflow_run_id; aggregate: flip_total is count() } on f.workflow_run_id = workflow_run_id
-  join_one: s is run_step_counts on s.workflow_run_id = workflow_run_id
   join_one: ls is log_sample -> {
     group_by: workflow_run_id
     aggregate: samples is count(), sampled is sum(sampled)
@@ -187,33 +137,10 @@ source: run_facts is workflow extend {
       options_over_budget is count() { where: build_ms_per_day > max_build_ms_per_day }
   } on o.workflow_run_id = workflow_run_id
   dimension:
-    quality_right_every is k.quality_right_every
-    quality_right_some is k.quality_right_some
-    baseline_right_every is k.baseline_right_every
-    baseline_right_some is k.baseline_right_some
-    quality_low is k.quality_low
-    quality_high is k.quality_high
-    quality_out_of is k.quality_out_of
-    checks_valid is k.checks_valid ?? 0
-    checks_invalid is k.checks_invalid ?? 0
-    checks_unverified is k.checks_unverified ?? 0
-    checks_total is k.checks_total ?? 0
-    baseline_low is k.baseline_low
-    baseline_high is k.baseline_high
-    baseline_out_of is k.baseline_out_of
-    baseline_valid is k.baseline_valid ?? 0
-    baseline_checks is k.baseline_checks ?? 0
-    latency_total_ms is m.r.total_ms
-    latency_queries is m.r.queries
-    latency_p50_ms is m.r.p50_ms
-    latency_p95_ms is m.r.p95_ms
-    latency_run_id is m.r.run_id
+    latency_queries is lr.queries
     measured_hosts is pick m.measured_hosts when m.measured_hosts != '' else null
     measurements_taken is m.measurements_taken ?? 0
     flip_total is f.flip_total ?? 0
-    steps_stopped is s.steps_stopped ?? 0
-    steps_running is s.steps_running ?? 0
-    workflows_done is s.workflows_done ?? 0
     samples is ls.samples ?? 0
     questions_sampled is ls.sampled ?? 0
     options_scored is o.options_scored ?? 0
@@ -529,7 +456,6 @@ source: names is name_rows extend {
 source: workflows is workflow extend {
   primary_key: workflow_run_id
   join_one: t is run_title on t.workflow_run_id = workflow_run_id
-  join_one: e is run_ended on e.workflow_run_id = workflow_run_id
   join_one: facts is run_facts on facts.workflow_run_id = workflow_run_id
   join_many: steps on steps.workflow_run_id = workflow_run_id
   join_many: kind_status on kind_status.workflow_run_id = workflow_run_id
@@ -542,8 +468,6 @@ source: workflows is workflow extend {
   dimension:
     #(doc) What it ran, in order: "Improve quality, then measure latency".
     title is t.title ?? 'Run'
-    #(doc) When its last step ended (or started, when it recorded no end).
-    ended_at is e.ended_at
   measure:
     workflow_count is count()
   // What the app calls each workflow run: what it ran, and when.

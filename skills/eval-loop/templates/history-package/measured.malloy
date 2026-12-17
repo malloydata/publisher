@@ -35,6 +35,8 @@ source: try_answer_totals is measurement_named extend {
 source: measurement_totals is measurement_as_stored extend {
   join_one: a is answer_totals on a.run_id = run_id
   join_one: t is replay_totals on t.run_id = run_id
+  // The Scorecard that counts for it (the stored scorecard_id): a replay's times and shares as Score stored them.
+  join_one: sc is scorecard on sc.scorecard_id = scorecard_id
   join_one: ta is try_answer_totals on ta.workflow_run_id = workflow_run_id and ta.check_key = (check_n ?? -1)
     and ta.side_key = (side ?? '')
   dimension:
@@ -80,16 +82,17 @@ source: measurement_totals is measurement_as_stored extend {
     #(doc) A try measured in parts: its parts' questions added up.
     try_questions is pick ta.try_questions when parts > 1 and ta.answered_parts > 0 else null
     queries is t.queries
-    total_ms is t.total_ms
+    total_ms is sc.total_ms ?? t.total_ms
     failed is t.failed
-    p50_ms is t.p50_ms
-    p95_ms is t.p95_ms
-    share_instant is t.share_instant
-    share_slow is t.share_slow
+    // A replay stored with no Scorecard (converted from the old timing rows) has its numbers from its items.
+    p50_ms is sc.p50_ms ?? t.p50_ms
+    p95_ms is sc.p95_ms ?? t.p95_ms
+    share_instant is pick sc.share_instant when sc.scorecard_id is not null else t.share_instant
+    share_slow is pick sc.share_slow when sc.scorecard_id is not null else t.share_slow
     bytes_once is t.bytes_once
     bytes_weighted is t.bytes_weighted
     bytes_recorded is t.bytes_recorded
     from_storage is t.from_storage
-    #(doc) A replay that measured something: complete (Measure's run status, too many failed queries included), with a typical time, not voided.
-    usable_replay is (kind = 'latency' and status = 'complete' and t.p50_ms is not null and not voided) ?? false
+    #(doc) A replay that measured something: complete (Measure's run status, too many failed queries included), with a typical time, not voided (the stored `usable`, measure_rules.usable_replay).
+    usable_replay is usable ?? false
 }

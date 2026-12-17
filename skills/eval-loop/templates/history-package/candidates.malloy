@@ -15,27 +15,6 @@ source: candidate_standing_event is candidate_event extend {
   where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
-#(doc) Each candidate's newest outcome (kept, dropped or undecided) since its last reopening, and its reason code.
-source: candidate_outcome is candidate_standing_event -> {
-  where: event = 'kept' | 'dropped' | 'undecided'
-  group_by: candidate_id, event, `at`, reason
-  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
-} -> {
-  where: nth = 1
-  select: candidate_id, outcome is event, decided_at is `at`, outcome_reason is reason
-}
-
-#(doc) Whether each candidate was kept: its newest outcome is kept, or it was never decided and a release step (a pull request, a merge, a publish) followed it.
-source: candidate_kept is candidate_standing_event -> {
-  group_by: candidate_id
-  aggregate: releases is count() { where: event = 'pr_opened' | 'merged' | 'published' }
-} extend {
-  primary_key: candidate_id
-  join_one: o is candidate_outcome on o.candidate_id = candidate_id
-  #(doc) Its change is in the model people use.
-  dimension: kept is o.outcome = 'kept' or (o.outcome is null and releases > 0)
-}
-
 #(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists.
 source: candidate_shown is candidate extend {
   join_one: cr is candidate_run -> { group_by: candidate_id } on cr.candidate_id = candidate_id
@@ -96,21 +75,12 @@ source: decisions is decision extend {
   }
 }
 
-#(doc) The edit that undoes each earlier edit: the first candidate whose edit names it in `undoes`.
-source: edit_undone_by is model_edit -> {
-  where: undoes is not null
-  group_by: undoes, target
-  aggregate: undone_by is min(candidate_id)
-}
-
-#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
+#(doc) Each change to the model's files (record.py model_edit): a candidate's edit, or a change the run did not make (a flaw planted for a demo), with the candidate whose change undoes it (`undone_by`, stored: propose_rules.undone_by). A box candidate's edit is left out until the history shows that candidate (candidate_shown).
 source: model_edits is model_edit extend {
   primary_key: edit_id
-  join_one: u is edit_undone_by on u.undoes = edit_id and u.target = target
   join_one: stored is candidate on stored.candidate_id = candidate_id
   join_one: shown is candidate_shown on shown.candidate_id = candidate_id
   where: stored.candidate_id is null or shown.candidate_id is not null
-  dimension: undone_by is u.undone_by
   #(doc) Filtered by candidate_id (with undone_by, the change it undoes), or by workflow_run_id. One row a candidate: small enough to read whole.
   view: every is {
     select: edit_id, candidate_id, workflow_run_id, kind, `at`, base_commit, `commit`, branch, pr_url, undoes,
