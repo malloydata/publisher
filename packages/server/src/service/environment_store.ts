@@ -540,16 +540,33 @@ async function moveStagedPackages(
  */
 const CREATE_RECORD = ".create.json";
 
+/** A create's record: see {@link CREATE_RECORD}. */
+interface CreateRecord {
+   /** The create's own id, the stage's `<uuid>`. */
+   createId: string;
+   /** The id of the environment row this create writes, or binds to. */
+   environmentId: string;
+   packages: string[];
+}
+
 /** Write a create's record into its stage, whole or not at all. */
-async function writeCreateRecord(staged: string): Promise<void> {
+async function writeCreateRecord(
+   staged: string,
+   environmentId: string,
+): Promise<void> {
    const packages = (await fs.promises.readdir(staged)).filter(
       (entry) => !entry.startsWith("."),
    );
+   const record: CreateRecord = {
+      createId: path.basename(staged).slice(-36),
+      environmentId,
+      packages,
+   };
    const temporary = safeJoinUnderRoot(
       staged,
       `.create-${crypto.randomUUID()}`,
    );
-   await fs.promises.writeFile(temporary, JSON.stringify({ packages }));
+   await fs.promises.writeFile(temporary, JSON.stringify(record));
    await fs.promises.rename(
       temporary,
       safeJoinUnderRoot(staged, CREATE_RECORD),
@@ -557,12 +574,13 @@ async function writeCreateRecord(staged: string): Promise<void> {
 }
 
 /**
- * A stage's create record: the package names, `null` when there is none
- * (the create never reached its row), or `undefined` when it cannot be read.
+ * A stage's create record: `null` when there is none (the create never
+ * reached its row), or `undefined` when it cannot be read or is not the
+ * record of the create whose stage it is in.
  */
 async function readCreateRecord(
    staged: string,
-): Promise<string[] | null | undefined> {
+): Promise<CreateRecord | null | undefined> {
    let text: string;
    try {
       text = await fs.promises.readFile(
@@ -575,14 +593,29 @@ async function readCreateRecord(
          : undefined;
    }
    try {
-      const packages = (JSON.parse(text) as { packages?: unknown }).packages;
-      return Array.isArray(packages) &&
-         packages.every((p) => typeof p === "string")
-         ? (packages as string[])
+      const record = JSON.parse(text) as Partial<CreateRecord>;
+      return typeof record.createId === "string" &&
+         record.createId === path.basename(staged).slice(-36) &&
+         typeof record.environmentId === "string" &&
+         Array.isArray(record.packages) &&
+         record.packages.every((p) => typeof p === "string")
+         ? (record as CreateRecord)
          : undefined;
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Whether the environment row of `rowId` is the one the create whose
+ * `record` this is wrote (or bound): only then does the stage belong to that
+ * environment. A later create of the same name has its own stage and row.
+ */
+function createOwnsRow(
+   record: CreateRecord | null | undefined,
+   rowId: string | undefined,
+): boolean {
+   return !!record && rowId !== undefined && record.environmentId === rowId;
 }
 
 /** `0.0.0.0`/`::` bind every interface; a script needs a host it can dial. */
@@ -2099,13 +2132,17 @@ export class EnvironmentStore
    private async packagesOfCommittedCreates(
       existingEnvironments: DbEnvironment[],
    ): Promise<Map<string, string[]>> {
-      const stored = new Set(existingEnvironments.map((row) => row.name));
+      const rowIds = new Map(
+         existingEnvironments.map((row) => [row.name, row.id]),
+      );
       const packages = new Map<string, string[]>();
       for (const { name, stage } of await this.creatingStages()) {
-         if (!stored.has(name)) continue;
          const record = await readCreateRecord(stage);
-         if (record) {
-            packages.set(name, [...(packages.get(name) ?? []), ...record]);
+         if (record && createOwnsRow(record, rowIds.get(name))) {
+            packages.set(name, [
+               ...(packages.get(name) ?? []),
+               ...record.packages,
+            ]);
          }
       }
       return packages;
@@ -2252,21 +2289,25 @@ export class EnvironmentStore
       const storedEnvironments = new Set(
          existingEnvironments.map((row) => row.name),
       );
+      const rowIds = new Map(
+         existingEnvironments.map((row) => [row.name, row.id]),
+      );
       for (const { name, stage } of await this.creatingStages()) {
          const record = await readCreateRecord(stage);
+         // Only the create that wrote the row settles into it: a stage an
+         // earlier create of the same name left is judged as having none.
+         const owns = createOwnsRow(record, rowIds.get(name));
          const ambiguousCreate = {
             path: relative(stage),
             kind: "create record" as const,
             recovery: `${restore} if the create of environment '${name}' had answered success, move the package folders in ${relative(stage)} out of ${data_}, remove ${relative(stage)}, start, create '${name}' if it is not listed, and publish them again from the moved copies; if it had not, remove ${relative(stage)}; then start again.`,
          };
-         if (storedEnvironments.has(name)) {
-            if (record === undefined) {
-               unsettled.push({
-                  ...ambiguousCreate,
-                  reason: `the stage of an environment create that did not finish, whose record (${CREATE_RECORD}) cannot be read, so which packages it placed is unknown`,
-               });
-               continue;
-            }
+         if (record === undefined && storedEnvironments.has(name)) {
+            unsettled.push({
+               ...ambiguousCreate,
+               reason: `the stage of an environment create that did not finish, whose record (${CREATE_RECORD}) cannot be read, so neither its row nor the packages it placed are known`,
+            });
+         } else if (owns) {
             const both: string[] = [];
             for (const entry of await fs.promises
                .readdir(stage)
@@ -2287,7 +2328,7 @@ export class EnvironmentStore
          } else if (record !== null && !authoritative) {
             unsettled.push({
                ...ambiguousCreate,
-               reason: `the stage of an environment create that reached its row, which publisher.db, opened with no write-ahead log, does not have, so it may be a row the store lost`,
+               reason: `the stage of an environment create that reached its row, which publisher.db, opened with no write-ahead log, does not have (${storedEnvironments.has(name) ? "its environment's row is another create's" : "it has no row for the environment"}), so it may be a row the store lost`,
             });
          }
       }
@@ -2626,10 +2667,13 @@ export class EnvironmentStore
     */
    private async bindEnvironmentRow(
       environment: Environment,
+      /** The id a new row takes (an existing row keeps its own). */
+      newRowId?: string,
    ): Promise<{ id: string }> {
       const dbEnvironment = await this.addEnvironmentMetadata(
          environment,
          this.storageManager.getRepository(),
+         newRowId,
       );
       await this.bindVersionRegistry(
          environment,
@@ -2673,6 +2717,7 @@ export class EnvironmentStore
    private async addEnvironmentMetadata(
       environment: Environment,
       repository: ReturnType<typeof this.storageManager.getRepository>,
+      newRowId?: string,
    ): Promise<{ id: string; name: string; created: boolean }> {
       const environmentName = environment.metadata?.name;
       if (!environmentName) {
@@ -2709,7 +2754,10 @@ export class EnvironmentStore
             created: false,
          };
       } else {
-         const created = await repository.createEnvironment(environmentData);
+         const created = await repository.createEnvironment({
+            ...environmentData,
+            ...(newRowId !== undefined ? { id: newRowId } : {}),
+         });
          dbEnvironment = { id: created.id, name: created.name, created: true };
       }
 
@@ -3622,8 +3670,18 @@ export class EnvironmentStore
       try {
          // From here the row may commit: the stage records what it holds, so
          // a boot can register every package the create placed (#2345).
-         if (staged) await writeCreateRecord(staged);
-         row = await this.bindEnvironmentRow(newEnvironment);
+         // The row's id is chosen first, so the record names the row this
+         // create writes, and a later create of the same name never adopts
+         // this stage.
+         const rowId = staged
+            ? ((
+                 await this.storageManager
+                    .getRepository()
+                    .getEnvironmentByName(environmentName)
+              )?.id ?? crypto.randomUUID())
+            : undefined;
+         if (staged) await writeCreateRecord(staged, rowId!);
+         row = await this.bindEnvironmentRow(newEnvironment, rowId);
       } catch (error) {
          // Never served: release its connections and DuckDB handle.
          await newEnvironment.closeAllConnections().catch((closeError) =>
@@ -3939,6 +3997,12 @@ export class EnvironmentStore
             const name = entry.slice(0, -37);
             const environmentId = name ? stored.get(name) : undefined;
             if (!name || environmentId === undefined) continue;
+            const record = await readCreateRecord(path.join(creating, entry));
+            // Another create's stage, or one that never reached its row: it
+            // goes (the recovery check refused any whose commit is unknown).
+            if (record !== undefined && !createOwnsRow(record, environmentId)) {
+               continue;
+            }
             try {
                assertSafePackageName(name);
                const environmentPath = path.join(
@@ -3949,8 +4013,7 @@ export class EnvironmentStore
                const stage = path.join(creating, entry);
                // What the create staged, from its record: a package the cut
                // create already moved in is no longer in the stage.
-               const record = await readCreateRecord(stage);
-               if (record === undefined) {
+               if (!record) {
                   throw new Error(`${CREATE_RECORD} cannot be read`);
                }
                await fs.promises.mkdir(environmentPath, { recursive: true });
@@ -3968,7 +4031,10 @@ export class EnvironmentStore
                // writePackageRows would have): the restore below registers
                // stored packages only, so without one a package is unlisted.
                // Every package the create placed, whichever moved it.
-               for (const packageName of record ?? moved) {
+               for (const packageName of new Set([
+                  ...record.packages,
+                  ...moved,
+               ])) {
                   assertSafePackageName(packageName);
                   if (
                      await pathPresent(

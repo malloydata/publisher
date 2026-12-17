@@ -904,6 +904,64 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(creating)).toBe(false);
    }, 60_000);
 
+   it("a later create of the same name never adopts the stage a failed create left", async () => {
+      const s = await emptyBoot();
+      // The first create's row write fails, and so does removing its stage.
+      spy(
+         spyOn(
+            EnvironmentRepository.prototype,
+            "createEnvironment",
+         ).mockRejectedValue(new Error("the store did not answer")),
+      );
+      const rm = fs.promises.rm;
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation((async (
+            target: fs.PathLike,
+            options?: fs.RmOptions,
+         ) => {
+            if (String(target).includes(`${path.sep}.creating${path.sep}`)) {
+               return;
+            }
+            return rm(target, options);
+         }) as typeof fs.promises.rm),
+      );
+      await expect(
+         s.addEnvironment({
+            name: ENV,
+            connections: [],
+            packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+         }),
+      ).rejects.toThrow("the store did not answer");
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      expect(fs.readdirSync(creating)).toHaveLength(1);
+      restoreSpies();
+
+      // A later create of the same name succeeds, with a package of its own.
+      await s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "orders", location: source("orders", "1.0.0") }],
+      });
+      expect(fs.readdirSync(creating)).toHaveLength(1);
+
+      await closeStore();
+      nextOpenReplaysTheLog();
+      const again = await boot();
+      expect(again.recoveryUnsettled).toBeUndefined();
+      // The earlier create never committed: its stage goes, and none of its
+      // packages joins the later environment.
+      const listed = (
+         await (
+            await again.getEnvironment(parseEnvironmentName(ENV))
+         ).listPackages()
+      ).map((p) => p.name);
+      expect(listed).toEqual(["orders"]);
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+      expect(fs.existsSync(creating) ? fs.readdirSync(creating) : []).toEqual(
+         [],
+      );
+   }, 60_000);
+
    it("an environment create cut after its row, with one of its packages moved in", async () => {
       const s = await emptyBoot();
       // The crash: the second move out of `.creating/` never returns.

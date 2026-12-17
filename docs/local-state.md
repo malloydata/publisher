@@ -169,10 +169,13 @@ removed only after an open that replayed a `.wal`, whose rows say what committed
 no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
 committing marker; see below), the folder kept. That holds for a further version of a package the store still has too.
 An environment created through the API mounts its packages under `publisher_data/.creating/` until
-its row is written, and keeps that stage until its packages' rows are. Just before its row it records
-there the packages it staged (`.create.json`): a boot that finds the row moves in what is still staged
-and registers every package the record names that is in place, the ones the create had already moved
-in too. A delete of an environment or a versioned package moves its folder aside
+its row is written, and keeps that stage until its packages' rows are. Each create has a stage of its own,
+`.creating/<env>-<id>/`. Just before its row it records there its id, the id of the row it writes, and
+the packages it staged (`.create.json`): a boot that finds that row moves in what is still staged and
+registers every package the record names that is in place, the ones the create had already moved in
+too. A stage whose record names another row, such as one a failed create left before a later create
+of the same name succeeded, is never settled into that environment: it is judged as a create with no
+row. A delete of an environment or a versioned package moves its folder aside
 (`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
 folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
 and so is the package of an environment create cut after its row was written. An environment delete marks its folder aside (`.delete-committed`) once
