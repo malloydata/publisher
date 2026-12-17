@@ -44,6 +44,13 @@ export function dueAt(
 /** The release from which the two-minor cap holds: entries added from here. */
 export const CAP_FROM: Release = "0.27.0";
 
+/** Whether `text` is a real day written YYYY-MM-DD (not `2026-02-30`). */
+function isCalendarDate(text: string): boolean {
+   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+   const date = new Date(`${text}T00:00:00Z`);
+   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text);
+}
+
 /** What is wrong with one entry's dates and slips, or nothing. */
 export function entryProblems(entry: Deprecation, today: string): string[] {
    const problems: string[] = [];
@@ -88,7 +95,11 @@ export function entryProblems(entry: Deprecation, today: string): string[] {
          problems.push(`${at} removeIn is not its last slip's \`to\``);
       }
       for (const slip of slips) {
-         if (slip.date > today) {
+         if (!isCalendarDate(slip.date)) {
+            problems.push(
+               `${at} a slip's date ${slip.date} is not a YYYY-MM-DD day`,
+            );
+         } else if (slip.date > today) {
             problems.push(`${at} a slip dated ${slip.date} is in the future`);
          }
       }
