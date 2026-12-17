@@ -8635,6 +8635,27 @@ class RepairTest(Base):
                          (2, "question", {"n": 1}))
         self.assertNotIn("questionSha", c)  # an unsealed set stays unsealed
 
+    def test_a_reworded_question_waits_for_the_kept_edits_to_be_served(self):
+        """The kept edits were not served again, so measurements refuse. A reworded question was still
+        answered again, on the model served then, and its answers read as the base's. Now the repair
+        serves the kept edits first, or refuses with nothing stored."""
+        st = record.State.load(self.out)
+        st.update({"kept_unserved": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": "tb", "cand_tree": "tk", "last": "kept"}}})
+        st.save()
+        before = (self.set / "cases.jsonl").read_text()
+        argv = ("repair", "--qid", "a", "--question", "How many real users, leaving out tests?",
+                "--reason", self.REASON, "--needs-unchanged")
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "serve_model", return_value=False):
+            self.assertIn("the kept edits (w_c1) were not served again", self.refused(*argv))
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "serve_model", return_value=True):
+            self.assertEqual(self.R(*argv)[0], 0)
+        self.assertNotIn("kept_unserved", self.state())
+        self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "question")
+
     def test_a_reworded_sealed_question_moves_its_seal(self):
         import hashlib
         cases = self.cases()
@@ -12218,6 +12239,21 @@ class ReanswerServesKeptTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             record.served_guards(self.a, record.State.load(self.out), "baseline")
         self.assertEqual(self.served[-1], ("w_c1", "candidate"))
+        self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_a_run_whose_model_could_not_be_served_is_not_answered_on_another(self):
+        """The model before the kept edits could not be served, so R served the kept edits again. The
+        baseline check's run was then answered on the kept edits and its copy read as that run's answer.
+        Now that run is not answered again: it sets the question aside."""
+        record.wait_for_index = lambda a, st: None
+        record.serve_model = lambda a, st, c, side: self.served.append((c["id"], side)) or side == "candidate"
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        m = record.State.load(self.out)["rejudged"]
+        self.assertEqual(m, {"k-a": "k-a-rq1", "k-b": "k-b-rq1"})
+        self.assertFalse((self.work / "runs" / "o-a-rq1a").exists(), "nothing is answered on the wrong model")
+        self.assertIn("o-a: q1 not answered again: the model it measured could not be served", err.getvalue())
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
         self.assertNotIn("kept_unserved", record.State.load(self.out))
 
 

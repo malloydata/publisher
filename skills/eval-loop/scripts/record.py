@@ -14070,6 +14070,11 @@ def cmd_repair(a) -> int:
                       "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rename" if rename else "rubric")
+    if changed == "question":
+        # A reworded question is answered again on the model served now: the model the run owes is served
+        # first, or the repair refuses before it stores anything.
+        serve_kept_again(a, st, "R repair")
+        serve_owed_again(a, st, "R repair")
     needs = repair_needs(a, old, changed)
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
             **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
@@ -14568,18 +14573,24 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     now_ = set(rejudged(st, st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or [])))
     labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
     labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
-    back = None
+    back = origin = None
     try:
         for lab in labels:
             src = run_dir(a, lab)
             if not (src / "run.json").is_file():
                 continue
-            if lab not in now_ and back is None:
-                back = serve_origin_model(a, st) or {}
+            if lab not in now_ and origin is None:
+                got = serve_origin_model(a, st)
+                origin, back = got is not False, got or None
                 if back:
                     # Held before the wait, so a refused index still serves
                     # the kept edits again below.
                     search_ready(a, st)
+            if lab not in now_ and not origin:
+                # Its answer would come from another model and be read as this run's.
+                print(f"# {lab}: {qid} not answered again: the model it measured could not be served; that run "
+                      f"sets the question aside", file=sys.stderr)
+                continue
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
             rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
@@ -14615,13 +14626,15 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
 
 
-def serve_origin_model(a, st: State) -> dict | None:
+def serve_origin_model(a, st: State) -> dict | bool | None:
     """Serve the model the baseline check of every question measured: the
     base of this run's first candidate, or, once a confirm check kept the
     search edits, those edits (origin_candidate). Returns the kept candidate whose
     edits to serve again afterwards; None when R cannot serve models itself
-    here, and the runs are then answered on the model served now (said).
-    The caller waits for the index after holding what it returns."""
+    here, and the runs are then answered on the model served now (said);
+    False when R tried to serve it and could not, and the runs are not
+    answered (their answers would come from another model). The caller
+    waits for the index after holding what it returns."""
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     kept = next((c for c in st.cands().values() if c["id"] == st.get("base_candidate")), None)
     under = origin_candidate(st)
@@ -14634,7 +14647,7 @@ def serve_origin_model(a, st: State) -> dict | None:
             st.save()
         if not serve_model(a, st, under, "candidate"):
             print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
-                  f"answer the reworded question on the model served now", file=sys.stderr)
+                  f"do not answer the reworded question", file=sys.stderr)
             return put_kept_back(a, st, kept)
         return kept
     if not first or not kept or not first.get("base_tree"):
@@ -14645,20 +14658,21 @@ def serve_origin_model(a, st: State) -> dict | None:
         record_tree(a, st, kept)  # the model served now: the kept edits
         st.save()
     if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
-        print("# the model before the kept edits could not be served: the baseline check's runs answer the "
-              "reworded question on the model served now", file=sys.stderr)
+        print("# the model before the kept edits could not be served: the baseline check's runs do not answer "
+              "the reworded question", file=sys.stderr)
         return put_kept_back(a, st, kept)
     return kept
 
 
-def put_kept_back(a, st: State, kept: dict) -> None:
+def put_kept_back(a, st: State, kept: dict) -> bool:
     """After a model before the kept edits could not be served, R may have written its files already: the
     kept edits are served again now, or, when they cannot be, nothing is measured until they are
-    (kept_unserved, which served_guards serves again or refuses on)."""
+    (kept_unserved, which served_guards serves again or refuses on). Returns False: the model asked for
+    was not served."""
     if not serve_model(a, st, kept, "candidate"):
         st["kept_unserved"] = kept["id"]
         st.save()
-    return None
+    return False
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:
