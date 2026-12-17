@@ -78,7 +78,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
 import { type ManifestEntry, entryDestination } from "../domain/types";
-import { capabilitiesOf } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
    OWNED_TABLE_MARK,
@@ -281,6 +281,23 @@ export function ownedTableMarkSql(
       segments,
       ownedTableComment(owner, location),
       dialect,
+   );
+}
+
+/**
+ * The mark of `owner`'s on the extract table `table` of `site`'s schema,
+ * written in a build's transaction. It names no `table=`: the location is
+ * unreadable until the commit, so {@link markedFor} never takes it as proof.
+ */
+export function ownedTableMarkStatement(
+   site: { destinationName: string; schema: string },
+   table: string,
+   owner: string,
+): string {
+   return ownedTableMarkSql(
+      [site.destinationName, site.schema, table],
+      owner,
+      STORAGE_DIALECT,
    );
 }
 

@@ -4,9 +4,10 @@
 /**
  * SD-P1 (docs/design/server-domain.md §1.1, §1.2, §5.2): the registry keys and
  * the package registry. The environment codec keeps the name as spelled in
- * 0.27.0 (SD-Q1); the package codec folds it (SD-A6, switching SD-Q2's); a package has one node while it is registered, updated in place, and
- * a node that leaves is dead for good. Its `scope` stays unset until SD-K-D5
- * (SD-Q3).
+ * 0.27.0 (SD-Q1); the package codec folds it (SD-A6, switching SD-Q2's); a
+ * package has one node while it is registered, updated in place, and a node
+ * that leaves is dead for good. Its `scope` is its latest version's, set at
+ * publish and when latest moves (SD-K-D5); a bare node has none.
  */
 
 import fs from "fs";
@@ -127,14 +128,14 @@ describe("the package registry", () => {
 });
 
 describe("an environment's package nodes", () => {
-   it("give a versioned package one node across publishes, set latest and archive, with scope unset", async () => {
+   it("give a versioned package one node across publishes, set latest and archive, with its latest's scope", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       await server.settle();
       const node = org.packageNode("anchor")!;
       expect(node).toBeDefined();
       expect(node.life).toBe("live");
-      expect(node.scope).toBeUndefined();
+      expect(node.scope).toBe("package");
 
       await server.packages.addPackage("org", {
          name: "anchor",
@@ -147,7 +148,7 @@ describe("an environment's package nodes", () => {
       await server.settle();
       expect(org.packageNode("anchor")).toBe(node);
       expect(node.life).toBe("live");
-      expect(node.scope).toBeUndefined();
+      expect(node.scope).toBe("package");
    });
 
    it("let a deleted package's node die, and give its republish a new one", async () => {

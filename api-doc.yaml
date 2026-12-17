@@ -359,6 +359,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -425,6 +427,8 @@ paths:
                   $ref: "#/components/schemas/Connection"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -1898,6 +1902,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2033,6 +2039,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "410":
@@ -2743,7 +2751,7 @@ paths:
         Loads nothing, compiles nothing and writes nothing: a version that is not loaded
         stays unloaded, and an archived version answers too. To capture a contract, run the
         capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
-        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`, and a package the environment does not hold `PACKAGE_NOT_FOUND`.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -2884,13 +2892,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is refused, and `reason` says which kind. `INVALID_REQUEST`:
+            the body is malformed (not JSON, not an object, an unknown field),
+            a `manifestLocation` is no location a manifest can be at, or a
+            `contractLocation` is malformed; resending it unchanged fails the same
+            way. `CONTRACT_LOCATION_NOT_ALLOWED`: a `contractLocation` is outside
+            `contractLocationRoots`. `CONTRACT_UNREADABLE`:
+            a `contractLocation` inside the allowed roots holds nothing this
+            server can read. `VERSION_ID_INVALID`: the version in the path is not a
+            semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
+            location (see above), which a host may resend with a fresh URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: >-
+            What is missing, as `reason`: `ENVIRONMENT_NOT_FOUND` (the
+            environment is not served), `PACKAGE_NOT_FOUND` (the package is
+            held nowhere), or `VERSION_NOT_FOUND` (the package has no such
+            version). Never a 404 without one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "410":
@@ -5399,6 +5429,10 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
+          * PACKAGE_SCOPE_CONFLICT: a publish, an unarchive, or a move of
+            `latest` to a version whose materialization scope differs from the
+            package's (its `latest` version's; with no `latest`, its unarchived
+            versions'); `packageScope` and `requestedScope` name the two.
           * PACKAGE_NAME_CASE_CONFLICT: a publish named a package whose name
             differs only in letter case from one the environment holds. Publish
             under that spelling, or choose a name that differs in more than case.
@@ -13650,6 +13684,19 @@ components:
           description: >-
             With `activeMaterializationId`: the version that active run
             builds. Absent for a run of the unversioned package.
+        packageScope:
+          type: string
+          enum: [package, version]
+          description: >-
+            With `reason: PACKAGE_SCOPE_CONFLICT`: the package's
+            materialization scope, that of its `latest` version (with no
+            `latest`, that of an unarchived version).
+        requestedScope:
+          type: string
+          enum: [package, version]
+          description: >-
+            With `reason: PACKAGE_SCOPE_CONFLICT`: the scope the refused
+            version declares.
         unbuiltReason:
           type: string
           description: >-
@@ -13724,9 +13771,18 @@ components:
 
             TABLE_NOT_FOUND distinguishes a table that is not in the database
             from the other conditions that also answer 404 on these routes --
-            an environment or connection this server does not host. The former
-            says nothing about whether the caller reached the right server; the
-            latter is a routing problem worth retrying elsewhere.
+            an environment this server does not host (ENVIRONMENT_NOT_FOUND) or
+            a connection it does not host. The former says nothing about
+            whether the caller reached the right server; the latter is a
+            routing problem worth retrying elsewhere.
+
+            ENVIRONMENT_NOT_FOUND and PACKAGE_NOT_FOUND, on a 404, tell a
+            missing environment or package from any other 404, on every route
+            that names one. ENVIRONMENT_NOT_FOUND means the environment the
+            request names is not served; watch mode also answers it for an
+            environment that has no packages. PACKAGE_NOT_FOUND means the
+            package the request names is not served by the environment. A package
+            that exists without the version asked for is VERSION_NOT_FOUND.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -14106,6 +14162,13 @@ components:
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
+              * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
+                move of `latest` to a version whose materialization scope
+                (`materialization.scope`, `package` when absent) differs from
+                that of the package's `latest` version (with no `latest` yet,
+                from that of any unarchived version). `packageScope` and `requestedScope` name
+                the two. To change a package's scope, delete the package and
+                publish it again.
               * PACKAGE_NAME_CASE_CONFLICT (409): a publish (or an environment
                 create's package list) names a package whose name differs only
                 in letter case from one the environment holds, its folder
@@ -14134,6 +14197,9 @@ components:
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
+              * INVALID_REQUEST (400): a manifest bind's body, or the
+                `manifestLocation` or `contractLocation` it names, is malformed:
+                resending it unchanged fails the same way.
               * VERSION_REGISTRY_UNBOUND (409): the environment's version
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
@@ -14183,11 +14249,13 @@ components:
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
+            PACKAGE_SCOPE_CONFLICT,
             PACKAGE_NAME_CASE_CONFLICT,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
-            VERSION_REGISTRY_UNBOUND,
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
+            PACKAGE_NOT_FOUND, INVALID_REQUEST,
+            VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.

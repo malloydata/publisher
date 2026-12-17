@@ -53,13 +53,19 @@ export class VersionSlot {
  * (SD-Q14): a node is made, `creating`, when its name is first needed (a
  * load, a publish, a delete, a read that finds nothing), is `live` while the
  * package is registered, and dies once it is neither registered nor locked.
- * `scope` stays unset until SD-K-D5, which sets it at publish and refuses a
- * publish that changes it: until then each copy reads its own publisher.json
- * (materialization/domain/serving_line.ts, ownedVersionOf).
+ * `scope` is its `latest` version's materialization scope (SD-K-D5), set at
+ * publish and when `latest` moves; a version declaring another scope is
+ * refused while the package has a `latest`. Each copy still reads its own
+ * publisher.json to serve (materialization/domain/serving_line.ts,
+ * ownedVersionOf), which the refusal keeps in agreement with this.
  */
 export class PackageNode {
    private lifeNow: Life = "creating";
-   /** The package's materialization scope; unset until SD-K-D5. */
+   /**
+    * The package's materialization scope: its `latest` version's (SD-K-D5).
+    * Unset for an unversioned package, and until a publish or a move of
+    * `latest` sets it.
+    */
    scope: PackageScope | undefined = undefined;
    /** SD-L2: the package's directory, unversioned copy, versions and `latest`. */
    readonly lock: Lock;
