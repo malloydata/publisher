@@ -99,11 +99,12 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
    getEnvironmentByName(name: string): Promise<EnvironmentRecord | null>;
+   /** `id`, when given, is the new row's: a create records it before its row (#2345). */
    createEnvironment(
       environment: Omit<
          EnvironmentRecord,
          "id" | "createdAt" | "updatedAt" | "revision"
-      >,
+      > & { id?: string },
    ): Promise<EnvironmentRecord>;
    /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(

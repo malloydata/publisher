@@ -21,7 +21,7 @@ Pass `--config <path>` to point the server at a specific `publisher.config.json`
 hold, at its key, with its default, or `null` where it has none, so a copy of it changes nothing; keep
 the keys you change. It leaves out the launch settings, which decide which file is read, and
 `materialize.simulate`, which a file must not carry: a config file travels between servers, so that
-setting is a variable or a flag only, and startup ignores it in the file and says so. The
+setting is a variable or a flag only, and startup fails when the file carries it. The
 `retrieval` block's keys are all `null` there: the block is checked as one object and supplies its own
 defaults (see [Providers and the retrieval settings](#providers-and-the-retrieval-settings)). It is generated from
 the settings registry by `bun run generate-settings-reference`, and CI fails when it falls behind.
@@ -116,6 +116,28 @@ and this table is generated from it. Each dot in a key is one level of nesting i
 key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
 a name that shipped before that is listed under "Deprecated names", still read, with a startup
 warning.
+
+Startup fails, with a message saying what to change, on any of these:
+
+- a value that does not parse;
+- an unknown flag, an unknown key in the file, a dotted key in the file (nest it instead), or a
+  section of the file that is not an object;
+- a flag with no value after it or an empty one (`--watch-env "$UNSET"`), a value flag followed by
+  another flag where its value belongs, a switch followed by a word that is not a flag (write
+  `--no-x` to turn `x` off), or any other argument that is neither a flag nor a flag's value;
+- a launch setting (`root`, `config`, `useBundledDefault`, `initializeStorage`, `watchEnvironments`)
+  in the file, or a setting that is never read from it (`materialize.simulate`,
+  `snowflake.applicationName`);
+- an old name and a new one given different values;
+- a deprecated boolean name given a value it has always read differently from every other boolean,
+  such as `INITIALIZE_STORAGE=1`, which it read as off. Write the value it was read as
+  (`INITIALIZE_STORAGE=false`), not the same text under the derived name, where it reads the other
+  way.
+
+A removed setting's name is not one of them: it is ignored with a warning, so a deployment can keep
+it set while it may still roll back (`servingApiEnabled`, whose `false` is read as `role: admin`,
+still refuses a value neither true nor false). A key in the file that starts with `$`, such as `$schema`, is
+left to editors and never read.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->
 
@@ -1468,10 +1490,9 @@ variable or a flag can also set it. The one with more to say is `includeHiddenFi
   the parameter from the tool's schema, so an agent is never offered it. The REST parameter of the
   same name does not depend on this setting.
 - The value is read once, at startup. Restart the server after changing it.
-- Write `true` or `false`. A string another boolean setting reads as on, such as `"yes"`, is read as off
-  here, as it always has been, with a warning; a later release refuses it. A value no boolean reader
-  accepts fails startup.
-- An `mcp` that is not an object is warned about and ignored.
+- Write `true` or `false`. Any other value fails startup, a string included: `"yes"`, which another
+  boolean setting reads as on, was read as off here.
+- An `mcp` that is not an object fails startup.
 
 ## Theming
 
@@ -1494,9 +1515,26 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
 - `mcp=` is left out on a `role: build` process, which binds no MCP server.
 - If initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A startup failure outside
   initialization — a port already in use, say — crashes without either token.
+- A failed initialization either exits or stays up. **It exits non-zero** for the failures listed
+  below: a setting or config file that cannot be read, a `publisher.db` that lost rows, and simulated
+  materialization that cannot start watching (and a Node below the floor exits with its own line,
+  below). **It stays up, not
+  ready** for every other one: readiness answers `503`, liveness `200`, and `/api/v0/status` carries
+  `initError`. That covers a `publisher.db` the migration runner refuses or DuckDB cannot read
+  (`PUBLISHER_STORE_*`, under `store.onUnusable=refuse`), an invalid `retrieval` block, and any other
+  error while loading the environments. A supervisor that restarts on exit should alert on
+  `PUBLISHER_INIT_FAILED` either way.
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,
   also prints `PUBLISHER_INIT_FAILED` (after one line per bad setting) and exits non-zero before
   binding anything.
+- A `publisher.db` that lost rows its package folders under `publisher_data/` still name (its `.wal`
+  missing or torn, as a copy or restore that took `publisher.db` alone after a crash leaves it) prints
+  `PUBLISHER_INIT_FAILED` naming the folders and the fix, logs `store_rows_missing` at error level, and
+  exits with code 1 without serving, keeping every package folder: it refuses before the crash cleanup
+  that removes a folder with no row, and before anything an interrupted write left aside is settled.
+  A leftover the boot cannot prove uncommitted is refused the same way, logging `recovery_unsettled`
+  with each path and its recovery step. See
+  [local-state.md](local-state.md#the-recovery-contract) for how to recover.
 - On a Node older than 24 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>`
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
   instead of hanging. Every `@malloydata/*` dependency shares that floor; older runtimes are untested
