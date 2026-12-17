@@ -181,9 +181,11 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //   R17 (SD-R15) service/materialization/** never imports
 //       service/versions/**.
 //   R18 (SD-R16) inside service/environment/: version_slot.ts imports
-//       nothing there; a coordinator imports version_slot.ts and its own
-//       subdirectory, never another coordinator; only environment.ts and
-//       package_node.ts compose them.
+//       nothing there (its index included); a coordinator imports
+//       version_slot.ts and its own subdirectory, never another coordinator
+//       or the index; only environment.ts and package_node.ts compose them,
+//       so a file outside imports only those two, version_slot.ts or the
+//       index, never a coordinator.
 //   R19 (SD-R17) only service/locks/** imports a mutex (the `async-mutex`
 //       package), anywhere in src/. A rule with `bare: true` also judges a
 //       package specifier, by its package's name (a subpath included). The
@@ -288,6 +290,14 @@ const SD_CORE = /^service\/core(\/|$)/;
 const SD_ENVIRONMENT = /^service\/environment(\/|$)/;
 const SD_ENVIRONMENT_DIR = /^service\/environment\//;
 const SD_VERSION_SLOT = "service/environment/version_slot.ts";
+const SD_ENVIRONMENT_DIR_INDEX = "service/environment";
+// What a file outside service/environment/ may import from it.
+const SD_ENVIRONMENT_PUBLIC = new Set([
+   SD_ENVIRONMENT_DIR_INDEX,
+   "service/environment/environment",
+   "service/environment/package_node",
+   "service/environment/version_slot",
+]);
 const SD_ENVIRONMENT_COMPOSERS = new Set([
    "service/environment/environment.ts",
    "service/environment/package_node.ts",
@@ -495,19 +505,25 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R18",
-      from: (f) => SD_ENVIRONMENT_DIR.test(f),
+      from: () => true,
       to: (m, f) => {
-         if (!SD_ENVIRONMENT_DIR.test(m)) return false;
+         // The directory itself (`.`, `../environment`) is its index, which
+         // is inside it.
+         if (m !== SD_ENVIRONMENT_DIR_INDEX && !SD_ENVIRONMENT_DIR.test(m))
+            return false;
+         // From outside, only the composers and the version slot's types.
+         if (!SD_ENVIRONMENT_DIR.test(f)) return !SD_ENVIRONMENT_PUBLIC.has(m);
          if (f === SD_VERSION_SLOT) return true;
          if (SD_ENVIRONMENT_COMPOSERS.has(f)) return false;
          if (m === SD_VERSION_SLOT.replace(/\.ts$/, "")) return false;
+         if (m === SD_ENVIRONMENT_DIR_INDEX) return true;
          // A coordinator in a subdirectory (binding/) may use its own parts.
          const dir = path.posix.dirname(f);
          return dir === "service/environment" || path.posix.dirname(m) !== dir;
       },
       allowTypeImports: false,
       message:
-         "inside service/environment/, version_slot.ts imports nothing there and a coordinator imports only version_slot.ts and its own subdirectory; environment.ts and package_node.ts compose them",
+         "service/environment/ is composed by environment.ts and package_node.ts alone: version_slot.ts imports nothing there, a coordinator imports only version_slot.ts and its own subdirectory, and a file outside imports only environment.ts, package_node.ts, version_slot.ts or the directory",
    },
    {
       id: "R19",

@@ -697,6 +697,51 @@ describe("import-direction rule: fixtures", () => {
             ),
          ),
       ).toEqual(["R18"]);
+      // The directory's index, by either spelling.
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/version_slot.ts",
+               `import { E } from ".";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/environment/inputs_coordinator.ts",
+               `import { E } from "../environment";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      // From outside, never a coordinator.
+      expect(
+         ruleIds(
+            lint(
+               "service/package/x.ts",
+               `import { I } from "../environment/inputs_coordinator";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import type { B } from "./environment/binding/binding_sources";`,
+            ),
+         ),
+      ).toEqual(["R18"]);
+      expect(
+         lint(
+            "service/package/x.ts",
+            [
+               `import { E } from "../environment";`,
+               `import { F } from "../environment/environment";`,
+               `import type { P } from "../environment/package_node";`,
+               `import type { V } from "../environment/version_slot";`,
+            ].join("\n"),
+         ),
+      ).toEqual([]);
       expect(
          lint(
             "service/environment/inputs_coordinator.ts",
