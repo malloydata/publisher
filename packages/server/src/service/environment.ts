@@ -1101,6 +1101,12 @@ export class Environment {
       | ((packageName: string, versionId: string) => Promise<void>)
       | null = null;
    public metadata: ApiEnvironment;
+   /**
+    * The constructor's read of README.md into `metadata.readme`. `create`
+    * waits on it, so the store never records a description it has not read.
+    * It never rejects: a missing or unreadable README reads as "".
+    */
+   private readonly metadataLoaded: Promise<ApiEnvironment>;
    // Owner of the RSS back-pressure flag; null makes the admission gates no-ops.
    private memoryGovernor: PackageMemoryGovernor | null = null;
    // Called with each package the moment it enters `this.packages`. Set by
@@ -1143,7 +1149,7 @@ export class Environment {
          name: this.environmentName,
          location: this.environmentPath,
       };
-      void this.reloadEnvironmentMetadata();
+      this.metadataLoaded = this.reloadEnvironmentMetadata();
    }
 
    /**
@@ -1403,6 +1409,10 @@ export class Environment {
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.
       await Environment.sweepStaleInstallDirs(environmentPath);
+      // Before a caller writes the environment's row: a readme read that lands
+      // after it stores no description, and the next reload writes one and
+      // moves the row's revision.
+      await environment.metadataLoaded;
 
       return environment;
    }
