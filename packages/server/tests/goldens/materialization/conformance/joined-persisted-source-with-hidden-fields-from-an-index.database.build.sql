@@ -68,6 +68,14 @@ source: customer_dim is customers_raw -> {
   measure: west_n is west_rows + 0
 } include { public: * }
 
+-- ==== <pkg>/dims.malloy.facts.malloy.0.materialize-chain.malloy
+##! experimental { persistence access_modifiers }
+import { customer_dim__mat } from './dims.malloy.materialize.malloy'
+import "raw.malloy"
+
+                              
+source: customer_dim is customer_dim__mat
+
 -- ==== <pkg>/dims.malloy.materialize.malloy
 ##! experimental.persistence
 import { customer_dim__mat__base is customer_dim } from 'dims.malloy.0.materialize-build.malloy'
@@ -87,9 +95,21 @@ source: order_facts is orders_raw -> {
   join_one: c is customer_dim on customer_id = c.id
 }
 
+-- ==== <pkg>/facts.malloy.0.materialize-build.malloy
+##! experimental { persistence }
+import "raw.malloy"
+import './dims.malloy.facts.malloy.0.materialize-chain.malloy'
+
+                             
+source: order_facts is orders_raw -> {
+  select: id, customer_id, region, amount
+} extend {
+  join_one: c is customer_dim on customer_id = c.id
+}
+
 -- ==== <pkg>/facts.malloy.materialize.malloy
 ##! experimental.persistence
-import { order_facts__mat__base is order_facts } from 'facts.malloy'
+import { order_facts__mat__base is order_facts } from 'facts.malloy.0.materialize-build.malloy'
 
 #@ persist name="order_facts"
 source: order_facts__mat is order_facts__mat__base
