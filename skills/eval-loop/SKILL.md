@@ -1,6 +1,6 @@
 ---
 name: eval-loop
-description: 'Run the evaluation and optimization loop on a Malloy package: measure answer quality against goldens, diagnose failures, try model edits and keep only what the keep rule supports; the same for query latency. Use to score a model, improve it, or speed it up.'
+description: 'Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the keep rule supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization).'
 ---
 
 # The Evaluation Loop
