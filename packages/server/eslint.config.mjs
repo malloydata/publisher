@@ -184,9 +184,11 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       nothing there; a coordinator imports version_slot.ts and its own
 //       subdirectory, never another coordinator; only environment.ts and
 //       package_node.ts compose them.
-//   R19 (SD-R17) in service/**, only service/locks/** imports a mutex
-//       (the `async-mutex` package). A rule with `bare: true` also judges a
-//       package specifier, by its package's name (a subpath included).
+//   R19 (SD-R17) only service/locks/** imports a mutex (the `async-mutex`
+//       package), anywhere in src/. A rule with `bare: true` also judges a
+//       package specifier, by its package's name (a subpath included). The
+//       other half of SD-R17, "or builds a promise-chain lock", is not an
+//       import and no lint sees it: such a lock is held by review alone.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -510,7 +512,7 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R19",
       bare: true,
-      from: (f) => /^service\//.test(f) && !/^service\/locks\//.test(f),
+      from: (f) => !/^service\/locks\//.test(f),
       to: (m) => m === "async-mutex",
       allowTypeImports: false,
       message: "only service/locks/ makes a mutex: take a lock from there",
@@ -557,16 +559,26 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    // has no versions/ dependency of its own and moves to service/core/.
    "service/materialization/run/schedule_eligibility.ts -> service/versions/semver":
       "SD-P1L",
-   // R19 (SD-R17): today's locks, each a mutex of its own; they become fields
-   // taken through service/locks/.
+   // R19 (SD-R17): today's locks (section 2.1), each a mutex of its own.
+   // SD-P2a makes every lock a field taken through service/locks/, with the
+   // mutex-import lint. SD-L0 on the store; SD-L2 and SD-L1 on the
+   // environment; SD-L3 and SD-L3' on the version service; SD-L4 and SD-L5
+   // in the run's KeyedLock.
    "service/environment.ts -> async-mutex": "SD-P2a",
    "service/environment_store.ts -> async-mutex": "SD-P2a",
    "service/materialization/run/keyed_lock.ts -> async-mutex": "SD-P2a",
    "service/theme_store.ts -> async-mutex": "SD-P2a",
    "service/versions/version_service.ts -> async-mutex": "SD-P2a",
-   // R19 (SD-R17): the DuckDB statement gate serializes one DuckDB instance's
-   // statements, not a domain object; it leaves service/ for storage/duckdb/.
-   "service/duckdb_statement_gate.ts -> async-mutex": "SD-P1L",
+   // R19 (SD-R17): the process-resource locks below the domain, which
+   // section 2.1 ranks too: SD-L7 (statementGate, the DuckDB statement gate)
+   // and SD-L6 (storeConn, the store's own connection, DuckDB's and
+   // Postgres'). They move into service/locks/ with the rest.
+   "service/duckdb_statement_gate.ts -> async-mutex": "SD-P2a",
+   "storage/duckdb/DuckDBConnection.ts -> async-mutex": "SD-P2a",
+   "storage/postgres/PostgresCatalogDriver.ts -> async-mutex": "SD-P2a",
+   // R19 (SD-R17): the admission slots' semaphore, which section 2.1 leaves
+   // unranked; it moves into service/locks/ with the rest.
+   "query_concurrency.ts -> async-mutex": "SD-P2a",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,

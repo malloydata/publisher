@@ -717,7 +717,7 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
-   it("R19 (SD-R17): in service/, only service/locks/ imports a mutex", () => {
+   it("R19 (SD-R17): only service/locks/ imports a mutex", () => {
       expect(
          ruleIds(lint("service/x.ts", `import { Mutex } from "async-mutex";`)),
       ).toEqual(["R19"]);
@@ -744,10 +744,14 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint("service/locks/lock.ts", `import { Mutex } from "async-mutex";`),
       ).toEqual([]);
-      // Outside service/, and other packages, are not R19's business.
+      // Anywhere in src/, not only service/.
       expect(
-         lint("storage/x.ts", `import { Mutex } from "async-mutex";`),
-      ).toEqual([]);
+         ruleIds(lint("storage/x.ts", `import { Mutex } from "async-mutex";`)),
+      ).toEqual(["R19"]);
+      expect(
+         ruleIds(lint("x.ts", `import { Semaphore } from "async-mutex";`)),
+      ).toEqual(["R19"]);
+      // Other packages are not R19's business.
       expect(
          lint("service/x.ts", `import { Tag } from "@malloydata/malloy";`),
       ).toEqual([]);
@@ -820,7 +824,7 @@ function listTs(dir: string): string[] {
  * pass it; this pin makes that a deliberate, reviewed change. Lower a count
  * when an entry goes; never raise it.
  */
-const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 25 };
+const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 28 };
 
 describe("import-direction allowlist", () => {
    it("only shrinks", () => {
