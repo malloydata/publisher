@@ -31,10 +31,12 @@ AN AMENDMENT
 
 When the question's author sends new wording, that is a revision of the same
 question, not a new one. Change the case's `question` to their text, keep
-their amended request under `as-received/`, and run `--amend <qid>`. It
-refuses wording that is not in an as-received file, bumps `caseRevision`,
-records `amendment: {fromQuestionSha, fromRevision, source}`, re-seals, and
-puts a golden that holds a value back to `provisional`.
+their amended request under `as-received/` as a new file, and run `--amend
+<qid>`. It refuses wording that is not a whole line of an as-received file
+other than the one holding the old wording, bumps `caseRevision`, records
+`amendment: {fromQuestionSha, fromRevision, source}`, re-seals, and puts a
+verified golden of any kind, and one that holds a value, back to
+`provisional`.
 
 WHAT IT REFUSES
 
@@ -422,19 +424,22 @@ def stamp_cases(path: pathlib.Path, cases: list[dict[str, Any]]) -> int:
 AS_RECEIVED = "as-received"
 
 
-def amendment_source(set_dir: pathlib.Path, question: str) -> str | None:
-    """The file under `<set>/as-received/` that holds `question` verbatim, as a
-    path relative to the set, or None. The author's own file is the only proof
-    that the new wording is theirs."""
+def amendment_source(set_dir: pathlib.Path, question: str, old_stamp: str) -> str | None:
+    """The file under `<set>/as-received/` that holds `question` as a whole line (spaces at either end aside),
+    as a path relative to the set, or None. The author's own file is the only proof that the new wording is
+    theirs. A file that also holds the old wording as a line (it matches the old seal) is the one the case was
+    imported from, and never proves an amendment: an amended request is a file of its own. A question that is
+    only part of a line (a cut-down question, or a short one inside a longer text) proves nothing."""
     root = set_dir / AS_RECEIVED
     if not root.is_dir():
         return None
+    want = question.strip()
     for f in sorted(p for p in root.rglob("*") if p.is_file()):
         try:
-            text = f.read_text(errors="replace")
+            lines = [l.strip() for l in f.read_text(errors="replace").splitlines()]
         except OSError:
             continue
-        if question in text:
+        if want in lines and not any(l and stamp_matches(old_stamp, l) for l in lines):
             return f.relative_to(set_dir).as_posix()
     return None
 
@@ -442,9 +447,11 @@ def amendment_source(set_dir: pathlib.Path, question: str) -> str | None:
 def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
     """Take an author's amended question for `qid`: the question in the cases
     file has been changed to the new wording, and that wording is in a file
-    under as-received/. Same qid, `caseRevision` + 1, `amendment` records the
-    old seal and the file, the seal follows the new wording, and a golden that
-    holds a value goes back to provisional (it answered the old wording).
+    as a whole line of a file under as-received/ other than the one the case
+    came from (amendment_source). Same qid, `caseRevision` + 1, `amendment`
+    records the old seal and the file, the seal follows the new wording, and a
+    verified golden of any kind, or one that holds a value, goes back to
+    provisional (it answered the old wording).
     Returns what it did; raises ValueError with the fix when it cannot.
 
     This is not `R repair --question`: a repair rewords a question that is
@@ -478,18 +485,21 @@ def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
     if stamp_matches(stamp, question):
         raise ValueError(f"--amend {qid}: the question still matches its seal. Fix: write the "
                          "author's new wording into the case's `question` first, byte for byte")
-    source = amendment_source(set_dir, question)
+    source = amendment_source(set_dir, question, stamp)
     if source is None:
-        raise ValueError(f"--amend {qid}: the new wording is not in any file under {AS_RECEIVED}/. "
-                         f"Fix: copy the author's amended request into {AS_RECEIVED}/ as it "
-                         "arrived; an edit nobody sent is never an amendment")
+        raise ValueError(f"--amend {qid}: the new wording is not a whole line of any file under {AS_RECEIVED}/ "
+                         f"other than the one the case was imported from. Fix: copy the author's amended request "
+                         f"into {AS_RECEIVED}/ as a new file, as it arrived, with the new wording on a line of its "
+                         "own; an edit nobody sent is never an amendment")
     was = int(case.get("caseRevision") or 1)
     case["caseRevision"] = was + 1
     case["amendment"] = {"fromQuestionSha": stamp, "fromRevision": was, "source": source}
     case["questionSha"] = sha256_text(question)[:max(STAMP_MIN, len(stamp))]
     golden = case.get("golden")
     demoted = False
-    if isinstance(golden, dict) and holds_value(golden) and golden.get("status") != "provisional":
+    # Every verified golden answered the old wording: a criteria or unanswerable one's rubric too.
+    if isinstance(golden, dict) and (golden.get("status") == "verified"
+                                     or holds_value(golden) and golden.get("status") != "provisional"):
         case["golden"] = {**golden, "status": "provisional"}
         demoted = True
     lines[at] = json.dumps(case)
@@ -497,7 +507,7 @@ def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
     if path.name == "cases.jsonl":
         ledger.seal_set(set_dir)
     return (f"amended {qid}: revision {was + 1}, from {source}"
-            + ("; its golden holds a value, so it is provisional again" if demoted else ""))
+            + ("; its golden answered the old wording, so it is provisional again" if demoted else ""))
 
 
 def summarize(cases: list[dict[str, Any]], lines: int) -> list[str]:

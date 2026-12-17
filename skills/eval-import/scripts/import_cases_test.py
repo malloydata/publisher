@@ -460,7 +460,7 @@ class AnAmendmentKeepsTheQid(unittest.TestCase):
     def received(self, text):
         d = self.set / "as-received"
         d.mkdir(exist_ok=True)
-        (d / "amended-2026-12-17.txt").write_text(f"Please change q1 to: {text}\n")
+        (d / "amended-2026-12-17.txt").write_text(f"Please change q1 to:\n  {text}\n")
 
     def test_an_amendment_bumps_the_revision_records_the_old_seal_and_demotes_the_golden(self):
         self.reword()
@@ -482,9 +482,39 @@ class AnAmendmentKeepsTheQid(unittest.TestCase):
         self.reword()
         self.received("some other text entirely")
         before = self.path.read_text()
-        with self.assertRaisesRegex(ValueError, "not in any file under as-received/"):
+        with self.assertRaisesRegex(ValueError, "not a whole line of any file under as-received/"):
             ic.amend_case(self.set, self.path, "q1")
         self.assertEqual(self.path.read_text(), before)
+
+    def test_a_verified_golden_of_any_kind_goes_back_to_provisional(self):
+        """A criteria golden's rubric answered the old wording as surely as a value did."""
+        lines = self.path.read_text().splitlines()
+        c = json.loads(lines[0])
+        c["golden"] = {"kind": "criteria", "rubric": "names the late orders", "status": "verified",
+                       "verifiedBy": "authored_criteria"}
+        lines[0] = json.dumps(c)
+        self.path.write_text("\n".join(lines) + "\n")
+        self.reword()
+        self.received(self.NEW)
+        ic.amend_case(self.set, self.path, "q1")
+        cases, _ = ic.read_cases(self.path)
+        self.assertEqual(next(x for x in cases if x["qid"] == "q1")["golden"]["status"], "provisional")
+
+    def test_only_a_whole_line_of_a_file_other_than_the_original_proves_the_wording(self):
+        """A cut-down question is part of a longer line; the original request holds the old wording too."""
+        d = self.set / "as-received"
+        d.mkdir()
+        self.NEW = "How many orders shipped late?"[:-1]   # a cut-down wording: part of the old line
+        self.reword()
+        (d / "original.csv").write_text(f"qid,question\nq1,{self.OLD}\n")
+        with self.assertRaisesRegex(ValueError, "not a whole line"):
+            ic.amend_case(self.set, self.path, "q1")
+        # On a line of its own, but in the file that also holds the old wording: still not the author's amendment.
+        (d / "original.csv").write_text(f"{self.OLD}\n{self.NEW}\n")
+        with self.assertRaisesRegex(ValueError, "not a whole line"):
+            ic.amend_case(self.set, self.path, "q1")
+        (d / "amended.txt").write_text(f"New wording for q1:\n{self.NEW}\n")
+        self.assertIn("from as-received/amended.txt", ic.amend_case(self.set, self.path, "q1"))
 
     def test_an_unchanged_question_is_not_an_amendment(self):
         self.received(self.OLD)

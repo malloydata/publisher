@@ -188,12 +188,15 @@ the old one recorded, and the question set aside in any comparison with a run on
 the old wording. A question that reads two ways is never reworded.
 
 **When the author sends new wording, it is the same question, revised.** Keep
-the qid. Copy their amended request into `as-received/` as it arrived, put
-their new text in the case's `question`, and run
-`scripts/import_cases.py --set evals/<set> --amend <qid>`. It refuses wording
-that no as-received file holds, bumps `caseRevision`, records the old seal
-under `amendment`, re-seals, and puts a golden that holds a value back to
-`provisional`, because it answered the old wording. Never give an amended
+the qid. Copy their amended request into `as-received/` as a new file, as it
+arrived, put their new text in the case's `question`, and run
+`scripts/import_cases.py --set evals/<set> --amend <qid>`. The new wording must
+be a whole line of that file (spaces at either end aside), and the file must
+not be the one holding the old wording: part of a line, or the file the case
+was imported from, proves nothing. It bumps `caseRevision`, records the old
+seal under `amendment`, re-seals, and puts every verified golden, and every
+golden that holds a value, back to `provisional`, because it answered the old
+wording. Never give an amended
 question a new qid: its history splits in two.
 
 ## Step 6: freeze the split
