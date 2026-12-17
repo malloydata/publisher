@@ -361,6 +361,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "cannot_check": ("undecided", "the acceptance check could not read its runs"),
     "golden_read": ("undecided", "not measured: the golden audit found a call that names a place a held-out golden is kept"),
     "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
+    "run_ended": ("undecided", "the run ended before it was decided"),
     # quality, the search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
     "every_item_judged": ("undecided", "search could not judge a question on both sides"),
     "a_question_got_better": ("dropped", "no question got a better search outcome"),

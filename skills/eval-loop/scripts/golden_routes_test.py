@@ -503,6 +503,42 @@ class Rewrite(Checked):
         self.assertEqual([q["qid"] for q in json.loads((self.root / "work" / "questions.json").read_text())
                           ["questions"]], ["count"])
 
+    def test_a_rewrite_adds_a_way_to_answer_and_takes_none_away(self):
+        """Paid run 10: the routes written again for an edit read a field no stored search had asked for, in
+        place of the one the question's route read before. The earlier route still gave the golden's value
+        on the edit, and the aimed questions read "needed a listing" all the same: the target had moved.
+        The route written before still stands while it gives the value on this version."""
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        line = gr.routes_for(self.set, "hash-2")["count"]
+        self.assertEqual([(r["query"], r["origin"], r["state"], r.get("from") or "") for r in line["routes"]],
+                         [(self.NEW, "golden_agent", "reproduces", ""),
+                          (self.q_count, "golden_agent", "reproduces", "written before this change (hash-1)")])
+        item = self.edit_routes()["count"]
+        # A search that returns what the earlier route reads is still a search that found a way to answer.
+        was = searched(item, ["source:order_items:order_items", "dimension:order_items:status",
+                              "dimension:order_items:customers.customer_id"])
+        self.assertEqual((was["search_outcome"], was["route"]), ("first_search", 1))
+        new = searched(item, ["source:order_items:order_items", "measure:order_items:delivered_customer_count"])
+        self.assertEqual((new["search_outcome"], new["route"]), ("first_search", 0))
+
+    def test_a_rewrite_does_not_keep_an_earlier_route_that_no_longer_gives_the_value(self):
+        self.answers[self.q_count] = answer([{"n": 974}], filtered=["status"], measures=["customers.customer_id"])
+        gr.rerun(self.set, self.server, aims=["count"])
+        self.hash = "hash-3"
+        gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([r["query"] for r in gr.routes_for(self.set, "hash-3")["count"]["routes"]], [self.NEW])
+
+    def test_a_rewrite_that_repeats_the_earlier_route_keeps_it_once(self):
+        self.said = self.reply(count=[self.q_count])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([(r["query"], r.get("from") or "") for r in gr.routes_for(self.set, "hash-2")["count"]["routes"]],
+                         [(self.q_count, "")])
+
     def test_a_rewritten_route_that_gives_another_value_is_not_kept_and_no_golden_changes(self):
         self.said = self.reply(count=[self.NEW])
         self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])
@@ -826,6 +862,37 @@ class Copies(Base):
         self.assertEqual([c["state"] for c in self.copies(line)], ["reproduces", "differs"])
         self.assertEqual(len(self.sent), 2)
         # Asked again, it runs nothing: the copies are on the line.
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+
+    def test_two_routes_that_read_the_same_fields_have_one_copy_and_it_is_not_run_again(self):
+        """Two of the golden agent's routes read the same source and fields and both give the value (the
+        second is the first written out again with another layout, as a rewrite after a model change keeps
+        an earlier route beside the new one). Their copies are the same route, so one is kept (assemble).
+        The stale check counted two, so every later check ran the copies' queries again and wrote the
+        unchanged line again."""
+        again = self.Q.replace("{ aggregate", "{\n  aggregate")
+        for source, rows in (("order_items", 10.0), ("overview", 10.0), ("scoped", 7.5)):
+            self.answers[again.replace("order_items", source)] = self.answers[self.Q.replace("order_items", source)]
+        gr.check(self.set, self.reply(rev=[self.Q, again]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual([(r["source"], r["origin"], r["state"]) for r in line["routes"]],
+                         [("order_items", "golden_agent", "reproduces"), ("order_items", "golden_agent", "reproduces"),
+                          ("overview", "copy", "reproduces"), ("scoped", "copy", "differs")])
+        wrote = (self.set / "routes.jsonl").read_text()
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.set / "routes.jsonl").read_text(), wrote)
+        # A route on another field still gets its own copies: nothing is merged that reads something else.
+        other = "run: order_items -> { aggregate: revenue is total_sales; where: status = 'Complete' }"
+        self.answers[other] = answer([{"revenue": 10.0}], measures=["total_sales"], filtered=["status"])
+        self.answers[other.replace("order_items", "overview")] = answer([{"revenue": 10.0}], source="overview")
+        self.answers[other.replace("order_items", "scoped")] = answer([{"revenue": 7.5}], source="scoped")
+        gr.check(self.set, self.reply(rev=[self.Q, other]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(len(self.copies(line)), 4)
         self.sent.clear()
         self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
         self.assertEqual(self.sent, [])

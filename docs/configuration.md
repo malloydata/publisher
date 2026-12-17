@@ -109,7 +109,8 @@ connection reference (BigQuery, Snowflake, Postgres, DuckDB, and more), see
 ## Environment variables & CLI flags
 
 Every setting below is one entry in the settings registry (`packages/server/src/settings/registry`),
-and this table is generated from it. Each setting's variable, flag and file key are derived from its
+and this table is generated from it. Each dot in a key is one level of nesting in the file, as in
+`{"admin": {"allowedHosts": …}}`. Each setting's variable, flag and file key are derived from its
 key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
 a name that shipped before that is listed under "Deprecated names", still read, with a startup
 warning.
@@ -119,7 +120,7 @@ warning.
 | Setting | Env var | CLI flag | Deprecated names | Default | Meaning |
 | --- | --- | --- | --- | --- | --- |
 | `frozenConfig` | `PUBLISHER_FROZEN_CONFIG` | `--frozen-config`, `--no-frozen-config` |  | `false` | Refuse changes to environments, packages and the theme through the API. |
-| `servingApiEnabled` | `PUBLISHER_SERVING_API_ENABLED` | `--serving-api-enabled`, `--no-serving-api-enabled` |  | `true` | The top-level `servingApiEnabled` setting ([below](#server-settings-top-level-of-publisherconfigjson)); overrides the config file. |
+| `role` | `PUBLISHER_ROLE` | `--role <value>` |  | `serve` | `serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console, and it refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` and the admin API's port beside it. `admin` runs only the admin API (catalogs, tables, loads): it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. It names the API the process serves, not a privilege: it grants nothing over `serve`, and a local or sandbox process never sets it, since `serve` already runs the admin API on its own port once `PUBLISHER_ADMIN_PORT` is set. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning. |
 | `adminApiEnabled` | `PUBLISHER_ADMIN_API_ENABLED` | `--admin-api-enabled`, `--no-admin-api-enabled` |  | `true` | The top-level `adminApiEnabled` setting ([below](#server-settings-top-level-of-publisherconfigjson)); overrides the config file. |
 | `port` | `PUBLISHER_PORT` | `--port <n>` |  | `4000` | REST + static-app HTTP port. |
 | `host` | `PUBLISHER_HOST` | `--host <addr>` |  | `0.0.0.0` | Host binding for the REST server, and the fallback for the MCP server. Set `127.0.0.1` to keep both loopback-only. |
@@ -1389,7 +1390,7 @@ config, beside `environments`:
 | Field               | Default      | Meaning                                                                                                                                                                                                                       |
 | ------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `frozenConfig`      | `false`      | `true` makes the server read-only through the API: every write to environments, packages, connections, the theme and saved reports answers `403`. Reported on `GET /status`.                                                  |
-| `servingApiEnabled` | `true`       | The main API and MCP, and the environments they serve. `false` runs only the admin API: it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares any. |
+| `role`              | `serve`      | What the process is: `serve`, `build` or `admin`, described [below](#process-roles). |
 | `adminApiEnabled`   | `true`       | Whether the admin API may run; it still starts only when `PUBLISHER_ADMIN_PORT` is set. `false` refuses to start if `PUBLISHER_ADMIN_PORT` or `PUBLISHER_ADMIN_CATALOG_DATABASE` is set.                                      |
 | `versionPromotion`  | `on-publish` | What publishing a [package version](package-versions.md) does to the package's `latest`: `on-publish` or `explicit`. `PUBLISHER_VERSION_PROMOTION` wins over it. Reported on `GET /status`.                                   |
 | `theme`             | _none_       | The server's default theme ([theming.md](theming.md)).                                                                                                                                                                        |
@@ -1397,13 +1398,55 @@ config, beside `environments`:
 | `retrieval`         | _none_       | Retrieval settings for `get_context` ([above](#providers-and-the-retrieval-settings)).                                                                                                                                          |
 | `environments`      | `[]`         | The environments to serve.                                                                                                                                                                                                    |
 
-`servingApiEnabled` and `adminApiEnabled` can also be given as `PUBLISHER_SERVING_API_ENABLED` and
-`PUBLISHER_ADMIN_API_ENABLED`, or as `--[no-]serving-api-enabled` and `--[no-]admin-api-enabled`; a flag wins
-over the variable, and the variable over the file. In the file the value is `true` or `false`, or a
-`${VAR}` reference; a variable takes `true/false`, `1/0`, `yes/no` or `on/off`. Any other value fails
-startup, and so does both `false`. A server that serves other people's environments sets
-`"adminApiEnabled": false`, and the process holding the admin API's catalog credential sets
-`"servingApiEnabled": false` ([ducklake.md](ducklake.md), "Running it on its own").
+`role` and `adminApiEnabled` can also be given as `PUBLISHER_ROLE` and `PUBLISHER_ADMIN_API_ENABLED`, or as
+`--role <role>` and `--[no-]admin-api-enabled`; a flag wins over the variable, and the variable over the
+file. In the file `adminApiEnabled` is `true` or `false`, or a `${VAR}` reference; a variable takes
+`true/false`, `1/0`, `yes/no` or `on/off`. Any other value fails startup, and so does `role: admin` with
+`adminApiEnabled` false. A server that serves other people's environments sets `"adminApiEnabled": false`,
+and the process holding the admin API's catalog credential sets `"role": "admin"`
+([ducklake.md](ducklake.md), "Running it on its own").
+
+### Process roles
+
+`role` says what one Publisher process is:
+
+| Role     | Runs                                                                                                                  |
+| -------- | --------------------------------------------------------------------------------------------------------------------- |
+| `serve`  | The main API, MCP and the Console, and the environments they serve. The default.                                       |
+| `build` | The main API's host-driven routes only, for a process that builds and serves no query. No MCP, no Console.            |
+| `admin`  | Only the admin API: it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares any. |
+
+A `build` process answers the routes a host drives and nothing else. This is the whole list, and the one place
+it is kept (`BUILD_ROUTES` in `routes/role_guard.ts` is the code behind it):
+
+| Method | Path | For |
+| --- | --- | --- |
+| `GET` | `/health`, `/health/liveness`, `/health/readiness`, `/metrics` | probes and the scrape |
+| `GET` | `/api/v0/status` | the server status (not the package status, which a build process refuses) |
+| `POST` | `/api/v0/environments` | create an environment |
+| `PATCH` | `/api/v0/environments/{env}` | re-push a storage destination the first push missed |
+| `POST` | `/api/v0/environments/{env}/packages` | install a package |
+| `GET` | `/api/v0/environments/{env}/packages/{pkg}/build-plan` | read the build plan a host creates a build from |
+| `PUT` | `/api/v0/environments/{env}/packages/{pkg}/versions/{version}/manifest` | bind a manifest from a `{ "manifestLocation": … }` body; the legacy `PATCH …/packages/{pkg}___{version}` is rewritten to it first |
+| `POST` | `…/packages/{pkg}/materializations` | create a materialization |
+| `GET`, `POST` | `…/packages/{pkg}/materializations/{id}` | read one, and cancel it (`?action=cancel`) |
+
+Every other route of the main API, a query included and every legacy `/projects/*` route with it, answers
+`403` with `reason: ROLE_NOT_SERVING`, and a route added later is refused until it is listed. A build process serves
+no query, but it does not narrow what a caller who reaches it may start: see
+[security-posture.md](security-posture.md#operating-model-a-microservice-behind-your-gateway).
+
+`servingApiEnabled` is deprecated. `servingApiEnabled: false`, as a config key, `PUBLISHER_SERVING_API_ENABLED` or
+`--no-serving-api-enabled`, is read as `role: admin` when it is the name that wins, with a warning that names
+`role`: where several names of it are set, a flag wins over a variable and a variable over the file, and the others
+warn that they are ignored. A `true` in any form only warns, since it is the default (`role: serve`). Given beside a `role` it disagrees with (`false` with `serve` or
+`build`, or `true` with `admin`), it fails startup, naming both; given beside one it agrees with, it only warns.
+Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
+
+A build process refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` whatever the admin port or `adminApiEnabled`, since it never holds the
+admin API's catalog credential, and warns at startup when `PUBLISHER_MCP_PORT` is set, since it binds no MCP server. A live boolean
+switch also reads `--switch=true` and `--switch=false`, as `--serving-api-enabled=false` reads; any other value after the `=`
+refuses startup, naming the flag.
 
 ## MCP settings (`mcp`)
 
@@ -1446,6 +1489,7 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
   `/api/v0/status` names each one under `.loadErrors`.
 - `url=` reads `localhost` when the server binds every interface (the default); a configured `--host`
   shows as itself.
+- `mcp=` is left out on a `role: build` process, which binds no MCP server.
 - If initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A startup failure outside
   initialization — a port already in use, say — crashes without either token.
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,

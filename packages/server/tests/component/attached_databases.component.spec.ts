@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterAll,
    afterEach,
@@ -10,7 +11,6 @@ import {
    describe,
    expect,
    it,
-   spyOn,
 } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
@@ -682,24 +682,23 @@ describe("createEnvironmentConnections - DuckDB", () => {
          // are recorded and answered; everything else runs for real.
          const statements: string[] = [];
          const original = DuckDBConnection.prototype.runSQL;
-         const runSQL = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: unknown[]
-         ) {
-            if (/snowflake/i.test(sql)) {
-               statements.push(sql);
-               return { rows: [], totalRows: 0 };
-            }
-            return (original as (...a: unknown[]) => unknown).call(
-               this,
-               sql,
-               ...rest,
-            );
-         } as typeof original);
+         const runSQL = spyOnDuckDB("runSQL").mockImplementation(
+            async function (
+               this: DuckDBConnection,
+               sql: string,
+               ...rest: unknown[]
+            ) {
+               if (/snowflake/i.test(sql)) {
+                  statements.push(sql);
+                  return { rows: [], totalRows: 0 };
+               }
+               return (original as (...a: unknown[]) => unknown).call(
+                  this,
+                  sql,
+                  ...rest,
+               );
+            } as typeof original,
+         );
          try {
             await createEnvironmentConnections(
                [

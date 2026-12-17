@@ -174,6 +174,13 @@ def model_views(out: pathlib.Path, queries: list[str], model: str = "history.mal
     """Each query through the history model over what R stored in `out`: one Publisher for the whole test run,
     started on first use and stopped when the run ends, serving one package whose rows are `out`'s. For the
     tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures."""
+    server, name = served(out)
+    return [server.rows(name, q, model) for q in queries]
+
+
+def served(out: pathlib.Path) -> tuple[Served, str]:
+    """The one Publisher of the test run (model_views), with what R stored in `out` as a fixture of its own:
+    (the server, the fixture's name). `server.use(name)` makes its rows the package's."""
     need_server(unittest.TestCase)
     if "server" not in _SHARED:
         import atexit
@@ -186,7 +193,7 @@ def model_views(out: pathlib.Path, queries: list[str], model: str = "history.mal
     _SHARED["n"] += 1
     name = f"r{_SHARED['n']}"
     server.fixtures[name] = store(out, _SHARED["root"] / name)
-    return [server.rows(name, q, model) for q in queries]
+    return server, name
 
 
 def check(config: pathlib.Path, root: pathlib.Path, env: dict[str, str] | None = None) -> tuple[int, str]:

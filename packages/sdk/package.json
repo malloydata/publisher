@@ -24,27 +24,51 @@
    },
    "exports": {
       ".": {
+         "import": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.es.js"
+         },
+         "require": {
+            "types": "./dist/index.d.cts",
+            "default": "./dist/index.cjs"
+         },
          "types": "./dist/index.d.ts",
-         "import": "./dist/index.es.js",
-         "require": "./dist/index.cjs",
          "default": "./dist/index.es.js"
       },
       "./client": {
+         "import": {
+            "types": "./dist/client-entry.d.ts",
+            "default": "./dist/client/index.es.js"
+         },
+         "require": {
+            "types": "./dist/client-entry.d.cts",
+            "default": "./dist/client/index.cjs"
+         },
          "types": "./dist/client-entry.d.ts",
-         "import": "./dist/client/index.es.js",
-         "require": "./dist/client/index.cjs",
          "default": "./dist/client/index.es.js"
       },
       "./builder": {
+         "import": {
+            "types": "./dist/builder-entry.d.ts",
+            "default": "./dist/builder/index.es.js"
+         },
+         "require": {
+            "types": "./dist/builder-entry.d.cts",
+            "default": "./dist/builder/index.cjs"
+         },
          "types": "./dist/builder-entry.d.ts",
-         "import": "./dist/builder/index.es.js",
-         "require": "./dist/builder/index.cjs",
          "default": "./dist/builder/index.es.js"
       },
       "./text": {
+         "import": {
+            "types": "./dist/text-entry.d.ts",
+            "default": "./dist/text/index.es.js"
+         },
+         "require": {
+            "types": "./dist/text-entry.d.cts",
+            "default": "./dist/text/index.cjs"
+         },
          "types": "./dist/text-entry.d.ts",
-         "import": "./dist/text/index.es.js",
-         "require": "./dist/text/index.cjs",
          "default": "./dist/text/index.es.js"
       },
       "./client/*": {
@@ -73,7 +97,7 @@
    },
    "scripts": {
       "build": "bun generate-api-types && bunx vite build",
-      "postbuild": "cp ../../node_modules/@malloydata/malloy-explorer/dist/malloy-explorer.css ./dist/malloy-explorer.css && echo '/* SDK Styles */\n@import \"./malloy-explorer.css\";' > ./dist/styles.css",
+      "postbuild": "cp ../../node_modules/@malloydata/malloy-explorer/dist/malloy-explorer.css ./dist/malloy-explorer.css && echo '/* SDK Styles */\n@import \"./malloy-explorer.css\";' > ./dist/styles.css && bun scripts/emit-cjs-types.mjs dist",
       "test": "bun test --path-ignore-patterns '**/*.isolated.spec.*' && bun run test:isolated",
       "test:isolated": "bun test ./src/components/ServerProvider.host.isolated.spec.tsx && bun run test:isolated:tile",
       "test:isolated:tile": "bun test ./src/components/Dashboard/DashboardTile.refetch.isolated.spec.tsx",
@@ -81,7 +105,7 @@
       "lint": "bunx eslint ./src ./test --fix",
       "format": "bunx prettier --write --parser typescript '**/*.{ts,tsx}'",
       "analyze": "bunx vite-bundle-visualizer",
-      "generate-api-types": "bunx openapi-generator-cli generate -i ../../api-doc.yaml -g typescript-axios -o src/client/"
+      "generate-api-types": "bun ../../scripts/generate-api-client.mjs --expect src/client/api.ts -- bunx openapi-generator-cli generate -i ../../api-doc.yaml -g typescript-axios -o src/client/"
    },
    "peerDependencies": {
       "@malloydata/malloy": "^0.0.442",
