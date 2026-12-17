@@ -19,6 +19,7 @@ import {
    refuseVersionDelete,
    VersionFilesMissingError,
 } from "../../errors";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { isConnectionFailure } from "../../storage/postgres/catalog_health";
@@ -146,6 +147,14 @@ export interface VersionHost<P> {
    /** Whether the package is a watch-mounted source directory. */
    isWatchMounted(packageName: string): Promise<boolean>;
    /**
+    * Refuse a package new to the environment whose name differs only in
+    * letter case from one it holds (SD-A6, 409
+    * `PACKAGE_NAME_CASE_CONFLICT`). Called under the package's lock, which
+    * is keyed by the folded name, so two first publishes of `Sales` and
+    * `sales` cannot both pass.
+    */
+   assertNoPackageCaseConflict(packageName: string): Promise<void>;
+   /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
     */
@@ -209,6 +218,11 @@ export interface VersionHost<P> {
    capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
+   /**
+    * Whether `loaded` is held to a contract this server captured (its
+    * publish's, or the one stored for it), not one read from a location.
+    */
+   holdsCapturedContract?(loaded: P): boolean;
    /**
     * Take `location` as the one `loaded` compiled against: a copy whose
     * contract equals the one there serves on, with no load
@@ -825,11 +839,12 @@ export class VersionService<P = unknown> {
          if (await this.isVersioned(packageName)) {
             return await this.publishStaged(staged, options, false);
          }
-         return await host.withPackageLock(packageName, () =>
-            host.holdingUnversionedReads(packageName, () =>
+         return await host.withPackageLock(packageName, async () => {
+            await host.assertNoPackageCaseConflict(packageName);
+            return host.holdingUnversionedReads(packageName, () =>
                this.publishStaged(staged, options, true),
-            ),
-         );
+            );
+         });
       } finally {
          // Committed or rolled back: a committed version is listed from its
          // row from here on.
@@ -1324,6 +1339,22 @@ export class VersionService<P = unknown> {
                      versionId,
                      loaded,
                      options.bindingRecord,
+                  );
+               }
+               // A copy held to a capture, now bound to a host's manifest
+               // naming no contract location, loads again, live, as a
+               // manifest bind's does (setManifestLocked); a load that fails
+               // leaves it bound in place.
+               if (
+                  newManifest &&
+                  options.contractLocation === undefined &&
+                  host.holdsCapturedContract?.(loaded) === true
+               ) {
+                  return this.loadSettingCaptureAside(
+                     packageName,
+                     versionId,
+                     loaded,
+                     version,
                   );
                }
                return loaded;
@@ -2107,6 +2138,23 @@ export class VersionService<P = unknown> {
          } else if (adopt && !residentLeft && resident !== undefined) {
             host.adoptContractLocation?.(resident, contractLocation);
          }
+         // A copy held to a contract this server captured, now bound to a
+         // host's manifest naming no contract location: the version is the
+         // host's from here, and a host's version is never held to a
+         // capture (docs/inputs.md, §2). It loads again, live, and serves in
+         // its place, so the capture is set aside now, not on its next load.
+         if (
+            contractLocation === undefined &&
+            manifestLocation !== null &&
+            host.holdsCapturedContract?.(loaded) === true
+         ) {
+            loaded = await this.loadSettingCaptureAside(
+               packageName,
+               versionId,
+               loaded,
+               current,
+            );
+         }
          return loaded;
       } catch (error) {
          // A copy this bind loaded that never served is released; the copy
@@ -2187,6 +2235,48 @@ export class VersionService<P = unknown> {
          // needed) that ran out of time answers as a load does: 504, now
          // that everything it changed is put back.
          throw loadTimeoutOf(error) ?? error;
+      }
+   }
+
+   /**
+    * Load `bound`'s version again, off the cache, and serve the new copy in
+    * its place: a manifest bind's copy that still serves the contract this
+    * server captured, which the new copy's load sets aside. Never throws: a
+    * load that fails (admission refused it, a model no longer compiles, a
+    * delete or an unload overtook it) leaves `bound` serving, bound in
+    * place, as a bind did before, until its next load. Called holding the
+    * version's lock.
+    */
+   private async loadSettingCaptureAside(
+      packageName: string,
+      versionId: string,
+      bound: P,
+      expected: Version,
+   ): Promise<P> {
+      const host = this.requireHost();
+      const generation = this.cache.generationOf(packageName, versionId);
+      let fresh: P | undefined;
+      try {
+         fresh = await this.loadOffCache(packageName, versionId);
+         await this.replaceCopy(
+            packageName,
+            versionId,
+            fresh,
+            generation,
+            expected,
+            { afterUnload: "refuse" },
+         );
+         return fresh;
+      } catch (error) {
+         if (fresh !== undefined) {
+            host.discardUnservedCopy?.(packageName, versionId, fresh);
+            host.releaseVersion(packageName, versionId, fresh);
+         }
+         logger.warn(
+            "A version bound to a host's manifest could not load again without the contract this server captured; the copy bound in place serves until its next load",
+            { packageName, versionId, code: errorCodeOf(error) },
+         );
+         return bound;
       }
    }
 

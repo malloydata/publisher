@@ -575,6 +575,25 @@ interface MovedTable {
 }
 
 /**
+ * Whether `tableName` on `connection` lives in a DuckLake catalog, decided as
+ * a catalog read of its columns decides it ({@link ducklakeTablesOf}): a
+ * database build into one stores a 128-bit integer as DECIMAL(38,0), which
+ * DuckLake keeps exactly, where it would store it as a DOUBLE.
+ */
+export async function isDuckLakeTable(
+   connection: ReadConnection,
+   tableName: string,
+): Promise<boolean> {
+   const parts = TablePath.parts(tableName, connection.dialectName);
+   if (!parts) return false;
+   const batches = nativeTypeCatalogBatches(
+      [{ key: tableName, parts }],
+      connection.dialectName,
+   );
+   return (await ducklakeTablesOf(connection, batches)).has(tableName);
+}
+
+/**
  * The keys of `tables` that live in a DuckLake catalog. Every table of a
  * `ducklake` connection does; on a DuckDB connection, a table does when its
  * catalog (its path's first part, else the session's current database) is

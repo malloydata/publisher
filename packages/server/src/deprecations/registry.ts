@@ -31,92 +31,6 @@ const SLIP_TO_0_28 = {
 
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
-   {
-      id: "environment-reload",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm: "`GET /api/v0/environments/{env}?reload=true`",
-      replacement:
-         "none: v1 has no environment reload; reload a package with `GET …/packages/{pkg}?reload=true`",
-      stage: "accepted",
-      deprecatedIn: "0.12.6",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "environment_reload",
-            countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/api-overview.md",
-   },
-   {
-      id: "storage-destination-routes",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm:
-         "`GET …/environments/{env}/storageDestinations/{d}/schemas/{s}/tables` and `POST …/storageDestinations/{d}/fileCleanups`",
-      replacement:
-         "the admin API's catalog resources (`/catalogs/{c}/schemas/{s}/tables[/{t}]`, `DELETE /catalogs/{c}/snapshots`)",
-      stage: "accepted",
-      deprecatedIn: "0.10.1",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "storage_destination_routes",
-            countedAt:
-               "each request (routes/storage_destinations.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "console-alias",
-      kind: "deprecation",
-      surface: "console",
-      oldForm: "Console `…/dashboards/<name>` and `…/notebooks/<name>` routes",
-      replacement: "the report's own path",
-      stage: "accepted",
-      deprecatedIn: "0.9.8",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "console_alias",
-            countedAt:
-               "each Console page load on an alias of a report (service/legacy_report_views.ts)",
-         },
-      ],
-      docs: "docs/reports.md",
-   },
-   {
-      id: "preaggregate-annotation",
-      kind: "tombstone",
-      surface: "annotation",
-      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
-      replacement:
-         "`#(rollup)`; 0.27.0 deletes the exact-rewrite generator, and a generic refusal read from this register stays",
-      stage: "refused",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "refused: the package fails to load, which is its own signal",
-      docs: "docs/preaggregation.md",
-   },
-   {
-      id: "model-path-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`modelPath` on the model response",
-      replacement: "`path`",
-      stage: "accepted",
-      deprecatedIn: "0.9.15",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/api-overview.md",
-   },
 
    // ── Gated on Credible's service, targeting 0.27.0 ─────────────────────────
    {
@@ -526,7 +440,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "setting",
       oldForm:
-         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the 11 `today:` readings",
+         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the `today:` readings of 9 settings",
       replacement:
          "the derived `PUBLISHER_*` variable, `--kebab` flag and file key",
       stage: "warns",
@@ -560,7 +474,7 @@ export const DEPRECATIONS = [
       removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
-         "read by nothing: startup warns about each one set, and a retired flag fails startup",
+         "read by nothing: startup warns about each one set, a flag with or without its value, and never fails on one, but for `servingApiEnabled` set to neither true nor false",
       docs: "docs/configuration.md",
    },
    {
@@ -685,6 +599,21 @@ export const DEPRECATIONS = [
          },
       ],
       docs: "docs/publisher-v1.md",
+   },
+   {
+      id: "preaggregate-annotation",
+      kind: "guard",
+      surface: "annotation",
+      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
+      replacement:
+         '`#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), or remove a `#@ -preaggregate` line',
+      stage: "refused",
+      deprecatedIn: "0.15.0",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "refused permanently: the package fails to load (`preaggregate-retired`), which is its own signal; 0.27.0 removed the exact `#(rollup)` rewrite",
+      docs: "docs/preaggregation.md",
    },
    {
       id: "permanent-guards",

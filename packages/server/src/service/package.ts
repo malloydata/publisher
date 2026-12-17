@@ -327,7 +327,6 @@ import {
    JOIN_BYPASS,
    joinBypasses,
 } from "./join_bypass";
-import { type ReportViewPackage } from "./legacy_report_views";
 import {
    recordDeprecatedManifestKeys,
    recordSkillsDirNotRead,
@@ -754,7 +753,7 @@ interface ReloadAllModelsOptions {
    refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
-export class Package implements LoadGatedPackage, ReportViewPackage {
+export class Package implements LoadGatedPackage {
    private readonly environmentName: string;
    private packageName: string;
    private packageMetadata: ApiPackage;
@@ -4949,6 +4948,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             connection,
             refresh: this.refreshesUpstreamSchemas,
             extractBound,
+            packageName: this.packageName,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4961,6 +4961,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               connection,
               refresh: false,
               extractBound,
+              packageName: this.packageName,
            })
          : {};
       return Object.fromEntries(
@@ -6848,11 +6849,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
       }
       return warnings;
-   }
-
-   /** The path of every served report, of either layout, in path order. */
-   public servedReportPaths(): IterableIterator<string> {
-      return this.reports.keys();
    }
 
    /** Whether discovery made this file a served report, of either layout. */

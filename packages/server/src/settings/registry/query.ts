@@ -102,7 +102,7 @@ export const query = [
       // `snowflake` extension reads it from the process environment
       // (adbc-shim/shim.c), where neither a flag nor the file ever lands, so
       // either would tag live queries and not builds. fileForbidden drops the
-      // file key (a value there is reported and ignored), noFlag the flag.
+      // file key (a value there fails startup), noFlag the flag.
       fileForbidden: true,
       noFlag: true,
       description:
