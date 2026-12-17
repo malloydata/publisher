@@ -328,9 +328,12 @@ There is no directory scan: a package on disk serves only once it is registered.
   An Azure Blob URL (`https://<account>.blob.core.windows.net/<container>/<blob>.zip`) with a SAS query is
   such a signed link, and installs and binds the same way, with the same recording without the query. One with no
   query is read as the server's own Azure identity (see [configuration.md](configuration.md#bring-your-own-config)).
-  A package's own `publisher.json` never names an `https://` `manifestLocation`: a package fetched from a
-  remote location that does is refused (`400`), since the server would request that URL at every load. Only a
-  request to this server names one, and a local directory is the operator's own.
+  An `https://` manifest (any but an Azure Blob URL read as the server's own identity) binds to a published
+  version only, and only a request to this server names it: a publish, `PUT …/manifest` or the versioned
+  `PATCH`. A package's own `publisher.json` never causes a fetch of one: a version binds the manifest its
+  request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
+  one answers `400`, "publish a version; https manifests bind to versions"; one in its `publisher.json` is
+  logged, the package serves live and reports `bind_failed` with a `content-manifest-not-bound` warning).
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
   download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
@@ -345,34 +348,28 @@ There is no directory scan: a package on disk serves only once it is registered.
 ### A signed link after a restart
 
 Publisher keeps no signature. It records a signed link's location without its userinfo, query and
-fragment, and keeps the manifest a signed request read in memory only: a reload or an unload under
-memory pressure binds from that copy, and deleting the package or version drops it. A restart, an archive, an
-eviction (the kept copies are not counted by the memory governor: a credentialed copy has a bound of its own, 1,024, apart from the 256 ordinary last-bound ones, and every kept copy of an environment together is held to 256 MiB, each counted by its size as fetched, the ordinary ones going first, and only a credentialed bind evicts a credentialed copy) or a
-first signed bind that failed transiently leaves none, and a signed read that failed is never retried by reading
-the bare URL: the binding stays `bind_failed` until the host binds again.
+fragment, and keeps the manifest a signed request read in memory only, and may drop it: a reload or an unload
+under memory pressure binds from that copy while it is kept, and deleting the package or version drops it. A restart, an
+archive, an eviction or a first signed bind that failed transiently leaves none, and a signed read that failed is never
+retried by reading the bare URL: the binding stays `bind_failed` until the host binds again.
 
-**After a restart, a version or package bound from a signed link must be bound again by the host with a
-fresh link.** What the server does meanwhile is a fallback, not part of the contract, and a later release may
-refuse it instead (for example, once installs record that they were signed). Today a lazy load reads the bare
-recorded URL: a host that needs the signature refuses it and the version serves live, and one that does not
-binds what the URL serves. A package installed from a signed `.zip` is refused a reload or a restore that
-would fetch it again ("publish it again": `424` `PACKAGE_RELOAD_UNAVAILABLE`, on a reload and on a restore alike). An Azure SAS link's
-recorded location is the bare blob URL, so a restore reads it through the server's Azure identity when it has one
-with access, and answers the files-missing `424` (no `reason`) when the fetch fails; a manifest read with no
-identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
+**After a restart, a version bound from a signed link must be bound again by the host with a
+fresh link, and so must one whose binding reports `bind_failed`.** What the server does meanwhile is a fallback, not
+part of the contract, and a later release may refuse it instead (for example, once installs record that they were
+signed). Today a lazy load reads the bare recorded URL: a host that needs the signature refuses it and the version
+serves live, and one that does not binds what the URL serves. A version installed from a signed `.zip` is not fetched
+again to restore its files: the restore answers the files-missing `424` (no `reason`), "installed from an https URL:
+publish it again", as an Azure SAS link's does (its recorded location is the bare blob URL, which a restore reads through
+the server's Azure identity when it has one with access, and answers that `424` when the fetch fails). A manifest read with
+no identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
-One rule covers every route (the versioned and the unversioned `PATCH`, and `PUT …/manifest`): naming the recorded
-`https://` `manifestLocation` of the package or version again, with no query, fragment or userinfo, is an echo, and
-asks for no change. (A scheme or host in another case is the same location.) When the manifest was bound from a
-signed link the server kept, it binds that copy and reads nothing in process. Any other echo reads the recorded URL,
-and when that read fails, whatever the failure (the host refuses it or holds nothing there, it cannot be reached or
-times out, an Azure read finds no identity, or the bytes are not a manifest), the request is answered unchanged, with
-its other fields applied, and the server logs one warning naming the failure's class and the redacted location. A
-fresh signed link to the recorded object is not an echo but a request to read it, so a read of it that fails answers
-as for a new location (`400` or `503`), as does a `PUT` that also names a `contractLocation` or a `bindingRecord`,
-which asks for more than an echo. A bind that failed after it began to apply, and an echo of a `gs://`, `s3://` or
-local location, answer as for a new location. To bind a rebuilt manifest, send a fresh signed link, or a different
-location.
+`PUT …/versions/{version}/manifest` reads the location it is sent, every time: naming a recorded location again that the
+server can no longer read unsigned (after a restart, say) answers as any read the host refuses (`400` or `503`), and a
+fresh signed link reads and binds. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
+sent back unchanged: an `https://` location equal to the recorded one, with no query, fragment or userinfo and not an Azure
+Blob URL read as the server's identity, is no change. Nothing is read, its other fields apply, and the binding stays as it
+is. Any other location, a fresh signed link, and a `gs://`, `s3://`, `file://`, path or Azure identity one even when equal, is
+read as before. To bind a rebuilt manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 
@@ -503,7 +500,7 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
 
 An earlier release with package versioning turned off installed a package from a `location` in
 place instead of publishing a version. Such a package keeps serving, and a reload re-fetches it
-from that location (bar an https `.zip`, whose recorded location holds no signature: [publish it again](#a-signed-link-after-a-restart)): the server downloads it, compiles the new copy beside the one that is
+from that location: the server downloads it, compiles the new copy beside the one that is
 serving, and swaps it in; the previous copy answers queries until the swap. A `PATCH` no longer
 installs a different `location` over it, or over a package registered from a directory: it
 answers 409 with `reason` `PACKAGE_NOT_VERSIONED`, and the package keeps serving as it was. To
@@ -520,21 +517,19 @@ follow from how an install is recorded:
 - A `PATCH` whose `location` equals the recorded one is a metadata update. Nothing is fetched or
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
-  fetch the same location again, reload the package; a package installed from an https `.zip` URL
-  is refused that reload (`424` `PACKAGE_RELOAD_UNAVAILABLE`), since its recorded location holds no signature: publish it again with a fresh URL.
+  fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
   `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
   expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
   could not be reached or the bind failed on a transient database error (send it again shortly), and
-  otherwise 500; nothing of that `PATCH` is applied (except that an echo of the recorded `https://`
-  manifest whose read fails is answered unchanged with its other fields applied, as above): `publisher.json` and the
+  otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied
   to (or, naming a location that copy was not installed from, refused for) whichever copy that
   load leaves resident. So it lands on the copy being installed, or, if the install failed, on the
   copy that is still serving.
-- A reload of an installed package re-fetches from the recorded location (except an https `.zip`'s, above) and re-applies the
+- A reload of an installed package re-fetches from the recorded location and re-applies the
   manifest binding it had. Everything else, the description, `explores`, policy, is what the
   re-fetched `publisher.json` declares.
 

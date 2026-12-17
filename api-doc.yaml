@@ -2270,9 +2270,7 @@ paths:
             `PackageManifestError`), or a `reload=true` of an unversioned package
             could not fetch its location again: `reason` `PACKAGE_FETCH_FAILED`
             when the location answered no (nothing there, or its request or
-            credential was refused), or `PACKAGE_RELOAD_UNAVAILABLE` when the
-            package was installed from an `https://` `.zip`, whose recorded
-            location holds no signature: publish it again with a fresh link.
+            credential was refused).
           content:
             application/json:
               schema:
@@ -2345,17 +2343,21 @@ paths:
         refused the read, 422 when what is there is not a build manifest, 503 with `Retry-After: 5`
         when the location could not be reached or it failed on a transient database error (the
         database had no session to read the tables it binds, say; send it again shortly), and
-        otherwise 500. On a versioned package nothing of the PATCH is applied then, and on an
-        unversioned one its metadata and publisher.json stay as they were; the package serves
-        what it served before, the manifest it had bound or, with none, live (or this server's
-        own store, where the server restores unversioned packages from it).
+        otherwise 500. The binding stays as it was then: the package serves what it served before,
+        the manifest it had bound or, with none, live (or this server's own store, where the
+        server restores unversioned packages from it). A `description` the PATCH sets on a
+        versioned package is written before the bind and stays; on an unversioned one its
+        metadata and publisher.json stay as they were.
 
-        The one exception is an echo: naming the recorded `https://` location again, with no
-        query, fragment or userinfo, asks for no change, and when its read fails, whatever the
-        failure, the request answers 200 with the package as it is served. The PATCH's other
-        fields are applied (on an unversioned package they are written; on a versioned one a
-        `description` is, as for any PATCH). A fresh signed link to the recorded object is not an
-        echo but a request to read it, and is refused as above.
+        An `https://` manifest (any but an Azure Blob URL with no query, which is read as the
+        server's own Azure identity) binds to a version only. On a package with no versions a
+        PATCH that names one answers 400, "publish a version; https manifests bind to
+        versions", before anything is read or written. On a versioned package, naming the
+        `https://` location `latest` is already bound to, with no query, fragment or userinfo,
+        asks for no change: nothing is read, the PATCH's other fields apply, and the binding
+        stays as it is. A fresh signed link, and any other location (a `gs://`, `s3://`,
+        `file://`, path or Azure identity one included even when it equals the recorded one),
+        is read and refused as above when it cannot be bound.
         A manifest that binds with some of its tables declined (one the warehouse does not hold,
         say) is not a failure: it answers 200, and those sources answer live.
 
@@ -2375,8 +2377,7 @@ paths:
         `PACKAGE_NOT_VERSIONED`), and nothing of the request is applied: publish that location
         as a version instead (`create-package` with the `location`, and a semantic `version` in
         its publisher.json). A `location` equal to the installed one is a metadata update, and a
-        reload fetches that location again (bar an `https://` `.zip`, whose recorded location holds
-        no signature: that reload is refused with 424 `PACKAGE_RELOAD_UNAVAILABLE`, publish it again).
+        reload fetches that location again.
 
         A supplied `materialization` block REPLACES the one on disk, so re-send every
         field of it you want to keep. Two exceptions are preserved when omitted:
@@ -2961,13 +2962,11 @@ paths:
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
-        Naming the version's recorded `https://` location again, with no query, fragment or
-        userinfo and with no `contractLocation` or `bindingRecord`, is an echo, which asks for no
-        change: when its read fails, whatever the failure, it answers 200 with the version as it is
-        served, and the server logs one warning (docs/packages.md, "A signed link after a restart").
-        A fresh signed link to the recorded object, or an echo that also names a
-        `contractLocation` or a `bindingRecord`, is not an echo: a failed read of it is refused
-        as for any other location, and the contract location is put back.
+        The location is read every time it is sent, including a recorded `https://` one named
+        again: after a restart, which leaves a signed link's bare URL unreadable, such a request
+        is refused as any read the host refuses is, and a fresh signed link reads and binds
+        (docs/packages.md, "A signed link after a restart"). A failed read puts the contract
+        location back.
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.
@@ -8760,11 +8759,14 @@ components:
             Where the externally-computed manifest for this package is: a gs://
             or s3:// URI, an https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once by the
-            request that names it. An unload or a reload binds the copy the
-            server kept, without reading the URL; after a restart the host
-            must bind it again with a fresh link, and reading the bare
-            recorded URL until then is a fallback, not a guarantee: see
-            docs/packages.md, "A signed link after a restart"), a file:// URL, or
+            request that names it. An https:// manifest, an Azure Blob URL with
+            no query apart, binds to a published version only, named by a
+            request; a package with no versions does not bind one. An unload
+            or a reload binds the copy the server kept, without reading the
+            URL, while it is kept; after a restart the host must bind it again
+            with a fresh link, and reading the bare recorded URL until then is
+            a fallback, not a guarantee: see docs/packages.md, "A signed link
+            after a restart"), a file:// URL, or
             an absolute path on this server (a mounted volume).
             On (re)load the publisher reads it and binds persist references
             (sourceEntityId -> physicalTableName). Null = serve live. A
@@ -9380,6 +9382,10 @@ components:
             `simulation-manifest-bound`: a package or version whose
             `manifestLocation` simulated materialization left unbound,
             its manifest never fetched, so it serves live (`warn`).
+            `content-manifest-not-bound`: a package with no versions
+            whose own publisher.json names an `https://` `manifestLocation`,
+            which it never binds from its content, so it serves live and
+            reports `bind_failed` (`warn`).
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a
             query reading that join beside other aggregates is answered
@@ -13977,9 +13983,9 @@ components:
             extract (not a zip, corrupt, or holding a symbolic link). A tree with
             no publisher.json is a 400 with no reason on an install with no
             versions, and PACKAGE_VERSION_MISSING (400) on a versioned publish:
-            branch on the reason returned. A reload of a package installed from
-            an `https://` `.zip` is PACKAGE_RELOAD_UNAVAILABLE (424): publish it
-            again.
+            branch on the reason returned. The files of a version installed from
+            an `https://` `.zip` are not fetched again to restore them: that is
+            the files-missing 424 (no reason), "publish it again".
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -14437,7 +14443,7 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND,
-            PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, PACKAGE_RELOAD_UNAVAILABLE, INVALID_REQUEST,
+            PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
