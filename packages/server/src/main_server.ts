@@ -863,13 +863,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // only folder, instead of being refused again.
       void Promise.all([
          environmentStore.finishedInitialization,
-         whenListening([mainServer, mcpServer, ...otherServers]),
+         whenListening([
+            mainServer,
+            ...(mcpServer ? [mcpServer] : []),
+            ...otherServers,
+         ]),
       ]).then(() => {
          if (!environmentStore.storeRowsMissing) return;
          process.exitCode = 1;
          void drainAndShutdown(
             mainServer,
-            mcpServer,
+            mcpServer ?? null,
             // Nothing was served, so nothing to drain or wait out.
             0,
             0,
