@@ -309,6 +309,12 @@ components:
         says why), or `cancelled` when a cancel reached it.
       type: object
       required: [type, outcome]
+      if:
+        properties:
+          outcome:
+            const: failed
+      then:
+        required: [code]
       properties:
         type:
           const: finished

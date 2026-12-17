@@ -344,7 +344,7 @@ def is_type(value, kind):
 
 
 def violations(schema, value, path="$"):
-    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, const, enum, type, pattern, minimum, required, properties, items."""
+    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, if/then, const, enum, type, pattern, minimum, required, properties, items."""
     if "$ref" in schema:
         return violations(schemas()[schema["$ref"].rsplit("/", 1)[1]], value, path)
     if "oneOf" in schema:
@@ -371,6 +371,8 @@ def violations(schema, value, path="$"):
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             found += violations(schema["items"], item, f"{path}[{index}]")
+    if "if" in schema and not violations(schema["if"], value, path):
+        found += violations(schema.get("then", {}), value, path)
     return found
 
 
@@ -381,6 +383,18 @@ class RequiredTests(unittest.TestCase):
         self.assertIsNotNone(shutil.which("uv"), "uv must be on PATH, so the child starts from its own header")
         for name in ("pydantic", "pandas"):
             self.assertTrue(importable(name), f"{name} must be importable, so the item-kind tests run")
+
+
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
+class ContractSchemaTests(unittest.TestCase):
+    def test_a_finished_event_carries_a_code_exactly_when_it_failed(self):
+        def found(event):
+            return violations({"$ref": "#/components/schemas/RunEvent"}, event)
+
+        self.assertEqual(found({"type": "finished", "outcome": "done"}), [])
+        self.assertEqual(found({"type": "finished", "outcome": "cancelled"}), [])
+        self.assertEqual(found({"type": "finished", "outcome": "failed", "code": "source-error"}), [])
+        self.assertNotEqual(found({"type": "finished", "outcome": "failed"}), [])
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
