@@ -78,6 +78,7 @@ async function slotsReach(count: number, ms = 2000): Promise<number> {
 function storeWithQueryOn(hold: Promise<void>) {
    const model = {
       carriesReportTag: () => false,
+      assertFileOnSurface: () => {},
       runQuery: async () => {
          await hold;
          throw new Error("SQL execution canceled");
