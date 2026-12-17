@@ -106,7 +106,12 @@ export function registerApiRoutes(
 function registerStatusAndThemeRoutes(
    app: express.Express,
    apiPrefix: string,
-   { environmentStore, themeStore, themeController }: AppServices,
+   {
+      environmentStore,
+      themeStore,
+      themeController,
+      watchModeController,
+   }: AppServices,
 ): void {
    app.get(
       `${apiPrefix}/status`,
@@ -124,7 +129,14 @@ function registerStatusAndThemeRoutes(
          const theme = themeStore.isReady()
             ? await themeStore.get()
             : undefined;
-         return { ...status, theme: theme ?? {} };
+         // The Console's answer to "is this environment watched": absent
+         // when nothing is.
+         const watch = watchModeController.current();
+         return {
+            ...status,
+            theme: theme ?? {},
+            ...(watch.enabled && { watchedEnvironment: watch.environmentName }),
+         };
       }),
    );
 

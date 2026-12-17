@@ -7,8 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 /**
  * Whether `environmentName` is the environment the server watches, which
  * mounts its packages from their source folders: undefined until the server
- * answers. A server that cannot say (an older one, a failed request) counts as
- * watching nothing.
+ * answers. It reads `watchedEnvironment` on `GET /status`; a server that
+ * cannot say (an older one, a failed request) counts as watching nothing.
  *
  * It asks only while `enabled` (the Code view or the package page is open),
  * and asks again each time it is enabled: an answer kept from earlier is not
@@ -24,10 +24,14 @@ export function useWatchedEnvironment(
       queryKey: ["watchStatus", server],
       queryFn: async () => {
          try {
-            const response = await apiClients.watchMode.getWatchStatus();
-            return response.data;
+            const response = await apiClients.publisher.getStatus();
+            return {
+               watchedEnvironment: (
+                  response.data as { watchedEnvironment?: string }
+               ).watchedEnvironment,
+            };
          } catch {
-            return { enabled: false, environmentName: undefined };
+            return { watchedEnvironment: undefined };
          }
       },
       enabled,
@@ -36,8 +40,7 @@ export function useWatchedEnvironment(
    });
    if (!enabled || isPending || isFetching) return undefined;
    return (
-      data?.enabled === true &&
       environmentName !== undefined &&
-      data.environmentName === environmentName
+      data?.watchedEnvironment === environmentName
    );
 }
