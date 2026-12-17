@@ -477,6 +477,58 @@ describe("a package published from a signed https .zip", () => {
       expect(logText()).not.toContain(SIGNATURE);
    });
 
+   it("answers an unversioned PATCH that echoes back an https manifest the host refuses unsigned (after a restart) unchanged, other fields applied", async () => {
+      await env.installPackage(
+         PKG,
+         async (stagingPath) => {
+            fs.mkdirSync(stagingPath, { recursive: true });
+            fs.writeFileSync(
+               path.join(stagingPath, "publisher.json"),
+               JSON.stringify({ name: PKG, manifestLocation: NAMED_MANIFEST }),
+            );
+         },
+         { update: { name: PKG } },
+      );
+      const patched = await controller.updatePackage(ENV_NAME, PKG, {
+         name: PKG,
+         description: "echoed",
+         manifestLocation: NAMED_MANIFEST,
+      });
+      expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
+      expect(patched.description).toBe("echoed");
+      expect(
+         JSON.parse(
+            fs.readFileSync(path.join(envPath, PKG, "publisher.json"), "utf-8"),
+         ),
+      ).toMatchObject({ manifestLocation: NAMED_MANIFEST });
+   });
+
+   it("still answers 503 to an unversioned echo of an https manifest whose host is unreachable", async () => {
+      await env.installPackage(
+         PKG,
+         async (stagingPath) => {
+            fs.mkdirSync(stagingPath, { recursive: true });
+            fs.writeFileSync(
+               path.join(stagingPath, "publisher.json"),
+               JSON.stringify({
+                  name: PKG,
+                  manifestLocation: `${SIGNED_ORIGIN}/limited.zip`,
+               }),
+            );
+         },
+         { update: { name: PKG } },
+      );
+      const error = await controller
+         .updatePackage(ENV_NAME, PKG, {
+            name: PKG,
+            manifestLocation: `${SIGNED_ORIGIN}/limited.zip`,
+         })
+         .catch((err: unknown) => err as Error);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
+   });
+
    it("refuses a relative manifestLocation on an unversioned PATCH, as on a version", async () => {
       await env.installPackage(
          PKG,

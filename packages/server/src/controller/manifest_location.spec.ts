@@ -4,10 +4,11 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { BadRequestError } from "../errors";
+import { BadRequestError, ManifestBindFailedError } from "../errors";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
 import {
    isManifestLocation,
+   isUnreadableEcho,
    versionManifestRequest,
 } from "./manifest_location";
 
@@ -196,5 +197,75 @@ describe("a signed https manifest location", () => {
 
    it("is refused when it names no host", () => {
       expect(() => versionManifestRequest("https://")).toThrow(BadRequestError);
+   });
+});
+
+describe("isUnreadableEcho", () => {
+   const BARE = "https://h.example.com/m.json";
+   const AZURE = "https://acct.blob.core.windows.net/c/m.json";
+   const failed = (
+      cause: unknown,
+      problem?: "not_found" | "invalid",
+      fetchFailure?: "refused" | "unreachable",
+   ) =>
+      new ManifestBindFailedError(
+         BARE,
+         cause,
+         false,
+         problem,
+         false,
+         fetchFailure,
+      );
+
+   it.each([
+      [
+         "an https location the host refuses",
+         BARE,
+         failed(null, undefined, "refused"),
+      ],
+      ["an https location that holds nothing", BARE, failed(null, "not_found")],
+      [
+         "an Azure location the identity is refused",
+         AZURE,
+         failed(null, undefined, "refused"),
+      ],
+      [
+         "an Azure location with no server identity",
+         AZURE,
+         failed(
+            Object.assign(new Error("no identity"), {
+               name: "CredentialUnavailableError",
+            }),
+         ),
+      ],
+   ])("is one for %s", (_label, location, error) => {
+      expect(isUnreadableEcho(location, error)).toBe(true);
+   });
+
+   it.each([
+      ["an unreachable host", BARE, failed(null, undefined, "unreachable")],
+      ["a manifest that is not valid", BARE, failed(null, "invalid")],
+      [
+         "a missing server identity on a location that is not Azure",
+         BARE,
+         failed(
+            Object.assign(new Error("x"), {
+               name: "CredentialUnavailableError",
+            }),
+         ),
+      ],
+      [
+         "a gs:// location the host refuses",
+         "gs://b/m.json",
+         failed(null, undefined, "refused"),
+      ],
+      [
+         "a file:// location that has gone",
+         "file:///m.json",
+         failed(null, "not_found"),
+      ],
+      ["a failure that is no bind's", BARE, new Error("boom")],
+   ])("is not one for %s", (_label, location, error) => {
+      expect(isUnreadableEcho(location, error)).toBe(false);
    });
 });

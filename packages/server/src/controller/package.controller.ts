@@ -35,7 +35,6 @@ import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    InputsRefusedError,
-   ManifestBindFailedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -52,7 +51,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import type { ManifestPreread } from "../service/materialization";
-import { isAzureBlobURL, isHttpsArchiveURL } from "../service/package_sources";
+import { isHttpsArchiveURL } from "../service/package_sources";
 import { formatPublishRejections } from "../service/publish_checks";
 import { refuseUnderSimulation } from "../service/simulation";
 import {
@@ -62,6 +61,7 @@ import {
 import type { VersionService } from "../service/versions/version_service";
 import {
    isManifestLocation,
+   isUnreadableEcho,
    versionManifestRequest,
 } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
@@ -1128,9 +1128,23 @@ export class PackageController {
            : { ...body, manifestLocation: manifest.location };
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.
-      const result = await environment.updatePackage(packageName, applied, {
-         admit: (update, resident) => admitPatch(packageName, update, resident),
-         manifestPreread: manifest.preread,
+      const update = (fields: typeof applied, preread = manifest.preread) =>
+         environment.updatePackage(packageName, fields, {
+            admit: (change, resident) =>
+               admitPatch(packageName, change, resident),
+            manifestPreread: preread,
+         });
+      const storedManifest = target.getPackageMetadata().manifestLocation;
+      const result = await update(applied).catch((error: unknown) => {
+         // An echo of the stored https manifest whose bare URL cannot be read (a signed link, after a restart): the refused bind changed nothing, so the other fields apply alone.
+         if (
+            typeof body.manifestLocation === "string" &&
+            body.manifestLocation === storedManifest &&
+            isUnreadableEcho(body.manifestLocation, error)
+         ) {
+            return update(unechoed, undefined);
+         }
+         throw error;
       });
 
       return result;
@@ -1260,18 +1274,11 @@ export class PackageController {
             );
          } catch (error) {
             // Nothing in memory says the echo was signed (a restart, an archive
-            // or an eviction forgot it), and the host refuses the bare URL: the
+            // or an eviction forgot it), and the bare URL cannot be read: the
             // refused bind put the binding back, so the echo changes nothing.
-            // Only an https link loses a signature; a gone gs://, s3://, Azure
-            // or file:// manifest is the caller's to hear about.
-            const refused =
-               error instanceof ManifestBindFailedError &&
-               (error.fetchFailure === "refused" ||
-                  error.problem === "not_found");
-            const signable =
-               manifestLocation.startsWith("https://") &&
-               !isAzureBlobURL(manifestLocation);
-            if (!echoes || !signable || !refused) throw error;
+            if (!echoes || !isUnreadableEcho(manifestLocation, error)) {
+               throw error;
+            }
          }
       }
       return environment.describePackage(loaded);

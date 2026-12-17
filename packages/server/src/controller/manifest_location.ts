@@ -3,9 +3,13 @@
 
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { BadRequestError } from "../errors";
+import { BadRequestError, ManifestBindFailedError } from "../errors";
 import { redactLocation } from "../redaction";
-import { isAzureBlobObject, isAzureIdentityURL } from "../service/azure_blob";
+import {
+   isAzureBlobObject,
+   isAzureBlobURL,
+   isAzureIdentityURL,
+} from "../service/azure_blob";
 import {
    fetchManifestEntries,
    type ManifestPreread,
@@ -80,4 +84,28 @@ export function versionManifestRequest(value: unknown): ManifestRequest {
          read: (options) => fetchManifestEntries(sent, options),
       },
    };
+}
+
+/**
+ * Whether `error` is a bind of `location`, which a PATCH echoed back from what
+ * it stores, failing only because the bare URL cannot be read. An https link
+ * (an Azure SAS one too) is stored without its signature, so after a restart
+ * its echo reads the bare URL: the host refuses it, or an Azure one finds no
+ * server identity. Such an echo changes nothing; every other failure is the
+ * caller's to hear about.
+ */
+export function isUnreadableEcho(location: string, error: unknown): boolean {
+   if (
+      !/^https:/i.test(location) ||
+      !(error instanceof ManifestBindFailedError)
+   ) {
+      return false;
+   }
+   return (
+      error.fetchFailure === "refused" ||
+      error.problem === "not_found" ||
+      (isAzureBlobURL(location) &&
+         (error.cause as Error | undefined)?.name ===
+            "CredentialUnavailableError")
+   );
 }
