@@ -4921,6 +4921,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             connection,
             refresh: this.refreshesUpstreamSchemas,
             extractBound,
+            packageName: this.packageName,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4933,6 +4934,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               connection,
               refresh: false,
               extractBound,
+              packageName: this.packageName,
            })
          : {};
       return Object.fromEntries(

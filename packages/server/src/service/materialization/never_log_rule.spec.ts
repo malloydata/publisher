@@ -24,7 +24,10 @@ const ERR = String.raw`(?:\w*(?:[eE]rr|[cC]ause)\w*(?<![cC]odes?)|e|ex)`;
  * any form (`error`, `{ err }`, `reason: err`, `result.error`) or as a
  * positional argument,
  * or as text (`String(err)`, `${err}`, `err.toString()`,
- * `JSON.stringify(err)`), or what it wraps (`.cause`).
+ * `JSON.stringify(err)`), or what it wraps (`.cause`), or a failure's
+ * `detail` held in a variable (`{ detail }`, `detail: read.detail`): by
+ * convention a driver's message, redacted or not, carried for a reading or a
+ * response and never for a log. A `detail` written as a literal is prose.
  */
 const RAW_ERROR = new RegExp(
    [
@@ -41,6 +44,8 @@ const RAW_ERROR = new RegExp(
       String.raw`JSON\.stringify\(\s*${ERR}\s*[,)]`,
       String.raw`\binspect\(\s*${ERR}\b`,
       String.raw`\.cause\b`,
+      String.raw`[{,]\s*detail\s*[,}]`,
+      String.raw`\bdetail:\s*(?!["'\x60\s])`,
       // A field whose value is a property holding an error (`result.error`),
       // not a type (`as NodeJS.ErrnoException`) or a code's argument.
       String.raw`\w+:\s*[\w.]+\.(?=[a-z])${ERR}\s*[,}]`,
@@ -209,6 +214,10 @@ describe("materialization logs an error's code, never its text", () => {
          "logger.warn('x', { detail: inspect(err) })",
          "logger.warn('x', { detail: util.inspect(error) })",
          "logger.warn('x', { error: variant.error })",
+         "logger.warn('x', { table, detail })",
+         "logger.warn('x', { ...(detail !== undefined ? { detail } : {}) })",
+         "logger.warn('x', { detail: read.detail })",
+         "logger.warn('x', { detail: redacted })",
       ];
       expect(raw.filter((t) => !RAW_ERROR.test(t))).toEqual([]);
       expect(
@@ -232,6 +241,8 @@ describe("materialization logs an error's code, never its text", () => {
          "logger.debug('x', { code: (err as NodeJS.ErrnoException).code })",
          "logger.error('x', { code: errorCodeOf(failure.error) })",
          "logger.warn('x', { packageName, sourceName })",
+         "logger.warn('x', { detail: 'its columns read empty' })",
+         "logger.warn('x', { detailed: true, details })",
       ];
       expect(clean.filter((t) => RAW_ERROR.test(t))).toEqual([]);
    });

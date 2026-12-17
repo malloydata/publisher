@@ -7,11 +7,21 @@ SPDX-License-Identifier: MIT
 
 This guide lists every change by who has to act:
 
+2. [Operators](#2-operators): behavior and log lines.
 3. [API clients and hosts](#3-api-clients-and-hosts): manifest binds.
 4. [Check before you upgrade](#4-check-before-you-upgrade).
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
+
+## 2. Operators
+
+### Behavior
+
+| Configured | 0.26.x | 0.27.0 | What to do |
+| --- | --- | --- | --- |
+| "Upstream relation could not be described" (warn), once per attempt of a DuckDB describe | `code` only | `packageName`, `connectionName`, `table` and `attempt` (1 to 3) beside `code` | Nothing; filter on the new fields |
+| "Upstream table's columns could not be read; …" (warn), once per table | `connectionName`, `table`, `reason`, and the driver's message as `detail`, not redacted for a DuckDB describe | `packageName`, and the error's `code` for a DuckDB describe, beside `connectionName`, `table` and `reason`; no `detail`. The message stays on the reading a check or a response carries, redacted of the connection's credentials | A log query that read `detail` reads `code` |
 
 ## 3. API clients and hosts
 
@@ -21,6 +31,8 @@ the full note for each change.
 
 ## 4. Check before you upgrade
 
-1. If a host binds a manifest to a version published standalone without naming a
+1. If a log query or alert reads `detail` from "Upstream table's columns could not be read", read
+   `code` instead.
+2. If a host binds a manifest to a version published standalone without naming a
    `contractLocation`, expect `load-contract-absent` (`capture_set_aside`) on `/status` as the bind
    answers; send `contractLocation` to keep it checked.
