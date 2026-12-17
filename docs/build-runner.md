@@ -174,6 +174,16 @@ admit `archived` and `pinned` with it. The rule that admits only the bind (for e
 reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
 stays method and path until then.
 
+*Proposed (proposed 2026-12-17, R1–R4; pending maintainer approval):* the bind leaves the version `PATCH` for its own
+sub-resource, `PUT …/versions/{v}/serving`, so a method-and-path list admits it alone and
+`BUILD_ROUTES` is generated from the spec's `x-audience: host` marks. On `/api/v1` a runner places its
+version with that `PUT`: the serving descriptor in the body carries the contract and the upstream
+tables' entries, so there is no separate bind and no manifest fetch. The runner needs no build-plan
+route, because the host finalizes from the plan it recorded at the run's start. Its routes are then
+`/status`, the environment push, the publish, the serving `PUT`, and run create, read and cancel. Until
+the descriptor is on every cell with no rollback, runners keep binding through #2641's signed manifest
+links (R4).
+
 **Decision 2 (decided): where the manifest and run status go.** Nowhere new, as the ingest design's
 authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)). The
 host reads the manifest and the run status from the runner's run API (v0 `Materialization`, v1
@@ -249,6 +259,9 @@ ingest. A standalone Publisher keeps building in process.
 
 **Decision 7 (open, for the maintainers): the input contract a runner checks against.** Whether a runner
 reads `contractLocation`, infers a contract, or checks nothing beyond the strict build of today.
+
+*Proposed (proposed 2026-12-17, R1–R4; pending maintainer approval):* the contract the serving descriptor carries, which the
+host places with the version in `PUT …/versions/{v}/serving`.
 
 **Decision 8 (open, for the host): per-connection admission of runners.** How many runners the host
 starts at once against one connection, given `runner cap × concurrent runners per connection`
