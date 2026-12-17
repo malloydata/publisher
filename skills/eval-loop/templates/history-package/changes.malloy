@@ -419,19 +419,9 @@ source: candidate_listed is candidate_shown extend {
     run_caveat is pick null when trim(w.caveat) = '' else trim(w.caveat)
 }
 
-#(doc) For each change and each question whose routes were written again for its edit (the candidate row's `routes_written`), the newest Routes value stored for a model version the change itself was measured on (never its baseline's).
-source: candidate_routes_newest is measurement extend {
-  join_one: cd is candidate on cd.candidate_id = candidate_id
-  join_many: r is route_rows on r.subject_id = subject_id
-} -> {
-  where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
-    and r.qid is not null and (cd.routes_written ?? '') != ''
-    and concat(',', cd.routes_written, ',') ~ concat('%,', r.qid, ',%')
-  group_by: target, candidate_id, qid is r.qid, routes_id is r.routes_id
-  aggregate: stored_at is max(r.`at`)
-  calculate: nth is row_number() { partition_by: candidate_id, qid; order_by: stored_at desc, routes_id asc }
-} -> {
-  where: nth = 1
+#(doc) For each change and each question whose routes were written again for its edit (the candidate row's `routes_written`), the Routes value its page reads, as stored (check_item rows of kind candidate_route, pin_rules.change_routes): the newest stored for a model version the change itself was measured on (never its baseline's).
+source: candidate_routes_newest is check_item -> {
+  where: from_table = 'candidate_route'
   select: target, candidate_id, qid, routes_id
 }
 

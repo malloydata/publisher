@@ -89,7 +89,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `case` | `target` and `qid` | 15 |  |
 | `case_ask` | `target` and `qid` and `sample_id` | 8 |  |
 | `check` | `workflow_run_id` and `check_n` | 32 |  |
-| `check_item` | kind and the kind's key | 19 | `check_item`, `check_try_run`, `check_try_split` |
+| `check_item` | kind and the kind's key | 21 | `check_item`, `check_try_run`, `check_try_split`, `candidate_route` |
 | `comparison` | `comparison_id` | 24 |  |
 | `comparison_item` | `comparison_id` and `qid` | 24 |  |
 | `decision` | `candidate_id` and `round` | 35 |  |

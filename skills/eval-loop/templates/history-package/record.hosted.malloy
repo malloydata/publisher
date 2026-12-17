@@ -219,7 +219,7 @@ source: workflow_event is eval_data.table('opt.workflow_event') extend {
   primary_key: `key`
 }
 
-#(doc) Every stored check_item row: a question of a check, a run of a side, or a side's split. `from_table` says which (check_item, check_try_run, check_try_split). A check's question rows are keyed on check_key ("<workflow_run_id>|<check_n>", or the run's label for a full quality measurement made outside any check) and qid. A reader filters on from_table.
+#(doc) Every stored check_item row: a question of a check, a run of a side, a side's split, or the Routes value a change's page reads for a question. `from_table` says which (check_item, check_try_run, check_try_split, candidate_route). A check's question rows are keyed on check_key ("<workflow_run_id>|<check_n>", or the run's label for a full quality measurement made outside any check) and qid; a candidate_route row on candidate_id and qid. A reader filters on from_table.
 source: check_item is eval_data.table('opt.check_item') extend {
   primary_key: `key`
 }

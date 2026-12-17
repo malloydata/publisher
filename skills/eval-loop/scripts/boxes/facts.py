@@ -138,14 +138,26 @@ CHECK_ITEM = ("check_item", ("check_key", "qid"),
                ("qid", "varchar"), ("run_id", "varchar"),
                ("split", "varchar"), ("tries", "integer"), ("right_tries", "integer"), ("reading", "varchar")])
 CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
+# One row a change and a question whose routes were written again for its edit: the Routes value its page reads
+# (pin_rules.change_routes). A kind of row in the check_item table, every column a fact. It is written from the
+# change's own folder: the routes written for its edit are stored by the run that made it, for a model version that
+# run measured, so no other run's rows are needed (a later run's routes for that same version reach it only with a
+# fill over the whole record).
+CANDIDATE_ROUTE = ("candidate_route", ("candidate_id", "qid"),
+                   [("candidate_id", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"),
+                    ("qid", "varchar"), ("routes_id", "varchar")])
+CANDIDATE_ROUTE_RULE = ("pin_rules.change_routes", pin_rules.CHANGE_ROUTES_VERSION)
+# The kinds of row whose every column is a fact, and the rule that makes each.
+ITEM_KINDS = {CHECK_ITEM[0]: (CHECK_ITEM, CHECK_ITEM_RULE), CANDIDATE_ROUTE[0]: (CANDIDATE_ROUTE, CANDIDATE_ROUTE_RULE)}
 FACT_RULES = "fact_rules"
 
 
 def rules_of(table: str, whole: bool = True) -> str:
     """What a row's `fact_rules` says: each rule that made one of its facts, with its version. Without the whole
     record, a rule that only made facts spanning runs (CROSS_RUN) reads `<rule>=pending`: those were not written."""
-    if table == CHECK_ITEM[0]:
-        return f"{CHECK_ITEM_RULE[0]}={CHECK_ITEM_RULE[1]}"
+    if table in ITEM_KINDS:
+        rule, version = ITEM_KINDS[table][1]
+        return f"{rule}={version}"
     cross = set(CROSS_RUN.get(table, ())) if not whole else set()
     pending = {rule for c, _, rule, _ in COLUMNS[table] if c in cross}
     return ",".join(sorted({f"{rule}={PENDING}" if rule in pending else f"{rule}={v}" for _, _, rule, v in COLUMNS[table]}))
@@ -180,7 +192,7 @@ def num(v: Any) -> float | None:
 def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) -> dict[str, dict[tuple, dict[str, Any]]]:
     """Every fact of a record, from its stored rows: table -> the row's key -> its fact columns. `read`
     gives a table's stored rows (record.read_rows). `now` is the time to read an unfinished step at."""
-    out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, CHECK_ITEM[0], OWN_ROUTES)}
+    out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, *ITEM_KINDS, OWN_ROUTES)}
 
     def put(table: str, key: tuple, **cols: Any) -> None:
         out[table].setdefault(key, {}).update(cols)
@@ -493,6 +505,11 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         if s.get("instrument") == "search":
             n = search_loop.working_found(by_card.get(s["scorecard_id"], []), held.get(s.get("workload_id") or "", set()))
             put("scorecard", (s["scorecard_id"],), working_items=n["items"], working_found=n["found"])
+
+    # The routes each change's page reads for the questions whose routes were written again for its edit.
+    for (cid, q), rid in pin_rules.change_routes(cands.values(), meas, routes, read("route")).items():
+        put(CANDIDATE_ROUTE[0], (cid, q), candidate_id=cid, qid=q, routes_id=rid,
+            workflow_run_id=cands[cid].get("workflow_run_id"), target=cands[cid].get("target"))
 
     # Propose: the edit that undoes an edit; the candidate a simulated option is shown with.
     edits = read("model_edit")

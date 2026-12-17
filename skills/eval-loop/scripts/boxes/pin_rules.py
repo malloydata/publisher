@@ -567,6 +567,46 @@ def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
     return max(got, key=lambda r: str(r.get("at") or "")) if got else None
 
 
+CHANGE_ROUTES_VERSION = 1
+
+
+def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[dict[str, Any]],
+                  routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    """{(candidate_id, qid): routes_id}: for each change and each question whose routes were written again for its
+    edit (the candidate row's comma-joined `routes_written`), the newest Routes value (`at`) stored for a model
+    version (Subject) the change itself was measured on, never its baseline's, that holds a route of the question.
+    Two stored in the same second: the smallest routes_id, so every reader takes the same one."""
+    subjects: dict[str, set[str]] = {}
+    for m in measurements:
+        if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline" and m.get("subject_id"):
+            subjects.setdefault(m["candidate_id"], set()).add(m["subject_id"])
+    of_subject: dict[str, list[dict[str, Any]]] = {}
+    for r in routes:
+        if r.get("subject_id"):
+            of_subject.setdefault(r["subject_id"], []).append(r)
+    has: dict[str, set[str]] = {}
+    for x in route_rows:
+        if x.get("qid"):
+            has.setdefault(x.get("routes_id") or "", set()).add(x["qid"])
+    out: dict[tuple[str, str], str] = {}
+    for c in candidates:
+        cid, written = c.get("candidate_id") or "", [q for q in str(c.get("routes_written") or "").split(",") if q]
+        for q in written:
+            held = [r for s in subjects.get(cid, ()) for r in of_subject.get(s, []) if q in has.get(r["routes_id"], ())]
+            if held:
+                out[(cid, q)] = min(held, key=lambda r: (-_seconds(r.get("at")), r["routes_id"]))["routes_id"]
+    return out
+
+
+def _seconds(at: Any) -> float:
+    """A stored time as seconds since 1970, UTC when it names no zone; an empty one is the oldest."""
+    if not at:
+        return float("-inf")
+    import datetime
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
 def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]]) -> str | None:
     """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored, else the
     newest stored for the Scorecard's Subject. An answer run scored from the set's routes files names a Routes

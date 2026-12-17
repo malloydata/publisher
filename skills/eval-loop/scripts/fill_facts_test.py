@@ -13,7 +13,7 @@ import unittest
 
 import fill_facts
 import record
-from boxes import facts, golden_rules
+from boxes import facts, golden_rules, pin_rules
 
 WF, T = "wf1", "t"
 AT = "2026-03-10T00:00:00+00:00"
@@ -271,6 +271,38 @@ class ReviewedRules(unittest.TestCase):
 
     def candidate(self, stored: dict) -> dict:
         return derive(stored)["candidate"][(f"{WF}_c1",)]
+
+    def test_a_changes_written_routes_are_stored_by_the_one_rule_and_a_same_second_tie_takes_the_smallest_id(self):
+        """pin_rules.change_routes, stored as a candidate_route row (the check_item table): the newest Routes value of
+        a model version the change was measured on, per question it wrote routes for. Two Subjects' routes stored in
+        the same second (one written with Z, one with +00:00) tie: the smallest routes_id wins, in the rule and in
+        what is stored. The baseline's model version is never the change's."""
+        stored = self.change()
+        stored["candidate"] = [{**stored["candidate"][0], "routes_written": "q1,q2"}]
+        subject = {"a": "s-base", "k": "s1"}
+        stored["measurement"] = [{**m, "subject_id": subject[m["run_id"]]} for m in stored["measurement"]] + [
+            {**stored["measurement"][1], "run_id": "k2", "measurement_id": "ms-k2", "role": "confirm",
+             "subject_id": "s2"}]
+        stored["routes"] = [{"routes_id": "rt-b", "subject_id": "s1", "at": "2026-03-10T05:00:00+00:00"},
+                            {"routes_id": "rt-a", "subject_id": "s2", "at": "2026-03-10T05:00:00Z"},
+                            {"routes_id": "rt-old", "subject_id": "s1", "at": "2026-03-01T00:00:00+00:00"},
+                            {"routes_id": "rt-base", "subject_id": "s-base", "at": "2026-03-11T00:00:00+00:00"}]
+        stored["route"] = [{"routes_id": r, "qid": q, "seq": 1} for r, q in (
+            ("rt-b", "q1"), ("rt-b", "q2"), ("rt-a", "q1"), ("rt-old", "q2"), ("rt-base", "q1"), ("rt-base", "q2"))]
+        rule = pin_rules.change_routes(stored["candidate"], stored["measurement"], stored["routes"], stored["route"])
+        self.assertEqual(rule, {(f"{WF}_c1", "q1"): "rt-a", (f"{WF}_c1", "q2"): "rt-b"})
+        got = derive(stored)[facts.CANDIDATE_ROUTE[0]]
+        self.assertEqual({k: r["routes_id"] for k, r in got.items()}, rule)
+        # Filled into a folder, the rows are stored as their own kind of the check_item table, with their rule.
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for t, rows_ in stored.items():
+                record.write(out, t, "fx", rows_)
+            record.fill_facts(out)
+        rows_ = record.read_rows(out, facts.CANDIDATE_ROUTE[0])
+        self.assertEqual({(r["candidate_id"], r["qid"]): r["routes_id"] for r in rows_}, rule)
+        self.assertEqual({r["fact_rules"] for r in rows_}, {f"pin_rules.change_routes={pin_rules.CHANGE_ROUTES_VERSION}"})
 
     def test_a_hosted_fill_writes_the_routes_its_own_scorecard_read(self):
         """A run's own folder holds the Routes value its Scorecard read: that routes_id needs no other run and is

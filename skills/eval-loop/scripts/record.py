@@ -1474,8 +1474,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
 # is one row a question of a check. fill_facts writes them, after every command that stores a row (write_facts).
 for _table, _cols in fact_columns.COLUMNS.items():
     SCHEMA[_table][1].extend([*((c, t, V) for c, t, _, _ in _cols), (fact_columns.FACT_RULES, "varchar", V)])
-SCHEMA[fact_columns.CHECK_ITEM[0]] = (fact_columns.CHECK_ITEM[1], [
-    *((c, t, V) for c, t in fact_columns.CHECK_ITEM[2]), (fact_columns.FACT_RULES, "varchar", V)])
+for _item, _ in fact_columns.ITEM_KINDS.values():
+    SCHEMA[_item[0]] = (_item[1], [*((c, t, V) for c, t in _item[2]), (fact_columns.FACT_RULES, "varchar", V)])
 
 # ---- The stored tables, and the kinds of row that share one (HISTORY-MODEL-tables-per-box.md) ----
 # A value's table holds one row a value, and its items table one row an item. Rows of several kinds that are one
@@ -1486,7 +1486,7 @@ SCHEMA[fact_columns.CHECK_ITEM[0]] = (fact_columns.CHECK_ITEM[1], [
 MERGED_INTO: dict[str, str] = {
     **dict.fromkeys(("step", "spend", "golden_pin", "candidate_event", "measurement_void", "run_copy",
                      "answer_override", "candidate_run", "judge_check"), "workflow_event"),
-    **dict.fromkeys(("check_item", "check_try_run", "check_try_split"), "check_item"),
+    **dict.fromkeys(("check_item", "check_try_run", "check_try_split", "candidate_route"), "check_item"),
     **dict.fromkeys(("search_try", "search_need", "try_field"), "search_try"),
     **dict.fromkeys(("tool_call", "query_run", "replay_call"), "call"),
     **dict.fromkeys(("search_target", "search_hit", "search_candidate"), "call_field"),
@@ -1495,7 +1495,7 @@ MERGED_INTO: dict[str, str] = {
 # A kind's mark in its batch names, so two kinds' batches of one table never share a file name.
 KIND_CODE = {"step": "st", "spend": "sp", "golden_pin": "gp", "candidate_event": "ce", "measurement_void": "mv",
              "run_copy": "rc", "answer_override": "ao", "candidate_run": "cr", "judge_check": "jc",
-             "check_item": "ci", "check_try_run": "tr", "check_try_split": "ts",
+             "check_item": "ci", "check_try_run": "tr", "check_try_split": "ts", "candidate_route": "cq",
              "search_try": "sy", "search_need": "sn", "try_field": "tf",
              "tool_call": "tc", "query_run": "qr", "replay_call": "rp",
              "search_target": "sg", "search_hit": "sh", "search_candidate": "sc", "finding": "fd", "issue": "is"}
@@ -1507,7 +1507,7 @@ RECORD_SCHEMA_VERSION = 3
 MERGED_AWAY = {"set_audit": "workflow", "price_card": "workflow"}
 ROW_KINDS = {k: SCHEMA.pop(k) for k in list(MERGED_INTO)}
 _DOC_KIND = {"workflow_event": "one thing a workflow run did or recorded", "check_item": "a question of a check, a "
-             "run of a side, or a side's split", "search_try": "a try, a need, or a field under one search verdict",
+             "run of a side, a side's split, or the routes a change's page reads for a question", "search_try": "a try, a need, or a field under one search verdict",
              "call": "a call an answerer, a search check or a replay made", "call_field": "a search target of a "
              "call, or an entity it returned or ranked", "finding": "a Finding, a script's or the diagnose agent's"}
 for _t in dict.fromkeys(MERGED_INTO.values()):
@@ -2202,8 +2202,9 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
             return v  # text, a name that only looks like a number ("nan", "inf") included
         n = float(v)  # type: ignore[arg-type]
         return str(v) if not math.isfinite(n) else str(int(n)) if n == int(n) else repr(n)
-    item = fact_columns.CHECK_ITEM[0]
-    items = [{**r, fact_columns.FACT_RULES: fact_columns.rules_of(item)} for _, r in sorted(got[item].items())]
+    # The kinds of row whose every column is a fact (check_item, candidate_route), each written whole.
+    items_of = {kind: [{**r, fact_columns.FACT_RULES: fact_columns.rules_of(kind)} for _, r in sorted(got[kind].items())]
+                for kind in fact_columns.ITEM_KINDS}
     with contextlib.redirect_stdout(io.StringIO() if to else sys.stdout):
         if to:
             to.mkdir(parents=True, exist_ok=True)
@@ -2212,13 +2213,14 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                 # what the set sealed by content (a case, a golden) is byte for byte what it was.
                 # A shared table is copied too: it holds other kinds' rows, and its facts' kinds are written
                 # after it, so their rows replace the copied ones by key.
-                if table_of(f) and (table_of(f) not in fact_columns.COLUMNS and table_of(f) != item
+                if table_of(f) and (table_of(f) not in fact_columns.COLUMNS and table_of(f) not in fact_columns.ITEM_KINDS
                                     or table_of(f) in MERGED_INTO.values()):
                     shutil.copy2(f, to / f.name)
             for table in fact_columns.COLUMNS:
                 write(to, table, "rebuilt", [filled(table, r) for r in read_rows(rows_dir, table)])
-            write(to, item, "rebuilt", items)
-            changed[item] = len(items)
+            for kind, items in items_of.items():
+                write(to, kind, "rebuilt", items)
+                changed[kind] = len(items)
             return changed
         for table in fact_columns.COLUMNS:
             home = stored_table(table)
@@ -2248,11 +2250,12 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                         {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]} for r in rows]
                 if changed.get(table, 0) > before:
                     write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
-        was = read_rows(rows_dir, item)
-        if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
-                or len(was) != len(items):
-            write(rows_dir, item, "facts", items)
-            changed[item] = len(items)
+        for kind, items in items_of.items():
+            was = read_rows(rows_dir, kind)
+            if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
+                    or len(was) != len(items):
+                write(rows_dir, kind, "facts", items)
+                changed[kind] = len(items)
     return changed
 
 
