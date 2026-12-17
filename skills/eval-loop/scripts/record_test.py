@@ -8148,6 +8148,49 @@ class ServedGuardTest(Base):
         self.assertEqual(self.R("measure")[0], 0)
         self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
 
+    def test_a_run_continued_across_turns_is_checked_against_the_load_it_began_on(self):
+        """The runner stopped for the turn with no run.json, the server loaded again, and the next R measure
+        continued the run (--recover). R dropped the first turn's mark and wrote a new one on the new load, so
+        a run whose answers came from two loads was recorded. Now the first mark stays, and the run is set
+        aside."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+        self.fake.no_run.add(label)
+        self.assertEqual(self.R("measure")[0], 3)
+        run = self.work / "runs" / label
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "events.jsonl").write_text("{}\n")  # the answers of its first turn
+        self.fake.no_run.clear()
+        self.loads = [{"sourceContentSha": "c2", "servedRevision": "r2"}]  # reloaded between turns
+        msg = self.refused("measure")
+        self.assertIn(f"{label} is not recorded: the server loaded {TARGET} again", msg)
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+        # Run again on one load, it is taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+
+    def test_a_run_stopped_for_the_turn_with_no_mark_starts_again(self):
+        """After a resume from rows, a run the runner stopped for the turn has no mark from before it began,
+        so its answers so far are moved aside and the run starts again."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        self.fake.no_run.add(label)
+        self.R("measure")
+        (self.work / "runs" / label).mkdir(parents=True, exist_ok=True)
+        (self.work / "runs" / label / "events.jsonl").write_text("{}\n")
+        self.resume()
+        self.fake.no_run.clear()
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue((self.work / "set-aside" / f"{label}-1" / "events.jsonl").is_file())
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == label])
+
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before
         to the load after, and a run that then held still was recorded with the earlier load's index. R now

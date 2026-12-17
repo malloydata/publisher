@@ -6119,9 +6119,15 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     share, hold = "--share" in words, "--no-share" in words
     words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
     # Kept before the runner starts, with the load and index read before it: a run.json R finds later
-    # without this check passed is checked then (moved_run_guard), not taken as it is.
-    st.setdefault("run_marks", {})[run.name] = {
+    # without this check passed is checked then (moved_run_guard), not taken as it is. A run the runner
+    # stopped for the turn (its folder, no run.json) keeps the mark of its first turn, so the check covers
+    # every turn: a reload between turns sets the run aside.
+    marks = st.setdefault("run_marks", {})
+    first = marks.get(run.name)
+    first = first if first and not first.get("checked") and run_part_done(run) else None
+    marks[run.name] = {
         "load": st.get("index_load"), "line": (st.get("index") or {}).get("line"),
+        **({"load": first.get("load"), "line": first.get("line")} if first else {}),
         "seq": seq, "task": task, "label": words_, "share": None if hold else share}
     st.save()
     rc, _ = call(words, a.env_file)
@@ -6197,6 +6203,11 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
                   f"it runs again on the model served then")
 
 
+def run_part_done(run: pathlib.Path) -> bool:
+    """Whether the runner left anything in `run` (a run stopped for the turn, which --recover continues)."""
+    return run.is_dir() and any(run.iterdir())
+
+
 def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
     """Before a measurement reads or runs `run`, a run.json R finds there is taken only when R checked that
     the server held one model through it. Its mark (answer_run's, in the state) says whether R checked it:
@@ -6204,8 +6215,23 @@ def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> 
     and no measurement row is one R cannot check: the server moved under it and R could not move it aside,
     or R stopped and the state that held the mark is gone (a resume from rows). It is set aside, and R
     refuses: the next measurement runs it again."""
-    marked = run.name in (st.get("run_marks") or {})
+    mark = (st.get("run_marks") or {}).get(run.name)
+    marked = mark is not None
     if not (run / "run.json").is_file():
+        if run_part_done(run) and not (mark and not mark.get("checked")):
+            # The runner stopped for a turn, and R has no mark from before the run began (a resume from
+            # rows): the answers it has may come from another model, so the run starts again.
+            aside = workdir(a) / "set-aside"
+            aside.mkdir(parents=True, exist_ok=True)
+            k = 1
+            while (aside / f"{run.name}-{k}").exists():
+                k += 1
+            run.rename(aside / f"{run.name}-{k}")
+            print(f"# {label}: the runner stopped part way, and R has no record of the load it began on: "
+                  f"its answers so far are moved to {aside / f'{run.name}-{k}'} and the run starts again",
+                  file=sys.stderr)
+        elif run_part_done(run):
+            return  # its first turn's mark stays: answer_run checks the whole run against it
         if marked:
             st["run_marks"].pop(run.name)
             st.save()
