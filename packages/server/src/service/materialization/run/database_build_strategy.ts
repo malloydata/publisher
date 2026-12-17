@@ -428,7 +428,8 @@ async function ducklakeExactIntegers(
    { connection, buildSQL, runOptions }: DatabaseBuildRequest,
    stagingTableName: string,
 ): Promise<string[]> {
-   if (connection.dialectName !== "duckdb") return [];
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
    if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
    try {
       // One row per column: bounded as a schema read is, never the
