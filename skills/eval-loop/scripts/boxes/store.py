@@ -257,12 +257,40 @@ class Store:
         self.put("subject_field", subject_id, [{"subject_id": subject_id, "target": self.target, **f}
                                                for f in fields])
 
+    def keep_subject_fields(self, subject_id: str, fields: list[dict[str, Any]] | None) -> None:
+        """Store the fields Pin read for a Subject when it has none yet. Fields stored with no word on the
+        model's joins (score_rules.joins_of: the entities route was not read that day, or the rows are from
+        before a row said) are replaced by a reading that has it, and never the other way."""
+        from boxes import score_rules
+        if not fields:
+            return
+        stored = self.subject_fields(subject_id)
+        if stored is None or (score_rules.joins_of(stored) is None and score_rules.joins_of(fields) is not None):
+            self.write_subject_fields(subject_id, fields)
+
     def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
         """The fields Pin stored for a Subject, or None when it stored none."""
         return [{**{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")},
-                 # Its doc and the sentences the server's word list files as rules, when Pin read them.
-                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words") if r.get(k)}}
+                 # Its doc and the sentences the server's word list files as rules, when Pin read them. For a
+                 # field reached through a join, the source its first join reads, and on every field whether
+                 # Pin could read the joins at all (score_rules.joins_of).
+                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words", "joined_source", "joins_read")
+                    if r.get(k)}}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
+
+    def fields_of_version(self, subject_id: str, content_hash: str | None = None) -> list[dict[str, Any]] | None:
+        """The fields of a Subject's model version: those Pin stored for it, else those stored for another
+        Subject of the same content (an answer run's Subject and the search check's pin of the same model
+        are two Subjects, and the fields are stored once). None when no Subject of that content has any."""
+        got = self.subject_fields(subject_id)
+        if got:
+            return got
+        content = content_hash or next((r.get("content_hash") for r in self.rows("subject", subject_id=subject_id)),
+                                       None)
+        if not content:
+            return None
+        return next((fs for fs in (self.subject_fields(r["subject_id"])
+                                   for r in self.rows("subject", content_hash=content)) if fs), None)
 
     def write_routes(self, r: values.Routes) -> str:
         """A Routes value as `route` rows: one per route, and one with no query

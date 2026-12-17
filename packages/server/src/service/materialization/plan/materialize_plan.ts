@@ -2947,32 +2947,103 @@ function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    for (const plan of plans) {
       delete plan.joinedStored;
-      const reads = joinsTheBuildReads(plan, map);
-      let sides = joinedStoredSides(plan, reads, map, byID);
-      if (storesOwnOutput(plan)) {
-         // Both sets at once, so a side either set joins with arguments
-         // stays on its origin for both.
-         const read = new Set(sides.map((j) => j.sourceID));
-         sides = joinedStoredSides(
-            plan,
-            [...reads, ...map.joinsOf(plan.sourceID)],
-            map,
-            byID,
-         ).map((j) => (read.has(j.sourceID) ? j : { ...j, carried: true }));
-      }
+      const sides = joinedSidesOf(plan, map, byID);
       if (sides.length > 0) plan.joinedStored = sides;
    }
 }
 
 /**
+ * `plans` with their joined stored sides ({@link recordJoinedStored}) taken
+ * again, now that the stored sources other files declare are known
+ * (`foreign`, each plan with the file that plans it): a side declared in a
+ * file the plan's own file imports is recorded too, with that file
+ * (`crossFile`), and its build copy imports that file's copy with the side
+ * re-rooted on its build source, as an extension's copy imports its
+ * parent's. Every other rule is the in-file one. A plan whose sides do not
+ * change is returned as it is.
+ */
+export function withCrossFileJoinedStored(
+   plans: readonly MaterializePlan[],
+   map: SourceMap,
+   foreign: ReadonlyMap<string, { plan: MaterializePlan; modelFile: string }>,
+): MaterializePlan[] {
+   const byID = new Map<string, MaterializePlan>([
+      ...[...foreign].map(([id, f]) => [id, f.plan] as const),
+      ...plans.map((p) => [p.sourceID, p] as const),
+   ]);
+   const fileOf = (id: string) => foreign.get(id)?.modelFile;
+   return plans.map((plan) => {
+      const sides = joinedSidesOf(plan, map, byID, fileOf);
+      if (!sides.some((j) => j.crossFile)) return plan;
+      return { ...plan, joinedStored: sides };
+   });
+}
+
+/**
+ * The sourceIDs of the sources `plans`' builds (and, for one that stores its
+ * own output, the builds reading its table) reach through a join, declared
+ * in another file than the plan's: the candidates
+ * {@link withCrossFileJoinedStored} asks their files' companions about.
+ */
+export function crossFileJoinedCandidates(
+   plans: readonly MaterializePlan[],
+   map: SourceMap,
+): Set<string> {
+   const out = new Set<string>();
+   for (const plan of plans) {
+      const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+      if (!own) continue;
+      const reached = new Set<string>();
+      joinedSidesOf(plan, map, {
+         get: (id) => {
+            reached.add(id);
+            return undefined;
+         },
+      });
+      for (const id of reached) {
+         const declaration = declarationOf(map.node(id)?.def as SourceDefLike);
+         if (declaration && declaration.url !== own.url) out.add(id);
+      }
+   }
+   return out;
+}
+
+/** The plans a join's side is looked up in. */
+type PlansByID = Pick<ReadonlyMap<string, MaterializePlan>, "get">;
+
+/** One plan's joined stored sides ({@link recordJoinedStored}). */
+function joinedSidesOf(
+   plan: MaterializePlan,
+   map: SourceMap,
+   byID: PlansByID,
+   crossFileOf?: (sourceID: string) => string | undefined,
+): JoinedStoredSide[] {
+   const reads = joinsTheBuildReads(plan, map);
+   const sides = joinedStoredSides(plan, reads, map, byID, crossFileOf);
+   if (!storesOwnOutput(plan)) return sides;
+   // Both sets at once, so a side either set joins with arguments stays on
+   // its origin for both.
+   const read = new Set(sides.map((j) => j.sourceID));
+   return joinedStoredSides(
+      plan,
+      [...reads, ...map.joinsOf(plan.sourceID)],
+      map,
+      byID,
+      crossFileOf,
+   ).map((j) => (read.has(j.sourceID) ? j : { ...j, carried: true }));
+}
+
+/**
  * The planned sides `plan`'s build copy re-roots for `joins`, at any depth
- * ({@link recordJoinedStored}).
+ * ({@link recordJoinedStored}): each declared in the plan's own file, or,
+ * given `crossFileOf`, in the file it names for the side.
  */
 function joinedStoredSides(
    plan: MaterializePlan,
    joins: readonly SourceJoin[],
    map: SourceMap,
-   byID: ReadonlyMap<string, MaterializePlan>,
+   byID: PlansByID,
+   crossFileOf?: (sourceID: string) => string | undefined,
 ): JoinedStoredSide[] {
    if (plan.buildsOver?.crossFile) return [];
    const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
@@ -3008,11 +3079,17 @@ function joinedStoredSides(
          const declaration = declarationOf(
             map.node(side.sourceID)?.def as SourceDefLike,
          );
-         if (!declaration || declaration.url !== own.url) continue;
+         if (!declaration) continue;
+         const modelFile =
+            declaration.url === own.url
+               ? undefined
+               : crossFileOf?.(side.sourceID);
+         if (declaration.url !== own.url && modelFile === undefined) continue;
          sides.set(side.sourceID, {
             sourceID: side.sourceID,
             sourceName: side.sourceName,
             declaration,
+            ...(modelFile !== undefined ? { crossFile: { modelFile } } : {}),
          });
       }
    };
