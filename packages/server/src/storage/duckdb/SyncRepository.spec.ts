@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
-import type { CatalogDriver } from "../catalog_driver";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
 import { sweepOrphanSecrets } from "../secrets";
 import { createDuckDBRepository } from "./DuckDBRepository";
@@ -235,6 +235,47 @@ describe("syncs storage", () => {
       expect(moved.source).toBe("builtin:stripe");
       expect(moved.createdAt).toEqual(before.createdAt);
       expect(moved.revision).toBe(2);
+   });
+
+   it("reads a sync's row and its secrets as one, whatever write lands between the two reads", async () => {
+      await seed([sync("a", "old-secret")]);
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let paused = false;
+      // Holds the first read of a sync's row until the test lets it go, as a slow catalog would.
+      const holding = (q: CatalogQueries): CatalogQueries => ({
+         run: (sql, params) => q.run(sql, params),
+         get: (sql, params) => q.get(sql, params),
+         all: async <T>(sql: string, params?: unknown[]) => {
+            const rows = await q.all<T>(sql, params);
+            if (!paused && /FROM syncs/.test(sql)) {
+               paused = true;
+               reached.resolve();
+               await release.promise;
+            }
+            return rows;
+         },
+      });
+      const slow = Object.assign(Object.create(db) as CatalogDriver, {
+         ...holding(db),
+         transaction: <T>(fn: (tx: CatalogQueries) => Promise<T>) =>
+            db.transaction((tx) => fn(holding(tx))),
+      });
+      const reading = new SyncRepository(slow).list(environmentId);
+      await reached.promise;
+      // Started while the read is held, so it lands between the read's two statements, or after the read.
+      const writing = seed([
+         {
+            ...sync("a", "new-secret"),
+            source: "builtin:stripe",
+         },
+      ]);
+      release.resolve();
+      const [listed] = await Promise.all([reading, writing]);
+      expect([listed[0].source, listed[0].secrets]).toEqual([
+         "builtin:twilio",
+         { account_sid: "old-secret" },
+      ]);
    });
 
    describe("update", () => {

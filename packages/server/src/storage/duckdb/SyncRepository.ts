@@ -28,11 +28,14 @@ async function syncsOf(q: CatalogQueries, rows: Row[]): Promise<SyncRecord[]> {
 export class SyncRepository {
    constructor(private db: CatalogDriver) {}
 
+   // The rows and their secrets in one transaction, so a write between the two statements is never half read.
    async list(environmentId: string): Promise<SyncRecord[]> {
-      const rows = await this.db.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [
-         environmentId,
-      ]);
-      return syncsOf(this.db, rows);
+      return this.db.transaction(async (tx) =>
+         syncsOf(
+            tx,
+            await tx.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [environmentId]),
+         ),
+      );
    }
 
    /** The names alone: no secret is read, so an unreadable one does not fail it. */
@@ -45,11 +48,13 @@ export class SyncRepository {
    }
 
    async get(environmentId: string, name: string): Promise<SyncRecord | null> {
-      const row = await this.db.get<Row>(`${SELECT_SYNCS} AND name = ?`, [
-         environmentId,
-         name,
-      ]);
-      return row ? (await syncsOf(this.db, [row]))[0] : null;
+      return this.db.transaction(async (tx) => {
+         const row = await tx.get<Row>(`${SELECT_SYNCS} AND name = ?`, [
+            environmentId,
+            name,
+         ]);
+         return row ? (await syncsOf(tx, [row]))[0] : null;
+      });
    }
 
    /** Reads, decides and writes in one transaction, so a concurrent push is never merged over a stale read; answers what it wrote, or undefined when the environment has no row. */
