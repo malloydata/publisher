@@ -296,6 +296,9 @@ def setUpModule():
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
+    # Records whose facts were filled as they were written, never again: stored as they are (no refill).
+    for name, writer in (("run_only", run_only),):
+        fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
 
@@ -590,6 +593,14 @@ def two_on_one_option(d: pathlib.Path) -> None:
         {"candidate_id": f"{LWF}_c2", "workflow_run_id": LWF, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
         {"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T03:00:00+00:00", "event": "dropped",
          "reason": "slower"}])
+
+
+def run_only(d: pathlib.Path) -> None:
+    """one_file_hash as a hosted run's own folder fills it: the kept changes' numbers span runs, so they wait for a fill
+    over the whole record (facts.within_run)."""
+    one_file_hash(d)
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d, whole=False)
 
 
 def _timed(run: str, q: str, ms, lo=None, hi=None, sha: str | None = None, **more) -> dict:
@@ -2326,6 +2337,15 @@ class BeforeAndAfter(Served):
                                       "state_n, state_label, is_first, is_latest, measured_again; order_by: started_at }")
         self.assertEqual([(r["try_run_ids"], r["state_n"], r["state_label"], r["measured_again"]) for r in got], [
             ("q-1", None, "Before any change", False), ("q-2", 2, "With Quality change 2", False)])
+
+    def test_a_point_whose_change_number_is_not_filled_is_never_before_any_change(self):
+        """A hosted run's own folder leaves each kept change's number pending (it spans runs). Its points read that,
+        and none is a model measured again."""
+        got = SERVER.rows("run_only", "run: quality_history -> { where: target = 't'; select: started_at, try_run_ids, "
+                                      "state_n, state_label, measured_again; order_by: started_at }")
+        self.assertEqual([(r["try_run_ids"], r["state_n"], r["state_label"], r["measured_again"]) for r in got], [
+            ("q-1", None, "Not known yet: its facts are not filled", False),
+            ("q-2", None, "Not known yet: its facts are not filled", False)])
 
     def test_kept_changes_are_numbered_in_the_order_they_were_tried(self):
         """Change 1 was tried first and kept at search: it has no check of its own, and is marked kept at the

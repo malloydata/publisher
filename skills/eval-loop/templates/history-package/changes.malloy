@@ -148,6 +148,8 @@ source: quality_try_rows is measurement extend {
     candidate_id is max(candidate_id) { where: candidate_id != '' }
     measured_in_use is max(pick 1 when in_use else 0)
     measured_change_n is max(change_n)
+    // 1 when a try's change number is not filled yet (a hosted run's own folder: facts.within_run)
+    measured_pending is max(pick 1 when facts_pending else 0)
     answers is v.count()
     right_answers is v.count() { where: v.outcome_now = 'pass' }
     unsure_answers is v.count() { where: v.outcome_now = 'unsure' }
@@ -194,6 +196,7 @@ source: quality_check_rows is quality_try_rows extend {
     answers is max(answers)
     measured_in_use is max(measured_in_use)
     measured_change_n is max(measured_change_n)
+    measured_pending is max(measured_pending)
     right_every is max(rc.right_every)
     right_some is max(rc.right_some)
     right_no_try is max(rc.right_no_try)
@@ -220,13 +223,15 @@ source: quality_states is quality_check_rows extend {
   dimension:
     in_use is measured_in_use = 1
     state_n is pick measured_change_n when measured_in_use = 1 else null
+    #(doc) Which kept change's model it measured is not filled yet (measurement.facts_pending): never read as "before any change".
+    pending is measured_pending = 1
     candidate_name is pick cn.full_title when candidate_id is not null else null
     open_run_id is regexp_extract(try_run_ids, r'^[^,]*')
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
     answers, right_every, right_some, right_no_try, no_reading, right_total, decided_total, unsure_total,
     right_tries, working_answers, working_right_every, working_right_some, working_tries, holdout_answers,
-    holdout_right_every, holdout_right_some, holdout_tries, try_run_ids, candidate_name, in_use, state_n
+    holdout_right_every, holdout_right_some, holdout_tries, try_run_ids, candidate_name, in_use, state_n, pending
   calculate:
     nth is row_number() { partition_by: target, in_use; order_by: started_at asc, check_key asc }
     nth_desc is row_number() { partition_by: target, in_use; order_by: started_at desc, check_key desc }
@@ -243,6 +248,7 @@ source: quality_history is quality_states extend {
     #(doc) Which model it measured, in words: "Before any change", "With Quality change 2", or "Not kept: ...".
     state_label is
       pick concat('Not kept: ', regexp_extract(candidate_name, r'^[^:]*') ?? 'a change') when not in_use
+      pick 'Not known yet: its facts are not filled' when pending
       pick 'Before any change' when state_n is null
       else concat('With ', pick xn.name when (xn.name ?? '') != '' else concat('change ', state_n::string))
     #(doc) The kept change's own title, when it measured a kept change's model.
@@ -252,7 +258,7 @@ source: quality_history is quality_states extend {
     #(doc) The target's first measurement of the model people use: "before".
     is_first is in_use and nth = 1
     #(doc) The same model as the point before it on the line, measured again.
-    measured_again is in_use and nth > 1 and (
+    measured_again is in_use and not pending and nth > 1 and (
       (state_n is null and state_before is null) or state_n = state_before) ?? false
     #(doc) The target's latest measurement of the model people use: "after".
     is_latest is in_use and nth_desc = 1
@@ -302,6 +308,7 @@ source: latency_state_rows is measurement_counted extend {
     candidate_undecided is s.undecided
     candidate_confirm_run_id is s.confirm_run_id
     state_n is pick change_n when in_use else null
+    pending is facts_pending ?? false
 }
 
 #(doc) Each target's "before" replay: the base its first kept latency change (by when its confirm replay ran) was compared with, as the change's confirm stored it on its Comparison. The Latency headline and the change's page then read one before. Empty for a target with no kept latency change.
@@ -340,7 +347,8 @@ source: replay_line is measurement_counted extend {
 #(doc) Each usable replay with which model it measured (`state_n`), placed on the model's line.
 source: latency_states is latency_state_rows -> {
   group_by: run_id, target, workflow_run_id, started_at, role, label, p50_ms, p95_ms, total_ms, queries,
-    share_instant, share_slow, in_use, candidate_id, candidate_name, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id, state_n
+    share_instant, share_slow, in_use, candidate_id, candidate_name, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id, state_n,
+    pending
   calculate:
     nth is row_number() { partition_by: target, in_use; order_by: started_at asc, run_id asc }
     nth_desc is row_number() { partition_by: target, in_use; order_by: started_at desc, run_id desc }
@@ -358,6 +366,7 @@ source: latency_history is latency_states extend {
     #(doc) Which model it measured, in words: "Before any change", "With Latency change 1", or "Not kept: ...".
     state_label is
       pick concat('Not kept: ', regexp_extract(candidate_name, r'^[^:]*') ?? 'a change') when not in_use
+      pick 'Not known yet: its facts are not filled' when pending
       pick 'Before any change' when state_n is null
       else concat('With ', pick xn.name when (xn.name ?? '') != '' else concat('change ', state_n::string))
     #(doc) The kept change's own title, when it measured a kept change's model.
@@ -367,7 +376,7 @@ source: latency_history is latency_states extend {
     #(doc) The target's first replay of the model people use: "before" (replay_line: its first kept latency change's base, when that base is on the line).
     is_first is rl.is_first ?? false
     #(doc) The same model as the point before it on the line, measured again.
-    measured_again is in_use and nth > 1 and (
+    measured_again is in_use and not pending and nth > 1 and (
       (state_n is null and state_before is null) or state_n = state_before) ?? false
     #(doc) The target's latest replay of the model people use: "after".
     is_latest is rl.is_latest ?? false

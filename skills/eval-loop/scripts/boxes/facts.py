@@ -33,6 +33,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("routes_id", "varchar", "pin_rules.routes_read", pin_rules.ROUTES_OF_VERSION),
         ("in_use", "boolean", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("change_n", "integer", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
+        ("facts_pending", "boolean", "facts.CROSS_RUN", 1),
         ("search_state", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         ("search_comparison_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         ("search_decision_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
@@ -136,12 +137,16 @@ def rules_of(table: str, whole: bool = True) -> str:
 
 
 def within_run(got: dict[str, dict[tuple, dict[str, Any]]]) -> dict[str, dict[tuple, dict[str, Any]]]:
-    """`derive`'s facts with those that span runs taken out (CROSS_RUN), and each run's row marked
-    `facts_pending`: what may be written from a folder that holds only some of the target's runs."""
+    """`derive`'s facts with those that span runs taken out (CROSS_RUN), and each run's row, and each
+    measurement that had one of them, marked `facts_pending`: what may be written from a folder that holds only
+    some of the target's runs. A reader says a pending fact is not known yet; it never reads the empty column as
+    a value."""
     out = {t: {k: {c: v for c, v in cols.items() if c not in CROSS_RUN.get(t, ())} for k, cols in rows.items()}
            for t, rows in got.items()}
     for cols in out.get("workflow", {}).values():
         cols["facts_pending"] = True
+    for k, cols in got.get("measurement", {}).items():
+        out["measurement"][k]["facts_pending"] = any(c in CROSS_RUN["measurement"] for c in cols)
     return out
 
 
@@ -193,7 +198,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         card_of[r] = card["scorecard_id"] if card else None
         p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
-        put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r],
+        put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r], facts_pending=False,
             routes_id=pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None,
             usable=usable[r] if m.get("kind") == "latency" else None,
             try_key=measure_rules.try_key(m.get("workflow_run_id"), m.get("check_n"), m.get("side"), r))
