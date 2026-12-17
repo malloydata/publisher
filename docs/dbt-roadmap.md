@@ -641,10 +641,12 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 (numeric scale, collation, unconstrained numerics) that should be shared with the rules for
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
-A sync stream is planned, not built: `#(pipeline) dlt=` is proposed, and `#(pipeline)` is not yet a
-reserved route (today's reserved routes include `ingest` and `dbt`, which it replaces). Its connector (a dlt
-source file, its settings and a write-only secret) lives on the `sync` connection, like any
-connection's. The tag sits on the `virtual()` source it provides, not on a type: several pipelines
+A sync stream is planned, not built: `#(pipeline) dlt=` is proposed (dlt ingest is planned for 0.28.0,
+#2687), and `#(pipeline)` is a reserved route that nothing reads yet (it replaced the reserved `ingest` and
+`dbt` routes, which now fail the load as retired). Its connector (a dlt source file, its settings and a
+write-only secret) lives on the `sync` connection, like any connection's; the
+[ingest design](ingest-design.md) (#2476) has since made a sync a field of its environment, `syncs`.
+The tag sits on the `virtual()` source it provides, not on a type: several pipelines
 may ingest the same shape, and the tag is what injects this pipeline's data into this source. It
 takes no `into=`, because the handle names the table: `shop.orders` is sync `shop`, stream
 `orders`, landed in the sync's load schema of the catalog `lake` reads. It does not select fields
