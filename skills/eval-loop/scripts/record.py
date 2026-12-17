@@ -6125,16 +6125,59 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     marks = st.setdefault("run_marks", {})
     first = marks.get(run.name)
     first = first if first and not first.get("checked") and run_part_done(run) else None
+    now, line = st.get("index_load"), (st.get("index") or {}).get("line")
+    if first and same_content_served_by_r(st, first, now, line):
+        # Between turns the only change is a load R's own serve made, of the content the run began on (a
+        # confirm check serves the kept edits back between its reruns, then the base again): it has not moved.
+        first = {**first, "load": now}
     marks[run.name] = {
-        "load": st.get("index_load"), "line": (st.get("index") or {}).get("line"),
+        "load": now, "line": line,
         **({"load": first.get("load"), "line": first.get("line")} if first else {}),
         "seq": seq, "task": task, "label": words_, "share": None if hold else share}
     st.save()
     rc, _ = call(words, a.env_file)
     if not (run / "run.json").is_file():
+        # Stopped for the turn: checked now, so a load during this turn is never hidden by a serve of R's
+        # between turns; then the load it ended on is kept for the next turn.
+        mark = marks[run.name]
+        moved = moved_during(a, st, mark)
+        if moved:
+            marks.pop(run.name, None)
+            st.save()
+            set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
+        mark["turn_end"] = served_load(a, st)
+        st.save()
         return rc
     take_checked(a, st, run, label, again, share_it=rc == 0)
     return rc
+
+
+def same_content_served_by_r(st: State, first: dict, now: dict | None, line: str | None) -> bool:
+    """Whether a run stopped for the turn (its first turn's mark `first`) may go on from load `now`: the
+    server loaded again since that turn ended, and the load it serves now is one R's own serve made, of the
+    same content (sourceContentSha) and the same index line the run began on. A load R did not make, or
+    other content, is not: the run's end check then sets it aside."""
+    end, was = first.get("turn_end"), first.get("load") or {}
+    return bool(end and now and now != end and now == st.get("r_served_load")
+                and now.get("sourceContentSha") and now.get("sourceContentSha") == was.get("sourceContentSha")
+                and line == first.get("line"))
+
+
+# A rerun set aside this many times (the server moved under it) is refused rather than paid for again.
+MAX_SET_ASIDE = 2
+
+
+def set_aside_bound(a, label: str, again: str) -> None:
+    """Refuse a rerun whose label was set aside MAX_SET_ASIDE times already: each time its answers were paid
+    for and not counted, and a rerun the server keeps moving under would be paid for without end."""
+    aside = workdir(a) / "set-aside"
+    n = len([p for p in aside.glob(f"{label}-*") if re.fullmatch(rf"{re.escape(label)}-\d+", p.name)]) \
+        if aside.is_dir() else 0
+    if n >= MAX_SET_ASIDE:
+        raise Refused(f"{label} was set aside {n} times: the model server loaded again while it ran each time, "
+                      f"so its answers were paid for and not counted. R will not pay for it again.",
+                      f"find what reloads the model server during a run (a watcher, a deploy, another session), "
+                      f"stop it, move {aside}/{label}-* out of {aside}, then {again}")
 
 
 def take_checked(a, st: State, run: pathlib.Path, label: str, again: str, share_it: bool = True) -> None:
@@ -8748,6 +8791,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                      len(qs))
     rc = 0
     task = st.task()
+    set_aside_bound(a, label, "R measure --rerun again")
     moved_run_guard(a, st, run, label, "R measure --rerun again")
     set_aside_unfinished(a, run, len(qs))
     if not (run / "run.json").is_file():
@@ -12130,8 +12174,14 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     cmd = serve_command(a)
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
-        return rc == 0
-    return bool(tree) and write_and_reload(a, st, tree)
+        ok = rc == 0
+    else:
+        ok = bool(tree) and write_and_reload(a, st, tree)
+    if ok:
+        # The load R's own serve left: a run continued across turns may span it (answer_run).
+        st["r_served_load"] = served_load(a, st)
+        st.save()
+    return ok
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
@@ -12197,6 +12247,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             run = run_dir(a, label)
             words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
+            set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
             set_aside_unfinished(a, run, len(qs))
             seq = st.next_seq()

@@ -5592,6 +5592,17 @@ class SelectionTest(SelectionBase):
         self.assertEqual(at_run[0], "baseline", "the rerun on the base measured the base")
         self.assertEqual(self.measurement(f"q-{wf}-k3r1b1")["role"], "baseline")
 
+    def test_a_confirm_rerun_set_aside_twice_is_refused_not_paid_again(self):
+        wf = self.confirm_measured()
+        self.serving()
+        aside = self.work / "set-aside"
+        for k in (1, 2):
+            (aside / f"q-{wf}-k3r1b1-{k}").mkdir(parents=True)
+        before = len(self.runs())
+        msg = self.refused("decide")
+        self.assertIn(f"q-{wf}-k3r1b1 was set aside 2 times", msg)
+        self.assertEqual(len(self.runs()), before, "nothing is paid for")
+
     def test_a_base_try_that_fails_shows_it_never_always_passed_and_the_edits_are_kept(self):
         self.confirm_measured()
         self.serving()
@@ -8227,6 +8238,54 @@ class ServedGuardTest(Base):
         self.assertIn("read-only file system", msg)
         self.assertIn(f"move {run} to", msg)
         self.assertTrue((run / "events.jsonl").is_file())
+
+    def continued(self, between: dict, r_served: dict | None):
+        """A run that stops for one turn on load r1, then goes on from `between` (what the server serves at
+        the next turn; `r_served` the load R's own last serve left). Returns the refusal, or None."""
+        from boxes import pin_rules, pin_rules_test
+        self.index = [pin_rules_test.built()]
+        line = pin_rules.index_record(self.index[0])["line"]
+        first = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        self.loads = [first]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        st = record.State.load(self.out)
+        st.update({"index_load": first, "index": {"line": line}})
+        label = "k-rerun"
+        run = record.run_dir(a, label)
+        words = ["EVAL", "run", "--label", label, "--out", str(run), "--set", str(self.set)]
+        self.fake.no_run.add(label)
+        self.assertEqual(record.answer_run(a, st, words, run, 1, "", label, "a rerun", "R decide again"), 3)
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "events.jsonl").write_text("{}\n")  # the first turn's answers
+        # Between turns: R served the kept edits back and then the base again (or something else reloaded).
+        self.loads = [between]
+        st.update({"index_load": between, "r_served_load": r_served})
+        self.fake.no_run.clear()
+        try:
+            record.answer_run(a, st, words, run, 2, "", label, "a rerun", "R decide again")
+        except record.Refused as exc:
+            return str(exc)
+        self.assertTrue(st["run_marks"][label].get("checked"))
+        return None
+
+    def test_a_rerun_continued_after_rs_own_serve_of_the_same_model_is_taken(self):
+        """A confirm check's rerun stopped for a turn. R then served the kept edits back and the base again,
+        which on a watching server is a new load each time, so the run was set aside every time and a rerun
+        too big for one turn was paid for without end. A load R's own serve made, of the content the run
+        began on, is not a move."""
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        self.assertIsNone(self.continued(again, again))
+        self.assertFalse((self.work / "set-aside").exists())
+
+    def test_a_rerun_continued_after_a_reload_r_did_not_make_is_set_aside(self):
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        msg = self.continued(again, {"sourceContentSha": "c-base", "servedRevision": "r2"})
+        self.assertIn("k-rerun is not recorded: the server loaded", msg)
+
+    def test_a_rerun_continued_on_other_content_is_set_aside(self):
+        other = {"sourceContentSha": "c-edit", "servedRevision": "r3"}
+        self.assertIn("is not recorded: the server loaded", self.continued(other, other))
 
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before
