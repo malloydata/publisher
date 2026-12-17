@@ -5935,7 +5935,13 @@ components:
         gitRef:
           type: ["string", "null"]
           readOnly: true
-          description: Git ref the version was published from. Reserved, like `gitCommitSha`.
+          description: >-
+            The branch or tag a GitHub `/tree/<ref>` location was cloned at
+            when the version was published: the ref the location names, or
+            the repository's default branch when that ref is no branch or tag
+            of it, which the package then reports as a
+            `location-ref-not-found` warning. Null for any other location, and
+            for a version published before 0.27.0.
         createdAt:
           type: string
           format: date-time
@@ -9203,6 +9209,11 @@ components:
             package has a root `skills/` directory that no declared skill
             set reads, so it is no longer read (one per load; the message
             names the one-line fix, a `default` set whose `path` is `skills`).
+            `location-ref-not-found`: the version was published from a GitHub
+            location whose `/tree/<ref>` names no branch or tag of the
+            repository, so its files are the repository's default branch
+            (the version's `gitRef`); reported on every load of the version
+            (no `subject`; `warn`).
             `classification-coverage`: a
             published source with a dimension or measure that carries no
             `#(classification)` while some field in the package does (one
@@ -9287,6 +9298,14 @@ components:
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
             bounded reason.
+            `deprecated-persist`: a positive `#@ persist` that writes no
+            other key, on a source, a view or a named query, still read
+            as the `#(materialize)` line it means and planned the same
+            way; 0.28.0 fails the load (`persist-retired`), and the
+            rewrite is `#(materialize)` in its place (`#@ -persist` stays
+            valid) (`subject` the source, `<source> -> <view>`, or the
+            query; `warn`). A `#@ persist` source line that writes a key
+            warns `deprecated-persist-keys` instead.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no

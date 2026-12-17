@@ -145,11 +145,12 @@ async function plan(text: string) {
          );
       return {
          findings: packagePlan.annotationFindings
-            .filter((f) => f.code !== "deprecated-persist-keys")
+            .filter((f) => !DEPRECATED.has(f.code))
             .map((f) => `${f.code} [${f.outcome}] ${f.subject}: ${f.message}`),
          deprecated: packagePlan.annotationFindings
-            .filter((f) => f.code === "deprecated-persist-keys")
-            .map((f) => f.subject),
+            .filter((f) => DEPRECATED.has(f.code))
+            .map((f) => `${f.code} ${f.subject}`)
+            .sort(),
          gate: unDir(runLoadGateText(packagePlan, { versionScoped: false })),
          sources: local(
             Object.values(wire?.sources ?? {}).sort((x, y) =>
@@ -163,6 +164,12 @@ async function plan(text: string) {
       restore();
    }
 }
+
+/** The deprecation codes `#@ persist` adds over `#(materialize)`. */
+const DEPRECATED: ReadonlySet<string> = new Set([
+   "deprecated-persist",
+   "deprecated-persist-keys",
+]);
 
 const FLAGS = "##! experimental { persistence givens parameters }\n";
 const T = "source: t is duckdb.table('t.csv')\n";
@@ -240,9 +247,19 @@ describe("#@ persist on a source plans as #(materialize)", () => {
          const { deprecated: none, ...expected } = materialize;
          expect(rest).toEqual(expected);
          expect(none).toEqual([]);
-         // A Publisher key on the line still warns, once per source: only `s`
-         // carries one, so it alone warns, and a bare line warns nothing.
-         expect(deprecated).toEqual(body.includes("{A} ") ? ["s"] : []);
+         // Each source whose own statement writes the line warns, once: with
+         // deprecated-persist-keys when the line carries a Publisher key (only
+         // `s` does), else deprecated-persist. An extension that only
+         // inherits it warns nothing.
+         const declaring = [...body.matchAll(/\{A\}[^\n]*\nsource: (\w+)/g)]
+            .map((m) => m[1])
+            .sort();
+         expect(deprecated).toEqual(
+            declaring.map(
+               (name) =>
+                  `${body.includes("{A} ") ? "deprecated-persist-keys" : "deprecated-persist"} ${name}`,
+            ),
+         );
       });
    }
 

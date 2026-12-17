@@ -502,6 +502,42 @@ const POSTGRES_STATEMENT_SQLSTATES = new Set([
 const POSTGRES_UNDEFINED_TABLE = "42P01";
 
 /**
+ * SQLSTATEs outside class 42 that only the statement raises (#1405): the rows
+ * it reads refuse an operation it asks for (class 22: a cast of a value the
+ * type does not take, a division by zero, a number or a date out of range),
+ * a scalar subquery returns more than one row (21000), or the statement is
+ * too complex to run (54001). Rows that arrive later fail a model that
+ * compiled, as a dropped column does. None is the connection's fault: the
+ * only setup SQL a Postgres session runs is Publisher's own (its statement
+ * timeout and lane settings), and a Snowflake session runs none.
+ *
+ * Not tagged by phase: a session-setup failure carrying one of these codes
+ * would answer 400 too. No dialect read here runs author setup SQL, so none
+ * can; tag setup errors 502 before extending this to one that does (DuckDB,
+ * SQL Server).
+ *
+ * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
+ * its own error number). Left out: 0A000 (feature_not_supported), which a
+ * setting such as a serializable isolation level on a hot standby raises on
+ * the caller's statement, and the generic 22000 and 42000, which Snowflake
+ * also answers for a session with no current database and for compilation
+ * errors at large.
+ */
+const STATEMENT_DATA_SQLSTATES = new Set([
+   "22P02", // invalid_text_representation: Postgres's cast of a bad value
+   "22018", // invalid_character_value_for_cast: Snowflake's and Postgres's
+   "22012", // division_by_zero
+   "22003", // numeric_value_out_of_range
+   "22007", // invalid_datetime_format
+   "22008", // datetime_field_overflow
+   "21000", // cardinality_violation: a scalar subquery's second row
+   "54001", // statement_too_complex
+]);
+
+/** snowflake-sdk's error for a statement the warehouse failed: `sqlState` is the SQLSTATE. */
+const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
+
+/**
  * The one wording of 42P01 that means a table is physically absent. Postgres
  * raises the same code for `missing FROM-clause entry for table "x"` -- an
  * alias the statement never declared, with every real table present -- and
@@ -513,14 +549,17 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * The error to answer with when Postgres rejected the caller's statement:
  * 404 TABLE_NOT_FOUND for a missing table (so the router does not retry it
  * elsewhere), otherwise 400 with the driver's message, which names only the
- * caller's own identifiers. Undefined for anything else.
+ * caller's own identifiers, or, for a value the statement read that a cast
+ * refused, that value. Undefined for anything else.
  *
  * Code and message come from the same error in the `cause` chain, since a
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
  * session and is never raised by the caller's SELECT.
  *
- * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
- * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
+ * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
+ * authorized", and its 42000 is any compilation error); MySQL's driver loses
+ * it.
  * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
@@ -540,16 +579,62 @@ export function statementRejection(
       if (isBigQueryInvalidQuery(current)) {
          return new InvalidArgumentError(current.message);
       }
-      if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
+      if (snowflakeStatementData(current)) {
+         return statementDataRejection(current.message);
+      }
+      if (
+         typeof code !== "string" ||
+         !(
+            POSTGRES_STATEMENT_SQLSTATES.has(code) ||
+            STATEMENT_DATA_SQLSTATES.has(code)
+         )
+      ) {
          continue;
       }
       const message = current.message;
+      if (STATEMENT_DATA_SQLSTATES.has(code)) {
+         return statementDataRejection(message);
+      }
       return code === POSTGRES_UNDEFINED_TABLE &&
          POSTGRES_RELATION_MISSING.test(message)
          ? new TableNotFoundError(message)
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/**
+ * The 400s {@link statementRejection} answered for a statement the database
+ * refused over the rows it read. Their message can quote the value a cast
+ * refused, and a given's value is a literal in the statement, so the access
+ * record keeps {@link STATEMENT_DATA_RECORDED_TEXT} for them, as it keeps a
+ * connection error's generic text; the caller is answered the message.
+ */
+const statementDataRejections = new WeakSet<Error>();
+
+/** What the access record says for an error {@link isStatementDataRejection} names. */
+export const STATEMENT_DATA_RECORDED_TEXT =
+   "The database refused a value the statement read.";
+
+function statementDataRejection(message: string): InvalidArgumentError {
+   const error = new InvalidArgumentError(message);
+   statementDataRejections.add(error);
+   return error;
+}
+
+/** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
+export function isStatementDataRejection(error: unknown): boolean {
+   return error instanceof Error && statementDataRejections.has(error);
+}
+
+/** Whether `error` is Snowflake failing the statement over the data it read. */
+function snowflakeStatementData(error: Error): boolean {
+   const { sqlState } = error as Error & { sqlState?: unknown };
+   return (
+      error.name === SNOWFLAKE_STATEMENT_FAILED &&
+      typeof sqlState === "string" &&
+      STATEMENT_DATA_SQLSTATES.has(sqlState)
+   );
 }
 
 /** Whether `error` is BigQuery's rejection of the statement itself. */
@@ -4278,8 +4363,9 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
-   // distinguish a rejected statement from a transport failure.
+   // Postgres and BigQuery, and Snowflake's data exceptions, see
+   // statementRejection), because ConnectionError does not distinguish a
+   // rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
    log: (error: ConnectionError): LogLine | undefined =>
