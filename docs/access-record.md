@@ -30,8 +30,9 @@ Every route that runs a query emits one record per request, on success and on re
   catalog's metadata, and writes no record.
 
 A request to one of those routes writes exactly one record: a success, a refusal before the model is
-reached (a bad query parameter or the concurrency cap included), a refusal inside it, a timeout, and
-a request the client abandoned (`cancelled`) each produce one. These paths write none:
+reached (a bad query parameter included), a refusal at the concurrency cap (a model query takes its
+slot once the model resolves, so its record carries the `version` that would have answered), a
+refusal inside the model, a timeout, and a request the client abandoned (`cancelled`) each produce one. These paths write none:
 
 - a request body that does not parse, which Express refuses before any route runs;
 - `compile` and `sqlSource`, which return a schema or compiled SQL and no rows (`sqlSource` still
