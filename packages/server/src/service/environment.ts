@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordDeprecatedFindings } from "../deprecations/notes";
+import { recordDeprecatedFindings } from "../deprecation_notes";
 import type { InputVerdict } from "./inputs/refusal";
 import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";

@@ -933,7 +933,7 @@ const HAND_BUILT_FILE_URL = [
 // comment that promises a removal names its entry (`deprecation:<id>`).
 // ---------------------------------------------------------------------------
 const DEPRECATION_THROUGH_REGISTER_MESSAGE =
-   "Signal a deprecation through the register (src/deprecations/notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
+   "Signal a deprecation through the register (src/deprecation_notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
 // A warning or info line on the logger (`logger`, `log`, `this.logger`,
 // `this.log`) or the console.
 const LOG_CALL =
