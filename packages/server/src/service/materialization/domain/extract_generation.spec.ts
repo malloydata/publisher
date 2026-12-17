@@ -467,7 +467,7 @@ describe("a standalone run's generation", () => {
       }
    });
 
-   it("extends its newest generation by a delta only for an incremental extract whose table is still held", () => {
+   it("extends its newest generation by a delta only for an incremental extract whose table is still held, and says why it does not", () => {
       const inc = planned({ incremental: { watermark: "id" } });
       const prior = {
          target: "credible.orders",
@@ -482,14 +482,24 @@ describe("a standalone run's generation", () => {
          mode: "incremental",
          base: 3,
       });
+      // Not incremental: no step to count, so no reason.
       expect(autoMode(planned(), prior, held)).toEqual({ mode: "full" });
-      expect(autoMode(inc, undefined, held)).toEqual({ mode: "full" });
+      expect(autoMode(inc, undefined, held)).toEqual({
+         mode: "full",
+         reason: "no_boundary",
+      });
+      // A prior generation the destination's head moved past.
+      expect(autoMode(inc, undefined, { ...held, notHead: true })).toEqual({
+         mode: "full",
+         reason: "head_mismatch",
+      });
       expect(autoMode(inc, prior, { ...held, reseed: true })).toEqual({
          mode: "full",
+         reason: "forced",
       });
       expect(
          autoMode(inc, prior, { reseed: false, tableHeld: () => false }),
-      ).toEqual({ mode: "full" });
+      ).toEqual({ mode: "full", reason: "base_snapshot_missing" });
    });
 });
 

@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 
 0.27.0 is a breaking minor. This guide lists every change by who has to act:
 
-2. [Operators](#2-operators): the retired `ledger_*` step reasons, the retired ledger table.
+2. [Operators](#2-operators): the incremental step counter, the retired ledger table.
 3. [API clients and hosts](#3-api-clients-and-hosts): where an incremental boundary comes from.
 4. [Check before you upgrade](#4-check-before-you-upgrade).
 
@@ -18,9 +18,10 @@ the full note for each change.
 
 ### Metrics
 
-| Metric                                        | 0.26.x                                                                                                                       | 0.27.0                                                                                                         | What to do                           |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `reason` `ledger_unreadable`, `ledger_unheld` | Counted when the per-process ledger could not be read, or recorded a boundary on a table the run's pre-run read did not hold | Never counted (the ledger is retired, below); the values stay known for this release and are removed in 0.28.0 | Drop them from dashboards and alerts |
+| Metric                                             | 0.26.x                                                                                                                       | 0.27.0                                                                                                                                                                                                                                                                                                    | What to do                                                                                                           |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `publisher_materialization_incremental_step_total` | Labels `step`, `reason`; stored tables only                                                                                  | **Breaking:** a third label, `mechanism` (`stored` or `extract`), and an incremental extract's steps are counted too: a full generation when it is decided, a delta once it commits. One `reason` vocabulary covers both, with two new values for an extract, `head_mismatch` and `base_snapshot_missing` | A query or alert that sums the counter now counts extracts as well: add `mechanism="stored"` to keep its old meaning |
+| `reason` `ledger_unreadable`, `ledger_unheld`      | Counted when the per-process ledger could not be read, or recorded a boundary on a table the run's pre-run read did not hold | Never counted (the ledger is retired, below); the values stay known for this release and are removed in 0.28.0                                                                                                                                                                                            | Drop them from dashboards and alerts                                                                                 |
 
 ### The incremental ledger table
 
@@ -42,9 +43,10 @@ release drops it. Deleting a package or version no longer touches it.
 
 ## 4. Check before you upgrade
 
-- **Dashboards on the step counter.** A query on
-  `publisher_materialization_incremental_step_total` that matches `ledger_unreadable` or
-  `ledger_unheld` reads zero.
+- **Dashboards on the step counter.** Find every query on
+  `publisher_materialization_incremental_step_total`. One that sums it without a `mechanism` filter
+  counts extract steps from 0.27.0; one that matches `ledger_unreadable` or `ledger_unheld` reads
+  zero.
 - **Pre-0.17 incremental tables.** A source whose newest manifest entry carries no `ledger` object
   rebuilds once on its first run after the upgrade. To see which, read the package's bound manifest
   and look for incremental entries without `ledger`.

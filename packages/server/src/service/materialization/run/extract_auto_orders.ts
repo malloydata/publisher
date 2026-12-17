@@ -118,6 +118,7 @@ export async function autoExtractOrders(
       const mode = autoMode(p, extendable ? mine[0] : undefined, {
          reseed: context.reseed,
          tableHeld: (table) => listed.includes(table),
+         notHead: mine[0] !== undefined && !extendable,
       });
       const upstreamEntries: Record<string, EchoedGeneration> = {};
       for (const target of p.upstreams) {
@@ -155,7 +156,9 @@ export async function autoExtractOrders(
          mode: mode.mode,
          ...(mode.mode === "incremental"
             ? { base: mode.base, baseEntry: mine[0] }
-            : {}),
+            : mode.reason
+              ? { fullReason: mode.reason }
+              : {}),
          table,
          upstreamEntries,
       });

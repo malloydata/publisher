@@ -266,6 +266,12 @@ export interface ExtractBuildOrder {
    /** The table it writes, or commits onto. */
    table: string;
    /**
+    * For a `full` order of an incremental extract, why it does not extend a
+    * prior generation: the step counter's `reason` (one vocabulary with a
+    * stored table's). Absent on a host's order, which says only what to build.
+    */
+   fullReason?: ExtractFullReason;
+   /**
     * For `incremental`, the base generation as its echoed entry names it
     * (`extract.base.entry`), checked against this version's plan: the
     * snapshot it extends, which the build checks is the table's head.
@@ -279,6 +285,20 @@ export interface ExtractBuildOrder {
     */
    upstreamEntries: Record<string, EchoedGeneration>;
 }
+
+/**
+ * Why an auto-mode build of an incremental extract writes a full generation:
+ * the first build (`no_boundary`), a reseed asked for (`forced`), a chained
+ * extract (`upstream_generation_skipped`, {@link readsUpstream}), a prior
+ * generation that is no longer its table's head (`head_mismatch`), or one
+ * whose table the destination no longer lists (`base_snapshot_missing`).
+ */
+export type ExtractFullReason =
+   | "no_boundary"
+   | "forced"
+   | "upstream_generation_skipped"
+   | "head_mismatch"
+   | "base_snapshot_missing";
 
 /** A generation as an echoed manifest entry names it, once checked. */
 export interface EchoedGeneration {
@@ -386,22 +406,35 @@ export const readsUpstream = (
  * first build, a reseed, an extract that is not incremental, one that reads
  * an upstream, {@link readsUpstream}) writes a full generation. Whether the
  * prior is still the table's head is the build's check, inside its
- * transaction.
+ * transaction. A full generation of an incremental extract says why
+ * (`reason`); `notHead` says a prior generation exists that is no longer its
+ * table's head, so it was not offered.
  */
 export function autoMode(
    planned: PlannedExtract,
    prior: EchoedGeneration | undefined,
-   options: { reseed: boolean; tableHeld: (table: string) => boolean },
-): { mode: "full" } | { mode: "incremental"; base: number } {
-   if (
-      !planned.incremental ||
-      options.reseed ||
-      !prior ||
-      readsUpstream(planned)
-   ) {
-      return { mode: "full" };
+   options: {
+      reseed: boolean;
+      tableHeld: (table: string) => boolean;
+      notHead?: boolean;
+   },
+):
+   | { mode: "full"; reason?: ExtractFullReason }
+   | { mode: "incremental"; base: number } {
+   if (!planned.incremental) return { mode: "full" };
+   if (readsUpstream(planned)) {
+      return { mode: "full", reason: "upstream_generation_skipped" };
    }
-   if (!options.tableHeld(prior.table)) return { mode: "full" };
+   if (options.reseed) return { mode: "full", reason: "forced" };
+   if (!prior) {
+      return {
+         mode: "full",
+         reason: options.notHead ? "head_mismatch" : "no_boundary",
+      };
+   }
+   if (!options.tableHeld(prior.table)) {
+      return { mode: "full", reason: "base_snapshot_missing" };
+   }
    return { mode: "incremental", base: prior.generation };
 }
 

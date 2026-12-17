@@ -231,7 +231,12 @@ export const FAILURE_CLASSES = [
 ] as const;
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
-/** Why an incremental refresh seeded or skipped (the step counter's `reason`). */
+/**
+ * Why an incremental refresh seeded or skipped (the step counter's `reason`):
+ * one vocabulary for both mechanisms, a stored table's and an extract's
+ * ({@link INCREMENTAL_STEP_MECHANISMS}). A value one mechanism never reaches
+ * is simply never counted under it.
+ */
 export const INCREMENTAL_STEP_REASONS = [
    // Seeds.
    "forced",
@@ -242,10 +247,11 @@ export const INCREMENTAL_STEP_REASONS = [
    "table_unreadable",
    "table_emptied",
    "shape_mismatch",
+   // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
+   // committed manifest): never counted, kept for one release so a query on
+   // them reads zero rather than an unknown value. Delete in 0.28.0.
    "ledger_unreadable",
    "ledger_entry_malformed",
-   // A recorded boundary on a table the run's pre-run read did not hold to
-   // its contract (a seed whose run never committed, a destination left).
    "ledger_unheld",
    "plan_error",
    "merge_key_not_unique",
@@ -255,11 +261,25 @@ export const INCREMENTAL_STEP_REASONS = [
    // An incremental extension on another watermark than its incremental
    // parent's, rebuilt whenever the parent's table changed.
    "upstream_watermark_differs",
+   // An extract's base generation is no longer its table's head (a newer
+   // snapshot, a rollback), so a delta has nothing it may extend.
+   "head_mismatch",
+   // An extract's base generation's snapshot, or its table, is gone.
+   "base_snapshot_missing",
    // Skips.
    "frontier_unreadable",
    "not_advanced",
 ] as const;
 export type IncrementalStepReason = (typeof INCREMENTAL_STEP_REASONS)[number];
+
+/**
+ * Which mechanism an incremental step refreshed (the step counter's
+ * `mechanism`): a stored table (`#(materialize)`, `#@ persist`) or an
+ * extract (`#(extract)`).
+ */
+export const INCREMENTAL_STEP_MECHANISMS = ["stored", "extract"] as const;
+export type IncrementalStepMechanism =
+   (typeof INCREMENTAL_STEP_MECHANISMS)[number];
 
 /** Bucket boundaries of the build-duration histogram, in milliseconds. */
 export const BUILD_DURATION_BUCKETS_MS = [
@@ -441,11 +461,13 @@ const annotationFindingsCounter = lazyCounter(
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
-   'Refreshes of a source declared refresh="incremental". Labels: step ' +
-      "('delta'|'seed'|'skip'), reason ('none' on a delta; for seed/skip a " +
-      "bounded reason code, IncrementalStepReason). A 'seed' is a full rebuild the delta path " +
-      "declined, so a rising seed rate means the feature is not engaging — and " +
-      "the reason label says why without a log dive.",
+   'Refreshes of a stored table or extract declared refresh="incremental". ' +
+      "Labels: mechanism ('stored'|'extract'), step ('delta'|'seed'|'skip'), " +
+      "reason ('none' on a delta; for seed/skip a bounded reason code, " +
+      "IncrementalStepReason, one vocabulary for both mechanisms). A 'seed' " +
+      "is a full rebuild the delta path declined, so a rising seed rate means " +
+      "the feature is not engaging — and the reason label says why without a " +
+      "log dive.",
 );
 const buildPlanComputeDuration = lazyHistogram(
    "publisher_materialization_build_plan_compute_duration_ms",
@@ -806,15 +828,21 @@ export function recordAnnotationFindings(
  * refresh but keeps seeding is being rebuilt in full every run, which is correct
  * but costs exactly what the declaration was meant to save. The `reason` label
  * (seed/skip only) is the bounded code for why; the free-text specifics stay in
- * the accompanying warn log.
+ * the accompanying warn log. An extract's steps are counted beside a stored
+ * table's, told apart by `mechanism`.
  */
 export function recordIncrementalStep(
    step: "delta" | "seed" | "skip",
    reason?: IncrementalStepReason,
+   mechanism: IncrementalStepMechanism = "stored",
 ): void {
    // `none` on a delta, as build_total's failure_class is `none` unless
-   // failed: every series carries both labels.
-   incrementalStepCounter().add(1, { step, reason: reason ?? "none" });
+   // failed: every series carries every label.
+   incrementalStepCounter().add(1, {
+      mechanism,
+      step,
+      reason: reason ?? "none",
+   });
 }
 
 /**
