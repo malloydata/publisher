@@ -494,8 +494,8 @@
                "size": 17386
             },
             "scripts/boxes/facts.py": {
-               "digest": "sha256:ef41c9cd77f9f82554b41db7880682d0c508650777be007deb54f7a2bba24caa",
-               "size": 37516
+               "digest": "sha256:9bff7fbe8a4e21af22616d82726ea8f08405ce5119c29f410506f3cfa51df62e",
+               "size": 38281
             },
             "scripts/boxes/finish.py": {
                "digest": "sha256:97a214db1602c6b06d805eae22f0bc0fa77cafeb47d9f4df81b9a0bd17cd878e",

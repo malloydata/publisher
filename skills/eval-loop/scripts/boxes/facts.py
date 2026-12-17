@@ -118,11 +118,16 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
 # filled by fill_facts.py over the whole record.
 CROSS_RUN: dict[str, tuple[str, ...]] = {
     "candidate": ("change_n", "kept_at", "kind_n"),
+    # routes_id spans runs only when it falls back to another run's routes: one the folder's Scorecard read itself is
+    # written within the run (OWN_ROUTES).
     "measurement": ("change_n", "routes_id", "search_current", "search_first_compared", "search_latest_compared"),
     "check": ("recent_n", "recent_passed", "recent_low", "recent_high"),
     "option": ("candidate_id", "candidates", "shown", *OPTION_WRITER_STATUS),
 }
 PENDING = "pending"
+# derive's list of the measurements whose routes_id is the Routes value their own Scorecard read, stored in the folder
+# read: that fact needs no other run (pin_rules.routes_read), so within_run keeps it. Not a table.
+OWN_ROUTES = "_own_routes"
 
 # One row a question of a check: a table of its own, every column a fact.
 # Keyed on the check (`check_key`: "<workflow_run_id>|<check_n>") and the question. A full quality measurement
@@ -151,12 +156,16 @@ def within_run(got: dict[str, dict[tuple, dict[str, Any]]]) -> dict[str, dict[tu
     measurement that had one of them, marked `facts_pending`: what may be written from a folder that holds only
     some of the target's runs. A reader says a pending fact is not known yet; it never reads the empty column as
     a value."""
+    own = got.get(OWN_ROUTES) or {}
     out = {t: {k: {c: v for c, v in cols.items() if c not in CROSS_RUN.get(t, ())} for k, cols in rows.items()}
-           for t, rows in got.items()}
+           for t, rows in got.items() if t != OWN_ROUTES}
     for cols in out.get("workflow", {}).values():
         cols["facts_pending"] = True
     for k, cols in got.get("measurement", {}).items():
-        out["measurement"][k]["facts_pending"] = any(c in CROSS_RUN["measurement"] for c in cols)
+        if k in own:
+            out["measurement"][k]["routes_id"] = cols.get("routes_id")
+        out["measurement"][k]["facts_pending"] = any(
+            c in CROSS_RUN["measurement"] and not (c == "routes_id" and k in own) for c in cols)
     return out
 
 
@@ -171,7 +180,7 @@ def num(v: Any) -> float | None:
 def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) -> dict[str, dict[tuple, dict[str, Any]]]:
     """Every fact of a record, from its stored rows: table -> the row's key -> its fact columns. `read`
     gives a table's stored rows (record.read_rows). `now` is the time to read an unfinished step at."""
-    out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, CHECK_ITEM[0])}
+    out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, CHECK_ITEM[0], OWN_ROUTES)}
 
     def put(table: str, key: tuple, **cols: Any) -> None:
         out[table].setdefault(key, {}).update(cols)
@@ -209,8 +218,11 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         card_of[r] = card["scorecard_id"] if card else None
         p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
+        read_routes = pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None
+        if read_routes and card and read_routes == card.get("routes_id"):
+            out[OWN_ROUTES][(r,)] = {}
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r], facts_pending=False,
-            routes_id=pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None,
+            routes_id=read_routes,
             usable=usable[r] if m.get("kind") == "latency" else None,
             try_key=measure_rules.try_key(m.get("workflow_run_id"), m.get("check_n"), m.get("side"), r))
     own = {r for r, m in by_run.items() if made[r] == "run" and r not in voided

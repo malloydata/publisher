@@ -272,6 +272,23 @@ class ReviewedRules(unittest.TestCase):
     def candidate(self, stored: dict) -> dict:
         return derive(stored)["candidate"][(f"{WF}_c1",)]
 
+    def test_a_hosted_fill_writes_the_routes_its_own_scorecard_read(self):
+        """A run's own folder holds the Routes value its Scorecard read: that routes_id needs no other run and is
+        written. Only the fallback to the Subject's newest routes, which may be another run's, waits for the whole
+        record."""
+        stored = self.change(
+            scorecard=[{"scorecard_id": "sc-a", "measurement_id": "ms-a", "instrument": "answer", "target": T,
+                        "at": AT, "workflow_run_id": WF, "routes_id": "rt-a", "subject_id": "s1"},
+                       {"scorecard_id": "sc-k", "measurement_id": "ms-k", "instrument": "answer", "target": T,
+                        "at": AT, "workflow_run_id": WF, "routes_id": "rt-gone", "subject_id": "s1"}],
+            routes=[{"routes_id": "rt-a", "subject_id": "s1", "at": AT}])
+        got = facts.within_run(derive(stored))
+        self.assertEqual(got["measurement"][("a",)].get("routes_id"), "rt-a")
+        # Run k's own routes are not stored: the Subject's newest stand in, and that spans runs.
+        self.assertNotIn("routes_id", got["measurement"][("k",)])
+        self.assertTrue(got["measurement"][("k",)]["facts_pending"])
+        self.assertNotIn(facts.OWN_ROUTES, got)
+
     def test_a_persons_override_of_a_right_answer_counts_in_the_changes_effect(self):
         self.assertEqual(self.candidate(self.change())["effect_after"], 1)
         over = {"run_id": "k", "qid": "q1", "workflow_run_id": WF, "target": T, "at": AT, "outcome": "fail",
