@@ -52,7 +52,7 @@ class FakePublisher:
         self.requests = []  # (method, path, Idempotency-Key, body)
         self.loads = []  # the loads that committed
         self.answers = {}  # Idempotency-Key to (body, status, reply)
-        self.refuse = {}  # (stream, range) to the (status, reply) its load answers instead
+        self.refuse = {}  # (stream, range) to the (status, reply) its load answers instead; a range of None is any range of the stream
         self.lose_reply = set()  # keys whose first answer is a closed connection, after the commit
         self.sql = []
         self.listing = []  # what `GET .../loads` lists, newest first
@@ -128,8 +128,9 @@ class FakePublisher:
                 return 409, {"reason": "IDEMPOTENCY_KEY_REUSED", "message": "the key was used for a different request"}
             return status, reply
         index = int(key.rsplit(":r", 1)[1]) if ":r" in key else -1
-        if (stream, index) in self.refuse:
-            return self.refuse[(stream, index)]
+        refused = self.refuse.get((stream, index)) or self.refuse.get((stream, None))
+        if refused:
+            return refused
         if self.rows_in_objects is not None or self.columns_in_objects is not None:
             # Read only files under the test's own directory, as the real server reads only its allowed paths.
             root = os.path.realpath(os.path.dirname(self.data_path))
@@ -168,6 +169,11 @@ class FakePublisher:
             return pq.ParquetFile(path).metadata.num_rows
         except Exception:  # noqa: BLE001 - the stand-in files of the unit tests are not Parquet
             return None
+
+
+def inherited_env(**env):
+    """The environment a `run` subprocess starts with: this process's, less any source settings, so a developer's own SOURCES__ variables cannot change what a fixture yields."""
+    return {**{name: value for name, value in os.environ.items() if not name.startswith("SOURCES__")}, **env}
 
 
 def child_run(root, streams, as_of=NOW, secrets=None):
@@ -379,8 +385,12 @@ class CommitTests(RunTestCase):
         stream = dlt_sync.ChildStream("products", {}, None, None, None)
         self.holds("products", 1000)
         state = dlt_sync.TableState(1000, None, None)  # what the run read at its start
-        self.holds("products", 5000)  # and what the table holds when the range is ready
-        self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": state})
+
+        def pull(found, window, label):
+            self.holds("products", 5000)  # what the table holds when the range is ready: a read before the pull would still see 1000
+            return self.fake_source.pull(found, window, label)
+
+        self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": state}, pull=pull)
         self.assertEqual(self.publisher.loads[0][3]["maxDeletedRows"], 1000)  # a fifth of 5000, not of 1000
         self.assertEqual(len(self.publisher.sql), 1)
         self.assertNotIn("cursor_max", self.publisher.sql[0])
@@ -412,6 +422,7 @@ class CommitTests(RunTestCase):
         self.publisher.tables[("shop", "products")] = {"columns": {"sku": "VARCHAR", "price": "DOUBLE", "added": "TIMESTAMP WITH TIME ZONE"}, "rows": 50, "cursor_max": None}
         loaded = []
         self.publisher.rows_in_objects = loaded
+        self.publisher.columns_in_objects = []
         events, out, _ = self.drive([stream], opened, states={"products": dlt_sync.TableState(50, None, None)}, pull=pull)
         self.assertEqual((self.keys(), events.failures), (["run1:products:r0"], 0))
         self.assertIn("within the allowance, are removed", out)
@@ -419,6 +430,8 @@ class CommitTests(RunTestCase):
         self.assertEqual((body["mode"], body["maxDeletedRows"]), ("replace", 100))
         # One object of no rows, typed as the table, which is what empties it.
         self.assertEqual(loaded, [("products", [(True, 0)])])
+        (_, objects), = self.publisher.columns_in_objects
+        self.assertEqual(objects[0][1], {"sku": "string", "price": "double", "added": "timestamp[us, tz=UTC]"})
         # A table already empty has nothing to empty.
         self.publisher.loads.clear()
         self.publisher.tables[("shop", "products")]["rows"] = 0
@@ -519,7 +532,7 @@ class CommitTests(RunTestCase):
     def test_a_server_error_is_sent_once_more_under_the_same_key(self):
         self.publisher.refuse[("orders", 0)] = (503, {"reason": "LOAD_BUSY", "message": "busy"})
         events, _, _ = self.drive([self.merge_stream()], {"orders": FakeSource.found()})
-        self.assertEqual(self.keys()[:2], ["run1:orders:r0", "run1:orders:r0"])
+        self.assertEqual(self.keys(), ["run1:orders:r0", "run1:orders:r0"])  # once more, never a third time
         self.assertEqual(events.failures, 1)
 
     def test_a_load_whose_reply_was_lost_is_answered_by_its_original_result_when_sent_again(self):
@@ -567,29 +580,21 @@ class DataAsOfTests(RunTestCase):
 
 class GuardExemptionTests(unittest.TestCase):
     def test_under_public_only_the_publisher_endpoints_are_reached_and_the_floor_still_holds(self):
-        open_port, closed_port = socket.socket(), socket.socket()
-        for listener in (open_port, closed_port):
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(8)
-            self.addCleanup(listener.close)
+        # The connect the guard wraps is a recorder, so what reaches it is what the guard let through, and no real address is touched.
         code = (
-            "import socket, sys, dlt_sync\n"
-            "allowed, other = int(sys.argv[1]), int(sys.argv[2])\n"
-            "dlt_sync.install_socket_guard('public', None, frozenset({('127.0.0.1', allowed), ('169.254.169.254', 80)}))\n"
-            "for port in (allowed, other, 80):\n"
-            "    host = '169.254.169.254' if port == 80 else '127.0.0.1'\n"
+            "import json, socket, dlt_sync\n"
+            "reached, refused = [], []\n"
+            "socket.socket.connect = lambda self, address: reached.append(list(address))\n"
+            "dlt_sync.install_socket_guard('public', lambda error: refused.append([error.host, error.port, error.floor]), frozenset({('127.0.0.1', 4050), ('169.254.169.254', 80)}))\n"
+            "for host, port in (('127.0.0.1', 4050), ('127.0.0.1', 4051), ('169.254.169.254', 80)):\n"
             "    try:\n"
             "        socket.socket().connect((host, port))\n"
-            "        print('reached', port == allowed)\n"
             "    except PermissionError:\n"
-            "        print('refused', port == other or port == 80)\n"
-            "    except OSError:\n"
-            "        print('floor passed' if host != '127.0.0.1' else 'error')\n"
+            "        pass\n"
+            "print(json.dumps({'reached': reached, 'refused': refused}))\n"
         )
-        result = subprocess.run(
-            [sys.executable, "-c", code, str(open_port.getsockname()[1]), str(closed_port.getsockname()[1])], cwd=SCRIPTS, capture_output=True, text=True
-        )
-        self.assertEqual(result.stdout.split("\n")[:3], ["reached True", "refused True", "refused True"], result.stderr)
+        result = subprocess.run([sys.executable, "-c", code], cwd=SCRIPTS, capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"reached": [["127.0.0.1", 4050]], "refused": [["127.0.0.1", 4051, False], ["169.254.169.254", 80, True]]}, result.stderr)
 
     def test_the_endpoints_resolve_to_their_address_and_port(self):
         self.assertEqual(dlt_sync.endpoint_addresses("http://127.0.0.1:4050/api/v0", "http://127.0.0.1:4000/api/v0"), {("127.0.0.1", 4050), ("127.0.0.1", 4000)})
@@ -743,7 +748,7 @@ class RunTypeFlagTests(unittest.TestCase):
     def run_cli(self, target, *args, **env):
         done = subprocess.run(
             [sys.executable, str(SCRIPTS / "dlt_sync.py"), "run", target, "--admin", self.publisher.base, "--api", self.publisher.base, *args],
-            env={**os.environ, "HOME": self.tmp.name, **env},
+            env=inherited_env(HOME=self.tmp.name, **env),
             capture_output=True,
             text=True,
             cwd=self.tmp.name,
@@ -844,7 +849,7 @@ class RunCommandTests(unittest.TestCase):
     def run_cli(self, *args, **env):
         done = subprocess.run(
             [sys.executable, str(SCRIPTS / "dlt_sync.py"), "run", f"{EXAMPLE}:shop", "--admin", self.publisher.base, "--api", self.publisher.base, *args],
-            env={**os.environ, "HOME": self.tmp.name, **env},
+            env=inherited_env(HOME=self.tmp.name, **env),
             capture_output=True,
             text=True,
             cwd=self.tmp.name,
@@ -856,7 +861,10 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         orders = [load for load in self.publisher.loads if load[1] == "orders"]
         self.assertEqual(len(orders), 1)  # eight ranges from 2000, one of them holding the ten rows
-        self.assertTrue(orders[0][2].endswith(":orders:r7"))
+        index, low, high = re.search(r"range (\d+) (\S+) to (\S+): 10 rows", out).groups()  # which one depends on the clock, so the output names it
+        self.assertLessEqual(low, "2025-01-01T09:00:00Z")
+        self.assertLess("2025-01-01T09:00:00Z", high)
+        self.assertTrue(orders[0][2].endswith(f":orders:r{index}"))
         self.assertEqual([rows for stream, rows in self.publisher.rows_in_objects if stream == "orders"], [[(True, 10)]])
         products = [load for load in self.publisher.loads if load[1] == "products"]
         self.assertEqual((products[0][3]["mode"], products[0][3]["maxDeletedRows"]), ("replace", dlt_sync.GUARD_FLOOR))
@@ -876,6 +884,12 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(len(self.publisher.sql), 3)  # each stream's boundary and count at the start, and the replace's count again before its load
         self.assertIn('FROM "lake"."shop"."orders"', self.publisher.sql[0])
 
+    def test_the_callers_own_source_settings_do_not_reach_the_source(self):
+        with unittest.mock.patch.dict(os.environ, {"SOURCES__SHOP__ORDER_COUNT": "13"}):
+            code, out, err = self.run_cli()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([rows for stream, rows in self.publisher.rows_in_objects if stream == "orders"], [[(True, 10)]])
+
     def test_an_end_alone_resumes_from_the_table_rather_than_from_the_floor(self):
         self.publisher.tables[("shop", "orders")] = {"columns": {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE"}, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
         code, out, err = self.run_cli("--streams", "orders", "--end", "2025-01-02T00:00:00Z")
@@ -889,7 +903,7 @@ class RunCommandTests(unittest.TestCase):
         self.assertTrue(self.publisher.loads)
 
     def test_a_publisher_refusal_names_its_fix_and_the_exit_code_is_one(self):
-        self.publisher.refuse[("orders", 7)] = (422, {"reason": "LOAD_COLUMN_MISMATCH", "message": "boom", "detail": {"column": "total", "violation": "type_change", "tableType": "DOUBLE", "loadType": "VARCHAR"}})
+        self.publisher.refuse[("orders", None)] = (422, {"reason": "LOAD_COLUMN_MISMATCH", "message": "boom", "detail": {"column": "total", "violation": "type_change", "tableType": "DOUBLE", "loadType": "VARCHAR"}})  # the range with the rows; the empty ones send nothing
         code, out, err = self.run_cli()
         self.assertEqual(code, 1)
         self.assertIn("`total` is DOUBLE in the table and VARCHAR in this run", err)
