@@ -64,7 +64,6 @@ import {
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
    caseVariantPairOf,
-   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
@@ -125,7 +124,7 @@ import {
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
-import { Lock } from "./locks";
+import { EnvironmentRegistry } from "./environment_node";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
@@ -714,13 +713,17 @@ export class EnvironmentStore
     */
    public storeUnusable: StoreUnusableError | undefined;
    /**
-    * One mutex per environment while any caller holds or waits on it, keyed
-    * by the folded name (lockKeyOf): environment names are unique without
-    * regard to case, so `Sales` and `sales` queue on one mutex. Every load,
-    * reload, create, update and delete of the environment takes it (see
+    * The environments' nodes, each carrying its environment's lock (SD-Q14),
+    * keyed by the name as spelled (SD-Q1). Every load, reload, create,
+    * update and delete of an environment takes its node's lock (see
     * {@link withEnvironmentLock}), so none of them interleaves with another.
+    * A create also takes the registry's own lock, which refuses a case
+    * variant another create is making (SD-F8); otherwise `Prod` and `prod`
+    * do not serialize.
     */
-   private environmentMutexes = new Map<string, Lock>();
+   private readonly environmentNodes = new EnvironmentRegistry((name) =>
+      this.environments.has(environmentKeyOf(name)),
+   );
    /** The reload of each name in flight, which a concurrent reload shares. */
    private environmentReloads = new Map<string, Promise<Environment>>();
    /**
@@ -2965,30 +2968,19 @@ export class EnvironmentStore
    }
 
    /**
-    * Run `fn` holding the environment's mutex (see `environmentMutexes`).
-    * Not reentrant. The mutex is dropped once nobody holds or waits on it, so
-    * a name that never resolves leaves nothing behind; a later caller makes a
-    * new one, which no caller of this one can be holding.
+    * Run `fn` holding the environment's lock, a field of its node (see
+    * `environmentNodes`). Not reentrant. A node that is never registered
+    * dies once nobody holds or waits on its lock, so a name that never
+    * resolves leaves nothing behind; a later caller makes a new one.
+    * `create` refuses, under the registry's lock, a case variant of a
+    * create in flight (SD-F8).
     */
    private withEnvironmentLock<T>(
       environmentName: string,
       fn: () => Promise<T>,
+      create?: (beingCreated: string[]) => void,
    ): Promise<T> {
-      const key = lockKeyOf(environmentName);
-      let environmentMutex = this.environmentMutexes.get(key);
-      if (!environmentMutex) {
-         environmentMutex = new Lock("environment", key);
-         this.environmentMutexes.set(key, environmentMutex);
-      }
-      const mutex = environmentMutex;
-      const run = mutex.run(fn);
-      const settled = () => {
-         if (!mutex.isLocked() && this.environmentMutexes.get(key) === mutex) {
-            this.environmentMutexes.delete(key);
-         }
-      };
-      run.then(settled, settled);
-      return run;
+      return this.environmentNodes.run(environmentName, fn, create);
    }
 
    /**
@@ -3026,8 +3018,27 @@ export class EnvironmentStore
          // is never coerced here, where a hostile one could throw.
          const lockName =
             typeof environment?.name === "string" ? environment.name : "";
-         return this.withEnvironmentLock(lockName, () =>
-            this.addEnvironmentUncounted(...args),
+         // A create from a request refuses a case variant of an environment
+         // another create is making, under the registry's lock (SD-F8); the
+         // body repeats the check against those already loaded.
+         const refusesCaseVariant =
+            !skipInitialization &&
+            (options.syncPath ?? "request") === "request";
+         return this.withEnvironmentLock(
+            lockName,
+            () => this.addEnvironmentUncounted(...args),
+            refusesCaseVariant
+               ? (beingCreated) => {
+                    if (this.environments.has(environmentKeyOf(lockName))) {
+                       return;
+                    }
+                    assertNoCaseVariantEnvironment(lockName, [
+                       ...this.environments.keys(),
+                       ...this.failedEnvironments.keys(),
+                       ...beingCreated,
+                    ]);
+                 }
+               : undefined,
          );
       });
    }
@@ -3392,6 +3403,8 @@ export class EnvironmentStore
       }
 
       const environmentPath = environment.metadata?.location;
+      // Its node dies once this, and whatever waits on its lock, is done.
+      this.environmentNodes.markDeleting(environmentName);
 
       await environment.closeAllConnections();
 

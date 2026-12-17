@@ -20,7 +20,7 @@ import { pendingDuckDBReleases } from "../service/duckdb_hard_close";
 import type { Environment } from "../service/environment";
 import { EnvironmentStore } from "../service/environment_store";
 import { parseEnvironmentName } from "../service/identity";
-import { KeyedLock } from "../service/locks";
+import { KeyedLock, Lock, type LockKind } from "../service/locks";
 import type { Package } from "../service/package";
 import type { EnvironmentKey } from "../service/registry_keys";
 import type { VersionService } from "../service/versions/version_service";
@@ -243,28 +243,13 @@ export class LockRecorder {
       };
    }
 
-   /** Replace a `Map<string, Mutex>` field so every mutex put in it is traced. */
-   traceMutexMap(owner: object, field: string, lock: LockName): void {
-      const holder = owner as Record<string, Map<string, unknown>>;
-      const existing = holder[field];
-      if ((existing as { [TRACED]?: boolean })[TRACED]) return;
-      const trace = (value: unknown, key: string) =>
-         this.traceMutex(value, lock, key);
-      class TracedMap extends Map<string, unknown> {
-         [TRACED] = true;
-         override set(key: string, value: unknown): this {
-            trace(value, key);
-            return super.set(key, value);
-         }
-      }
-      const traced = new TracedMap();
-      for (const [key, value] of existing) traced.set(key, value);
-      holder[field] = traced;
-   }
-
-   /** Trace the store's L0 map, and every environment it holds or adds. */
+   /**
+    * Trace every environment the store holds or adds: L0 to L3' are lock
+    * fields of the environment, package and version nodes (SD-Q14), traced
+    * through Lock itself, so only the environments' row ids are kept here,
+    * for L4's keys.
+    */
    attachStore(store: EnvironmentStore): void {
-      this.traceMutexMap(store, "environmentMutexes", "L0");
       for (const environment of store.getLoadedEnvironments()) {
          this.attachEnvironment(environment);
       }
@@ -289,21 +274,10 @@ export class LockRecorder {
       this.attachKeyedLocks();
    }
 
-   /** Trace one environment's L1, L2 and its version service's L3, L3'. */
+   /** Note one environment's row id, for L4's keys. */
    attachEnvironment(environment: Environment): void {
-      const name = environment.getEnvironmentName();
       const id = environment.catalogId();
-      if (id) this.envIds.set(id, name);
-      const holder = environment as unknown as {
-         connectionMutex: unknown;
-         versionService: VersionService<Package> | null;
-      };
-      this.traceMutex(holder.connectionMutex, "L1", name);
-      this.traceMutexMap(environment, "packageMutexes", "L2");
-      if (holder.versionService) {
-         this.traceMutexMap(holder.versionService, "versionLocks", "L3");
-         this.traceMutexMap(holder.versionService, "filesLocks", "L3'");
-      }
+      if (id) this.envIds.set(id, environment.getEnvironmentName());
    }
 
    /** L4 and L5 are KeyedLocks: L4's key is `envId|package`. */
@@ -334,8 +308,37 @@ export class LockRecorder {
             release();
          };
       };
+      const lockProto = Lock.prototype as unknown as {
+         acquire(this: Lock): Promise<() => void>;
+      };
+      const lockOriginal = lockProto.acquire;
+      const named: Partial<Record<LockKind, LockName>> = {
+         environment: "L0",
+         connections: "L1",
+         package: "L2",
+         versionSlot: "L3",
+         versionSlotFiles: "L3'",
+      };
+      lockProto.acquire = function (this: Lock) {
+         const granted = lockOriginal.call(this);
+         const lock = named[this.kind];
+         if (lock === undefined) return granted;
+         const key = this.key;
+         return granted.then((release) => {
+            record(lock, key, "+");
+            let released = false;
+            return () => {
+               if (!released) {
+                  released = true;
+                  record(lock, key, "-");
+               }
+               release();
+            };
+         });
+      };
       this.keyedRestore = () => {
          proto.acquire = original;
+         lockProto.acquire = lockOriginal;
       };
    }
 

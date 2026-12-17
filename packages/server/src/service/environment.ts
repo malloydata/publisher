@@ -121,7 +121,6 @@ import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    caseVariantOf,
-   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
@@ -222,7 +221,11 @@ import {
    backoffAfter,
    type ConfiguredPublishRetry,
 } from "./configured_publish_retry";
-import { VersionRegistry, VersionService } from "./versions/version_service";
+import {
+   type SlotLock,
+   VersionRegistry,
+   VersionService,
+} from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
 import { versionSpellingKey } from "./versions/semver";
 import { isVersionFault } from "./versions/load_fault";
@@ -937,14 +940,15 @@ export class Environment {
     * service's cache, keyed by (package, version).
     */
    private versionService: VersionService<Package> | null = null;
-   // Lock order, outermost first: the environment store's environment
-   // mutex, this environment's connectionMutex, a packageMutex, then a
-   // version's locks (VersionService.withVersionLock, in version order when
+   // Lock order, outermost first (docs/design/server-domain.md §2.1,
+   // SD-Q14): the store's environment registry and the environment's node,
+   // this environment's connectionMutex, its package registry, a package
+   // node's lock, then its version slots' locks (in version order when
    // several are held). Never take one while holding a later one (AB/BA
-   // deadlock). No connection edit takes a packageMutex today (the plan
-   // refresh an edit starts runs under neither); the order is what any path
-   // that holds both must follow.
-   private packageMutexes = new Map<string, Lock>();
+   // deadlock); the test-only held set (service/locks) fails a spec that
+   // does. No connection edit takes a package lock today (the plan refresh
+   // an edit starts runs under neither); the order is what any path that
+   // holds both must follow.
    /**
     * Each package's phase and the problems it carries (load and mount
     * failures, staleness), changed only through {@link transition}.
@@ -2551,42 +2555,64 @@ export class Environment {
    }
 
    /**
-    * One mutex per package name (folded, see lockKeyOf), never replaced: replacing would let two
-    * loads race on the canonical directory. `deletePackage` keeps the entry
-    * so a re-install serializes against straggling readers, so the map grows
-    * with distinct names ever served; there is no sweep for unbounded
-    * create/delete of unique names.
-    */
-   private getOrCreatePackageMutex(packageName: string): Lock {
-      // Keyed by the folded name: `Sales` and `sales` are one folder on a
-      // case-insensitive file system, so an install of one and a delete of
-      // the other must not run side by side.
-      const key = lockKeyOf(packageName);
-      let packageMutex = this.packageMutexes.get(key);
-      if (packageMutex === undefined) {
-         packageMutex = new Lock("package", key);
-         this.packageMutexes.set(key, packageMutex);
-      }
-      return packageMutex;
-   }
-
-   /**
-    * Run `fn` holding the per-package mutex, which every path that mutates or
-    * reads `{environmentPath}/{packageName}/` must go through (lock ordering:
-    * see `packageMutexes`). Not reentrant: inside `fn`, use the `_xxxLocked`
-    * variants or it deadlocks.
+    * Run `fn` holding the package's lock, a field of its node (SD-Q14),
+    * which every path that mutates or reads `{environmentPath}/{packageName}/`
+    * must go through. A name with no node reserves one under the package
+    * registry's lock, so `Sales` and `sales` (one folder on a
+    * case-insensitive file system) meet at one node and one lock. Not
+    * reentrant: inside `fn`, use the `_xxxLocked` variants or it deadlocks.
     */
    public async withPackageLock<T>(
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
+      const { node, granted } = await this.packageNodes.acquire(packageName);
       // Inside a package load, the wait ends when the load is cancelled.
       return runExclusiveUnlessAborted(
-         this.getOrCreatePackageMutex(packageName),
+         this.settledOnRelease(node, granted, node.lock),
          "waiting for the package lock",
          fn,
       );
+   }
+
+   /**
+    * One of a version's locks, on its slot in the package's node (SD-Q14);
+    * the acquire is started before this resolves.
+    */
+   private async versionSlotLock(
+      packageName: string,
+      versionId: string,
+      kind: "versionSlot" | "versionSlotFiles",
+   ): Promise<SlotLock> {
+      for (;;) {
+         const node = await this.packageNodes.nodeFor(packageName);
+         // A node that died while this waited for the registry is not
+         // locked: ask again, which reserves a new one.
+         if (node.life === "dead") continue;
+         const slot = node.versionSlot(versionId);
+         const lock = kind === "versionSlot" ? slot.lock : slot.filesLock;
+         return this.settledOnRelease(node, lock.acquire(), lock);
+      }
+   }
+
+   /**
+    * A lock of `node` whose acquire has started: its release lets the node
+    * die when it is neither registered nor in use any more.
+    */
+   private settledOnRelease(
+      node: PackageNode,
+      granted: Promise<() => void>,
+      lock: Pick<Lock, "holding">,
+   ): SlotLock {
+      return {
+         acquire: () =>
+            granted.then((release) => () => {
+               release();
+               this.packageNodes.settle(node);
+            }),
+         holding: (fn) => lock.holding(fn),
+      };
    }
 
    /** Every copy of the package in memory: its single slot and its versions. */
@@ -4539,6 +4565,8 @@ export class Environment {
                this.assertCanAdmitNewPackage(packageName, reason, false),
             withPackageLock: (packageName, fn) =>
                this.withPackageLock(packageName, fn),
+            versionSlotLock: (packageName, versionId, kind) =>
+               this.versionSlotLock(packageName, versionId, kind),
             holdingUnversionedReads: async (packageName, fn) => {
                this.unversionedReadsHeld.add(packageName);
                try {

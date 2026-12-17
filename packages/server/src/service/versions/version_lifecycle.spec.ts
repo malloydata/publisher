@@ -26,6 +26,7 @@ import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
 } from "../package_load_deadline";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const spied = restoredSpies();
 
@@ -85,6 +86,7 @@ function host(): VersionHost<Loaded> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_pkg, fn) => lock.run(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
@@ -978,12 +980,24 @@ describe("lifecycle races and failures", () => {
       );
    });
 
-   it("leaves no lock behind for a version that does not exist", async () => {
-      const svc = service();
+   // A version's locks are fields of its slot (SD-Q14): a request for a
+   // version that does not exist is refused before it asks for one.
+   it("takes no lock for a version that does not exist", async () => {
+      const base = host();
+      const locked: string[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...base,
+            versionSlotLock: (pkg, versionId, kind) => {
+               locked.push(versionId);
+               return base.versionSlotLock(pkg, versionId, kind);
+            },
+         },
+      );
       await publish(svc, "1.0.0");
-      const locks = (svc as unknown as { versionLocks: Map<string, unknown> })
-         .versionLocks;
-      const before = locks.size;
       for (let i = 0; i < 20; i++) {
          await expectReason(
             svc.setArchived(PKG, `9.9.${i}`, true),
@@ -994,7 +1008,7 @@ describe("lifecycle races and failures", () => {
             "VERSION_NOT_FOUND",
          );
       }
-      expect(locks.size).toBe(before);
+      expect(locked.filter((v) => v.startsWith("9."))).toEqual([]);
    });
 
    it("archiving an archived version again unloads anything of it that is loaded", async () => {

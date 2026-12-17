@@ -21,6 +21,7 @@ import {
 import { EnvironmentStore } from "../environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 /**
  * Publishing a version again, for every kind of location a publish fetches
@@ -211,6 +212,7 @@ function host(): VersionHost<Loaded> {
             stagingPath,
          ),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,

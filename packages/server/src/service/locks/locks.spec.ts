@@ -31,8 +31,10 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 describe("the ranks", () => {
    it("follow depth in the tree, as section 2.1 lists them", () => {
       expect(Object.entries(LOCK_RANKS)).toEqual([
+         ["server", 5],
          ["environment", 10],
          ["connections", 20],
+         ["packages", 25],
          ["package", 30],
          ["versionSlot", 40],
          ["versionSlotFiles", 45],

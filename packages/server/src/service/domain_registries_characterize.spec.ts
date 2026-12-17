@@ -52,8 +52,17 @@ async function serializes(
    return waited;
 }
 
-function lockMapKeys(owner: object, field: string): string[] {
-   return [...(owner as Record<string, Map<string, unknown>>)[field].keys()];
+/** A registry's nodes by key, read past its privacy. */
+function registryNodes(
+   owner: object,
+   field: string,
+): Map<string, { life: string; lock: { kind: string } }> {
+   return (
+      owner as unknown as Record<
+         string,
+         { nodes: Map<string, { life: string; lock: { kind: string } }> }
+      >
+   )[field].nodes;
 }
 
 describe("the environment registry", () => {
@@ -72,9 +81,9 @@ describe("the environment registry", () => {
       expect(server.store.peekEnvironment("Org")).toBeUndefined();
    });
 
-   // SD-F8 (0.26.1, #2632): a create holds the environment's SD-L0, keyed by
-   // the folded name, so the second of two concurrent case-variant creates
-   // meets the first one's environment and is refused, as it is in turn.
+   // SD-F8 (0.26.1, #2632), kept by SD-P2a (SD-Q14): SD-L0 is keyed by the
+   // name as spelled, but a create reserves its node under the registry's
+   // lock, which refuses a case variant of a create in flight.
    it("refuses the second of two concurrent case-variant creates", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const results = await Promise.allSettled([
@@ -158,11 +167,23 @@ describe("the environment registry", () => {
       expect(await versions.isVersioned("sales")).toBe(false);
    });
 
-   it("drops an environment's SD-L0 mutex once nobody holds or waits for it", async () => {
+   // SD-P2a (SD-Q14): SD-L0 is a field of the environment's node, which
+   // lives while the environment is registered; a name that never resolves
+   // leaves no node behind.
+   it("keeps SD-L0 on the environment's node, and leaves none for a name that never resolves", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await server.store.getEnvironment(parseEnvironmentName("org"), true);
-      await Promise.resolve();
-      expect(lockMapKeys(server.store, "environmentMutexes")).toEqual([]);
+      const nodes = registryNodes(server.store, "environmentNodes");
+      const org = nodes.get("org")!;
+      expect(org.life).toBe("live");
+      expect(org.lock.kind).toBe("environment");
+      await expect(
+         server.store.getEnvironment(parseEnvironmentName("nowhere"), false),
+      ).rejects.toBeInstanceOf(EnvironmentNotFoundError);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([...nodes.keys()]).toEqual(["org"]);
+      await server.store.getEnvironment(parseEnvironmentName("org"), true);
+      expect(nodes.get("org")).toBe(org);
    });
 });
 
@@ -232,8 +253,8 @@ describe("the version rules' object", () => {
 });
 
 describe("the package and version lock keys", () => {
-   // SD-F12 (0.26.1, #2632): the package part of SD-L2, SD-L3 and SD-L3' is folded
-   // (lockKeyOf).
+   // SD-F12 (0.26.1, #2632): the package part of SD-L2, SD-L3 and SD-L3' is folded:
+   // the locks live on the package's node, keyed by the folded name (SD-A6).
    it("SD-L2 is keyed by the folded package name: Sales and sales serialize", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
@@ -249,7 +270,6 @@ describe("the package and version lock keys", () => {
             (fn) => org.withPackageLock("other", fn),
          ),
       ).toBe(false);
-      expect(lockMapKeys(org, "packageMutexes")).not.toContain("Sales");
    });
 
    it("SD-L3 folds the package name and the version's spelling", async () => {
@@ -270,11 +290,6 @@ describe("the package and version lock keys", () => {
       expect(
          await serializes(lock("Sales", "1.0.0"), lock("sales", "1.0.0")),
       ).toBe(true);
-      expect(
-         lockMapKeys(versions, "versionLocks")
-            .filter((k) => k.toLowerCase().startsWith("sales@"))
-            .sort(),
-      ).toEqual(["sales@1.0.0", "sales@1.0.0-rc1"]);
    });
 
    it("the version spelling key (today's slot key) folds case and numeric padding, and keeps build metadata", () => {
@@ -326,29 +341,35 @@ describe("the package and version lock keys", () => {
    });
 });
 
-describe("the lock maps' lifetimes", () => {
-   // characterizes current behaviour; SD-P2a changes this (every lock is a field
-   // of its aggregate, so no map outlives what it keys).
-   it("SD-L2 keeps a mutex for every package name ever locked, after its delete", async () => {
+describe("the locks' lifetimes", () => {
+   // SD-P2a (SD-Q14): SD-L2 is a field of the package's node, so nothing
+   // outlives what it locks: a name locked and never registered leaves no
+   // node, and a deleted package's node dies.
+   it("SD-L2 lives on the package's node, which goes with the package", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await server.packages.addPackage("org", {
          name: "sales",
          location: server.source("sales", "1.0.0"),
       });
       await server.settle();
+      const org = await server.environment("org");
+      const node = org.packageNode("sales")!;
+      expect(node.lock.kind).toBe("package");
       await server.packages.deletePackage("org", "sales");
       await server.settle();
-      const org = await server.environment("org");
+      expect(node.life).toBe("dead");
       for (const name of ["x1", "x2", "x3"]) {
          await org.withPackageLock(name, async () => {});
       }
-      expect(lockMapKeys(org, "packageMutexes")).toEqual(
-         expect.arrayContaining(["sales", "x1", "x2", "x3"]),
-      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([...registryNodes(org, "packageNodes").keys()]).toEqual([
+         "anchor",
+      ]);
    });
 
-   // characterizes current behaviour; SD-P2a changes this.
-   it("SD-L3 and SD-L3' keep a deleted version's mutexes", async () => {
+   // SD-P2a (SD-Q14): SD-L3 and SD-L3' are fields of the version's slot,
+   // which lives as long as its package's node.
+   it("SD-L3 and SD-L3' live on the version's slot, kept with its package's node", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const sales = (v: string) =>
          server!.packages.addPackage("org", {
@@ -358,12 +379,18 @@ describe("the lock maps' lifetimes", () => {
       await sales("1.0.0");
       await sales("1.1.0");
       await server.settle();
+      const org = await server.environment("org");
+      const node = org.packageNode("sales")!;
+      const slot = node.versionSlot("1.0.0");
+      expect([slot.lock.kind, slot.filesLock.kind]).toEqual([
+         "versionSlot",
+         "versionSlotFiles",
+      ]);
       // 1.1.0 is latest (on-publish promotion), so the older one goes.
       await server.versions.deleteVersion("org", "sales", "1.0.0");
       await server.settle();
-      const versions = await server.versionService("org");
-      expect(lockMapKeys(versions, "versionLocks")).toContain("sales@1.0.0");
-      expect(lockMapKeys(versions, "filesLocks")).toContain("sales@1.0.0");
+      expect(org.packageNode("sales")).toBe(node);
+      expect(node.versionSlot("1.0.0")).toBe(slot);
    });
 
    it("SD-L4 and SD-L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {
