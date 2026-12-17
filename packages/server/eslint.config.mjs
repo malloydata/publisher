@@ -744,21 +744,30 @@ const HAND_BUILT_FILE_URL = [
 // ---------------------------------------------------------------------------
 const DEPRECATION_THROUGH_REGISTER_MESSAGE =
    "Signal a deprecation through the register (src/deprecations/notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
-// A warning or info line on the logger (`logger`, `log`, `this.logger`) or
-// the console.
+// A warning or info line on the logger (`logger`, `log`, `this.logger`,
+// `this.log`) or the console.
 const LOG_CALL =
-   "CallExpression[callee.property.name=/^(warn|info)$/]:matches([callee.object.name=/^(logger|log|console)$/], [callee.object.property.name='logger'])";
+   "CallExpression[callee.property.name=/^(warn|info)$/]:matches([callee.object.name=/^(logger|log|console)$/], [callee.object.property.name=/^(logger|log)$/])";
 // Text that announces a deprecation: "x is deprecated", "deprecated: …",
-// "will be removed", "uses deprecated". Not "not deprecated", nor a refusal
-// that says a form "was deprecated".
+// "Deprecated in 0.26.0, …", "uses deprecated", or "will be removed" beside
+// deprecat- wording. Not "not deprecated", a refusal that says a form "was
+// deprecated", nor a bare "the staging file will be removed".
 const ANNOUNCES_DEPRECATION =
-   "/\\b(is|are) deprecated\\b|\\bdeprecated:|will be removed|\\buses deprecated\\b/i";
+   "/\\b(is|are) deprecated\\b|\\bdeprecated:|\\bdeprecated in \\d|\\buses deprecated\\b|deprecat.*will be removed|will be removed.*deprecat/i";
+// A response's header name: setHeader/header on anything, set/append on a
+// response (`res`, `response`, `reply`), so a Map's set is not a header.
+const HEADER_CALL =
+   "CallExpression:matches([callee.property.name=/^(setHeader|header)$/], [callee.object.name=/^(res|response|reply)$/][callee.property.name=/^(set|append)$/])";
+// Only literal text is read: a message or header name held in a variable
+// (`logger.warn(text)`) is out of this rule's reach, and that is accepted.
 const DEPRECATION_THROUGH_REGISTER = [
    {
-      // A response's header: setHeader/header on anything, set/append on a
-      // response (`res`, `response`), so a Map's set is not a header.
-      selector:
-         "CallExpression:matches([callee.property.name=/^(setHeader|header)$/], [callee.object.name=/^(res|response)$/][callee.property.name=/^(set|append)$/])[arguments.0.value=/^deprecation$/i]",
+      selector: `${HEADER_CALL}[arguments.0.value=/^deprecation$/i]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      // res.set({ Deprecation: "true" }): headers set as an object.
+      selector: `${HEADER_CALL} > ObjectExpression.arguments:first-child > Property:matches([key.name=/^deprecation$/i], [key.value=/^deprecation$/i])`,
       message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
    },
    {
