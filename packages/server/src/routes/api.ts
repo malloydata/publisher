@@ -18,7 +18,7 @@ import {
    MODEL_READ_INCLUDES,
    type ModelReadInclude,
 } from "../controller/model.controller";
-import { deprecatedResponse, markDeprecated } from "../deprecation_notes";
+import { markDeprecated } from "../deprecation_notes";
 import {
    liveReloadEventData,
    type WatchedChange,
@@ -48,6 +48,7 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   assertNoEnvironmentReload,
    limitParam,
    offsetParam,
    versionRefOf,
@@ -62,7 +63,6 @@ import {
    sendRouteError,
    wildcardParam,
 } from "./json_route";
-import { registerStorageDestinationRoutes } from "./storage_destinations";
 import { reportWriteRoute } from "./report_write";
 import { registerVersionRoutes } from "./versions";
 import {
@@ -100,12 +100,6 @@ export function registerApiRoutes(
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
    registerQueryRoutes(app, pkg, c);
    registerMaterializationRoutes(app, pkg, c);
-   // Deprecated: the admin API's catalog resources replace them.
-   registerStorageDestinationRoutes(
-      app,
-      apiPrefix,
-      c.storageDestinationController,
-   );
 }
 
 function registerStatusAndThemeRoutes(
@@ -270,7 +264,7 @@ function registerEnvironmentRoutes(
       apiRoute((req) => {
          assertNoCollectionReload(
             req,
-            `${apiPrefix}/environments/{environmentName}`,
+            `${apiPrefix}/environments/{environmentName}/packages/{packageName}`,
          );
          return environmentStore.listEnvironments();
       }),
@@ -300,17 +294,12 @@ function registerEnvironmentRoutes(
 
    app.get(
       env,
-      apiRoute(async (req, res) => {
-         const reload = booleanParam(req, "reload");
-         if (reload) {
-            // Deprecated: re-reads the config file's environment block. No
-            // client calls it, v1 has no environment reload, and removal waits
-            // on this count reading zero.
-            deprecatedResponse(res, "environment_reload");
-         }
+      apiRoute(async (req) => {
+         // 0.27.0 removed the environment reload: `reload=true` is refused,
+         // never answered 200 as though it reloaded.
+         assertNoEnvironmentReload(req);
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.environmentName),
-            reload,
          );
          return environment.serialize();
       }),

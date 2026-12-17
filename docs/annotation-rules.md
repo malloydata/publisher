@@ -76,7 +76,7 @@ one line in its registry entry.
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |
 | An annotation walk that ran out of budget, so some notes were not checked | `annotation-walk-incomplete` | fails the load |
-| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, with the exact `#(rollup)` rewrite | fails the load |
+| `#@ preaggregate`, `#@ -preaggregate` or `#(preaggregate)`, the retired spellings of `#(rollup)` | `preaggregate-retired`, saying to write `#(rollup)` with the same keys | fails the load |
 
 **Held: renderer and report tags.** The quoting of report, given and drill values (`layout=grid`,
 `kind=text`, `control=select`, `drill given=X`), a boolean written `autorun=false`, and `break=false`

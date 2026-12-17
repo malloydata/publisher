@@ -1049,9 +1049,9 @@ everywhere else. A tile's `query` is an expression, so send it as `{"query": "ru
 `text` tiles, which have nothing to run.
 [ai-agents.md](ai-agents.md) has the REST playbook.
 
-**Deprecated aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` still
-opens: a file that is there opens at its path, and otherwise a unique basename redirects to the report's
-path. It is removed in a later release. The `…/dashboards` and `…/notebooks` API routes are removed: list
+**Removed aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` is a
+path like any other since 0.27.0: a report at that path opens, and a basename no longer redirects to a
+report elsewhere, so link to the report's own path. The `…/dashboards` and `…/notebooks` API routes are removed: list
 with `GET …/reports`, read one by its path with `GET …/reports/{path}`, and run a `.malloynb`'s code cell
 as a tile is run, its `run:` statement as `query` and the `.malloynb`'s path as the model. That works over REST and
 in the `show_report` panel; MCP `execute_query` does not take a `.malloynb` path.

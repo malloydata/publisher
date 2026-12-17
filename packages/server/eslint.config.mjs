@@ -542,8 +542,6 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    "controller/compile.controller.ts -> service/environment": "SD-P7",
    "controller/connection.controller.ts -> service/environment": "SD-P7",
    "controller/package.controller.ts -> service/environment": "SD-P7",
-   "controller/storage_destination.controller.ts -> service/environment":
-      "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
    "main_server.ts -> service/environment": "SD-P7",
    "mcp/handler_utils.ts -> service/environment": "SD-P7",
