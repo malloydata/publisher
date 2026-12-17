@@ -21,9 +21,12 @@ export const CHECKED_DOCS = new Set([
   "README.md", // create-malloy-package pinned_command.spec.ts
   "docs/annotation-reference.md", // annotation_reference.spec.ts
   "docs/api-overview.md", // errors_mapping.snapshot.spec.ts
+  "docs/README.md", // deprecations/reference.spec.ts
   "docs/configuration.md", // settings/reference.spec.ts
+  "docs/deprecations.md", // deprecations/reference.spec.ts
   "docs/extracts.md", // extracts_contract.spec.ts
   "docs/materialization.md", // dialect_evidence.spec.ts
+  "docs/publisher-v1.md", // deprecations/reference.spec.ts
 ]);
 
 /** Where documentation-only Markdown lives: the not-shipped docs of scripts/release/paths.mjs. */
