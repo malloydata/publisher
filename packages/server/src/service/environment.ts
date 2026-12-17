@@ -1110,6 +1110,12 @@ export class Environment {
    private packageRetiringHook:
       | ((packageName: string) => Promise<void>)
       | null = null;
+   // Called once `latest` moved, holding the move's lock: stops the
+   // package's shared-table builds of every other version (SD-F9(ii)). Set
+   // by EnvironmentStore (see setLatestMovedHook).
+   private latestMovedHook:
+      | ((packageName: string, versionId: string) => Promise<void>)
+      | null = null;
    // Called by a package delete, holding the package's lock and every
    // version's, before anything of the package is removed: drops the
    // warehouse tables its auto-runs built, and throws when any is left, so
@@ -3365,6 +3371,17 @@ export class Environment {
    }
 
    /**
+    * Attach (or detach with `null`) the callback run once `latest` moves,
+    * which stops the builds of the package's shared tables for every other
+    * version. A signal: it must not wait for runs to settle, nor throw.
+    */
+   public setLatestMovedHook(
+      hook: ((packageName: string, versionId: string) => Promise<void>) | null,
+   ): void {
+      this.latestMovedHook = hook;
+   }
+
+   /**
     * Attach (or detach with `null`) the callback a package delete runs
     * before it removes anything: it drops the tables the package's
     * auto-runs built, and throws, failing the delete with the package
@@ -4790,6 +4807,9 @@ export class Environment {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
                if (earlier) this.forgetVersionTransientFailures(earlier);
+            },
+            latestMoved: async (packageName, versionId) => {
+               await this.latestMovedHook?.(packageName, versionId);
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });

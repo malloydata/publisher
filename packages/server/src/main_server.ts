@@ -552,6 +552,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          packageName,
       ),
    );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.setLatestMovedHook((environmentName, packageName, latest) =>
+      materializationService.abortNonLatestPackageBuilds(
+         environmentName,
+         packageName,
+         latest,
+      ),
+   );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(

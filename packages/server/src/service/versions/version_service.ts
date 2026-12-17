@@ -196,6 +196,13 @@ export interface VersionHost<P> {
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
+    * `latest` moved to `versionId` (composite 7, any move): stop the
+    * package's builds of the shared tables for every other version
+    * (SD-F9(ii)). Called holding the lock the move holds; a signal only,
+    * it never waits for a run to settle, and never throws.
+    */
+   latestMoved?(packageName: string, versionId: string): Promise<void>;
+   /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
     */
@@ -1148,6 +1155,7 @@ export class VersionService<P = unknown> {
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await host.latestMoved?.(packageName, versionId);
          }
          if (held) {
             await store.dropLegacy(held);
@@ -1401,6 +1409,7 @@ export class VersionService<P = unknown> {
             if (moved) {
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
+               await host.latestMoved?.(packageName, versionId);
                host.onVersionLoaded?.(packageName, loaded, true);
             }
          }
@@ -2354,6 +2363,7 @@ export class VersionService<P = unknown> {
          if (moved) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await this.requireHost().latestMoved?.(packageName, versionId);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).

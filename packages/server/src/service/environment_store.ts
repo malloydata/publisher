@@ -546,6 +546,18 @@ interface EnvironmentHooks {
         ) => void)
       | null;
    /**
+    * `latest` moved to `versionId`: stop the package's shared-table builds
+    * of every other version (SD-F9(ii)). A signal, called under the move's
+    * lock; never waits for a run to settle.
+    */
+   latestMoved:
+      | ((
+           environmentName: string,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
+      | null;
+   /**
     * An unarchive is about to put a version back in service. Takes the
     * Environment itself, as {@link owedReclaim} does.
     */
@@ -626,6 +638,12 @@ const ATTACH_HOOK: {
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
       ),
+   latestMoved: (env, hook) =>
+      env.setLatestMovedHook(
+         hook &&
+            ((packageName, versionId) =>
+               hook(env.getEnvironmentName(), packageName, versionId)),
+      ),
    versionUnarchived: (env, hook) =>
       env.setVersionUnarchivedHook(
          hook &&
@@ -649,6 +667,7 @@ const PACKAGE_HOOKS = [
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
+   "latestMoved",
    "versionUnarchived",
    "owedReclaim",
 ] as const;
@@ -771,6 +790,7 @@ export class EnvironmentStore
       packageReclaim: null,
       versionArchived: null,
       versionDeleted: null,
+      latestMoved: null,
       versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
@@ -899,6 +919,14 @@ export class EnvironmentStore
       hook: EnvironmentHooks["packageRetiring"],
    ): void {
       this.setHook("packageRetiring", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback run once `latest` moves,
+    * which stops the package's shared-table builds of every other version.
+    */
+   public setLatestMovedHook(hook: EnvironmentHooks["latestMoved"]): void {
+      this.setHook("latestMoved", hook);
    }
 
    /**

@@ -1370,6 +1370,73 @@ describe("reclaiming an archived version's tables", () => {
       });
    });
 
+   describe("moving latest stops the other versions' package builds (SD-F9(ii))", () => {
+      /** As main_server.ts wires it, onto whichever service is current. */
+      const wireLatestMoved = () =>
+         env.setLatestMovedHook((packageName, latest) =>
+            service.abortNonLatestPackageBuilds(ENV, packageName, latest),
+         );
+
+      /**
+       * A build of `version` held at its commit, still active: `release`
+       * lets it go on, `aborted` reads its abort signal.
+       */
+      async function heldBuild(version: string) {
+         let release!: () => void;
+         const gate = new Promise<void>((resolve) => (release = resolve));
+         let reached!: () => void;
+         const atCommit = new Promise<void>((resolve) => (reached = resolve));
+         service = newService(env, (real) => ({
+            commitManifest: async (...args) => {
+               reached();
+               await gate;
+               return real.commitManifest(...args);
+            },
+         }));
+         const created = await service.createMaterialization(ENV, PKG, {
+            versionId: VersionRef.parse(version),
+         });
+         await atCommit;
+         const controllers = (
+            service as unknown as {
+               lifecycle: {
+                  runningAbortControllers: Map<string, AbortController>;
+               };
+            }
+         ).lifecycle.runningAbortControllers;
+         return {
+            id: created.id,
+            aborted: () => controllers.get(created.id)?.signal.aborted ?? true,
+            release,
+         };
+      }
+
+      it("a publish that promotes a new latest stops the old latest's build", async () => {
+         wireLatestMoved();
+         await publish("1.0.0", 1, "package");
+         const held = await heldBuild("1.0.0");
+         expect(held.aborted()).toBe(false);
+
+         // On-publish promotion moves latest to 2.0.0.
+         await publish("2.0.0", 2, "package");
+         expect(held.aborted()).toBe(true);
+         held.release();
+         await settledRun(repo, service, held.id);
+      });
+
+      it("setting latest back stops the build of the version it moved from", async () => {
+         wireLatestMoved();
+         await publish("1.0.0", 1, "package");
+         await publish("2.0.0", 2, "package");
+         const held = await heldBuild("2.0.0");
+
+         await env.getVersionService()!.setLatest(PKG, "1.0.0");
+         expect(held.aborted()).toBe(true);
+         held.release();
+         await settledRun(repo, service, held.id);
+      });
+   });
+
    it("the startup pass finishes a deleted package's cleanup that a crash cut short", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
