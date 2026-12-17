@@ -372,13 +372,13 @@ export const DEPRECATIONS = [
       removeIn: "0.27.0",
       waitsOn: {
          party: SERVICE,
-         note: "dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR",
+         note: "dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read",
       },
       uses: [
          {
             feature: "watch_mode_routes",
             countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`",
+               "each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved",
          },
       ],
       docs: "docs/configuration.md",
