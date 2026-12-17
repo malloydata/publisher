@@ -739,7 +739,14 @@ async function keptInPlace(
          },
          siteContext,
          (site) => markedElsewhere(site, physicalTableName, owner),
-      ).catch(() => undefined)) ?? {};
+      ).catch(
+         // Reaching the site failed before the probe ran (a destination
+         // session or attach that would not open, a connection that would
+         // not resolve): ownership is unread too, so the drop stays owed.
+         (err: unknown): { markedBy?: string; unread?: string } => ({
+            unread: errMessage(err),
+         }),
+      )) ?? {};
    if (markedBy !== undefined) {
       logger.warn(
          "Skipping drop: another package has built and marked this table since",

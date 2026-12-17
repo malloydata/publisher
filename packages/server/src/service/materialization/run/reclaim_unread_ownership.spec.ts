@@ -77,4 +77,49 @@ describe("a reclaim whose ownership probe cannot be read", () => {
             ),
       ).toBe(true);
    });
+   it("drops nothing when reaching the table's site fails before the probe runs", async () => {
+      // The first reach (the ownership probe's) fails; a later one, the
+      // drop's, would succeed and drop a table whose ownership was never read.
+      const statements: string[] = [];
+      const connection = {
+         dialectName: "standardsql",
+         runSQL: async (sql: string) => {
+            statements.push(sql);
+            return { rows: [] };
+         },
+      } as unknown as MalloyConnection;
+      let reaches = 0;
+      const reclaimer = new Reclaimer({
+         repository: () => ({ listMaterializations: async () => [] }) as never,
+         host: {} as never,
+         lifecycle: {} as never,
+         dropManifestEntries: async () => [],
+      });
+      const environment = {
+         getEnvironmentName: () => "env",
+         getEnvironmentPath: () => "/nonexistent",
+         getApiConnection: () => ({}),
+      } as never;
+      const entry = {
+         sourceEntityId: "s",
+         physicalTableName: "ds.t",
+         connectionName: "bq",
+      } as never;
+      const owed = await reclaimer.dropManifestEntries(
+         environment,
+         "env",
+         "pkg",
+         "run-1",
+         "reclaim",
+         [entry],
+         new Set(),
+         async () => {
+            reaches++;
+            if (reaches === 1) throw new Error("session would not open");
+            return connection;
+         },
+      );
+      expect(statements.some((s) => s.startsWith("DROP"))).toBe(false);
+      expect(owed).toEqual([entry]);
+   });
 });
