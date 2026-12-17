@@ -56,6 +56,8 @@ describe("createMainApp", () => {
          "<api routes>",
          "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
          "<api routes>",
+         "countLegacyProjectsRoute", // the legacy /projects routes, counted
+         "<api routes>",
          "unhandledErrorMiddleware",
       ]);
    });
