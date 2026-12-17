@@ -214,11 +214,12 @@ export class VersionStore {
    /**
     * Remove one version's folder. Only for a version with no registry row: a
     * placement whose publish failed, or an orphan. A pending marker goes only
-    * once the folder is gone, so a folder a failed remove leaves keeps it.
+    * once the folder is known to be gone, so a folder a failed remove leaves,
+    * or one that cannot be read, keeps it.
     */
    async remove(packageName: string, dirName: string): Promise<void> {
       await removeQuietly(this.versionPath(packageName, dirName));
-      if (!(await exists(this.versionPath(packageName, dirName)))) {
+      if (await isAbsent(this.versionPath(packageName, dirName))) {
          await this.settle(packageName, dirName);
       }
    }
@@ -729,6 +730,17 @@ async function exists(target: string): Promise<boolean> {
       .lstat(target)
       .then(() => true)
       .catch(() => false);
+}
+
+/**
+ * Whether `target` is known to be gone: a read that fails for any reason
+ * but ENOENT (a permission error) leaves it unknown, so not absent.
+ */
+async function isAbsent(target: string): Promise<boolean> {
+   return fs.promises.lstat(target).then(
+      () => false,
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT",
+   );
 }
 
 async function removeQuietly(target: string): Promise<void> {
