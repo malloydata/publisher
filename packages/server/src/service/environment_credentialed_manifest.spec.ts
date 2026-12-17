@@ -226,6 +226,55 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
    });
 
+   it("sends a signed read once inside one request, though the request's bind and its load both ask for it", async () => {
+      let sent = 0;
+      const preread: ManifestPreread = {
+         location: SIGNED_LOCATION,
+         read: async () => {
+            sent++;
+            return { tableNameManifest: {}, extractEntries: {}, digest: "d" };
+         },
+      };
+      await internals().shareManifestFetches(async () => {
+         await internals().prereadOf(SIGNED_LOCATION, preread);
+         await internals().prereadOf(SIGNED_LOCATION, preread);
+      }, preread);
+      expect(sent).toBe(1);
+   });
+
+   it("leaves no read of a finished nested request in the scope, so its closure is not held", async () => {
+      const store = env as unknown as {
+         sharedManifestFetches: {
+            getStore(): { fetches: Map<string, unknown> } | undefined;
+         };
+      };
+      let held: Map<string, unknown> | undefined;
+      await internals().shareManifestFetches(async () => {
+         held = store.sharedManifestFetches.getStore()!.fetches;
+         await internals().shareManifestFetches(
+            async () => {
+               await internals().prereadOf(SIGNED_LOCATION, {
+                  location: SIGNED_LOCATION,
+                  read: async () => ({
+                     tableNameManifest: {},
+                     extractEntries: {},
+                     digest: "d",
+                  }),
+               });
+            },
+            {
+               location: SIGNED_LOCATION,
+               read: async () => ({
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: "d",
+               }),
+            },
+         );
+         expect(held!.has(SIGNED_LOCATION)).toBe(false);
+      });
+   });
+
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
       await credentialedBind();
       const manifestFile = path.join(rootDir, "env", "pkg", "publisher.json");
