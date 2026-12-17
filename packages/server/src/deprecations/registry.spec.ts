@@ -78,6 +78,55 @@ function unannotatedPromises(
    return found;
 }
 
+/** The register's helpers that take a feature label as an argument. */
+const RECORDING_CALL =
+   "(?:recordDeprecatedUsage|noteDeprecated|markDeprecated|deprecatedResponse|setDeprecationHeaders)\\(";
+
+/**
+ * The counted labels no seam in `sources` records. A label is recorded when
+ * it is a literal inside a call to one of the register's helpers (within the
+ * call's arguments, before a `;`), or a literal in a file that counts from a
+ * table (`recordDeprecatedUsage(<expression>`) of labels. A `config:<name>`
+ * label is recorded by the startup's `config:${name}` count, and a use
+ * counted from package warnings needs each of its warning codes in `src`.
+ */
+function unrecordedLabels(
+   entries: readonly Deprecation[],
+   sources: ReadonlyArray<[string, string]>,
+): string[] {
+   const missing: string[] = [];
+   const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   const configCounted = sources.some(([, t]) =>
+      t.includes("recordDeprecatedUsage(`config:${"),
+   );
+   for (const entry of entries) {
+      for (const use of entry.uses) {
+         if (use.feature.startsWith("config:")) {
+            if (!configCounted) missing.push(`${entry.id}: ${use.feature}`);
+            continue;
+         }
+         if (use.findingCodes !== undefined) {
+            for (const code of use.findingCodes) {
+               if (!sources.some(([, t]) => t.includes(`"${code}"`))) {
+                  missing.push(`${entry.id}: ${use.feature} (${code})`);
+               }
+            }
+            continue;
+         }
+         const literal = `"${escape(use.feature)}"`;
+         const inCall = new RegExp(`${RECORDING_CALL}[^;]{0,240}?${literal}`);
+         const fromTable = new RegExp(`recordDeprecatedUsage\\((?!")[A-Za-z_]`);
+         const recorded = sources.some(
+            ([, t]) =>
+               inCall.test(t) ||
+               (fromTable.test(t) && new RegExp(literal).test(t)),
+         );
+         if (!recorded) missing.push(`${entry.id}: ${use.feature}`);
+      }
+   }
+   return missing;
+}
+
 describe("the deprecation register", () => {
    it("gives each entry a unique id and each counted use a unique label", () => {
       const ids = ENTRIES.map((e) => e.id);
@@ -100,20 +149,8 @@ describe("the deprecation register", () => {
    });
 
    it("has every counted label recorded by a seam in src", () => {
-      const text = productionSources()
-         .map(([, t]) => t)
-         .join("\n");
-      for (const entry of ENTRIES) {
-         for (const use of entry.uses) {
-            if (use.feature === "config:<old name>") continue;
-            const recorded =
-               text.includes(`"${use.feature}"`) ||
-               (use.findingCodes ?? []).length > 0 ||
-               // `config:<name>` labels are recorded as `config:${name}`.
-               use.feature.startsWith("config:");
-            expect(recorded, `${entry.id}: ${use.feature}`).toBe(true);
-         }
-      }
+      const sources = productionSources();
+      expect(unrecordedLabels(ENTRIES, sources)).toEqual([]);
    });
 
    it("has every comment that promises a removal name its entry", () => {
@@ -187,6 +224,21 @@ describe("the deprecation register", () => {
             problems(waits([{ ...slip, date: "2026-12-18" }])),
          ).toHaveLength(1);
          expect(problems(waits([slip, slip, slip]))).toHaveLength(1);
+      });
+
+      it("finds a counted label no seam records, and passes one a helper records", () => {
+         const use = (feature: string) => ({
+            ...base,
+            uses: [{ feature, countedAt: "x" }],
+         });
+         const sources: Array<[string, string]> = [
+            ["a.ts", 'noteDeprecated("seen_label", { count: 0 });'],
+            ["b.ts", 'const message = "a_quoted_string_only";'],
+         ];
+         expect(unrecordedLabels([use("seen_label")], sources)).toEqual([]);
+         expect(
+            unrecordedLabels([use("a_quoted_string_only")], sources),
+         ).toHaveLength(1);
       });
 
       it("finds a removal promise with no entry named, and passes one that names it", () => {
