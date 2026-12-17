@@ -5,10 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Upgrading to 0.27
 
-0.27.0 is a breaking minor. Postgres and SQL Server sessions are pooled per connection, no longer
-per database, so a database's session total changes: read
-[Session totals change first](#session-totals-change-first) before you upgrade. This guide lists
-every change by who has to act:
+0.27.0 is a breaking minor. This guide lists every change by who has to act:
 
 1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
@@ -16,8 +13,12 @@ every change by who has to act:
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
-the full note for each change. The session design is in [database-sessions.md](database-sessions.md);
-sizing is in [connections.md](connections.md#sizing-database-sessions).
+the full note for each change.
+
+Postgres and SQL Server sessions are now pooled per connection, no longer per database, so a
+database's session total changes: read [Session totals change first](#session-totals-change-first)
+before you upgrade. The session design is in [database-sessions.md](database-sessions.md); sizing
+is in [connections.md](connections.md#sizing-database-sessions).
 
 ## 1. Package authors (models)
 
@@ -27,7 +28,7 @@ sizing is in [connections.md](connections.md#sizing-database-sessions).
 ## 2. API clients and hosts
 
 | Field | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
+| ----- | ------ | ------ | ---------- |
 | `pool` on `503 CONNECTION_POOL_EXHAUSTED` (and on a build failure's `connection_pool_exhausted`) | `connection`, `lane`, the database's `cap` | `class` (`query` or `build`) and, for a catalog read, `catalogConnection: true`, beside `lane` (kept for 0.27, `metadata` for a catalog read); `cap` is that pool's size in force, or the login burst on a connection test's refusal | Read `class` and `catalogConnection`; stop reading `lane` before the next minor |
 | `pool.cause` | `queue_full`, `cap`, `breaker`, `lane`, `statements`, `login_rate`, `total` | `lane` and `statements` are no longer sent (still listed in the schema for 0.27, removed after) | Treat `cap` as "the connection's pool is full" |
 | `GET /api/v0/status` `connections` | — | One entry per connection, `{ environment, connection, sessions }`: its `query` and `build` pools (`open`, `inUse`, `waiting`, `size`, `sizeEffective`), its breaker, and its catalog connection's `query` pool and breaker | Read it in place of `databases` |
