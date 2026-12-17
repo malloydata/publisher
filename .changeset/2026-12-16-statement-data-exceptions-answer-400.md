@@ -8,7 +8,7 @@ A statement the rows it read refused answers 400, on Postgres and Snowflake
 
 Left as they were: Postgres `0A000` (feature not supported), which a server or role setting can cause on the caller's statement, and Snowflake's generic `42000` and `22000`.
 
-**Who is affected:** a client or a router that matches the `502` for these statements, or retries them. **What to do:** treat the `400` as the statement's fault: fix the model or the SQL, and do not retry it. See [docs/upgrading-to-0.27.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.27.md).
+**Who is affected:** a client or a router that matches the `502` for these statements, or retries them. **What to do:** treat the `400` as the statement's fault: fix the model or the SQL, and do not retry it. See *Upgrading to 0.27.0*, at the top of these notes.
 
 ## Upgrading
 

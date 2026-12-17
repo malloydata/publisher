@@ -9,7 +9,7 @@ Publisher is a microservice: it runs locally with your own permissions, or insid
 
 ## How a PR releases
 
-A PR's title sets how it releases. Write a conventional title (`fix(server): …`, `feat(sdk): …`), and add `!` (`feat!: …`) only for a change [RELEASING.md](RELEASING.md#what-counts-as-breaking) calls breaking. Features and fixes both ship as a patch; a `!` change ships as a minor. A changeset's level is `patch`, even for a feature, unless the title has `!`; then it is `minor` and its note is the migration step. `npx changeset` offers `minor` for a feature: do not take it, and the `Release` check refuses it. See RELEASING.md, [Titles, levels and changesets](RELEASING.md#titles-levels-and-changesets).
+A PR's title sets how it releases. Write a conventional title (`fix(server): …`, `feat(sdk): …`), and add `!` (`feat!: …`) only for a change [RELEASING.md](RELEASING.md#what-counts-as-breaking) calls breaking. Features and fixes both ship as a patch; a `!` change ships as a minor. A changeset's level is `patch`, even for a feature, unless the title has `!`; then it is `minor` and its note is the migration step. A `!` change's rows in the upgrade guide go in a last `## Upgrading` section of its changeset; never edit a `docs/upgrading-to-*.md` file, which the `Release` check refuses (RELEASING.md, [Landing a breaking change](RELEASING.md#landing-a-breaking-change)). `npx changeset` offers `minor` for a feature: do not take it, and the `Release` check refuses it. See RELEASING.md, [Titles, levels and changesets](RELEASING.md#titles-levels-and-changesets).
 
 ## CodeRabbit
 

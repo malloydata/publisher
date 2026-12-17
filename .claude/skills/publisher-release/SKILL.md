@@ -68,6 +68,14 @@ Open it into `main` with a `!` title and a `minor` changeset whose note is the m
 next release is a minor, with the break first in its notes. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
+Its upgrade-guide rows go in a last `## Upgrading` section of the changeset, never in a
+`docs/upgrading-to-*.md` file (the `Release` check refuses that edit). One `### <audience>` heading
+per reader who has to act: `Package authors`, `API clients and hosts` or `Operators`, each a
+`| Situation | Before | After | What to do |` table; `Metrics`, a `| Metric | After | What to do |`
+table; `Check before you upgrade`, a list. Write `Before` and `After` as those words: the release
+names the versions and puts the guide at the top of its notes. RELEASING.md, *Landing a breaking
+change*, has the full format.
+
 ## Ship now, or hold
 
 - **What ships next:** read the "Next release" issue, or run

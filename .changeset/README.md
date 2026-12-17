@@ -23,3 +23,7 @@ The title: what changed, for a user
 
 The note: what they will notice, what to do, where the docs are.
 ```
+
+A breaking change ends its changeset with an `## Upgrading` section: its rows
+in the upgrade guide, which the release builds at the top of its notes.
+RELEASING.md, "Landing a breaking change", has the format.

@@ -101,8 +101,8 @@ patch**, features included. npm's caret already reads 0.x that way: `^0.19.0` me
 `>=0.19.0 <0.20.0`, so a range, Dependabot, Renovate and the Docker tag `:0.19` all mean "no
 breaking changes" with nothing extra to configure. The one exception is a narrow breaking fix a
 maintainer ships in a patch because hosts need it promptly
-([below](#what-counts-as-breaking)): it is marked `[breaking]` in the release notes and has its
-own `(x.y.z)` row in the minor's upgrade guide, so read each patch's notes before taking it.
+([below](#what-counts-as-breaking)): it is marked `[breaking]` in the release notes, and that
+patch's notes open with its upgrade guide, so read each patch's notes before taking it.
 
 1.0 is a milestone, not a schedule: it comes when the maintainers commit to Publisher's REST, MCP and
 configuration surfaces as stable. From 1.0 on, the scheme becomes standard semver, with features in
@@ -206,6 +206,8 @@ lists the schemas that own a table or a view. See
   carries `!`, and `major`, which would make 1.0.0.
 - **A breaking change must carry one.** The note is the migration step, and the `Release` check
   refuses a `!` title without a changeset.
+- **A last `## Upgrading` section is the change's rows in the upgrade guide**, kept out of the
+  note. [Landing a breaking change](#landing-a-breaking-change) shows the format.
 
 A changeset belongs to the first release whose commit includes the PR that added it, and the
 release reads it as it stands on that commit, so a later PR can fix its wording until then. A
@@ -220,9 +222,13 @@ when:
 
 - the title has `!` and the PR carries no changeset;
 - a changeset is `minor` and the title has no `!`, or a changeset is `major`;
-- a changeset does not parse, or names a package that does not exist.
+- a changeset does not parse, or names a package that does not exist, or its `## Upgrading`
+  section is not in the [format](#landing-a-breaking-change);
+- the PR adds or edits a `docs/upgrading-to-*.md` guide. Only 0.23 to 0.26 are kept there, as
+  history; the release builds every later guide from changesets.
 
-A title it cannot read as `type(scope): subject` only warns: the release lists it under Other
+A breaking PR whose changesets have no `## Upgrading` section only warns: the note may say all
+there is. A title it cannot read as `type(scope): subject` only warns too: the release lists it under Other
 changes, as a patch. Any lowercase word is a type, so `skills(malloy-analysis): …` is read, and
 sorted under Other changes like any type other than feat, fix and perf.
 
@@ -373,11 +379,42 @@ A breaking change is a PR into `main` with a `!` title and a changeset whose not
 step: what stops working, and what to do instead. By default the next release is a minor, with the
 break first in its notes.
 
+**The upgrade guide is built from changesets.** Nobody edits a `docs/upgrading-to-*.md` file: the
+`Release` check refuses it. Instead, end the changeset with an `## Upgrading` section. Under it,
+one `### <audience>` heading per group of readers who have to act, each holding a table with one
+row per change:
+
+```md
+## Upgrading
+
+### API clients and hosts
+
+| Situation | Before | After | What to do |
+| --- | --- | --- | --- |
+| `GET …/old` | answered 200 | answers 404 | Call `GET …/new` |
+
+### Check before you upgrade
+
+- Search your client for `…/old`.
+```
+
+- **The audiences are fixed**, in this order: `Package authors`, `API clients and hosts` and
+  `Operators` take the four columns above; `Metrics` takes `| Metric | After | What to do |`;
+  `Check before you upgrade` takes any markdown, usually a list.
+- **Write `Before` and `After` as those words.** The release puts the versions in their place:
+  `0.26.x` and `0.27.0` for a minor, `0.27.0` and `0.27.1` for a patch.
+- **`## Upgrading` is the changeset's last section**, before any `Covers #1234` line. It is kept
+  out of the note.
+
+The release gathers every changeset's section into one guide, *Upgrading to x.y.z*, at the top of
+its notes, with each audience's rows in one table. The "Next release" issue shows it as PRs land.
+`node scripts/release/next-release.mjs` prints it for any commit. Guides up to 0.26 stay in `docs/`
+as history.
+
 A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly. Its
-changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
-version, in the upgrade guide of the minor it belongs to. 0.25.1 is the example: it shipped such
-fixes, each with a `(0.25.1)` section or row in `docs/upgrading-to-0.25.md`. Split anything in the PR that is not breaking, such as a fix or an additive field,
-into its own PR, so it ships as a patch and is not read as part of the break.
+changeset is still marked `[breaking]` and carries its `## Upgrading` section, so the patch's notes
+open with its own guide. Split anything in the PR that is not breaking, such as a fix or an additive
+field, into its own PR, so it ships as a patch and is not read as part of the break.
 
 ### Fixes for older versions
 
@@ -392,7 +429,7 @@ older line is to upgrade, and there are no backports.
 ## Release notes
 
 - **The GitHub Release is the changelog.** Each release's page has install lines for npm and Docker,
-  then its notes: each changeset as a heading with its note, breaking changes first, and every other
+  then its notes: its upgrade guide when a changeset has an `## Upgrading` section, each changeset as a heading with its note, breaking changes first, and every other
   PR as a line under **Features**, **Fixes** or **Other changes**. Every entry links its PR and
   credits its author. Notes too long for GitHub's 125,000-character limit are cut to an index of
   their headings, and the full notes are attached to the release as `RELEASE-NOTES.md`.

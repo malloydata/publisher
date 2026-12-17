@@ -5,7 +5,7 @@
 
 The Console's `dashboards/<name>` and `notebooks/<name>` report aliases are removed
 
-**[breaking] An old Console link `/<env>/<pkg>/dashboards/<name>` or `/<env>/<pkg>/notebooks/<name>`, deprecated since 0.9.8, no longer redirects by basename to a report elsewhere in the package.** It is now a path like any other: a report at `dashboards/<name>.malloy` still opens there, and otherwise the Console says nothing is at that path. The server's app fallback no longer treats the alias as a Console route, and the `console_alias` counter label is gone. The SDK's deprecated `legacy` exports (`locateReportByName`, `legacyAliasOf` and the rest) stay, since hosts still import them. **What to do:** link to the report's own path, `/<env>/<pkg>/<path without .malloy>`, which `GET …/packages/{pkg}/reports` lists. See `docs/upgrading-to-0.27.md`.
+**[breaking] An old Console link `/<env>/<pkg>/dashboards/<name>` or `/<env>/<pkg>/notebooks/<name>`, deprecated since 0.9.8, no longer redirects by basename to a report elsewhere in the package.** It is now a path like any other: a report at `dashboards/<name>.malloy` still opens there, and otherwise the Console says nothing is at that path. The server's app fallback no longer treats the alias as a Console route, and the `console_alias` counter label is gone. The SDK's deprecated `legacy` exports (`locateReportByName`, `legacyAliasOf` and the rest) stay, since hosts still import them. **What to do:** link to the report's own path, `/<env>/<pkg>/<path without .malloy>`, which `GET …/packages/{pkg}/reports` lists. See *Upgrading to 0.27.0*, at the top of these notes.
 
 ## Upgrading
 
