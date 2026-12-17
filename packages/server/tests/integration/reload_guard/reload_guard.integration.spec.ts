@@ -69,21 +69,23 @@ describe("collection routes refuse ?reload", () => {
       );
    });
 
-   it("one environment: reload is refused, since 0.27.0 removed it", async () => {
+   it("one environment: reload is refused, since 0.27.0 removed it, on the legacy /projects alias too", async () => {
       // Any value but false, before the lookup: a missing environment is 400.
-      for (const value of ["true", "1", "yes", "true&reload=1"]) {
-         const { status, json } = await body(
-            `/api/v0/environments/${MISSING_ENV}?reload=${value}`,
+      for (const base of ["environments", "projects"]) {
+         for (const value of ["true", "1", "yes", "true&reload=1"]) {
+            const { status, json } = await body(
+               `/api/v0/${base}/${MISSING_ENV}?reload=${value}`,
+            );
+            expect(status).toBe(400);
+            expect(json.message).toContain(
+               "Environment reload was removed in 0.27.0",
+            );
+         }
+         const { status } = await body(
+            `/api/v0/${base}/${MISSING_ENV}?reload=false`,
          );
-         expect(status).toBe(400);
-         expect(json.message).toContain(
-            "Environment reload was removed in 0.27.0",
-         );
+         expect(status).toBe(404);
       }
-      const { status } = await body(
-         `/api/v0/environments/${MISSING_ENV}?reload=false`,
-      );
-      expect(status).toBe(404);
    });
 
    it("the legacy /projects collections refuse it too", async () => {
@@ -102,7 +104,7 @@ describe("collection routes refuse ?reload", () => {
       const projects = await body(`/api/v0/projects?reload=true`);
       expect(projects.status).toBe(400);
       expect(projects.json.message).toContain(
-         "/api/v0/projects/{projectName}?reload=true",
+         "/api/v0/projects/{projectName}/packages/{packageName}?reload=true",
       );
    });
 
@@ -155,7 +157,6 @@ describe("collection routes refuse ?reload", () => {
          // The legacy `/projects/...` twins are the same routes under the
          // pre-rename surface, so a typo'd value has to fail there identically —
          // otherwise the bug just moves to the older path.
-         `/api/v0/projects/${MISSING_ENV}`,
          `/api/v0/projects/${MISSING_ENV}/packages/nope`,
       ];
 

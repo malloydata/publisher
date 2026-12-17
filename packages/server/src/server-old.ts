@@ -51,6 +51,7 @@ import {
    booleanParam,
    queryVersionRefOf,
    assertNoCollectionReload,
+   assertNoEnvironmentReload,
    assertNoDropTables,
    limitParam,
    offsetParam,
@@ -122,7 +123,7 @@ export function registerLegacyRoutes(
       apiRoute(async (req) => {
          assertNoCollectionReload(
             req,
-            `${LEGACY_API_PREFIX}/projects/{projectName}`,
+            `${LEGACY_API_PREFIX}/projects/{projectName}/packages/{packageName}`,
          );
          return environmentStore.listEnvironments();
       }),
@@ -145,10 +146,11 @@ export function registerLegacyRoutes(
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         const reload = booleanParam(req, "reload");
+         // As its twin, /environments/{environmentName}: the reload was
+         // removed in 0.27.0, and is refused rather than read as a plain read.
+         assertNoEnvironmentReload(req);
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.projectName),
-            reload,
          );
          return environment.serialize();
       }),

@@ -47,8 +47,14 @@ const reloadRemoved = {
 };
 
 describe("reload on one environment answers { code, message }, removed in 0.27.0", () => {
-   it.each(["true", "1"])("GET %s?reload=%s", async (value) => {
-      const res = await request(app).get(`${ENV}?reload=${value}`);
+   it.each([
+      [ENV, "true"],
+      [ENV, "1"],
+      // The legacy alias of the same route, refused the same way.
+      [PROJECT, "true"],
+      [PROJECT, "1"],
+   ])("GET %s?reload=%s", async (path, value) => {
+      const res = await request(app).get(`${path}?reload=${value}`);
       expect(res.status).toBe(400);
       expect(res.body).toEqual(reloadRemoved);
    });
@@ -61,7 +67,6 @@ describe("a malformed boolean query param answers { code, message }", () => {
       ["GET", `${PKG}/models/m.malloy`, "includeHiddenFilesAndSources"],
       ["GET", `${PKG}/entities`, "includeHiddenFilesAndSources"],
       ["POST", `${ENV}/packages`, "dryRun"],
-      ["GET", PROJECT, "reload"],
       ["GET", LEGACY_PKG, "reload"],
    ])("%s %s?%s=1", async (method, path, name) => {
       const res = await request(app)
@@ -116,7 +121,10 @@ describe("reload on a collection answers { code, message }", () => {
          `${API_PREFIX}/environments/{environmentName}/packages/{packageName}`,
       ],
       [`${ENV}/packages`, `${ENV}/packages/{packageName}`],
-      [`${API_PREFIX}/projects`, `${API_PREFIX}/projects/{projectName}`],
+      [
+         `${API_PREFIX}/projects`,
+         `${API_PREFIX}/projects/{projectName}/packages/{packageName}`,
+      ],
       [`${PROJECT}/packages`, `${PROJECT}/packages/{packageName}`],
    ])("GET %s?reload=true", async (path, route) => {
       const res = await request(app).get(`${path}?reload=true`);
