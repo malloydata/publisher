@@ -1517,6 +1517,13 @@ export class EnvironmentStore
       const initialTime = performance.now();
 
       try {
+         // A config declaring two packages whose names differ only in case
+         // fails the boot before the store is opened or reset (SD-A6).
+         refuseCaseVariantConfigPackages(
+            await EnvironmentStore.reloadEnvironmentManifest(
+               this.serverRootPath,
+            ),
+         );
          await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
@@ -1531,12 +1538,15 @@ export class EnvironmentStore
          this.configTakesBuiltinName = environmentManifest.environments.some(
             (e) => takesBuiltinName(e.name),
          );
-         // Before anything is restored or written: a pair of packages whose
-         // names differ only in case fails the boot (SD-A6).
-         await refuseCaseVariantPackages(
-            environmentManifest,
-            reInit ? null : this.storageManager.getRepository(),
-         );
+         // Before anything is restored or written: a store holding two
+         // packages whose names differ only in case fails the boot (SD-A6).
+         // Opening it has applied this release's migrations, as every boot
+         // does; with --init its rows were reset, so there is none to check.
+         if (!reInit) {
+            await refuseCaseVariantStorePackages(
+               this.storageManager.getRepository(),
+            );
+         }
 
          await this.cleanupAndCreatePublisherPath();
          if (reInit) {
@@ -3867,32 +3877,46 @@ function versionContractStoreOf(
  * Refuse a boot whose config or store holds, in one environment, two packages
  * whose names differ only in letter case (SD-A6). A package is keyed by its
  * folded name, and on a case-insensitive file system the two share one
- * folder, so neither can be served safely. Nothing is changed: the operator
- * removes or renames one and starts again. `repository` is null on a boot
- * that re-initializes the store, whose rows it is about to discard.
+ * folder, so neither can be served safely. No package row or file is
+ * changed: the operator removes or renames one and starts again.
  */
-async function refuseCaseVariantPackages(
+function refuseCaseVariantPair(
+   where: string,
+   environment: string,
+   pair: string[],
+): never {
+   throw new Error(
+      `Environment ${environment} ${where} two packages whose names differ only in letter case, ` +
+         `${pair[0]} and ${pair[1]}. A package is identified by its name in any case, and on a ` +
+         `case-insensitive file system the two would share one folder. Remove or rename one ` +
+         `of them, then start the server again.`,
+   );
+}
+
+/** The config's half of {@link refuseCaseVariantPair}, run before the store opens. */
+function refuseCaseVariantConfigPackages(
    config: ProcessedPublisherConfig,
-   repository: ResourceRepository | null,
-): Promise<void> {
-   const refuse = (where: string, environment: string, pair: string[]) => {
-      throw new Error(
-         `Environment ${environment} ${where} two packages whose names differ only in letter case, ` +
-            `${pair[0]} and ${pair[1]}. A package is identified by its name in any case, and on a ` +
-            `case-insensitive file system the two would share one folder. Remove or rename one ` +
-            `of them, then start the server again.`,
-      );
-   };
+): void {
    for (const environment of config.environments) {
       const pair = caseVariantPairOf(environment.packages.map((p) => p.name));
-      if (pair)
-         refuse("in publisher.config.json declares", environment.name, pair);
+      if (pair) {
+         refuseCaseVariantPair(
+            "in publisher.config.json declares",
+            environment.name,
+            pair,
+         );
+      }
    }
-   if (!repository) return;
+}
+
+/** The store's half of {@link refuseCaseVariantPair}, run before any restore. */
+async function refuseCaseVariantStorePackages(
+   repository: ResourceRepository,
+): Promise<void> {
    for (const row of await repository.listEnvironments()) {
       const packages = await repository.listPackages(row.id);
       const pair = caseVariantPairOf(packages.map((p) => p.name));
-      if (pair) refuse("in publisher.db holds", row.name, pair);
+      if (pair) refuseCaseVariantPair("in publisher.db holds", row.name, pair);
    }
 }
 
