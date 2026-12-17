@@ -1274,6 +1274,15 @@ describe("step 1's rules, refused from step 3", () => {
          expect(settings.get("admin.allowedHosts")).toEqual(["x"]);
       });
    });
+   it("refuses a section that is not an object, also one whose only settings the file cannot give", () => {
+      for (const section of ["snowflake", "materialize", "mcp"]) {
+         expect(errorsFor({ file: { [section]: 1 } })).toEqual([
+            `Invalid "${section}" in publisher.config.json: expected an object.`,
+         ]);
+      }
+      expect(errorsFor({ file: { snowflake: null } })).toEqual([]);
+   });
+
    it("leaves `$schema` and other `$` keys to editors, at the top and in a section", () => {
       expect(
          errorsFor({
@@ -1894,6 +1903,19 @@ describe("step 2: the derived names", () => {
       });
       expect(loaded.errors().map((error) => error.message)).toEqual([
          '--allow-proxy-connections takes no value, so it cannot be given "false": --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
+      ]);
+      // Any word after a switch, not only a boolean: a typo of false must not
+      // leave the switch on.
+      expect(
+         Settings.load({
+            argv: ["--allow-proxy-connections", "flase"],
+            env: {},
+            cwd: "/nonexistent",
+         })
+            .errors()
+            .map((error) => error.message),
+      ).toEqual([
+         '--allow-proxy-connections takes no value, so it cannot be given "flase": --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
       ]);
       const plain = Settings.load({
          argv: ["--allow-proxy-connections", "--port", "4000"],

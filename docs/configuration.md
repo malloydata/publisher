@@ -118,16 +118,19 @@ Startup fails, with a message saying what to change, on any of these:
 - an unknown flag, an unknown key in the file, a dotted key in the file (nest it instead), or a
   section of the file that is not an object;
 - a flag with no value after it, a value flag followed by another flag where its value belongs, or
-  a switch given a value (write `--no-x` to turn `x` off);
+  a switch followed by a word that is not a flag (write `--no-x` to turn `x` off);
 - a launch setting (`root`, `config`, `useBundledDefault`, `initializeStorage`, `watchEnvironments`)
   in the file, or a setting that is never read from it (`materialize.simulate`,
   `snowflake.applicationName`);
 - an old name and a new one given different values;
 - a deprecated boolean name given a value it has always read differently from every other boolean,
-  such as `INITIALIZE_STORAGE=1`, which it read as off. Write `true` or `false`.
+  such as `INITIALIZE_STORAGE=1`, which it read as off. Write the value it was read as
+  (`INITIALIZE_STORAGE=false`), not the same text under the derived name, where it reads the other
+  way.
 
 A removed setting's name is not one of them: it is ignored with a warning, so a deployment can keep
-it set while it may still roll back. A key in the file that starts with `$`, such as `$schema`, is
+it set while it may still roll back (`servingApiEnabled`, whose `false` is read as `role: admin`,
+still refuses a value neither true nor false). A key in the file that starts with `$`, such as `$schema`, is
 left to editors and never read.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->

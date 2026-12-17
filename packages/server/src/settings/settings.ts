@@ -539,7 +539,13 @@ class Loader {
          if (flag.switches !== undefined) {
             raw = flag.switches;
             const next = this.argv[i + 1];
-            if (next !== undefined && readsAsBoolean(next) !== undefined) {
+            // A boolean after a switch, or any other word that is no flag
+            // (`--allow-proxy-connections flase`): the switch takes no value.
+            if (
+               next !== undefined &&
+               (readsAsBoolean(next) !== undefined ||
+                  (next.trim() !== "" && !next.startsWith("-")))
+            ) {
                this.valuesAfterSwitches.push({ name, flag, next });
             }
          } else if (joinedValue !== undefined) {
@@ -878,6 +884,15 @@ class Loader {
                   !Array.isArray(value)
                ) {
                   visit(value as Record<string, unknown>, key);
+               } else if (
+                  value !== null &&
+                  (read.some((path) => path.startsWith(`${key}.`)) ||
+                     unfiled.some((path) => path.startsWith(`${key}.`)))
+               ) {
+                  // A section of live settings, also one whose only settings
+                  // the file cannot give (`"snowflake": 1`); a block that only
+                  // a retired setting lived in is left to its warning.
+                  this.notAnObject(key);
                }
                continue;
             }
