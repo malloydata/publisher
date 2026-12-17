@@ -705,11 +705,13 @@ class ImproveQualityTest(Base):
         self.assertNotIn("lost", {s["reading"] for s in read("step") if s["event"] == "started"})
 
     def test_a_run_read_mid_way_through_the_model(self):
-        """The same run, mid-way, through the history model a page reads."""
+        """The same run, mid-way, through the history model a page reads: the facts R's commands wrote as they
+        went, not filled again."""
         wf = self.decided_mid_run()
-        (row,) = history_server.model_rows(self.out, "run: candidates -> candidate_row")
+        (row,) = history_server.model_rows(self.out, "run: candidates -> candidate_row", refill=False)
         self.assertEqual((row["candidate_id"], row["status"]), (f"{wf}_c1", "kept"))
-        (run,) = history_server.model_rows(self.out, f"run: workflows -> run_row + {{ where: workflow_run_id = '{wf}' }}")
+        (run,) = history_server.model_rows(self.out, f"run: workflows -> run_row + {{ where: workflow_run_id = '{wf}' }}",
+                                           refill=False)
         self.assertEqual(run["checks_valid"], 2)
 
     def overfit_run(self, kind, sibling_rests=True):

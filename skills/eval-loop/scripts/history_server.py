@@ -169,7 +169,7 @@ def build_package(home: pathlib.Path) -> pathlib.Path:
     return home
 
 
-def store(out: pathlib.Path, rows: pathlib.Path) -> pathlib.Path:
+def store(out: pathlib.Path, rows: pathlib.Path, refill: bool = True) -> pathlib.Path:
     """R's batches in `out` stored by the real local writer (record.local_load) in `rows`, as R push stores
     them; or, when `out` is a local store already (its tables' Parquet files), a copy of it, with any batches
     beside them merged in (`fill_facts.py <a Parquet store> --to <folder>` writes the fact tables as batches
@@ -184,7 +184,8 @@ def store(out: pathlib.Path, rows: pathlib.Path) -> pathlib.Path:
         for f in out.glob("*.parquet"):   # a local store already: its tables as they are
             shutil.copy2(f, rows / f.name)
     record.local_load(rows, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
-    fill(rows)
+    if refill:   # without it, the facts are what R's commands wrote as they went
+        fill(rows)
     return rows
 
 
@@ -202,20 +203,22 @@ def fill(rows: pathlib.Path) -> None:
 _SHARED: dict[str, Any] = {}
 
 
-def model_rows(out: pathlib.Path, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+def model_rows(out: pathlib.Path, query: str, model: str = "history.malloy", refill: bool = True) -> list[dict[str, Any]]:
     """`query` through the history model over what R stored in `out` (model_views)."""
-    return model_views(out, [query], model)[0]
+    return model_views(out, [query], model, refill)[0]
 
 
-def model_views(out: pathlib.Path, queries: list[str], model: str = "history.malloy") -> list[list[dict[str, Any]]]:
+def model_views(out: pathlib.Path, queries: list[str], model: str = "history.malloy",
+                refill: bool = True) -> list[list[dict[str, Any]]]:
     """Each query through the history model over what R stored in `out`: one Publisher for the whole test run,
     started on first use and stopped when the run ends, serving one package whose rows are `out`'s. For the
-    tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures."""
-    server, name = served(out)
+    tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures.
+    `refill` False serves the facts R's commands wrote, as they are, not filled again (store)."""
+    server, name = served(out, refill)
     return [server.rows(name, q, model) for q in queries]
 
 
-def served(out: pathlib.Path) -> tuple[Served, str]:
+def served(out: pathlib.Path, refill: bool = True) -> tuple[Served, str]:
     """The one Publisher of the test run (model_views), with what R stored in `out` as a fixture of its own:
     (the server, the fixture's name). `server.use(name)` makes its rows the package's."""
     need_server(unittest.TestCase)
@@ -229,7 +232,7 @@ def served(out: pathlib.Path) -> tuple[Served, str]:
     server: Served = _SHARED["server"]
     _SHARED["n"] += 1
     name = f"r{_SHARED['n']}"
-    server.fixtures[name] = store(out, _SHARED["root"] / name)
+    server.fixtures[name] = store(out, _SHARED["root"] / name, refill)
     return server, name
 
 
