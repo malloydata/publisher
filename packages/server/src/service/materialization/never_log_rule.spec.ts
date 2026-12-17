@@ -25,9 +25,12 @@ const ERR = String.raw`(?:\w*(?:[eE]rr|[cC]ause)\w*(?<![cC]odes?)|e|ex)`;
  * positional argument,
  * or as text (`String(err)`, `${err}`, `err.toString()`,
  * `JSON.stringify(err)`), or what it wraps (`.cause`), or a failure's
- * `detail` held in a variable (`{ detail }`, `detail: read.detail`): by
- * convention a driver's message, redacted or not, carried for a reading or a
- * response and never for a log. A `detail` written as a literal is prose.
+ * `detail` held in a variable (`{ detail }`, `detail: read.detail`). Within
+ * the modules this rule covers ({@link modules}), a `detail` is by convention
+ * a driver's message, redacted or not, carried for a reading or a response
+ * and never for a log; a `detail` written as a literal is prose. The
+ * convention holds only there: elsewhere in src a log's `detail` carries a
+ * model's diagnostics or prose, so this form is not a rule for the whole tree.
  */
 const RAW_ERROR = new RegExp(
    [
