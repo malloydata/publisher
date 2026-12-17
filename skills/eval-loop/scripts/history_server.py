@@ -35,6 +35,16 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def port_free(port: int) -> None:
+    """Refuse a port something already listens on. It asks by connecting, not by binding: a bind can fail on a
+    port a stopped server left in TIME_WAIT, and can pass beside a server bound to every address."""
+    with socket.socket() as s:
+        s.settimeout(2)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            raise AssertionError(f"port {port} is already in use, so a query would be answered by whatever holds "
+                                 f"it. Fix: stop that server, or set HISTORY_PORTS to two free ports.")
+
+
 def need_server(case: type[unittest.TestCase] | unittest.TestCase) -> None:
     """Skip when the server is not built, or when nothing here can write the Parquet store it reads
     (neither the `duckdb` command nor `uv`), unless the run says it must be there."""
@@ -61,6 +71,10 @@ class Served:
     def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None):
         ports = os.environ.get("HISTORY_PORTS")
         self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
+        # wait() takes any "serving" on the port as this server's. If another server holds the port, this
+        # one exits and every query goes to the other, which answers from rows of its own.
+        for port in (self.port, self.mcp):
+            port_free(port)
         root.mkdir(parents=True, exist_ok=True)
         self.package = build_package(root / "history")
         self.fixtures = dict(fixtures or {})
