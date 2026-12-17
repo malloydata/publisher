@@ -87,7 +87,11 @@ import {
    type CommittedDelta,
    type GenerationWritten,
 } from "./extract_delta";
-import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
+import {
+   recordIncrementalStep,
+   reportSourceBuilt,
+   reportSourceFailed,
+} from "./run_telemetry";
 import { isPassthroughSourceType } from "../domain/source_connection_type";
 import {
    originReadFor,
@@ -240,6 +244,13 @@ export function extractBuilder(
             },
          );
          if (order.mode === "incremental") order = asFullGeneration(order);
+         order = { ...order, fullReason: "upstream_generation_skipped" };
+      }
+      // Counted as a stored table's steps are: a full generation of an
+      // incremental extract when it is decided, a delta once it commits.
+      if (planned.incremental && order.mode === "full") {
+         // A host's full order says no why: it asked for one.
+         recordIncrementalStep("seed", order.fullReason ?? "forced", "extract");
       }
       const target = planned.target.toLowerCase();
       const source = {
@@ -302,7 +313,11 @@ export function extractBuilder(
                },
             );
             order = asFullGeneration(order);
+            recordIncrementalStep("seed", reseedStepReason(error), "extract");
             outcome = await build(order);
+         }
+         if (planned.incremental && order.mode === "incremental") {
+            recordIncrementalStep("delta", undefined, "extract");
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;
@@ -349,6 +364,23 @@ export function extractBuilder(
       entries: () => entries,
       failures: () => failures,
    };
+}
+
+/**
+ * A reseed's reason as the step counter names it, one vocabulary with a
+ * stored table's: a merge key that is null or not unique is
+ * `merge_key_not_unique` either way.
+ */
+function reseedStepReason(
+   error: ExtractReseedError,
+):
+   | "head_mismatch"
+   | "base_snapshot_missing"
+   | "merge_key_not_unique"
+   | "shape_mismatch" {
+   return error.reason === "merge_key_invalid"
+      ? "merge_key_not_unique"
+      : error.reason;
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
