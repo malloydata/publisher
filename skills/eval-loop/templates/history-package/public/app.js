@@ -239,12 +239,12 @@ function useSearchChecks(rows) {
 const changeRows = new Map()
 // A change's row holds its codes (status, reason, kind, undecided, stop_reason); its words are built here, once, for
 // every row of a change any query returns, nested rows included (candidateWords, rule R5).
-const CHANGE_KINDS = ['quality', 'latency']
+const ROW_OF_CHANGE = ['quality', 'latency']
 function withWords(rows) {
   for (const r of arr(rows)) {
     if (!r || typeof r !== 'object') continue
     for (const v of Object.values(r)) if (Array.isArray(v)) withWords(v)
-    if (r.candidate_id && 'status' in r && CHANGE_KINDS.includes(r.kind) && ('undecided' in r || 'change_n' in r) && !('status_label' in r)) Object.assign(r, candidateWords(r))
+    if (r.candidate_id && 'status' in r && ROW_OF_CHANGE.includes(r.kind) && ('undecided' in r || 'change_n' in r) && !('status_label' in r)) Object.assign(r, candidateWords(r))
   }
   return rows
 }

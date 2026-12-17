@@ -28,12 +28,15 @@ source: candidate_as_stored is candidate_shown extend {
 }
 
 #(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (the stored kind_n, decide_rules.kind_numbers): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
-source: candidate_named is candidate_shown extend {
+source: candidate_named is candidate_shown -> {
+  select: candidate_id, target, kind, workflow_run_id, kind_n, own_title is title, status, outcome_reason, undecided,
+    confirm_run_id
+} extend {
   primary_key: candidate_id
   #(doc) "Quality change 2", "Latency change 1".
   dimension: name is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', kind_n::string)
   #(doc) Its name with its own title, when it has one: "Latency change 2: store checklists".
-  dimension: full_title is concat(name, pick concat(': ', title) when (title ?? '') != '' else '')
+  dimension: full_title is concat(name, pick concat(': ', own_title) when (own_title ?? '') != '' else '')
 }
 
 #(doc) The first change each workflow run tried of each kind: what names the run's baseline ("before Quality change 3").

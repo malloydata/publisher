@@ -2154,7 +2154,7 @@ class LatencyFamily(Served):
         # The codes the app says it from (words.js candidateWords): a kept latency change with a confirm replay.
         got = [(r["candidate_id"], r["status"], r["reason"], r["confirm_run_id"] is not None)
                for r in self.status("latency_kept3", "status, reason, confirm_run_id")]
-        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", False), (f"{LWF}_c2", "kept", None, True),
+        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", True), (f"{LWF}_c2", "kept", None, True),
                                (f"{LWF}_c3", "kept", None, False)])
 
     def test_a_rejected_replay_is_never_on_the_models_line(self):
