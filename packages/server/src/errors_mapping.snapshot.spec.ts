@@ -49,6 +49,7 @@ import {
    BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
+   RoleNotServingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -186,6 +187,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_BUILDING: true,
    VERSION_NOT_LATEST: true,
    VERSION_ARCHIVED: true,
+   PACKAGE_NAME_CASE_CONFLICT: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [
@@ -543,6 +545,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
+   ],
+   [
+      "RoleNotServingError",
+      () => new RoleNotServingError("GET", "/api/v0/environments"),
    ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [

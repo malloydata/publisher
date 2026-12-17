@@ -431,6 +431,42 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_NAME_CASE_CONFLICT": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+        "reason": "PACKAGE_NAME_CASE_CONFLICT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NAME_CASE_CONFLICT",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "BuildPlanUnavailableError": {
     "class": "BuildPlanUnavailableError",
     "http": {
@@ -3041,6 +3077,41 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Creating a materialization is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "RoleNotServingError": {
+    "class": "RoleNotServingError",
+    "http": {
+      "status": 403,
+      "json": {
+        "code": 403,
+        "message": "GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
+        "reason": "ROLE_NOT_SERVING"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
+      "suggestions": [
+        "This is not transient: this process is a build process and serves no queries, so retrying fails the same way.",
+        "Send the request to a process started with role serve."
+      ],
+      "reason": "ROLE_NOT_SERVING",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

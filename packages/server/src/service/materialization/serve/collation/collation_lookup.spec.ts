@@ -325,6 +325,25 @@ describe.skipIf(!url)("a Postgres column's collation", () => {
       ).toBe("binary");
    });
 
+   it("reads a column without running the source", async () => {
+      // The WHERE raises only if the source runs (c_bin holds 'a').
+      const failing = (col: string) =>
+         `SELECT ${col} AS probe_value FROM gate_coll_t WHERE c_bin::int = 1`;
+      const conn = pg as unknown as Connection;
+      await expect(pg.runSQL(failing("c_bin"))).rejects.toThrow();
+      expect(await postgresCollation(conn, failing("c_bin"))).toBe("binary");
+      expect(["deterministic", "binary"]).toContain(
+         await postgresCollation(conn, failing("c_def")),
+      );
+      expect(await postgresCollation(conn, failing("c_ci"))).toBe("unknown");
+      expect(
+         typeof (await POSTGRES_COLLATION.collationIdentity(
+            catalogIO(conn),
+            failing("c_bin"),
+         )),
+      ).toBe("string");
+   });
+
    it("reads an empty source's column too", async () => {
       expect(
          await postgresCollation(

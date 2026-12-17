@@ -38,9 +38,9 @@ export class EnvironmentRepository {
       environment: Omit<
          EnvironmentRecord,
          "id" | "createdAt" | "updatedAt" | "revision"
-      >,
+      > & { id?: string },
    ): Promise<EnvironmentRecord> {
-      const id = newId();
+      const id = environment.id ?? newId();
       const now = new Date();
 
       try {
@@ -133,7 +133,6 @@ export class EnvironmentRepository {
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
-            "incremental_ledger",
             "materializations",
             "connections",
             "storage_destinations",

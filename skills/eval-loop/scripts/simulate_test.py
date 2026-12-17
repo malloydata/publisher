@@ -864,8 +864,8 @@ class Main(unittest.TestCase):
             sim.main(["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)])
         called.assert_not_called()
         self.assertEqual(str(e.exception),
-                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it belongs on a "
-                         f"view or a named query. Fix: `#(materialize)` on the source. (an annotation "
+                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it is deprecated, "
+                         f"and 0.28.0 fails the load. Fix: `#(materialize)` in its place. (an annotation "
                          f"is added when [model] repo does not hold it)")
 
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):

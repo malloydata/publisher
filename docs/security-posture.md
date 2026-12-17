@@ -134,6 +134,12 @@ reach, past the package's curation. Strip it at the gateway, or allow it only fo
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
 
+**A `role: build` process limits what is read back, not what runs.** It answers only the
+[host-driven routes](configuration.md#process-roles), refuses every other with `403 ROLE_NOT_SERVING`, and
+mounts no MCP and no Console, so it returns no query result. A caller that reaches it can still create
+environments and connections, publish a package and start builds, which execute the package's SQL. Only the host may reach it, and the routes it does answer are as
+unauthenticated as any other ([deployment.md](deployment.md#process-roles)).
+
 ## The trust boundary
 
 **Publisher trusts the operator and the packages the operator registers. It does not
@@ -688,8 +694,8 @@ drops tool arguments only.
 **9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
 operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
 boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
-(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`), deprecated in favor of the admin API's
+resources (0.27.0 removed the storage destination's `fileCleanups`). A page
 that rebinds a name to the main port can therefore reach them. The main listener is deliberately
 not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
 is the same guard on every listener, each with its own allowed list, and those deprecated copies

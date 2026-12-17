@@ -35,7 +35,7 @@ const KEY = { EMBEDDING_API_KEY: "sk-test" };
  */
 const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    frozenConfig: "PUBLISHER_FROZEN_CONFIG",
-   servingApiEnabled: "PUBLISHER_SERVING_API_ENABLED",
+   role: "PUBLISHER_ROLE",
    adminApiEnabled: "PUBLISHER_ADMIN_API_ENABLED",
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
@@ -310,7 +310,7 @@ describe("the registry", () => {
             Settings.load({ env, cwd: "/nonexistent", registry: stripped }),
          );
       // The baseline is this process's own variables without today's names,
-      // so the comparison isolates them: a derived name the runner sets for
+      // so the comparison isolates them: a derived name the build process sets for
       // every suite is in both loads.
       const previous = install(
          Object.fromEntries(
@@ -449,15 +449,71 @@ describe("flags", () => {
       });
    });
 
-   it("warns about a flag it does not know, naming the nearest", () => {
-      const warnings = Settings.load({
+   it("reads `--flag=value` for a live value flag, as `--flag value`", () => {
+      for (const role of ["admin", "build"] as const) {
+         withSettings({ argv: [`--role=${role}`] }, () => {
+            expect(settings.get("role")).toBe(role);
+            expect(settings.source("role")).toEqual({
+               kind: "flag",
+               name: "--role",
+            });
+         });
+      }
+      withSettings({ argv: ["--port=4001"] }, () => {
+         expect(settings.get("port")).toBe(4001);
+      });
+      const loaded = Settings.load({
+         argv: ["--role=admin", "--port="],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(loaded.errors().map((error) => error.message)).toEqual([
+         "--port was given an empty value; if it came from a variable, that variable is unset or blank. Give --port a value, or leave it out.",
+      ]);
+   });
+
+   it("refuses a flag that takes `--flag=value` as its value, as it does a bare flag", () => {
+      const errors = Settings.load({
+         argv: ["--root", "--role=admin"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual([
+         "--root is followed by --role, a flag, not a value. Write --root's value right after it.",
+      ]);
+   });
+
+   it("names an unknown `--flag=value` by its flag alone, so a secret written that way stays out of the log", () => {
+      // A secret has no flag, so this is unknown; its value must not be echoed.
+      const errors = Settings.load({
+         argv: ["--admin-storage-secret-access-key=hunter2", "--prot=4001"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual([
+         expect.stringMatching(
+            /^Unknown flag --admin-storage-secret-access-key\./,
+         ),
+         "Unknown flag --prot. Did you mean --port?",
+      ]);
+      expect(errors.join("\n")).not.toContain("hunter2");
+   });
+
+   it("refuses a flag it does not know, naming the nearest", () => {
+      const errors = Settings.load({
          argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],
          env: {},
          cwd: "/nonexistent",
-      }).warnings.map((warning) => warning.message);
-      expect(warnings).toEqual([
-         "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
-         "Unknown flag --server-root, so it is ignored.",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual([
+         "Unknown flag --mcp_prot. Did you mean --mcp-port?",
+         "Unknown flag --server-root.",
       ]);
    });
 
@@ -484,6 +540,277 @@ describe("flags", () => {
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
+   });
+
+   describe("servingApiEnabled, deprecated for role", () => {
+      const ignored = (name: string) =>
+         `${name} is ignored: servingApiEnabled is deprecated, replaced by \`role\`, and \`true\` is the default (\`role: serve\`), so remove the line (see the release notes).`;
+
+      const load = (input: Parameters<typeof Settings.load>[0]) => {
+         const loaded = Settings.load(input);
+         return {
+            role: loaded.errors().length ? undefined : loaded.get("role"),
+            errors: loaded.errors().map((error) => error.message),
+            warned: loaded.warnings.map((w) => w.message),
+         };
+      };
+
+      /** A config file of its own, removed after `run`. */
+      const withConfig = <T>(
+         config: unknown,
+         run: (dir: string, file: string) => T,
+      ): T => {
+         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+         try {
+            fs.writeFileSync(
+               path.join(dir, "publisher.config.json"),
+               JSON.stringify(config),
+            );
+            return run(dir, path.join(dir, "publisher.config.json"));
+         } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+         }
+      };
+
+      it("reads false as role admin, with a deprecation warning naming role, in each form", () => {
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "false" } }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+         for (const flag of [
+            "--no-serving-api-enabled",
+            "--serving-api-enabled=false",
+            "--no-serving-api-enabled=true",
+         ]) {
+            expect(load({ argv: [flag] })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `${flag} is deprecated: use --role admin instead (role). A later release stops reading it.`,
+               ],
+            });
+         }
+         withConfig({ servingApiEnabled: false }, (dir, file) => {
+            expect(load({ cwd: dir })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `"servingApiEnabled" in ${file} is deprecated: write "role": "admin" instead (role). A later release stops reading it.`,
+               ],
+            });
+         });
+      });
+
+      it("counts the name it was read under in the deprecated-usage list", () => {
+         expect(
+            Settings.load({
+               env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            }).deprecatedNames,
+         ).toEqual(["PUBLISHER_SERVING_API_ENABLED"]);
+      });
+
+      it("warns that true is ignored, in each form, and boots as serve", () => {
+         withConfig({ servingApiEnabled: true }, (dir, file) => {
+            expect(
+               load({
+                  argv: ["--serving-api-enabled", "--serving-api-enabled=yes"],
+                  env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+                  cwd: dir,
+               }),
+            ).toEqual({
+               role: "serve",
+               errors: [],
+               warned: [
+                  ignored("PUBLISHER_SERVING_API_ENABLED"),
+                  ignored("--serving-api-enabled"),
+                  ignored("--serving-api-enabled=yes"),
+                  ignored(`"servingApiEnabled" in ${file}`),
+               ],
+            });
+         });
+      });
+
+      it("fails when it and role disagree, naming both", () => {
+         const failed = load({
+            env: {
+               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "build",
+            },
+         });
+         expect(failed.errors).toEqual([
+            'role is given different values under its old and new names: PUBLISHER_SERVING_API_ENABLED ("false", so "admin") and PUBLISHER_ROLE ("build"). Remove the old one.',
+         ]);
+         withConfig(
+            { servingApiEnabled: false, role: "serve" },
+            (dir, file) => {
+               expect(load({ cwd: dir }).errors).toEqual([
+                  `role is given different values under its old and new names: "servingApiEnabled" in ${file} (false, so "admin") and "role" in ${file} ("serve"). Remove the old one.`,
+               ]);
+            },
+         );
+         // True says to serve, which role admin contradicts.
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is true, but role is admin (from PUBLISHER_ROLE): they disagree, so remove `servingApiEnabled`.",
+         ]);
+      });
+
+      it("accepts it beside a role that agrees, and a role beside a true that does", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toMatchObject({ role: "admin", errors: [] });
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "build",
+               },
+            }),
+         ).toMatchObject({ role: "build", errors: [] });
+      });
+
+      it("starts as admin with the one deprecation warning when the old and new names are both set, so a rollback image that reads only the old one still runs admin", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+      });
+
+      it("warns that an old switch takes no value when a script writes `--serving-api-enabled false` with a space", () => {
+         const loaded = load({ argv: ["--serving-api-enabled", "false"] });
+         // Read as the switch alone, which is true: serve. The warning says what the script should write.
+         expect(loaded.role).toBe("serve");
+         expect(loaded.errors).toEqual([]);
+         expect(loaded.warned).toContain(
+            '--serving-api-enabled takes no value, so the "false" after it is ignored. To say false, write --no-serving-api-enabled, or better --role admin: servingApiEnabled is deprecated.',
+         );
+         // A switch given alone, or before another flag, says nothing of the kind.
+         expect(
+            load({
+               argv: ["--serving-api-enabled", "--port", "4000"],
+            }).warned.some((message) => message.includes("takes no value")),
+         ).toBe(false);
+      });
+
+      it("reads a ${VAR} in the file as the config reads it, and refuses what is neither true nor false", () => {
+         withConfig({ servingApiEnabled: "${SERVE}" }, (dir, file) => {
+            const named = `"servingApiEnabled" in ${file}`;
+            expect(load({ env: { SERVE: "true" }, cwd: dir })).toMatchObject({
+               role: "serve",
+               warned: [ignored(named)],
+            });
+            expect(load({ env: { SERVE: "false" }, cwd: dir })).toMatchObject({
+               role: "admin",
+               errors: [],
+            });
+            // A variable that is not set cannot be read as either.
+            expect(load({ cwd: dir }).errors).toEqual([
+               `${named} is refused: \`servingApiEnabled\` is deprecated, replaced by \`role\`, and this value is neither true nor false (see the release notes).`,
+            ]);
+         });
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "maybe" } }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is refused: `servingApiEnabled` is deprecated, replaced by `role`, and this value is neither true nor false (see the release notes).",
+         ]);
+      });
+
+      it("reads the winning name by the registry's precedence: a flag over a variable over the file", () => {
+         // A flag that says true over a variable that says false: serve.
+         const flagTrue = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            argv: ["--serving-api-enabled"],
+         });
+         expect(flagTrue.role).toBe("serve");
+         expect(flagTrue.errors).toEqual([]);
+         // A flag that says false over a variable that says true: admin, and
+         // the overridden true is not a disagreement with the role it lost to.
+         const flagFalse = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            argv: ["--no-serving-api-enabled"],
+         });
+         expect(flagFalse.role).toBe("admin");
+         expect(flagFalse.errors).toEqual([]);
+         withConfig({ servingApiEnabled: false }, (dir) => {
+            const loaded = load({
+               cwd: dir,
+               env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            });
+            expect(loaded.role).toBe("serve");
+            expect(loaded.errors).toEqual([]);
+         });
+         withConfig({ servingApiEnabled: true }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }).role,
+            ).toBe("admin");
+         });
+      });
+
+      it("reads the last of the switches the winning source repeats, as every switch is read", () => {
+         const on = "--serving-api-enabled";
+         const off = "--no-serving-api-enabled";
+         expect(load({ argv: [off, on] })).toMatchObject({
+            role: "serve",
+            errors: [],
+         });
+         expect(load({ argv: [on, off] })).toMatchObject({
+            role: "admin",
+            errors: [],
+         });
+      });
+
+      it("leaves a file's unresolved ${VAR} alone when a flag or variable gives the setting, and refuses it when none does", () => {
+         withConfig({ servingApiEnabled: "${UNSET_SERVE}" }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(
+               load({ cwd: dir, argv: ["--no-serving-api-enabled"] }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(load({ cwd: dir }).errors).toHaveLength(1);
+         });
+      });
+
+      it("says nothing when it is unset or blank", () => {
+         expect(load({ env: { PUBLISHER_SERVING_API_ENABLED: "" } })).toEqual({
+            role: "serve",
+            errors: [],
+            warned: [],
+         });
+         expect(load({})).toEqual({ role: "serve", errors: [], warned: [] });
+      });
    });
 
    it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
@@ -600,13 +927,15 @@ describe("flags", () => {
             ignored(`"retrieval.egress" in ${file}`),
          );
          // A blank value, joined or after the flag, is unset, as a blank
-         // variable is; the one after it is not consumed, by the rule every
-         // value flag follows, so the flag has no value.
+         // variable is, where a live flag's blank value fails startup.
          expect(messages(["--retrieval-egress-preset="])).toEqual([]);
          expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
-         expect(messages(["--retrieval-egress-preset", ""])).toEqual([
-            "--retrieval-egress-preset has no value after it, so it is ignored.",
-         ]);
+         // Nothing after it at all is still the retired name, ignored with
+         // its warning: a retired name never fails startup.
+         expect(messages(["--retrieval-egress-preset", ""])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset"),
+         );
          expect(messages(["--retrieval-egress-preset", " "])).toEqual([]);
          expect(messages(["--retrieval-egress-preset=full"])[0]).toStartWith(
             ignored("--retrieval-egress-preset=full"),
@@ -616,7 +945,7 @@ describe("flags", () => {
       }
    });
 
-   it("warns when a value flag, live or retired, takes a flag's name as its value, and parses it the same", () => {
+   it("refuses a value flag, live or retired, that takes a flag's name as its value, and parses it the same", () => {
       const loaded = Settings.load({
          argv: [
             "--retrieval-egress-preset",
@@ -629,12 +958,12 @@ describe("flags", () => {
          env: {},
          cwd: "/nonexistent",
       });
-      const messages = loaded.warnings.map((warning) => warning.message);
+      const messages = loaded.errors().map((error) => error.message);
       expect(messages).toContain(
-         "--retrieval-egress-preset took '--host' as its value, so --host is not read as a flag. If --retrieval-egress-preset was meant to have a value of its own, write it after --retrieval-egress-preset.",
+         "--retrieval-egress-preset is followed by --host, a flag, not a value. Write --retrieval-egress-preset's value right after it.",
       );
       expect(messages).toContain(
-         "--config took '--port' as its value, so --port is not read as a flag. If --config was meant to have a value of its own, write it after --config.",
+         "--config is followed by --port, a flag, not a value. Write --config's value right after it.",
       );
       // Parsing is unchanged: neither --host nor --port was read.
       Settings.install(loaded);
@@ -728,15 +1057,54 @@ describe("flags", () => {
       }
    });
 
-   it("warns about a flag given without its value", () => {
-      const warnings = Settings.load({
+   it("refuses a flag given without its value", () => {
+      const errors = Settings.load({
          argv: ["--admin_port"],
          env: {},
          cwd: "/nonexistent",
-      }).warnings.map((warning) => warning.message);
-      expect(warnings).toEqual([
-         "--admin_port has no value after it, so it is ignored.",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual(["--admin_port has no value after it."]);
+   });
+
+   it("refuses an argument that is neither a flag nor a flag's value, wherever it is, without printing it", () => {
+      const refused = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" })
+            .errors()
+            .map((error) => error.message);
+      expect(refused(["--root", "/srv", "stray"])).toEqual([
+         "Argument 3, after --root, is neither a flag nor a flag's value. Remove it, or put its flag before it.",
       ]);
+      expect(refused(["stray", "--root", "/srv"])).toEqual([
+         "Argument 1 is neither a flag nor a flag's value. Remove it, or put its flag before it.",
+      ]);
+      expect(refused(["--init", "stray"])).toEqual([
+         "--init takes no value, so it cannot be given a value: --init alone turns initializeStorage on. To turn it off, write --no-initialize-storage.",
+      ]);
+      // An unknown flag's likely value is not reported a second time.
+      expect(refused(["--mcp_prot", "4041"])).toEqual([
+         "Unknown flag --mcp_prot. Did you mean --mcp-port?",
+      ]);
+   });
+
+   it("refuses an empty value, as an unset variable gives, and says so", () => {
+      for (const argv of [
+         ["--watch-env", ""],
+         ["--watch-env="],
+         ["--port", " "],
+      ]) {
+         const [message, ...rest] = Settings.load({
+            argv,
+            env: {},
+            cwd: "/nonexistent",
+         })
+            .errors()
+            .map((error) => error.message);
+         expect(rest).toEqual([]);
+         expect(message).toContain("was given an empty value");
+         expect(message).toContain("that variable is unset or blank");
+      }
    });
 
    it("lets the last of a repeated flag win, except --watch-env, which adds", () => {
@@ -762,11 +1130,11 @@ describe("flags", () => {
 
    it("sets a boolean with its flag alone, and off with --no-", () => {
       withSettings(
-         { argv: ["--init", "--no-mcp-config", "--no-serving-api-enabled"] },
+         { argv: ["--init", "--no-mcp-config", "--no-admin-api-enabled"] },
          () => {
             expect(settings.get("initializeStorage")).toBe(true);
             expect(settings.get("mcp.configFileEnabled")).toBe(false);
-            expect(settings.get("servingApiEnabled")).toBe(false);
+            expect(settings.get("adminApiEnabled")).toBe(false);
          },
       );
    });
@@ -826,30 +1194,42 @@ describe("worker threads", () => {
    });
 });
 
-describe("step 1's rules", () => {
+describe("step 1's rules, refused from step 3", () => {
    const warningsFor = (input: Parameters<typeof withSettings>[0]) =>
       withSettings(input, () =>
          Settings.current()
             .warnings.filter((warning) => warning.kind !== "deprecated")
             .map((warning) => warning.message),
       );
+   /** Startup's errors, with the config file's path shown as `<file>`. */
+   const errorsFor = (input: Parameters<typeof withSettings>[0]) =>
+      withSettings(input, ({ serverRoot }) =>
+         Settings.current()
+            .errors()
+            .map((error) =>
+               error.message.replace(
+                  path.join(serverRoot, "publisher.config.json"),
+                  "<file>",
+               ),
+            ),
+      );
 
-   it("keeps a boolean's meaning where readers disagree, and says how to write it", () => {
-      expect(warningsFor({ env: { INITIALIZE_STORAGE: "1" } })).toEqual([
-         'initializeStorage: INITIALIZE_STORAGE=1 is read as off, as it always has been, though other boolean settings read "1" as on. Write true or false: a later release refuses "1" here.',
+   it("refuses a boolean the readers disagree on, and says how to write it", () => {
+      expect(errorsFor({ env: { INITIALIZE_STORAGE: "1" } })).toEqual([
+         'initializeStorage: INITIALIZE_STORAGE=1 is refused: it has always been read as off here, but every other boolean setting reads "1" as on. Write true or false.',
       ]);
-      withSettings({ env: { INITIALIZE_STORAGE: "1" } }, () => {
-         expect(settings.get("initializeStorage")).toBe(false);
+      // A value both readers read the same way still works under today's name.
+      withSettings({ env: { INITIALIZE_STORAGE: "true" } }, () => {
+         expect(settings.get("initializeStorage")).toBe(true);
+         expect(Settings.current().errors()).toEqual([]);
       });
    });
 
-   it("reads a negated variable's disagreement in the variable's own words", () => {
-      withSettings({ env: { DISABLE_RESPONSE_LOGGING: "yes" } }, () => {
-         expect(settings.get("logging.responseBodiesEnabled")).toBe(true);
-         expect(Settings.current().warnings[0].message).toContain(
-            "DISABLE_RESPONSE_LOGGING=yes is read as off",
-         );
-      });
+   it("refuses a negated variable's disagreement in the variable's own words", () => {
+      const [message] = errorsFor({ env: { DISABLE_RESPONSE_LOGGING: "yes" } });
+      expect(message).toContain(
+         "DISABLE_RESPONSE_LOGGING=yes is refused: it has always been read as off here",
+      );
    });
 
    it("fails a value no boolean reader accepts", () => {
@@ -877,9 +1257,9 @@ describe("step 1's rules", () => {
       ]);
    });
 
-   it("warns about a file key no setting reads, with the nearest one", () => {
-      const messages = withSettings(
-         {
+   it("refuses a file key no setting reads, naming the nearest one", () => {
+      expect(
+         errorsFor({
             file: {
                adminApiEnable: false,
                query: { maxRows: 5, maxRow: 6 },
@@ -887,39 +1267,86 @@ describe("step 1's rules", () => {
                environments: [],
                retrieval: {},
             },
-         },
-         ({ serverRoot }) =>
-            Settings.current().warnings.map((warning) =>
-               warning.message.replace(
-                  path.join(serverRoot, "publisher.config.json"),
-                  "<file>",
-               ),
-            ),
-      );
-      expect(messages).toEqual([
-         '<file> has "adminApiEnable", which no setting reads, so it is ignored. Did you mean "adminApiEnabled"?',
-         '<file> has "query.maxRow", which no setting reads, so it is ignored. Did you mean "query.maxRows"?',
-         '<file> has "mcp.includeHiddenFiles", which no setting reads, so it is ignored. Did you mean "mcp.includeHiddenFilesAndSources"?',
+         }),
+      ).toEqual([
+         '<file> has "adminApiEnable", which no setting reads. Did you mean "adminApiEnabled"?',
+         '<file> has "query.maxRow", which no setting reads. Did you mean "query.maxRows"?',
+         '<file> has "mcp.includeHiddenFiles", which no setting reads. Did you mean "mcp.includeHiddenFilesAndSources"?',
       ]);
    });
 
-   it("says a launch setting in the file is ignored, and what to set instead", () => {
-      const [message] = warningsFor({ file: { root: "/srv" } });
+   it("refuses a flat dotted key at the top of the file, and says how to nest it", () => {
+      expect(errorsFor({ file: { "admin.allowedHosts": ["x"] } })).toEqual([
+         '"admin.allowedHosts" in <file> cannot be read: a dotted name is not a path; nest it as {"admin": {"allowedHosts": …}}',
+      ]);
+   });
+
+   it("keeps the unknown-key suggestion for a dotted name inside a section", () => {
+      const [message] = errorsFor({
+         file: { admin: { "allowed.hosts": ["x"] } },
+      });
       expect(message).toEndWith(
-         "is a variable or a flag only (PUBLISHER_ROOT, --root).",
+         'has "admin.allowed.hosts", which no setting reads. Did you mean "admin.allowedHosts"?',
       );
    });
 
-   it("ignores a setting the file must not carry, says so, and reads it from a variable", () => {
-      const [message] = warningsFor({
-         file: { materialize: { simulate: true } },
-      });
+   it("keeps the variable-or-flag message for a flat dotted key the file must not carry", () => {
+      const [message] = errorsFor({ file: { "materialize.simulate": true } });
       expect(message).toEndWith(
          "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
       );
-      withSettings({ file: { materialize: { simulate: true } } }, () => {
-         expect(settings.get("materialize.simulate")).toBe(false);
+   });
+
+   it("names a flat dotted key of a retired setting as retired, not as a nesting mistake", () => {
+      const [message] = warningsFor({ file: { "materialize.enabled": false } });
+      expect(message).toEndWith(
+         "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).",
+      );
+   });
+
+   it("reads the nested form with no warning", () => {
+      withSettings({ file: { admin: { allowedHosts: ["x"] } } }, () => {
+         expect(Settings.current().warnings).toEqual([]);
+         expect(settings.get("admin.allowedHosts")).toEqual(["x"]);
       });
+   });
+   it("refuses a section that is not an object, also one whose only settings the file cannot give", () => {
+      for (const section of ["snowflake", "materialize", "mcp"]) {
+         expect(errorsFor({ file: { [section]: 1 } })).toEqual([
+            `Invalid "${section}" in publisher.config.json: expected an object.`,
+         ]);
+      }
+      expect(errorsFor({ file: { snowflake: null } })).toEqual([]);
+   });
+
+   it("leaves `$schema` and other `$` keys to editors, at the top and in a section", () => {
+      expect(
+         errorsFor({
+            file: {
+               $schema: "./publisher.config.schema.json",
+               $comment: "for editors",
+               mcp: { $comment: "also here" },
+            },
+         }),
+      ).toEqual([]);
+      expect(
+         warningsFor({ file: { $schema: "./publisher.config.schema.json" } }),
+      ).toEqual([]);
+   });
+
+   it("refuses a launch setting in the file, and says what to set instead", () => {
+      expect(errorsFor({ file: { root: "/srv" } })).toEqual([
+         '"root" in <file> cannot be set there: it decides which file is read, or must not come from one, so it is a variable or a flag only (PUBLISHER_ROOT, --root).',
+      ]);
+   });
+
+   it("refuses a setting the file must not carry, says so, and reads it from a variable", () => {
+      const [message] = errorsFor({
+         file: { materialize: { simulate: true } },
+      });
+      expect(message).toEndWith(
+         "cannot be set there: it is never read from a config file, so it is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
       withSettings({ env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" } }, () => {
          expect(settings.get("materialize.simulate")).toBe(true);
       });
@@ -929,11 +1356,11 @@ describe("step 1's rules", () => {
    });
 
    it("leaves a structured setting's own keys to its parser", () => {
-      expect(
-         warningsFor({
-            file: { theme: { anything: 1 }, retrieval: { indexing: {} } },
-         }),
-      ).toEqual([]);
+      const input = {
+         file: { theme: { anything: 1 }, retrieval: { indexing: {} } },
+      };
+      expect(warningsFor(input)).toEqual([]);
+      expect(errorsFor(input)).toEqual([]);
    });
 });
 
@@ -1005,12 +1432,6 @@ describe("every setting, under each of its names", () => {
          it(`${key} refuses a bad ${name}`, () => {
             withSettings({ env: { [name]: bad } }, () => {
                const current = Settings.current();
-               if (entry.aliases.today?.invalid === "warn") {
-                  // Kept from today: a bad value is the default, with a warning.
-                  expect(settings.get(key) as unknown).toEqual(entry.default);
-                  expect(current.warnings[0].message).toContain(name);
-                  return;
-               }
                expect(() => settings.get(key)).toThrow(`${key} from ${name}`);
                expect(current.errors().length).toBe(1);
             });
@@ -1139,10 +1560,13 @@ describe("step 2: the derived names", () => {
             argv: ["--admin-catalog-database", "x"],
             env: {},
             cwd: "/nonexistent",
-         }).warnings.map((warning) => warning.message),
-      ).toContain("Unknown flag --admin-catalog-database, so it is ignored.");
+         })
+            .errors()
+            .map((error) => error.message),
+      ).toContain("Unknown flag --admin-catalog-database.");
       // No secrets, but the design gives them no flag: the flag their key
-      // would derive is unknown, and the setting keeps its default.
+      // would derive is unknown, so startup fails and the setting keeps its
+      // default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
          ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
@@ -1155,9 +1579,11 @@ describe("step 2: the derived names", () => {
          });
          expect(loaded.get(key)).toBe(unchanged);
          expect(
-            loaded.warnings.some((warning) =>
-               warning.message.startsWith(`Unknown flag ${flag}`),
-            ),
+            loaded
+               .errors()
+               .some((error) =>
+                  error.message.startsWith(`Unknown flag ${flag}`),
+               ),
          ).toBe(true);
       }
    });
@@ -1474,25 +1900,76 @@ describe("step 2: the derived names", () => {
       });
    });
 
-   it("warns that a boolean flag takes no value, and names the flag that turns it off", () => {
+   it("reads --switch=true and --switch=false for a live boolean switch, and refuses any other joined value", () => {
+      const load = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" });
+      const off = load(["--admin-api-enabled=false"]);
+      expect(off.errors()).toEqual([]);
+      expect(off.get("adminApiEnabled")).toBe(false);
+      expect(
+         off.warnings.filter((warning) => /Unknown flag/.test(warning.message)),
+      ).toEqual([]);
+      const on = load(["--no-admin-api-enabled", "--admin-api-enabled=true"]);
+      expect(on.errors()).toEqual([]);
+      expect(on.get("adminApiEnabled")).toBe(true);
+      // The last one wins, as it does for a switch written without a value.
+      expect(
+         load(["--admin-api-enabled=true", "--no-admin-api-enabled"]).get(
+            "adminApiEnabled",
+         ),
+      ).toBe(false);
+      for (const argv of [
+         ["--admin-api-enabled=yes"],
+         ["--admin-api-enabled="],
+         ["--no-admin-api-enabled=false"],
+      ]) {
+         const refused = load(argv)
+            .errors()
+            .map((error) => error.message);
+         expect(refused).toHaveLength(1);
+         expect(refused[0]).toContain(argv[0].split("=")[0]);
+         expect(refused[0]).toContain("true or false");
+      }
+   });
+   it("refuses a value after a boolean flag, and names the flag that turns it off", () => {
       const loaded = Settings.load({
          argv: ["--allow-proxy-connections", "false"],
          env: {},
          cwd: "/nonexistent",
       });
-      expect(loaded.get("allow.proxyConnections")).toBe(true);
-      expect(loaded.warnings.map((warning) => warning.message)).toContain(
-         '--allow-proxy-connections takes no value, so the "false" after it is ignored and --allow-proxy-connections turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
-      );
+      expect(loaded.errors().map((error) => error.message)).toEqual([
+         '--allow-proxy-connections takes no value, so it cannot be given "false": --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
+      ]);
+      // Any word after a switch, not only a boolean: a typo of false must not
+      // leave the switch on.
+      expect(
+         Settings.load({
+            argv: ["--allow-proxy-connections", "flase"],
+            env: {},
+            cwd: "/nonexistent",
+         })
+            .errors()
+            .map((error) => error.message),
+      ).toEqual([
+         "--allow-proxy-connections takes no value, so it cannot be given a value: --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.",
+      ]);
+      // The word itself is not shown: it may be a secret put in the wrong place.
+      const secret = Settings.load({
+         argv: ["--no-frozen-config", "hunter2"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message)
+         .join("\n");
+      expect(secret).toContain("--no-frozen-config takes no value");
+      expect(secret).not.toContain("hunter2");
       const plain = Settings.load({
          argv: ["--allow-proxy-connections", "--port", "4000"],
          env: {},
          cwd: "/nonexistent",
       });
-      expect(
-         plain.warnings.some((warning) =>
-            warning.message.includes("takes no value"),
-         ),
-      ).toBe(false);
+      expect(plain.errors()).toEqual([]);
+      expect(plain.get("allow.proxyConnections")).toBe(true);
    });
 });

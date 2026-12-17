@@ -54,10 +54,7 @@ import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
-import {
-   firstDeprecationLog,
-   recordDeprecatedUsage,
-} from "../../deprecated_usage_metrics";
+import { noteDeprecated } from "../../deprecation_notes";
 import {
    recordIncompatibleDetected,
    recordReadRetry,
@@ -1454,26 +1451,45 @@ export class BindingLifecycle implements BoundTables {
          const alias = (entry.extract as { generation?: unknown } | undefined)
             ?.generation;
          if (entry.generation !== undefined || alias === undefined) continue;
-         recordDeprecatedUsage("extract_generation_entry");
          const address = entry.extract?.address ?? entry.sourceEntityId;
-         if (
-            !firstDeprecationLog([
-               "deprecated-extract-generation-entry",
-               this.owner.packagePath(),
-               address,
-            ])
-         ) {
-            continue;
-         }
-         logger.warn(
-            "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
-            {
-               code: "deprecated-extract-generation-entry",
+         noteDeprecated("extract_generation_entry", {
+            lineage: [this.owner.packagePath(), address],
+            fields: {
                packageName: this.owner.packageName(),
                address,
                target: entry.extract?.target,
             },
-         );
+         });
+      }
+   }
+
+   /**
+    * Count the deprecated fields a host still sends on the database entries
+    * it binds, once per entry per bind, whether the entries come as given
+    * (a host's manifest, through the package's reload or the store's
+    * rebind) or are admitted here (deprecations/registry.ts): an ignored
+    * `freshnessWindowSeconds` or `freshnessFallback`
+    * (`entry_freshness_fields`, deprecation:entry-freshness-fields), and
+    * `origin: preaggregate` (`entry_origin_preaggregate`,
+    * deprecation:preaggregate-origin). Read before the bind stamps each
+    * table's declared freshness over the entry.
+    */
+   private noteDeprecatedDatabaseFields(entries: FreshnessManifest): void {
+      for (const entry of Object.values(entries)) {
+         const sent = entry as {
+            freshnessWindowSeconds?: unknown;
+            freshnessFallback?: unknown;
+            origin?: unknown;
+         };
+         if (
+            sent.freshnessWindowSeconds !== undefined ||
+            sent.freshnessFallback !== undefined
+         ) {
+            noteDeprecated("entry_freshness_fields");
+         }
+         if (sent.origin === "preaggregate") {
+            noteDeprecated("entry_origin_preaggregate");
+         }
       }
    }
 
@@ -1481,6 +1497,8 @@ export class BindingLifecycle implements BoundTables {
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
+         // Every bind, a host's (as given) included.
+         this.noteDeprecatedDatabaseFields(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.adoptDatabase(
             update.databaseAsGiven ? database : this.admitDatabase(database),

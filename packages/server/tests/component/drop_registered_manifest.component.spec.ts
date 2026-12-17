@@ -34,7 +34,7 @@ import {
 } from "../../src/errors";
 import { Environment } from "../../src/service/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import { VersionService } from "../../src/service/versions/version_service";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";

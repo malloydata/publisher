@@ -10,8 +10,8 @@
  *    skipped (a publish that clears nothing goes ahead);
  *  - a publish or an install carrying a `manifestLocation`, which writes the
  *    binding past the PATCH guard;
- *  - deleting a package, versioned or not, that holds run records or
- *    incremental-ledger rows (one with neither still deletes).
+ *  - deleting a package, versioned or not, that holds run records (one with
+ *    none still deletes).
  *
  * Each also runs with the setting off, so the difference is the setting's.
  */
@@ -238,28 +238,7 @@ describe("deleting an unversioned package", () => {
       expect(env.getPackageStatus("unv")).toBeDefined();
    });
 
-   it("is refused under simulation while it has an incremental-ledger row", async () => {
-      await installUnversioned();
-      await repo.upsertIncrementalLedgerEntry({
-         environmentId: ENV_ID,
-         packageName: "unv",
-         sourceEntityId: "src-1",
-         coveredThroughValue: "2026-01-01T00:00:00.000Z",
-         coveredThroughType: "timestamp",
-         watermarkDimension: "created_at",
-         mergeKeyDimensions: [],
-         derivedStrategy: "range_replace",
-         physicalTableName: "events_t",
-         connectionName: "duckdb",
-         advancedByMaterializationId: null,
-      });
-      useSettings(SIMULATE);
-      await expectRefused(() => controller.deletePackage(ENV_NAME, "unv"));
-      expect(await repo.hasPackageRunState(ENV_ID, "unv")).toBe(true);
-      expect(await repo.getPackageByName(ENV_ID, "unv")).not.toBeNull();
-   });
-
-   it("deletes under simulation when it has neither", async () => {
+   it("deletes under simulation when it has none", async () => {
       await installUnversioned();
       useSettings(SIMULATE);
       await controller.deletePackage(ENV_NAME, "unv");

@@ -441,7 +441,7 @@ describe("VersionRepository", () => {
       ).toBe(false);
    });
 
-   it("deletes a package left with no versions: its row, runs and ledger, keeping its versions' own auto-runs for their reclaim", async () => {
+   it("deletes a package left with no versions: its row and runs, keeping its versions' own auto-runs for their reclaim", async () => {
       const { repo } = await freshRepo();
       await repo.commitPublish(newVersion("1.0.0"), always);
       await repo.createMaterialization(
@@ -469,19 +469,6 @@ describe("VersionRepository", () => {
          { scope: "version", mode: "orchestrated" },
          { version: "1.0.0" },
       );
-      await repo.upsertIncrementalLedgerEntry({
-         environmentId: ENV_ID,
-         packageName: PKG,
-         sourceEntityId: "s",
-         coveredThroughValue: "1",
-         coveredThroughType: "number",
-         watermarkDimension: "w",
-         mergeKeyDimensions: [],
-         derivedStrategy: "range_replace",
-         advancedByMaterializationId: null,
-         connectionName: "duckdb",
-         physicalTableName: "t",
-      });
       // An unrelated package keeps everything.
       await repo.createPackage({
          environmentId: ENV_ID,
@@ -507,12 +494,6 @@ describe("VersionRepository", () => {
       expect(
          (await repo.listMaterializations(ENV_ID, PKG)).map((m) => m.id),
       ).toEqual([owed.id]);
-      expect(
-         await repo.getIncrementalLedgerEntry(ENV_ID, {
-            connectionName: "duckdb",
-            physicalTableName: "t",
-         }),
-      ).toBeNull();
       expect(await repo.getPackageByName(ENV_ID, "other")).not.toBeNull();
       expect(await repo.listMaterializations(ENV_ID, "other")).toHaveLength(1);
    });

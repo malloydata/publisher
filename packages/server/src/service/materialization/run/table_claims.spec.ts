@@ -18,7 +18,7 @@ import {
    SUPERSEDED_TABLES_KEY,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import { TableClaims } from "./table_claims";
 import { LockOrderError, withOwnedNameLock } from "./table_ownership";
 

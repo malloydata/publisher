@@ -1,9 +1,10 @@
 # The build runner
 
-> **Status: proposed skeleton; nothing here ships.** A build runner is a Publisher started for
-> exactly one build. This page records what existing docs already say about an instructed build,
-> and lists everything else as an open decision for the maintainers. It invents no design. Proposals
-> from the [ingest](ingest-design.md) design sit under the decisions they answer, each still open.
+> **Status: Decision 1 is decided, and its `role: build` process ships in 0.26.3 (#2583); Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
+> A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
+> already say about an instructed build, and lists everything else as an open decision for the
+> maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
+> answer, each still open.
 
 ## 1. What it is
 
@@ -56,22 +57,22 @@ on a serving Publisher, and a runner would keep it:
 
 | Input | Today | Open |
 | --- | --- | --- |
-| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)) | how a runner receives it: a flag, an environment variable, or a request body (Decision 1) |
+| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes (Decision 1); a signed `https://` link for a runner with no cloud credentials is a separate change (#2641) | none |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
-| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | the same shape, passed how (Decision 1) |
+| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
 
 ## 4. Outputs
 
 - **The manifest.** Today's run manifest (v0 `BuildManifest`, v1 `RunManifest`), with `entries` and
-  `failures` as an instructed run emits them. Where a runner writes it, and in what form, is open
-  (Decision 2).
+  `failures` as an instructed run emits them. The host reads it from the runner's run API
+  (Decision 2, decided).
 - **Run status.** Today's run states (v0 `MaterializationStatus`; v1 `RunStatus`: `pending`,
-  `running`, `committed`, `failed`, `cancelled`). A runner has no API for a host to poll after it
-  exits, so how it reports status is open (Decision 2).
+  `running`, `committed`, `failed`, `cancelled`). The host reads it from the runner's run API, and
+  ends the process only after it has stored and distributed the manifest, so the runner does not
+  exit before it is read (Decision 2, decided).
 - **"New data arrived".** One batch per run, as [inputs §6](inputs.md#6-drift-and-recovery)
-  defines it. Whether a runner emits it,
-  or the host emits it from the manifest, is open (Decision 3).
+  defines it. The runner emits it, once, at the end of its run (Decision 3, decided).
 
 ## 5. Cancellation and lease
 
@@ -106,8 +107,8 @@ Decision 4:
 
 ## 7. Database sessions
 
-From the database-sessions design, proposed in
-[PR #2456](https://github.com/malloydata/publisher/pull/2456) (`docs/database-sessions.md`):
+From the [database-sessions design](database-sessions.md) (#2456, merged; the Postgres broker it
+describes is built, #2461):
 
 - **A runner has its own session broker.** A runner is its own Publisher process, so it has its
   own broker, with the same caps as a serving Publisher and a small default per database: 3
@@ -123,55 +124,65 @@ From the database-sessions design, proposed in
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
 ## 9. Open decisions
 
-**Decision 1 (open, for the maintainers): how a runner is started.** Options: (a) a command-line
-mode of the server, like the existing one-shot check mode, given the version location and the
-instructions; (b) a server that accepts one run request and exits when it settles; (c) another
-entry point.
+**Decision 1 (decided): how a runner is started.** A Publisher server the host starts for one build
+with `role: build`. `role` is `serve` (the default, which serves queries and the whole API),
+`build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
+on or `PUBLISHER_ADMIN_CATALOG_DATABASE` set, since the admin API's catalog credential reaches every catalog. The host drives it over today's
+API: it publishes the version from a location the host names and starts the run with
+`buildInstructions` in the run request body. A location that is a signed `https://` link, for a runner with no cloud
+credentials, ships separately (#2641). With `role: build` a method-and-path allowlist,
+`BUILD_ROUTES` (`routes/role_guard.ts`), keeps open exactly the routes a host drives a build through,
+and every other route answers 403 `ROLE_NOT_SERVING`:
 
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* a Publisher server the host starts for one build
-with `role: build`. `role` (`serve` | `build` | `admin`) is the setting a separate Publisher PR adds, in place of
-`servingApiEnabled`. A runner also runs with `adminApiEnabled: false`, since the admin API's catalog credential
-reaches every catalog. The host drives it over today's API:
-it publishes the version from a location the host names and starts the run with `buildInstructions`
-in the run request body. With `role: build`, an explicit allowlist keeps open every route a host
-drives a build through: the environment push, the package publish and read, the build plan a host
-reads before it builds, the run's start, read and cancel, a manifest bind, and the health, status
-and metrics reads; every other route answers 403. This is closest to (b), except
-that the host ends the process rather than the process exiting when the run settles, which keeps
-Decision 2 on today's API. It departs from §1 in four places: it gets its version and instructions
-over the API rather than at start, the runner binds the main API listener (behind the role guard,
-with no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the
-host sends one, while still serving no query.
+| Method and path | What for |
+| --- | --- |
+| `GET /health`, `/health/liveness`, `/health/readiness`, `/metrics` | health and metrics reads |
+| `GET /api/v0/status` | the server status, read after an install |
+| `POST /api/v0/environments`, `PATCH …/environments/{env}` | the environment push, and a re-push of a storage destination |
+| `POST …/environments/{env}/packages` | the package publish |
+| `GET …/packages/{pkg}/build-plan` | the plan a host reads before it builds |
+| `PUT …/packages/{pkg}/versions/{version}/manifest` | the manifest bind |
+| `POST …/packages/{pkg}/materializations`, `GET` and `POST …/materializations/{id}` | the run's start, read and cancel |
 
-**Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
-location the host names on the instructions, and the process exit code; (b) to the host by a
-callback; (c) to the store a serving replica reads.
+This is closest to option (b), except that the host ends the process rather than the process exiting
+when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
+gets its version and instructions over the API rather than at start, the runner binds the main API
+listener (behind the role guard, with no MCP and no Console), it does not exit when its run settles,
+and it binds a manifest if the host sends one, while still serving no query. Options considered and
+not taken: (a) a command-line mode of the server, like the existing one-shot check mode; (c)
+another entry point.
 
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* nowhere new. The host reads the manifest and the
-run status from the runner's run API (v0 `Materialization`, v1 `Run`), as it reads a serving
-Publisher's today, and ends the process only once it has stored the manifest and distributed it.
-§4's concern that a runner has no API to poll after it exits goes away: it does not exit until the
-host has read it.
+*Open (publisher-v1.md, step 4):* v1 moves the manifest bind into `PATCH …/versions/{v}`, beside
+`archived` and `pinned`, so a method-and-path allowlist cannot admit the v1 bind alone: it would
+admit `archived` and `pinned` with it. The rule that admits only the bind (for example one that
+reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
+stays method and path until then.
 
-**Decision 3 (open, for the maintainers): who emits "new data arrived".** Options: (a) the runner,
-once at the end of its run; (b) the host, from the manifest it distributes; (c) both, deduplicated
-by run. For a dbt run the batch's content is set either way, once, at the run's end, by the
-outcome mapping in [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the
-run wrote whose node succeeded (a `no-op` node excluded), `failed[]` names every node that failed
-(a failing error-severity test fails its tested model), and `asOf` is the run's start.
+**Decision 2 (decided): where the manifest and run status go.** Nowhere new, as the ingest design's
+authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)). The
+host reads the manifest and the run status from the runner's run API (v0 `Materialization`, v1
+`Run`), as it reads a serving Publisher's today, and ends the process only after it has stored the
+manifest and distributed it. §4's concern that a runner has no API to poll after it exits goes away:
+it does not exit until the host has read it. Options not taken: (a) a location the host names on the
+instructions, with the process exit code; (b) a callback to the host; (c) the store a serving
+replica reads.
 
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* (a). An ingest is a plan entry of its package's
-run ([ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one batch [inputs
-§6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run does.
+**Decision 3 (decided): who emits "new data arrived".** (a), the runner, once at the end of its run,
+as the ingest design's authors proposed. An ingest or a run of the dbt child is a plan entry of that
+run ([materialization architecture](materialization-architecture.md#open-decisions), Decision 2;
+[ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one
+batch [inputs §6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run
+does. For a dbt run the batch's content is set by the outcome mapping in
+[dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the run wrote whose node
+succeeded (a `no-op` node excluded), `failed[]` names every node that failed (a failing
+error-severity test fails its tested model), and `asOf` is the run's start. Options not taken: (b)
+the host, from the manifest it distributes; (c) both, deduplicated by run.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
