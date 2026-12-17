@@ -458,7 +458,7 @@ def plan_ranges(
 ) -> list[tuple[str | int, str | int]]:
     """A merge stream's ranges, half-open and in order: a pure function of its input.
 
-    The span runs from the boundary less `lag` (from `floor` with none) to `as_of`, or is the repair `interval`;
+    The span runs from the boundary less `lag` (from `floor` with none) to `as_of`, or is the repair `interval`, whose `from` is None when only an end was given;
     it is cut in 8 equal ranges when there is no boundary or the boundary is over 7 days behind, else it is one.
     The boundary and the interval's end never pass `as_of`.
     """
@@ -467,7 +467,13 @@ def plan_ranges(
     end = int(as_of.timestamp())
     gap = int(BACKFILL_GAP.total_seconds())
     if interval is not None:
-        start, stop = int(bound_time(interval["from"]).timestamp()), min(end, int(bound_time(interval["to"]).timestamp()))
+        stop = min(end, int(bound_time(interval["to"]).timestamp()))
+        if interval["from"] is not None:
+            start = int(bound_time(interval["from"]).timestamp())
+        elif boundary is None:
+            start = int(floor.timestamp())
+        else:  # an end with no start: from where the table is, as a run with no flags starts
+            start = min(end, int(bound_time(boundary, cursor_type).timestamp())) - int(lag.total_seconds())
         backfill = stop - start > gap
     elif boundary is None:
         start, stop, backfill = int(floor.timestamp()), end, True
@@ -1821,7 +1827,7 @@ def start_command(args: argparse.Namespace) -> Start:
     now = datetime.now(UTC).replace(microsecond=0)
     window = check_window(args.start, args.end, now)
     bounded = args.start is not None or args.end is not None
-    interval = {"from": to_bound(window[0], "timestamp"), "to": to_bound(window[1], "timestamp")} if bounded else None
+    interval = {"from": None if args.start is None else to_bound(window[0], "timestamp"), "to": to_bound(window[1], "timestamp")} if bounded else None
     given = parse_types(args.type)
     source, sources_dir = check_source(args.target)
     for message in check_pins(*versions()):

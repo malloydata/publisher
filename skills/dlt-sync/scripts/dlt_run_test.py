@@ -813,6 +813,13 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(len(self.publisher.sql), 3)  # each stream's boundary and count at the start, and the replace's count again before its load
         self.assertIn('FROM "lake"."shop"."orders"', self.publisher.sql[0])
 
+    def test_an_end_alone_resumes_from_the_table_rather_than_from_the_floor(self):
+        self.publisher.tables[("shop", "orders")] = {"columns": {"id": "BIGINT", "updated_at": "TIMESTAMP WITH TIME ZONE"}, "rows": 10, "cursor_max": "2025-01-01 09:00:00+00"}
+        code, out, err = self.run_cli("--streams", "orders", "--end", "2025-01-02T00:00:00Z")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("range 0 2025-01-01T08:00:00Z to 2025-01-02T00:00:00Z", out)
+        self.assertEqual(len(self.publisher.loads), 1)  # one range, not eight from 2000
+
     def test_run_under_public_reaches_publisher_on_loopback(self):
         code, out, err = self.run_cli("--network", "public")
         self.assertEqual(code, 0, out + err)

@@ -393,6 +393,13 @@ class PlanRangesTests(unittest.TestCase):
         interval = {"from": "2026-05-20T00:00:00Z", "to": "2026-05-22T00:00:00Z"}
         self.assertEqual(plan("2026-05-30T00:00:00Z", interval), [("2026-05-20T00:00:00Z", "2026-05-22T00:00:00Z")])
 
+    def test_an_interval_with_only_an_end_starts_where_the_table_is_or_at_the_floor(self):
+        end = "2026-05-22T00:00:00Z"
+        self.assertEqual(plan("2026-05-20T00:00:00Z", {"from": None, "to": end}), [("2026-05-19T23:00:00Z", end)])
+        ranges = plan(None, {"from": None, "to": end})
+        self.assertEqual((len(ranges), ranges[0][0], ranges[-1][1]), (8, FLOOR.strftime(ISO), end))
+        self.assertEqual(plan("2026-06-30T00:00:00Z", {"from": None, "to": end}), [(end, end)])  # an end behind the table pulls nothing
+
     def test_a_long_repair_interval_is_cut_in_eight_by_its_own_span(self):
         ranges = plan(None, {"from": "2026-01-01T00:00:00Z", "to": "2026-03-01T00:00:00Z"})
         self.assertEqual(len(ranges), 8)
