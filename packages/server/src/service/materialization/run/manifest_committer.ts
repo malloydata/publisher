@@ -598,7 +598,7 @@ export class ManifestCommitter {
     * signed one with no snapshot), and the snapshot stands in for a read that
     * fails or holds an entry the bind refuses. A package whose content names a
     * manifest this server may not read has none to seed from
-    * ((Package.getReadableManifestLocation)). Adds bound upstreams not already carried and fills gaps in thin
+    * (Package.getReadableManifestLocation). Adds bound upstreams not already carried and fills gaps in thin
     * references; an explicit `referenceManifest` field always wins. Sources
     * this build produces are skipped, and so are the addresses in `declined`
     * (a reference the run declined, which the bound entry never stands in

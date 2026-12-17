@@ -2960,8 +2960,10 @@ paths:
         The location is read every time it is sent, including a recorded `https://` one named
         again: after a restart, which leaves a signed link's bare URL unreadable, such a request
         is refused as any read the host refuses is, and a fresh signed link reads and binds
-        (docs/packages.md, "A signed link after a restart"). A failed read puts the contract
-        location back.
+        (docs/packages.md, "A signed link after a restart"). This holds whichever path loads
+        the version: a request that also names a `contractLocation` or a binding record reads
+        it too, so a version bound from a signed link takes a fresh link to change only its
+        contract. A failed read puts the contract location back.
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.
@@ -9271,8 +9273,8 @@ components:
             `content-manifest-not-bound`: a package with no versions
             whose own publisher.json names a guarded `https://`
             `manifestLocation` (any but an Azure identity URL in its plain
-            form), which it never binds from its content, so it serves live and
-            reports `bind_failed` (`warn`).
+            form), which it never binds from its content, so it serves live
+            (`warn`); a package added by `POST` with no bind carries it too.
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a
             query reading that join beside other aggregates is answered

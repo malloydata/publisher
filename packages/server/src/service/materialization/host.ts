@@ -274,12 +274,6 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
-   /**
-    * The host manifest the copy binds (`publisher.json`'s
-    * `manifestLocation`, or a version's), if any: a registered manifest a
-    * superseded-generation reclaim keeps every table of.
-    */
-   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */

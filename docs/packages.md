@@ -329,12 +329,12 @@ There is no directory scan: a package on disk serves only once it is registered.
   such a signed link, and installs and binds the same way, with the same recording without the query. One in its plain
   form, with no query (`https://<account>.blob.core.windows.net/<container>/<blob>`), is read as the server's own Azure
   identity (see [configuration.md](configuration.md#bring-your-own-config)).
-  An `https://` manifest (any but an Azure identity URL in that plain form, which is read as the server's own identity; a `:443` or trailing-dot spelling of the host is guarded) binds to a published
+  An `https://` manifest (any but an Azure identity URL in that plain form, which is read as the server's own identity; a `:443` or trailing-dot spelling of the host is not that plain form, so a package with no versions does not bind it, though a version's bind reads it through the server's Azure identity) binds to a published
   version only, and only a request to this server names it: a publish, `PUT …/manifest` or the versioned
   `PATCH`. A package's own `publisher.json` never causes a fetch of one (a load, a reload, a drop's check and an orchestrated build's upstream reuse included): a version binds the manifest its
   request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
   one answers `400`, "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)", before the package is loaded; one in its `publisher.json` is
-  logged, the package serves live and reports `bind_failed` with a `content-manifest-not-bound` warning).
+  logged, the package serves live and carries a `content-manifest-not-bound` warning, which a package added by `POST` with no bind shows too).
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
   download that trickles bytes past that, redirects included, is cut off and answers `502 PACKAGE_FETCH_FAILED`, as an idle
@@ -366,7 +366,7 @@ no identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
 `PUT …/versions/{version}/manifest` reads the location it is sent, every time. Naming a recorded location again that the
 server can no longer read unsigned (after a restart, say) answers as any read the host refuses (`400` or `503`), and a
-fresh signed link reads and binds the new bytes. The copy the server keeps of a signed read serves a version's loads, never a request's own read. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
+fresh signed link reads and binds the new bytes. The copy the server keeps of a signed read serves a version's loads, never a request's own read, by whichever path the PUT loads the version (a contract location or a binding record that loads it again, a lazy load already running). To change only the contract of a version bound from a signed link, send a fresh link: the bare URL reads bare. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
 sent back unchanged: an `https://` location equal to the recorded one, with no query, fragment or userinfo and not an Azure
 identity URL in its plain form, is no change. Nothing is read, its other fields apply, and the binding stays as it
 is. Any other location, a fresh signed link, and a `gs://`, `s3://`, `file://`, path or Azure identity one even when equal, is

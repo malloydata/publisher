@@ -696,7 +696,7 @@ export const DEPRECATIONS = [
       oldForm:
          "`manifestLocation` in the `publisher.json` of a package with no versions, read from the content and bound at every load",
       replacement:
-         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest",
+         "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest. Removal waits on Publisher's install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. If the record has not landed by 0.28.0, edit `removeIn`",
       stage: "accepted",
       deprecatedIn: "0.27.0",
       removeIn: "0.28.0",

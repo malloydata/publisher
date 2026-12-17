@@ -1115,7 +1115,8 @@ export class PackageController {
       // the resident copy is about to be replaced, so deciding against it
       // could take an in-flight install of the same location for a new one.
       // A package not resident here (after a restart, say) is loaded first,
-      // whatever the PATCH carries, so it is judged by the location it
+      // whatever else the PATCH carries (a guarded https manifest is refused
+      // above, before anything loads), so it is judged by the location it
       // records and the update below finds it; a name that is no package
       // answers 404 rather than being installed.
       await environment.awaitPackageLoads(packageName);
