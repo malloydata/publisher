@@ -4233,6 +4233,20 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
     # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
     # stand. With a serve command the files are not what is served, and the command is asked as before.
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a) and c.get("put_back_pending"):
+        # R's own put-back stopped part way (a file written, the next not), or the files were changed after
+        # it: either way they hold no model this run recorded, and the edit may still be served. The step
+        # stays open rather than record a change whose edit nobody has put back.
+        repo = model_repo(a)
+        want = (st.get("unconfirmed_write") or {}).get("tree") or c.get("base_tree") or ""
+        raise Refused(f"{c['id']}'s edit was being put back, and the model's files now hold neither its edit nor a "
+                      f"model this run recorded (git tree {on_disk[:12]}): the put-back stopped part way, or they "
+                      f"were changed since. R will not write over them, so the run is not ended: nothing is "
+                      f"recorded and the step stays open.",
+                      f"make the model's files the model before the edit again"
+                      + (f" (git -C {repo} restore --source={want} -- {' '.join(map(shlex.quote, model_paths(a, repo)))}, after "
+                         f"putting aside any work of your own in them)" if repo and want else "")
+                      + ", then R end again: it serves that model and records the change undecided")
     if on_disk and on_disk not in recorded and not serve_command(a):
         print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
               f"they were changed after the edit was measured. They are left as they are, and nothing is put "
@@ -4844,10 +4858,15 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
-def owe_serve(st: State, c: dict, when: str) -> None:
+def owe_serve(a, st: State, c: dict, when: str) -> None:
     """R decided candidate c and could not serve the model the run goes on from (the line before says
-    why). Kept in the state, so served_guards serves it before the next measurement, or refuses."""
-    st["serve_owed"] = {"id": c["id"], "when": when}
+    why). Kept in the state, with the tree the model's files hold now (what the decision left), so
+    served_guards serves it before the next measurement, or refuses; and never over an edit made since."""
+    try:
+        files = snapshot_tree(a)
+    except (Refused, OSError):
+        files = None
+    st["serve_owed"] = {"id": c["id"], "when": when, **({"files": files} if files else {})}
     st.save()
     print(f"# {c['id']}: the model the run goes on from could not be served; R measures nothing until it is "
           f"(R serves it again before the next measurement)", file=sys.stderr)
@@ -4864,6 +4883,18 @@ def serve_owed_again(a, st: State) -> None:
         st.pop("serve_owed")
         st.save()
         return
+    # The model's files are written only over what the decision left: the files as they were then, a model
+    # this run recorded, or the tree R was writing when it stopped. Anything else is an edit made since (the next candidate's), which
+    # no tree of this run holds. With a serve command the files are not what is served.
+    now_tree = snapshot_tree(a)
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    left = {owed.get("files"), (st.get("unconfirmed_write") or {}).get("tree")}
+    if now_tree and not serve_command(a) and now_tree not in recorded | left:
+        raise Refused(f"the model the run goes on from after {owed['id']} was decided is not served, and the "
+                      f"model's files have changed since (git tree {now_tree[:12]}), so R will not write it over "
+                      f"them.",
+                      "put aside the edit made since, so the files hold what the decision left, then measure (or "
+                      "open the candidate) again: R serves that model first")
     ok = serve_model(a, st, c, "candidate") if c.get("last") == "kept" else serve_before(a, st, c)
     if not ok:
         raise Refused(f"the model the run goes on from after {c['id']} was decided is not served (the line above "
@@ -4879,16 +4910,16 @@ def serve_kept_again(a, st: State) -> None:
     (reanswer_base), or refuse. With the model's files in a repository, they
     are written only over the files the repair left (the model before the kept
     edits), never over an edit made since: the conductor's open candidate, or
-    a side R served for a rerun. Files that are the kept edits already need
-    nothing more."""
+    a side R served for a rerun. Files that are the kept edits already are
+    not written, but the server is still asked to be seen serving them: files
+    R wrote are not a model served until the server has taken them up."""
     if not st.get("kept_unserved"):
         return
     kept = next((c for c in st.cands().values() if c["id"] == st["kept_unserved"]), None)
     first = min(st.cands().items(), key=lambda kv: int(kv[0]), default=(None, None))[1]
     now_tree = snapshot_tree(a)
-    if kept and now_tree and now_tree == kept.get("cand_tree"):
-        pass
-    elif now_tree and now_tree not in ((first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
+    if now_tree and now_tree != (kept or {}).get("cand_tree") and now_tree not in (
+            (first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
         raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
                       f"was answered on the model before them, and the model's files have changed since, so R "
                       f"will not write over them.",
@@ -10274,6 +10305,9 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
+    # A model a decision could not serve is served before the next edit starts from it, so its base is that
+    # model and no restore later writes over the new edit (serve_owed_again refuses when the files changed).
+    serve_owed_again(a, st)
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
@@ -11370,7 +11404,7 @@ def cmd_decide(a) -> int:
         else:
             ok = serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
         if not ok:
-            owe_serve(st, c, "next")
+            owe_serve(a, st, c, "next")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -11644,7 +11678,8 @@ def served_shas(st: State) -> dict:
     return st.setdefault("served_shas", {})
 
 
-def reload_target(a, st: State, tree: str | None = None, was: dict | None = None) -> str | None:
+def reload_target(a, st: State, tree: str | None = None, was: dict | None = None,
+                  force: bool = False) -> str | None:
     """Make the model server serve the target's files, which hold `tree`. None once the server is seen to
     serve it, or when eval.toml names no server; otherwise why not, for the caller to refuse on.
 
@@ -11652,7 +11687,9 @@ def reload_target(a, st: State, tree: str | None = None, was: dict | None = None
     to reload as well starts a second build over the first (paid run 10: 22 builds on one server, five
     within seconds). So the reload is sent only to a server that does not watch, or whose watch mode cannot
     be read; its reply carries the content hash of what it read. A watching server is waited for instead
-    (adopted). Either way, a tree R saw served before must come back with the content hash it had then."""
+    (adopted). Either way, a tree R saw served before must come back with the content hash it had then.
+    `force` sends the reload to a watching server too: for a write R could not see served before
+    (write_and_reload), where there is no load from before the write left to wait past."""
     target = st.get("target")
     try:
         import config
@@ -11661,7 +11698,7 @@ def reload_target(a, st: State, tree: str | None = None, was: dict | None = None
             return None
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         try:
-            watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+            watch = None if force else publisher_rest.get_json(base, "api/v0/watch-mode/status")
         except (OSError, ValueError):
             watch = None
         if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
@@ -11716,6 +11753,12 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
                         shas[tree] = sha
                         st.save()
                     return None
+            else:
+                held = since = None
+        else:
+            # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
+            # only looks in a row that each saw the same new load.
+            held = since = None
         if time.monotonic() >= deadline:
             break
         time.sleep(WATCH_ADOPT_PAUSE_S)
@@ -11740,9 +11783,19 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
 def write_and_reload(a, st: State, tree: str) -> bool:
     """Make the model's files those of `tree` (write_tree) and have the model server serve them
     (reload_target). False, with the reason said, when the files could not be written or the server is
-    not seen to serve them: the caller must not take the model as served."""
+    not seen to serve them: the caller must not take the model as served.
+
+    A write R could not see served stays in the state (`unconfirmed_write`) until it is. Asked again for the
+    same tree, the files already hold it, so there is no write to wait past: R sends the target a reload of
+    its own, which reads the files as they are and says what it read, rather than take files that match as
+    a model served (a watching server that has not taken them up still serves the model before)."""
     wrote = snapshot_tree(a) != tree
+    unconfirmed = (st.get("unconfirmed_write") or {}).get("tree") == tree
     was = served_load(a, st) if wrote else None
+    if wrote:
+        # Kept before the first file is written: a write that stops half way is not served either.
+        st["unconfirmed_write"] = {"tree": tree}
+        st.save()
     if not write_tree(a, tree):
         print(f"# the model's files could not be made model tree {tree[:12]} (git in the model's repository)",
               file=sys.stderr)
@@ -11753,10 +11806,12 @@ def write_and_reload(a, st: State, tree: str) -> bool:
               f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "
               f"server answers, then serve it again", file=sys.stderr)
         return False
-    why = reload_target(a, st, tree, was)
+    why = reload_target(a, st, tree, was, unconfirmed and not wrote)
     if why:
         print(f"# {st.get('target')}: not served: {why}", file=sys.stderr)
         return False
+    if st.pop("unconfirmed_write", None) is not None:
+        st.save()
     return True
 
 
@@ -11867,7 +11922,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     if not serve_for_confirm(a, st, "baseline", top):
         # R may have written the model before the edits already: the kept edits are served again, or nothing
         # is measured until they are.
-        if snapshot_tree(a) != top.get("cand_tree") and not serve_for_confirm(a, st, "candidate", top):
+        if not serve_for_confirm(a, st, "candidate", top):
             st["kept_unserved"] = top["id"]
             st.save()
         return False
@@ -14460,7 +14515,7 @@ def put_kept_back(a, st: State, kept: dict) -> None:
     """After a model before the kept edits could not be served, R may have written its files already: the
     kept edits are served again now, or, when they cannot be, nothing is measured until they are
     (kept_unserved, which served_guards serves again or refuses on)."""
-    if snapshot_tree(a) != kept.get("cand_tree") and not serve_model(a, st, kept, "candidate"):
+    if not serve_model(a, st, kept, "candidate"):
         st["kept_unserved"] = kept["id"]
         st.save()
     return None
