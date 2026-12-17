@@ -190,7 +190,7 @@ Two things narrow the window:
   ([model contracts](https://docs.getdbt.com/reference/resource-configs/contract)), so a shape
   change fails the dbt node instead of reaching a reader, as long as the dbt contract also keeps
   the columns every serving version's Publisher contract requires: a project that changes a model
-  and its dbt contract together still reaches an older version's live readers before Publisher's
+  and its dbt contract together still reaches an older version's plain sources over it before Publisher's
   check refuses it. An incremental model with an enforced
   contract needs `on_schema_change` set to `append_new_columns` or `fail`.
 
@@ -199,7 +199,7 @@ Two things narrow the window:
 Each run writes a versioned schema, one per run, and the version's handles swap to it atomically
 when the run binds. Readers of one version never see a half-built run, and a rolled-back version
 keeps the generation it was bound to. Planned snapshots are the exception: they write their own
-stable schema, outside the generation, before the build ([§6](#6-snapshots)), so live readers can
+stable schema, outside the generation, before the build ([§6](#6-snapshots)), so plain sources over a snapshot can
 see a new snapshot while the previous generation stays bound, even when a later model fails. Offered only on warehouses with zero-copy clones: Snowflake,
 BigQuery and Databricks. Readers outside Publisher reach the current generation through stable
 alias views, which the swap repoints.
@@ -335,12 +335,12 @@ What an error-severity failure holds depends on where the data lands:
 
 - **In generations mode,** it holds the run's results from binding, the
   [testing design's D8](testing-design.md#decided): the previous generation keeps serving.
-- **In place,** dbt has already written the tested relation, so live readers see the new data. The
+- **In place,** dbt has already written the tested relation, so plain sources over it see the new data. The
   run names the node in `failed[]`, the stored tables over it are not rebuilt and keep serving,
   and dbt skips the node's dependents. A failure in a follow-up `dbt test` step
   ([§2](#2-the-dbt-child)) comes after the build has already built those dependents, so the
   wrapper marks the tested model's built descendants failed too, out of `changed[]`, as an
-  in-build failure would have left them. An in-place run is outside D8's guarantee for live readers.
+  in-build failure would have left them. An in-place run is outside D8's guarantee for plain sources over it.
 - **dbt unit tests** run before the model is written, so a failing unit test holds in both modes.
 
 ## 6. Snapshots

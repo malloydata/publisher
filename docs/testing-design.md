@@ -91,9 +91,9 @@ SPDX-License-Identifier: MIT
   the tests a snapshot exclusion drops, which run in a follow-up step before binding, where a
   failure also fails the tested model's built descendants: [dbt §2](dbt.md#2-the-dbt-child)), and in
   generations mode an error-severity failure holds the run's results from binding, so the previous
-  generation keeps serving. In place, the outcome is per node: dbt has already written the tested relation, so live readers see the new
+  generation keeps serving. In place, the outcome is per node: dbt has already written the tested relation, so plain sources over it see the new
   data; the stored tables over the node keep serving and the node goes in `failed[]`, and an
-  in-place run is outside this guarantee for live readers. dbt unit tests run before the write, so
+  in-place run is outside this guarantee for plain sources over it. dbt unit tests run before the write, so
   they hold in both modes. A warning-severity failure reports `test-failed` with
   `upstream { tool: "dbt", id: "test.…" }` and binds.
 - **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**

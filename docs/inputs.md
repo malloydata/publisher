@@ -675,7 +675,7 @@ outcome, and every other version refuses its own handle by drift if the relation
 contract ([dbt §4](dbt.md#4-plan-run-and-manifest)). In
 generations mode that is before the generation binds, so a node that fails its contract never
 reaches a reader, except a planned snapshot: it writes outside the generation, before the build,
-so its live readers can see a changed relation until its check refuses the handle, as in place. In place, the default, dbt has already written the relation: live readers see a
+so its plain sources can see a changed relation until its check refuses the handle, as in place. In place, the default, dbt has already written the relation: plain sources over it see a
 changed shape until the check refuses the handle, as any drift does ([§6](#6-drift-and-recovery)),
 and only the stored tables over it are protected, since they are not rebuilt over it. dbt's own
 enforced model contracts, checked before dbt writes, close that window only while the dbt
