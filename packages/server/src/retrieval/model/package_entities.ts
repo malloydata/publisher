@@ -358,9 +358,9 @@ function positionAtOrBefore(
  * the declaration, or above an earlier statement that defines another source
  * (the parent, when `def` copied the parent's notes) is inherited. A
  * statement may define several sources (`source: a is … b is …`), and its
- * note is each one's own: another definition between the note and `def`
- * counts only when the text between it and `def` holds more than comments and
- * annotations, which is the start of another statement. Kept when either
+ * note is each one's own: the note is `def`'s when no gap between the
+ * definitions written from the note to `def` holds more than comments and
+ * annotations, which would be the start of another statement. Kept when either
  * location is missing, as before.
  */
 function isOwnNote(
@@ -376,21 +376,31 @@ function isOwnNote(
    const noteEnd = at.range.end;
    const ownStart = own.range.start;
    if (!positionAtOrBefore(noteEnd, ownStart)) return false;
+   // The definitions written between the note and `def`, in order.
+   const between = others
+      .map((other) => other.location)
+      .filter(
+         (location): location is { url: string; range: IrRange } =>
+            location !== undefined &&
+            location.url === own.url &&
+            location.range !== undefined &&
+            positionAtOrBefore(noteEnd, location.range.start) &&
+            positionAtOrBefore(location.range.end, ownStart),
+      )
+      .map((location) => location.range)
+      .sort((a, b) => (positionAtOrBefore(a.start, b.start) ? -1 : 1));
+   if (between.length === 0) return true;
    const text = sourceTextFor?.(own.url);
-   return !others.some((other) => {
-      const range = other.location?.range;
-      if (other.location?.url !== own.url || !range) return false;
-      if (
-         !positionAtOrBefore(noteEnd, range.start) ||
-         !positionAtOrBefore(range.end, ownStart)
-      ) {
-         return false;
-      }
-      // Without the text, any definition between is taken as another
-      // statement's.
-      if (text === undefined) return true;
-      const between = sliceRange(text, { start: range.end, end: ownStart });
-      return between === undefined || startsAnotherStatement(between);
+   // Without the text, any definition between is taken as another
+   // statement's.
+   if (text === undefined) return false;
+   // The note is `def`'s own when every gap from the first definition after
+   // it to `def` stays inside one statement: `source: a is … b is … c is …`
+   // gives its note to all three, though `b` sits between `a` and `c`.
+   const starts = [...between.slice(1).map((range) => range.start), ownStart];
+   return between.every((range, i) => {
+      const gap = sliceRange(text, { start: range.end, end: starts[i] });
+      return gap !== undefined && !startsAnotherStatement(gap);
    });
 }
 

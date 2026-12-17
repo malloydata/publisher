@@ -49,6 +49,12 @@ source:
      between the two */
   block_b2 is duckdb.sql("select 2 as id")
 
+#(doc) Shared by three.
+source:
+  three_a is duckdb.sql("select 1 as id")
+  three_b is duckdb.sql("select 2 as id")
+  three_c is duckdb.sql("select 3 as id")
+
 #(doc) Commented parent.
 source: commented_parent is duckdb.sql("select 1 as id")
 // /*
@@ -97,6 +103,13 @@ describe("a source's own #(doc) in the package index (#1497)", () => {
       const d = await docs();
       expect(d.get("first_of_two")).toBe("Shared by both.");
       expect(d.get("second_of_two")).toBe("Shared by both.");
+   });
+
+   it("gives it to the third of three, past the second's definition", async () => {
+      const d = await docs();
+      expect(d.get("three_a")).toBe("Shared by three.");
+      expect(d.get("three_b")).toBe("Shared by three.");
+      expect(d.get("three_c")).toBe("Shared by three.");
    });
 
    it("gives it to each across a comma or a block comment between them", async () => {
