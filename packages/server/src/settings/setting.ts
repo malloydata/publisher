@@ -18,9 +18,9 @@ export interface Resolving {
 
 /**
  * How a setting's deprecated names are read where that differs from the
- * setting's type, so no value changes meaning: where a boolean's reading here
- * and the common reader disagree, the deprecated name's reading wins, with a
- * warning.
+ * setting's type. A value this reading and the common reader disagree on fails
+ * startup, so it cannot change meaning when the deprecated name goes; a value
+ * both read the same way still works.
  */
 export interface TodayReading {
    /**
@@ -38,8 +38,6 @@ export interface TodayReading {
     * - `json-boolean`: a JSON boolean only.
     */
    file?: "truthy" | "boolean-or-reference" | "json-boolean";
-   /** A value that does not parse is the default today, with a warning. */
-   invalid?: "warn";
 }
 
 /**
@@ -90,8 +88,8 @@ export interface Setting<K extends string = string, T = unknown> {
     * `noFlag`). `materialize.simulate`, so a config file that travels
     * between servers cannot carry it; `snowflake.applicationName`, because a
     * C library in the process reads the variable too. Unlike a launch
-    * setting, it does not decide which file is read. Startup ignores one
-    * found in the file, and says so.
+    * setting, it does not decide which file is read. One found in the file
+    * fails startup.
     */
    readonly fileForbidden?: true;
    /**
