@@ -100,6 +100,8 @@ source: kept_change_rows is candidate_status extend {
   where: change_n is not null
   group_by:
     candidate_id, target, workflow_run_id, kind, change_n, kept_at
+    // says this is a change's row, so the app adds its words (withWords)
+    row_kind is 'change'
     title is pick stored_title when stored_title != '' else null
     candidate_name is title
     status
@@ -116,7 +118,7 @@ source: kept_changes is kept_change_rows extend {
   #(doc) Every kept change, oldest first: the markers on the quality and latency charts. kind says which chart (quality or latency).
   view: markers is {
     select: change_n, candidate_id, kind, title, candidate_name, workflow_run_id, tried_at, measured_at, kept_at,
-      measured_run_id, status, confirm_run_id
+      measured_run_id, status, confirm_run_id, row_kind
     order_by: change_n
     limit: 1000
   }
@@ -463,7 +465,8 @@ source: candidates is candidate_listed extend {
   }
   #(doc) Each candidate with where it got to and its effect: the Changes page's rows, newest first.
   view: candidate_row is {
-    group_by: candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
+    // `row_kind` says this is a change's row, so the app adds its words (withWords)
+    group_by: row_kind is 'change', candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
       target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
       overfit_why, routes_written,
       candidate_status.title, candidate_status.titled, candidate_status.n,

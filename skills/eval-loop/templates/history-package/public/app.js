@@ -238,13 +238,13 @@ function useSearchChecks(rows) {
 // in the words the Changes page uses.
 const changeRows = new Map()
 // A change's row holds its codes (status, reason, kind, undecided, stop_reason); its words are built here, once, for
-// every row of a change any query returns, nested rows included (candidateWords, rule R5).
-const ROW_OF_CHANGE = ['quality', 'latency']
+// every row of a change any query returns, nested rows included (candidateWords, rule R5). A change's row says so
+// (`row_kind` 'change', changes.malloy): a measurement's row has a candidate_id, status and kind too.
 function withWords(rows) {
   for (const r of arr(rows)) {
     if (!r || typeof r !== 'object') continue
     for (const v of Object.values(r)) if (Array.isArray(v)) withWords(v)
-    if (r.candidate_id && 'status' in r && ROW_OF_CHANGE.includes(r.kind) && ('undecided' in r || 'change_n' in r) && !('status_label' in r)) Object.assign(r, candidateWords(r))
+    if (r.row_kind === 'change' && !('status_label' in r)) Object.assign(r, candidateWords(r))
     // A run's kinds of work, its title, a measurement's selection and a timeline row: codes the model returns, said
     // here once (words.js).
     if (Array.isArray(r.kinds)) for (const k of r.kinds) if (k && 'kind' in k && 'status' in k && !('status_label' in k)) Object.assign(k, kindStatusWords(k))

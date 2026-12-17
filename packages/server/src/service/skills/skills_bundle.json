@@ -894,8 +894,8 @@
                "size": 5973
             },
             "templates/history-package/changes.malloy": {
-               "digest": "sha256:258c24d8be79019fa9a14c6889d7db7ce805f3536893273696e640f5e6870316",
-               "size": 32800
+               "digest": "sha256:79f619aeb64ca76ca7e6a5bf27d7d14ec7999e238d7b8e2fc3dc22c2b90c15b3",
+               "size": 33016
             },
             "templates/history-package/checks.malloy": {
                "digest": "sha256:a2832277880ad2d03a1d78eb28b7d374ca6c617edd223ac726165e4a4e438a9e",
@@ -926,8 +926,8 @@
                "size": 36704
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:ba8ff0356f2e51b618c863abcde04b1d1600417a79377a82769040cf92b6e368",
-               "size": 351217
+               "digest": "sha256:c9adb000fc35bff49b4a797dc78370cfcd5a69e37e9f15d8412b2ca7a9a8a7bc",
+               "size": 351215
             },
             "templates/history-package/public/guide.js": {
                "digest": "sha256:ca24869ad948324e2bf0754af696bb7cf8e6bc8b8a76a4a515f6c599c5b530b5",

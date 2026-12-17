@@ -1523,6 +1523,7 @@ class PageMore(Served):
     def test_a_change_is_placed_in_time_by_when_it_was_tried_and_says_what_it_states(self):
         (c,) = self.run_view("page_more", "candidates", "candidate_row", "candidate_id = 'w1_c1'", "t")
         self.assertEqual((c["tried_at"][:16], c["last_event_at"][:16]), ("2026-12-11T03:00", "2026-12-11T05:00"))
+        self.assertEqual(c["row_kind"], "change")  # the mark the app adds a change's words by (withWords)
         self.assertEqual((c["status"], c["reason"]), ("kept", "search_gain_held"))
         # A define edit with no attested source: flagged by the gate its row stores, with the reason given.
         self.assertEqual((c["edit_kind"], c["attested_source"] or "", c["gates"], c["why"]),
@@ -2321,6 +2322,8 @@ class BeforeAndAfter(Served):
         got = self.run_view("one_file", "kept_changes", "markers", "", "t")
         self.assertEqual([(r["change_n"], r["candidate_id"], r["measured_run_id"]) for r in got], [
             (1, f"{LWF}_c1", None), (2, f"{LWF}_c2", "q-2")])
+        # Each says it is a change's row: the app adds a change's words to a row by that mark alone (withWords).
+        self.assertEqual({r["row_kind"] for r in got}, {"change"})
 
     def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
         """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
