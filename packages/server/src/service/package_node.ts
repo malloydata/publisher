@@ -63,6 +63,13 @@ export class PackageNode {
    scope: PackageScope | undefined = undefined;
    /** SD-L2: the package's directory, unversioned copy, versions and `latest`. */
    readonly lock: Lock;
+   /**
+    * The package's placement (#2345, rank 47): held by a placement of a new
+    * version's folder, and by a package delete from moving the package's
+    * folder aside until its rows' delete settles, so no placement lands in a
+    * fresh `<pkg>/` between the two.
+    */
+   readonly placementLock: Lock;
    /** Its versions' slots in use, by spelling key. */
    private readonly slots = new Map<string, VersionSlot>();
 
@@ -75,6 +82,7 @@ export class PackageNode {
       public name: string,
    ) {
       this.lock = new Lock("package", key);
+      this.placementLock = new Lock("packagePlacement", key);
    }
 
    get life(): Life {
@@ -83,7 +91,7 @@ export class PackageNode {
 
    /** Whether its lock, or a version slot's, is held or awaited. */
    get inUse(): boolean {
-      if (this.lock.isLocked()) return true;
+      if (this.lock.isLocked() || this.placementLock.isLocked()) return true;
       for (const slot of this.slots.values()) if (slot.inUse) return true;
       return false;
    }

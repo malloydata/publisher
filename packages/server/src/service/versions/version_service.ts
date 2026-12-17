@@ -143,6 +143,17 @@ export interface VersionHost<P> {
       kind: "versionSlot" | "versionSlotFiles",
    ): Promise<SlotLock>;
    /**
+    * Run `fn`, the placement of a new version's folder, holding the
+    * package's placement lock, which a package delete holds from moving the
+    * package's folder aside until its rows' delete settles (#2345). Last in
+    * the lock order but the store's connection: taken inside the version's
+    * locks, and only the store's connection is taken inside it.
+    */
+   withPackagePlacement?<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
+   /**
     * Run `fn`, a package's first versioned publish, with reads of its
     * unversioned copy held back. That publish moves the copy's files aside
     * while it compiles the version, and a read served from memory would still
@@ -1002,18 +1013,23 @@ export class VersionService<P = unknown> {
          let commitOutcomeUnknown = false;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
-            await this.withFilesLock(packageName, versionId, async () => {
+            const placing = async (): Promise<void> => {
                // A folder with no row is a placement whose publish never
                // committed.
                if (await store.isPlaced(packageName, dirName)) {
                   await store.remove(packageName, dirName);
                }
-               if (!(await store.place(staged))) {
+               if (!(await store.place(staged, { pending: true }))) {
                   throw new Error(
                      `The folder for version ${versionId} of package ${packageName} appeared while it was being placed.`,
                   );
                }
-            });
+            };
+            await this.withFilesLock(packageName, versionId, () =>
+               host.withPackagePlacement
+                  ? host.withPackagePlacement(packageName, placing)
+                  : placing(),
+            );
             loaded = await host.loadVersion(
                packageName,
                store.versionPath(packageName, dirName),
@@ -1063,6 +1079,9 @@ export class VersionService<P = unknown> {
             // is a no-op), and a package deleted before the lock was taken is
             // a first version of an empty name again.
             // The request's description is written by the same commit.
+            // From here the placement may commit: its marker says so, for a
+            // boot that finds it and no row (#2345).
+            await store.markCommitting(packageName, dirName);
             try {
                committed = await this.registry.commitPublish(
                   {
@@ -1147,6 +1166,8 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
+         // Its row is in: the folder is no longer an uncommitted placement.
+         await store.settle(packageName, dirName);
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);

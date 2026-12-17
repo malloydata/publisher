@@ -92,6 +92,20 @@ describe("the package registry", () => {
       registry.settle(held);
       expect(held.life).toBe("dead");
    });
+   // #2345's placement lock is a field of the node (SD-P2a): held, it keeps a
+   // removed node deleting, so a later placement of the name still waits.
+   it("keeps a node whose placement lock is held deleting, until its release", async () => {
+      const registry = new PackageRegistry();
+      const node = registry.ensure("sales");
+      const release = await node.placementLock.acquire();
+      expect(node.inUse).toBe(true);
+      registry.remove("sales");
+      expect(node.life).toBe("deleting");
+      release();
+      registry.settle(node);
+      expect(node.life).toBe("dead");
+   });
+
    // SD-P2a review: a node still deleting (its lock held) that a publish of
    // another spelling registers again takes that spelling, so the package is
    // found under the name it was published as. A live node keeps its own.

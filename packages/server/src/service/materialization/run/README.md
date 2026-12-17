@@ -108,7 +108,12 @@ A run's locks are taken in one order, so no two callers wait on each other:
 1. The package lock (`withPackageLock`): compiling an unversioned package,
    loading or rebinding it, and a package's first versioned publish, which
    takes its version's lock under it.
-2. The version lock (`VersionService.withVersionLock`).
+2. The version lock (`VersionService.withVersionLock`), then a version's
+   files lock, then the package's placement lock
+   (`Environment.withPackagePlacement`): held by the placement of a new
+   version's folder, and by a package delete from moving the package's folder
+   aside until its rows' delete settles. Only the store's connection is taken
+   while it is held; no run takes it.
 3. The table lock (`TableClaims.withTableLock`), per package.
 4. The owned-name lock (`withOwnedNameLock`, table_ownership.ts), keyed by
    the table's `leafKey`: held to check a `name=` table's ownership, build
