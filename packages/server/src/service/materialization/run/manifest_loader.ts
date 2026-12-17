@@ -557,13 +557,13 @@ export async function fetchManifestEntries(
       );
    }
    // A present name that is no string would reach the name check as a TypeError, a 500.
-   for (const [sourceEntityId, entry] of Object.entries(entries ?? {})) {
+   for (const entry of Object.values(entries ?? {})) {
       const name = (entry as { physicalTableName?: unknown } | null)
          ?.physicalTableName;
       if (name !== undefined && name !== null && typeof name !== "string") {
          throw new ManifestUnusableError(
             "invalid",
-            `The build manifest at ${uri} has an entry "${sourceEntityId}" whose "physicalTableName" is not a string`,
+            `The build manifest at ${uri} has an entry whose "physicalTableName" is not a string`,
          );
       }
    }

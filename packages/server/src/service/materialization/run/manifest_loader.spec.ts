@@ -188,7 +188,9 @@ describe("fetchManifestEntries", () => {
             ManifestUnusableError,
          );
          expect((error as ManifestUnusableError).problem).toBe("invalid");
-         expect((error as Error).message).toContain("bad");
+         // A fixed detail: the entry's key is the body's text, never quoted back.
+         expect((error as Error).message).toContain("physicalTableName");
+         expect((error as Error).message).not.toContain("bad");
       }
    });
 
