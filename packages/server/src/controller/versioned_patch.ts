@@ -83,6 +83,23 @@ export function echoes(sent: unknown, current: unknown): boolean {
 }
 
 /**
+ * Whether a PATCH's `location` names `recorded`, the location stored without its
+ * userinfo, query and fragment. Compared redacted, so the echo of an answer is
+ * the same; but a location that carries a query is never the same
+ * one: its signature cannot be told from a meaningful parameter (`?versionId=2`),
+ * so a PATCH naming it is a different location, not a no-op.
+ */
+export function sameLocation(
+   sent: string,
+   recorded: string | null | undefined,
+): boolean {
+   const scope = { keepGitHubRef: true };
+   // The parser drops tabs and newlines, so a `?` hidden by one is still a query.
+   if (sent.replace(/[\t\n\r]/g, "").includes("?")) return false;
+   return redactLocation(sent, scope) === redactLocation(recorded ?? "", scope);
+}
+
+/**
  * The fields of a PATCH body that would change the package's `latest`
  * version, described now as `current`. Ignored: the fields the PATCH applies,
  * read-only fields, and a field left unset (see isUnset). `name` must be the
@@ -103,12 +120,9 @@ export function changedFields(
          if (READ_ONLY_PACKAGE_FIELDS.has(key)) return false;
          if (isUnset(value)) return false;
          if (key === "name") return value !== packageName;
-         // The stored location is redacted, so a signed URL echoed back is the same one.
          if (key === "location") {
             return (
-               typeof value !== "string" ||
-               redactLocation(value, { keepGitHubRef: true }) !==
-                  redactLocation(publishedFrom ?? "", { keepGitHubRef: true })
+               typeof value !== "string" || !sameLocation(value, publishedFrom)
             );
          }
          if (echoes(value, current[key])) return false;

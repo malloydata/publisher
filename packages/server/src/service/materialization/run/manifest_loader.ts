@@ -327,7 +327,8 @@ export class LocationNotAFileError extends Error {
 
 /**
  * Read `uri` (gs://, s3://, Azure, file://, or a local path) as `readManifestBytes`
- * does, streamed: refused once it passes `maxBytes`, and refused after
+ * does, streamed (it has no https branch: an https manifest is read by
+ * `readManifestBytes` alone, through the guarded fetch): refused once it passes `maxBytes`, and refused after
  * `timeoutMs` whatever the read is waiting on, the request aborted and any
  * stream or file opened then or later closed. A local location must be a
  * regular file: it is opened without blocking (a FIFO with no writer would

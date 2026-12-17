@@ -64,7 +64,7 @@ import {
    isUnreadableEcho,
    versionManifestRequest,
 } from "./manifest_location";
-import { changedFields } from "./versioned_patch";
+import { changedFields, sameLocation } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
 import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
@@ -1100,10 +1100,7 @@ export class PackageController {
       if (
          typeof body.location === "string" &&
          body.location !== "" &&
-         redactLocation(body.location, { keepGitHubRef: true }) !==
-            redactLocation(target.getPackageMetadata().location ?? "", {
-               keepGitHubRef: true,
-            })
+         !sameLocation(body.location, target.getPackageMetadata().location)
       ) {
          throw reinstallInPlaceRefused(packageName);
       }

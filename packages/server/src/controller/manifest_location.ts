@@ -62,12 +62,25 @@ export interface ManifestRequest {
  * query and fragment; when it carried any, `preread` reads the manifest with
  * them, once, for this request, so the credential is held nowhere else.
  */
-export function versionManifestRequest(value: unknown): ManifestRequest {
+export function versionManifestRequest(
+   value: unknown,
+   {
+      absentNote = "",
+      emptyClears = true,
+   }: {
+      /** Words between "null" and "to serve live" in the refusal, for a route that also reads an absent field as null. */
+      absentNote?: string;
+      /** A version's routes refuse an empty string, which a PATCH reads as unset. */
+      emptyClears?: boolean;
+   } = {},
+): ManifestRequest {
    if (value === undefined) return { location: undefined };
-   if (value === null || value === "") return { location: null };
+   if (value === null || (emptyClears && value === "")) {
+      return { location: null };
+   }
    if (typeof value !== "string" || !isManifestLocation(value)) {
       throw new BadRequestError(
-         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
+         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null ${absentNote}to serve live.`,
       );
    }
    const sent = value.replace(/^https:/i, "https:");

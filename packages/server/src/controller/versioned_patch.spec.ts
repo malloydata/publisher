@@ -24,7 +24,10 @@ describe("changedFields and a GitHub location", () => {
       changedFields({ location }, current, "sales", published);
 
    it("tells a ref from another, which the recorded location keeps", () => {
-      expect(against("https://u:p@github.com/o/r/tree/feat?x=1#1")).toEqual([]);
+      expect(against("https://u:p@github.com/o/r/tree/feat#1")).toEqual([]);
+      expect(against("https://github.com/o/r/tree/feat?x=1")).toEqual([
+         "location",
+      ]);
       expect(against("https://github.com/o/r/tree/feat#2")).toEqual([
          "location",
       ]);
@@ -134,13 +137,16 @@ describe("changedFields", () => {
       ).toEqual(["name", "location", "explores", "scope"]);
    });
 
-   it("reads a signed URL echoed back as the location latest was published from, and another path as a change", () => {
+   it("reads the recorded location echoed back (userinfo and fragment aside) as the one latest was published from, and another path or a query as a change", () => {
       const signed = (location: string, publishedFrom: string) =>
          changedFields({ location }, current, "sales", publishedFrom);
       const stored = "https://storage.example.com/sales/1.1.0.zip";
-      expect(signed(`${stored}?X-Goog-Signature=abc&exp=1#f`, stored)).toEqual(
-         [],
-      );
+      expect(signed(`${stored}#f`, stored)).toEqual([]);
+      // A query's signature cannot be told from a meaningful parameter (`?versionId=2`): never the same location.
+      expect(signed(`${stored}?X-Goog-Signature=abc&exp=1#f`, stored)).toEqual([
+         "location",
+      ]);
+      expect(signed(`${stored}?versionId=2`, stored)).toEqual(["location"]);
       expect(
          signed("https://u:token@storage.example.com/sales/1.1.0.zip", stored),
       ).toEqual([]);

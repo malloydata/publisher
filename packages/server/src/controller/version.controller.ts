@@ -5,7 +5,6 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
 import {
-   isManifestLocation,
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
@@ -408,7 +407,10 @@ function putLocation(body: unknown, json: boolean): ManifestRequest {
             "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
-   return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");
+   return versionManifestRequest(fields.manifestLocation ?? null, {
+      absentNote: "(or absent) ",
+      emptyClears: false,
+   });
 }
 
 /**
@@ -426,18 +428,7 @@ function legacyPatchLocation(body: unknown): ManifestRequest {
          `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
       );
    }
-   return checkedLocation(fields.manifestLocation, "");
-}
-
-function checkedLocation(
-   location: unknown,
-   absentNote: string,
-): ManifestRequest {
-   if (location === null) return { location: null };
-   if (typeof location !== "string" || !isManifestLocation(location)) {
-      throw new BadRequestError(
-         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null ${absentNote}to serve live.`,
-      );
-   }
-   return versionManifestRequest(location);
+   return versionManifestRequest(fields.manifestLocation, {
+      emptyClears: false,
+   });
 }

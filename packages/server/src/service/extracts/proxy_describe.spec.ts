@@ -332,6 +332,28 @@ describe("describeExtractColumns through a publisher proxy", () => {
       }
    });
 
+   it("logs the remote it could not reach by its location without credentials, and the token never", async () => {
+      mode = "missing";
+      const warn = sinon.stub(logger, "warn");
+      try {
+         await describeExtractColumns(proxy(), extract, {
+            target: { queryName: "q" },
+         });
+         const failure = warn.args.find(
+            ([message]) =>
+               message === "extract describe through a publisher proxy failed",
+         );
+         const { remote } = failure![1] as { remote: string };
+         expect(remote).toStartWith(
+            `http://127.0.0.1:${server.port}/api/v0/projects/env/connections/remote`,
+         );
+         expect(remote).not.toMatch(/[?#@]/);
+         expect(JSON.stringify(warn.args)).not.toContain("token");
+      } finally {
+         warn.restore();
+      }
+   });
+
    it("is an unreachable origin when the proxy names no remote connection", async () => {
       const noRemote = recordConnectionType(
          { name: "remote", dialectName: "duckdb" } as unknown as Connection,

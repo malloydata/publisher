@@ -131,7 +131,7 @@ describe("PATCH of a package installed from a location", () => {
       expect((await metadata()).location).toBe(V1);
    });
 
-   it("accepts a signed URL sent back for the location recorded without its query", async () => {
+   it("accepts the location recorded sent back with userinfo or a fragment, and refuses one with a query, which a signature cannot be told from", async () => {
       const stored = "https://storage.example.com/pkg___1.0.0.zip";
       await env.installPackage("pkg", (staging) => writeTree(V1, staging), {
          update: { name: "pkg", location: stored },
@@ -139,9 +139,19 @@ describe("PATCH of a package installed from a location", () => {
 
       await controller.updatePackage("testEnv", "pkg", {
          name: "pkg",
-         location: `${stored}?sig=abc&exp=9#f`,
+         location: `${stored}#f`,
       });
       expect((await metadata()).location).toBe(stored);
+
+      const queried = await controller
+         .updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            location: `${stored}?versionId=2`,
+         })
+         .catch((e: Error) => e);
+      expect((queried as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
 
       const error = await controller
          .updatePackage("testEnv", "pkg", {
