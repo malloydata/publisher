@@ -37,6 +37,7 @@ import { oldKeyForms } from "./old_key_forms";
 import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
 import type { Statement } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import type { components } from "../api";
+import { deprecationWarning } from "../deprecation_notes";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
 
@@ -1252,7 +1253,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          persist: ["source", "query", "view"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
+         "MOTLY tag properties: Malloy's `persist` directive. Every positive `#@ persist` an author writes, on a source, a view or a named query, is deprecated: it warns `deprecated-persist`, and 0.28.0 fails the load; write `#(materialize)` (`#@ -persist` stays valid). On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1296,8 +1297,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    // `#(rollup)`'s retired spelling, registered so every note on it, and
    // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
-   // (service/retired_preaggregate.ts) with the exact `#(rollup)` line to
-   // write.
+   // (service/retired_preaggregate.ts) with the register's generic rewrite.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -1812,6 +1812,41 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
 }
 
 /**
+ * A positive `#@ persist` an author writes on a source, a view or a named
+ * query: deprecated (decision 9), read as `#(materialize)` until 0.28.0
+ * fails the load. `#@ -persist` stays valid and is never reported, and
+ * neither is a line Publisher generates: only an author's notes are read.
+ * A source's line that writes a Publisher key reports
+ * {@link PERSIST_KEYS_DEPRECATED_CODE} instead, with its own rewrite.
+ * Its text and code are the register's (`persist-directive`).
+ */
+export function persistDirectiveDeprecated(
+   position: "source" | "view" | "query",
+   /** The `#@ persist` line's location, when the note carries one. */
+   at?: DocumentLocation,
+): AnnotationFinding {
+   const { code, text } = deprecationWarning("persist_directive", {
+      position:
+         position === "source"
+            ? "a source"
+            : position === "view"
+              ? "a view"
+              : "a named query",
+   });
+   return {
+      route: "@",
+      outcome: "deprecated",
+      code,
+      message: text,
+      rewrite:
+         position === "source"
+            ? "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild"
+            : "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+      ...(at ? { at } : {}),
+   };
+}
+
+/**
  * A source's `#@ persist` line that writes a Publisher key: still read, with
  * this warning and its `#(materialize)` rewrite.
  */
@@ -1825,9 +1860,9 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source is read as
  * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), at
  * the address its table has always had, which moving a query-shaped source
- * to `#(materialize)` changes once. A bare
- * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
- * generates itself: only an author's notes are read here. `storage=` on a
+ * to `#(materialize)` changes once. A bare `#@ persist` is
+ * {@link persistDirectiveDeprecated}; a line Publisher generates is never
+ * read: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
  * `#(extract)` line; on a source it is rewritten (extracts/storage_rewrite.ts).
  *
@@ -1908,7 +1943,7 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. Publisher reads it as that \`#(materialize)\` line, under every \`#(materialize)\` rule. This will fail the load in a future release`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. Publisher reads it as that \`#(materialize)\` line, under every \`#(materialize)\` rule. 0.28.0 fails the load (\`persist-retired\`)`,
             rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },
@@ -1922,7 +1957,7 @@ export function persistKeysRetiredFindings(
          outcome: "malformed",
          code: "persist-retired-key",
          message: `\`#@ persist\` no longer reads ${named}: Publisher's keys are written on \`#(materialize)\``,
-         rewrite: `write \`${line}\` in place of the \`#@ persist\` line (a bare \`#@ persist\` stays valid)`,
+         rewrite: `write \`${line}\` in place of the \`#@ persist\` line (\`#@ -persist\` stays valid)`,
          key: keys[0],
       },
    ];

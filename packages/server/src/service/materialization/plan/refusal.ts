@@ -175,11 +175,14 @@ export function spellingText(spelling: "materialize" | undefined): string {
    return spelling === "materialize" ? "#(materialize)" : "#@ persist";
 }
 
-/** The workaround a not-built persisted query's warning names. */
-function workaround(name: string, spelling?: "materialize"): string {
+/**
+ * The workaround a not-built persisted query's warning names, always in
+ * `#(materialize)`: a bare `#@ persist` is deprecated.
+ */
+function workaround(name: string): string {
    return (
       `To store its result, persist a source over it instead ` +
-      `(\`${spellingText(spelling)}\` on \`source: ${name}_result is ${name}\`) and query ` +
+      `(\`#(materialize)\` on \`source: ${name}_result is ${name}\`) and query ` +
       `that source.`
    );
 }
@@ -217,7 +220,7 @@ function wordingOf(refusal: PlanRefusal): {
             on: `${spellingText(refusal.spelling)} on query "${refusal.queryName}"`,
             subject: refusal.queryName,
             answered: "so the query is answered live",
-            after: ` ${workaround(refusal.queryName, refusal.spelling)}`,
+            after: ` ${workaround(refusal.queryName)}`,
          };
    }
 }

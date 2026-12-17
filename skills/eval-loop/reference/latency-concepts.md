@@ -50,8 +50,8 @@ the owner's rule about where a table may be built. It is not yours to change.
    would make the grain too fine, or group by too many different fields for
    one grain: write `#(materialize)` on the source as it is written.
 3. One view or named query, called as written, takes most of the time: write
-   `#(materialize)` on that view or query (`#@ persist` with a key fails the
-   load). It answers only a call of that view or query as written. A view or
+   `#(materialize)` on that view or query (`#@ persist` is deprecated, and
+   with a key fails the load). It answers only a call of that view or query as written. A view or
    query whose result nests, reaches a row-level gate or reads a given is
    never built: the `malloy-materialization` skill's
    `reference/annotation.md`. `simulate` proposes this form for each slow
@@ -111,7 +111,7 @@ rewrite and fall back to live. Propose an extract only when every check above
 holds and it is faster, or equally fast with a lower `scan_ratio`.
 
 **In every mode, never write** `storage=` (retired: a host refuses a version
-that adds it), `#@ persist` on a source, or `#@ preaggregate`. Improve mode
+that adds it), `#@ persist` anywhere (deprecated), or `#@ preaggregate`. Improve mode
 and `simulate --candidate` refuse an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each

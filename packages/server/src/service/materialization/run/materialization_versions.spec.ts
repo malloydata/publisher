@@ -6,7 +6,7 @@ import {
    BuildRunFailedError,
    withFailedRunManifest,
 } from "./build_failure_class";
-import { newestServingEntries } from "../../versions/materialization_scope";
+import { newestServingEntries } from "../domain/serving_line";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -35,8 +35,8 @@ import {
    SUPERSEDED_TABLES_KEY,
    ServingReader,
    WRITES_TABLES_KEY,
-   runStoreBindingResolverFor,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName, VersionRef } from "../../identity";

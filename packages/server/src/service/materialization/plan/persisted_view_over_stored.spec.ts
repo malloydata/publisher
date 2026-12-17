@@ -376,13 +376,16 @@ source: jm is a extend { join_one: b on b.cat = cat }
             ).toBe(true);
          }
          expect(
-            (c.annotationFindings ?? []).map((f) => ({
-               subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
-               reason: f.refused?.reason,
-               names: /'a', 'b', built by the same SQL but stored as separate tables/.test(
-                  f.message,
-               ),
-            })),
+            (c.annotationFindings ?? [])
+               // The fixture's bare `#@ persist` lines are deprecated; that is not what this pins.
+               .filter((f) => f.code !== "deprecated-persist")
+               .map((f) => ({
+                  subject: (f.subject ?? "").replace(/__[0-9a-f]{8}$/, ""),
+                  reason: f.refused?.reason,
+                  names: /'a', 'b', built by the same SQL but stored as separate tables/.test(
+                     f.message,
+                  ),
+               })),
          ).toEqual(
             apart
                ? [
