@@ -54,24 +54,28 @@ export class GcsPackageSource implements PackageSource {
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const archivePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(archivePath, async () => {
-            await fs.promises.mkdir(path.dirname(archivePath), {
-               recursive: true,
-            });
-            await settledOrThrow(
-               files.filter((file) => !file.name.endsWith("/")),
-               signal,
-               async (file, group) => {
-                  // Not started once cancelled: only a download already
-                  // running is left to finish unwaited.
-                  group.throwIfAborted();
-                  return fs.promises.writeFile(
-                     archivePath,
-                     await unlessAborted(file.download(), group),
-                  );
-               },
-            );
-         });
+         await downloadAndUnzip(
+            archivePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(archivePath), {
+                  recursive: true,
+               });
+               await settledOrThrow(
+                  files.filter((file) => !file.name.endsWith("/")),
+                  signal,
+                  async (file, group) => {
+                     // Not started once cancelled: only a download already
+                     // running is left to finish unwaited.
+                     group.throwIfAborted();
+                     return fs.promises.writeFile(
+                        archivePath,
+                        await unlessAborted(file.download(), group),
+                     );
+                  },
+               );
+            },
+            signal,
+         );
          logger.info(
             `Downloaded GCS zip file ${gcsPath} to ${absoluteDirPath}`,
          );
@@ -82,31 +86,34 @@ export class GcsPackageSource implements PackageSource {
          force: true,
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      // Every file's directory work settles before a failure is answered,
-      // and the first failure stops the others' downloads being waited on
-      // (see settledOrThrow).
-      await settledOrThrow(files, signal, async (file, group) => {
-         // Strip a leading `/` (prefix without trailing slash), which
-         // `safeJoinUnderRoot` would reject as absolute.
-         const relativeFilePath = file.name
-            .replace(prefix, "")
-            .replace(/^\/+/, "");
-         const absoluteFilePath = safeJoinUnderRoot(
-            absoluteDirPath,
-            relativeFilePath,
-         );
-         if (file.name.endsWith("/")) {
-            return;
-         }
-         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+      const entries = files
+         .filter((file) => !file.name.endsWith("/"))
+         .map((file) => {
+            // Strip a leading `/` (prefix without trailing slash), which
+            // `safeJoinUnderRoot` would reject as absolute.
+            const relativePath = file.name
+               .replace(prefix, "")
+               .replace(/^\/+/, "");
+            return {
+               file,
+               name: file.name,
+               relativePath,
+               absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
+            };
+         });
+      // Every started file's directory work settles before a failure is
+      // answered, and the first failure stops the others' downloads being
+      // waited on (see settledOrThrow).
+      await settledOrThrow(entries, signal, async (entry, group) => {
+         await fs.promises.mkdir(path.dirname(entry.absolutePath), {
             recursive: true,
          });
          // Not started once cancelled: only a download already running is
          // left to finish unwaited.
          group.throwIfAborted();
          return fs.promises.writeFile(
-            absoluteFilePath,
-            await unlessAborted(file.download(), group),
+            entry.absolutePath,
+            await unlessAborted(entry.file.download(), group),
          );
       });
       logger.info(`Downloaded GCS directory ${gcsPath} to ${absoluteDirPath}`);

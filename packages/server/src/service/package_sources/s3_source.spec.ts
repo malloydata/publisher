@@ -9,6 +9,7 @@ import * as path from "path";
 import { internalErrorToHttpError, PackageNotFoundError } from "../../errors";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
+import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
 /**
  * An S3 download streams each object's body to disk. An error mid-transfer
@@ -387,5 +388,70 @@ describe("S3PackageSource cancellation", () => {
       } finally {
          mkdir.mockRestore();
       }
+   });
+});
+
+describe("S3PackageSource folder downloads (#2643)", () => {
+   it("transfers no more than a bounded number of objects at once, and writes them all", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let active = 0;
+      let peak = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async (command: { input: { Key: string } }) => {
+               active += 1;
+               peak = Math.max(peak, active);
+               const key = command.input.Key;
+               return {
+                  Body: {
+                     transformToWebStream: () =>
+                        new ReadableStream<Uint8Array>({
+                           async pull(controller) {
+                              // Held open a while, as a real transfer is.
+                              await new Promise((r) => setTimeout(r, 5));
+                              controller.enqueue(encoder.encode(key));
+                              controller.close();
+                              active -= 1;
+                           },
+                        }),
+                  },
+               };
+            },
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+      expect(fs.readdirSync(target).length).toBe(keys.length);
+   });
+
+   it("starts no further object after the first failure", async () => {
+      const keys = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: keys.map((Key) => ({ Key })),
+            }),
+            send: async () => {
+               sent += 1;
+               throw new Error("object read failed");
+            },
+         }) as unknown as S3;
+      await expect(
+         new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         ),
+      ).rejects.toThrow("object read failed");
+      expect(sent).toBeGreaterThan(0);
+      expect(sent).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
    });
 });

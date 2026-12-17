@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { GcsPackageSource } from "./gcs_source";
+import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
 describe("GcsPackageSource cancellation", () => {
    it("stops waiting on the GCS client, which takes no signal, when the load is cancelled", async () => {
@@ -177,6 +178,41 @@ describe("GcsPackageSource cancellation", () => {
             new Promise((r) => setTimeout(() => r("still waiting"), 1_000)),
          ]);
          expect(outcome).toBe(failure);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource folder downloads (#2643)", () => {
+   it("transfers no more than a bounded number of objects at once, and writes them all", async () => {
+      let active = 0;
+      let peak = 0;
+      const file = (name: string) => ({
+         name,
+         download: async () => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((r) => setTimeout(r, 5));
+            active -= 1;
+            return [Buffer.from(name)];
+         },
+      });
+      const names = Array.from({ length: 40 }, (_, i) => `pkg/m${i}.malloy`);
+      const storage = () =>
+         ({
+            bucket: () => ({ getFiles: async () => [names.map(file)] }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const target = path.join(dir, "pkg");
+         await new GcsPackageSource(storage).fetch("gs://bucket/pkg", target, {
+            environmentName: "env",
+            packageName: "pkg",
+         });
+         expect(peak).toBeGreaterThan(1);
+         expect(peak).toBeLessThanOrEqual(FOLDER_DOWNLOAD_CONCURRENCY);
+         expect(fs.readdirSync(target).length).toBe(names.length);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

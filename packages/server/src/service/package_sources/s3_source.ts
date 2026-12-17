@@ -80,28 +80,32 @@ export class S3PackageSource implements PackageSource {
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const zipFilePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(zipFilePath, async () => {
-            await fs.promises.mkdir(path.dirname(zipFilePath), {
-               recursive: true,
-            });
-            const command = new GetObjectCommand({
-               Bucket: bucketName,
-               Key: prefix,
-            });
-            // Before the request: a cancel during the mkdir above starts no
-            // credential lookup or request.
-            signal?.throwIfAborted();
-            const item = await unlessAborted(
-               s3Client.send(command, abort),
-               signal,
-            );
-            if (!item.Body) {
-               throw new PackageNotFoundError(
-                  `Package ${packageName} not found in ${s3Path}`,
+         await downloadAndUnzip(
+            zipFilePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(zipFilePath), {
+                  recursive: true,
+               });
+               const command = new GetObjectCommand({
+                  Bucket: bucketName,
+                  Key: prefix,
+               });
+               // Before the request: a cancel during the mkdir above starts no
+               // credential lookup or request.
+               signal?.throwIfAborted();
+               const item = await unlessAborted(
+                  s3Client.send(command, abort),
+                  signal,
                );
-            }
-            await writeBody(item.Body, zipFilePath);
-         });
+               if (!item.Body) {
+                  throw new PackageNotFoundError(
+                     `Package ${packageName} not found in ${s3Path}`,
+                  );
+               }
+               await writeBody(item.Body, zipFilePath);
+            },
+            signal,
+         );
          logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
          return;
       }
@@ -124,29 +128,30 @@ export class S3PackageSource implements PackageSource {
             `Package ${packageName} not found in ${s3Path}`,
          );
       }
-      // Every file's directory work settles before a failure is answered,
-      // and the first failure aborts the others' requests (see
-      // settledOrThrow).
-      await settledOrThrow(objects.Contents, signal, async (object, group) => {
+      const entries = objects.Contents.flatMap((object) => {
          const key = object.Key;
-         if (!key) {
-            return;
-         }
+         if (!key) return [];
          // Strip a leading `/`, as for GCS.
-         const relativeFilePath = key.replace(prefix, "").replace(/^\/+/, "");
-         if (!relativeFilePath || relativeFilePath.endsWith("/")) {
-            return;
-         }
-         const absoluteFilePath = safeJoinUnderRoot(
-            absoluteDirPath,
-            relativeFilePath,
-         );
-         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+         const relativePath = key.replace(prefix, "").replace(/^\/+/, "");
+         if (!relativePath || relativePath.endsWith("/")) return [];
+         return [
+            {
+               name: key,
+               relativePath,
+               absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
+            },
+         ];
+      });
+      // Every started file's directory work settles before a failure is
+      // answered, and the first failure aborts the others' requests (see
+      // settledOrThrow).
+      await settledOrThrow(entries, signal, async (entry, group) => {
+         await fs.promises.mkdir(path.dirname(entry.absolutePath), {
             recursive: true,
          });
          const command = new GetObjectCommand({
             Bucket: bucketName,
-            Key: key,
+            Key: entry.name,
          });
          // Before the request: a cancel during the mkdir above starts no
          // credential lookup or request.
@@ -158,7 +163,7 @@ export class S3PackageSource implements PackageSource {
          if (!item.Body) {
             return;
          }
-         await writeBody(item.Body, absoluteFilePath);
+         await writeBody(item.Body, entry.absolutePath);
       });
       logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
    }

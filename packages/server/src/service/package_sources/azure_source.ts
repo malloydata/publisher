@@ -95,26 +95,30 @@ export class AzureBlobPackageSource implements PackageSource {
 
       // The archive, extracted beside itself into the target, then removed.
       const zipFilePath = `${absoluteDirPath}.zip`;
-      await downloadAndUnzip(zipFilePath, async () => {
-         await fs.promises.mkdir(path.dirname(zipFilePath), {
-            recursive: true,
-         });
-         // Before the request: a cancel during the mkdir above starts no
-         // credential lookup or request.
-         signal?.throwIfAborted();
-         await downloadBlob(
-            containerClient,
-            blobPath,
-            zipFilePath,
-            signal,
-         ).catch((error: unknown) => {
-            throw isAzureNotFound(error)
-               ? new EnvironmentNotFoundError(
-                    `Environment ${environmentName} not found in ${location}`,
-                 )
-               : error;
-         });
-      });
+      await downloadAndUnzip(
+         zipFilePath,
+         async () => {
+            await fs.promises.mkdir(path.dirname(zipFilePath), {
+               recursive: true,
+            });
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
+            await downloadBlob(
+               containerClient,
+               blobPath,
+               zipFilePath,
+               signal,
+            ).catch((error: unknown) => {
+               throw isAzureNotFound(error)
+                  ? new EnvironmentNotFoundError(
+                       `Environment ${environmentName} not found in ${location}`,
+                    )
+                  : error;
+            });
+         },
+         signal,
+      );
       logger.info(
          `Downloaded Azure zip file ${location} to ${absoluteDirPath}`,
       );

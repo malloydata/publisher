@@ -44,42 +44,65 @@ export function unlessAborted<T>(
 }
 
 /**
- * Runs `task` for each of `items` as one group, waits for every task to
- * settle, then throws the first failure, if any. The group's signal, which
- * each task waits on its network calls with, aborts at the first failure as
- * well as with `signal`: a sibling still transferring stops being waited on
- * (an S3 request is aborted), so one object's failure is answered at once,
- * not after the slowest download. Its filesystem work (a directory being
- * made, a body being written) still settles first, since the caller then
- * removes the staging tree, which that work would otherwise outlive.
+ * How many objects of a GCS or S3 folder are transferred at once. Each
+ * transfer holds a response body and an open file until it ends, so a folder
+ * of more objects than the process may hold descriptors for would otherwise
+ * fail with EMFILE.
+ */
+export const FOLDER_DOWNLOAD_CONCURRENCY = 8;
+
+/**
+ * Runs `task` for each of `items` as one group, at most `concurrency` at a
+ * time, waits for every started task to settle, then throws the first
+ * failure, if any. The group's signal, which each task waits on its network
+ * calls with, aborts at the first failure as well as with `signal`: no
+ * further task is started, and a sibling still transferring stops being
+ * waited on (an S3 request is aborted), so one object's failure is answered
+ * at once, not after the slowest download. Its filesystem work (a directory
+ * being made, a body being written) still settles first, since the caller
+ * then removes the staging tree, which that work would otherwise outlive.
  */
 export async function settledOrThrow<T>(
    items: readonly T[],
    signal: AbortSignal | undefined,
    task: (item: T, groupSignal: AbortSignal) => Promise<unknown>,
+   concurrency: number = FOLDER_DOWNLOAD_CONCURRENCY,
 ): Promise<void> {
    const group = new AbortController();
    const onAbort = () => group.abort(signal?.reason);
    if (signal?.aborted) onAbort();
    else signal?.addEventListener("abort", onAbort, { once: true });
    let failure: { reason: unknown } | undefined;
+   let next = 0;
+   // Each worker takes the next item once its last one has settled, so no
+   // more than `concurrency` transfers hold a body and a file at once.
+   const worker = async () => {
+      while (!group.signal.aborted && next < items.length) {
+         const item = items[next++];
+         try {
+            await task(item, group.signal);
+         } catch (error) {
+            // The first failure is the group's answer; a sibling stopped
+            // by it rejects with it too.
+            failure ??= { reason: error };
+            group.abort(error);
+         }
+      }
+   };
    try {
-      await Promise.allSettled(
-         items.map(async (item) => {
-            try {
-               await task(item, group.signal);
-            } catch (error) {
-               // The first failure is the group's answer; a sibling stopped
-               // by it rejects with it too.
-               failure ??= { reason: error };
-               group.abort(error);
-            }
-         }),
+      await Promise.all(
+         Array.from(
+            { length: Math.max(1, Math.min(concurrency, items.length)) },
+            worker,
+         ),
       );
    } finally {
       signal?.removeEventListener("abort", onAbort);
    }
    if (failure) throw failure.reason;
+   // Cancelled between tasks, with items never started: the fetch is not
+   // whole, so it is answered with the cancel.
+   if (next < items.length) throw group.signal.reason;
 }
 
 /**

@@ -7,7 +7,7 @@
  * on every failure (#1390), so nothing is left in `.staging/` for a restart to
  * sweep. Behaviour matrix row cor-zip.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -69,6 +69,71 @@ describe("downloadAndUnzip removes the downloaded archive", () => {
       ).rejects.toThrow(/end of central directory/i);
 
       expect(fs.existsSync(archivePath)).toBe(false);
+      expect(fs.readdirSync(staging)).toEqual([]);
+   });
+});
+
+describe("downloadAndUnzip honors the fetch's deadline (#2643)", () => {
+   let staging: string;
+   let archivePath: string;
+
+   beforeEach(() => {
+      staging = fs.mkdtempSync(path.join(os.tmpdir(), "zip-deadline-"));
+      archivePath = path.join(staging, "pkg.zip");
+   });
+
+   afterEach(() => {
+      fs.rmSync(staging, { recursive: true, force: true });
+   });
+
+   it("starts no extraction once the deadline has passed", async () => {
+      const controller = new AbortController();
+      const why = new Error("the publish deadline passed");
+      await expect(
+         downloadAndUnzip(
+            archivePath,
+            async () => {
+               fs.copyFileSync(FIXTURE_ZIP, archivePath);
+               controller.abort(why);
+            },
+            controller.signal,
+         ),
+      ).rejects.toBe(why);
+      expect(fs.readdirSync(staging)).toEqual([]);
+   });
+
+   it("stops an extraction the deadline passes during, and removes what it wrote", async () => {
+      const controller = new AbortController();
+      const why = new Error("the publish deadline passed");
+      const extracted = path.join(staging, "pkg");
+      // The deadline passes as the extractor reaches the archive's second
+      // entry, `models/more.malloy`, with the first already written.
+      let firstWritten: boolean | undefined;
+      const realMkdir = fs.promises.mkdir;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation(((
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         if (String(target).endsWith(`${path.sep}models`)) {
+            firstWritten = fs.existsSync(path.join(extracted, "model.malloy"));
+            controller.abort(why);
+         }
+         return realMkdir(target, options);
+      }) as typeof fs.promises.mkdir);
+      try {
+         await expect(
+            downloadAndUnzip(
+               archivePath,
+               async () => {
+                  fs.copyFileSync(FIXTURE_ZIP, archivePath);
+               },
+               controller.signal,
+            ),
+         ).rejects.toBe(why);
+      } finally {
+         mkdir.mockRestore();
+      }
+      expect(firstWritten).toBe(true);
       expect(fs.readdirSync(staging)).toEqual([]);
    });
 });
