@@ -83,7 +83,9 @@ values as headers and no readiness probe. A host does not say which model
 version it serves, so a platform replay reads no routes unless
 `--routes-model <contentHash>` names one; without it, a set that holds routes
 prints and records `route scoring skipped: no served content hash`, and each
-case is scored by its targets' own labels alone.
+case is scored by its targets' own labels alone. A `--routes-model` the set
+holds no routes for is refused, and so is one that differs from the hash a
+local server says it serves.
 
 For a set from a versioned bundle, `--set-version` and `--set-manifest` record
 the version and its manifest's sha256 in `run.json`.

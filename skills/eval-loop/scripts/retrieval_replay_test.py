@@ -558,6 +558,24 @@ class EndToEnd(unittest.TestCase):
         rows = {r["qid"]: r for r in ledger.read_jsonl(self.d / "work" / "runs" / "r2" / "results.jsonl")}
         self.assertEqual(rows["q1"]["route_search"]["missing"], [CAT])
 
+    def test_a_routes_model_that_scores_nothing_or_is_not_the_served_one_is_refused(self):
+        """A hash the set holds no routes for scored no case by its routes, yet the run named it; a hash other than
+        the one a local server serves scored by another model's routes. A local replay names the served one."""
+        import argparse
+        (self.d / "routes.jsonl").write_text(json.dumps(
+            {"qid": "q1", "model": "abc123", "missing": [], "routes": [{"needs": [SALES], "state": "reproduces"}]}) + "\n")
+        ns = lambda **kw: argparse.Namespace(**{"set_dir": self.d, "target": "platform", "get_context_url": None,  # noqa: E731
+                                                "publisher": None, "environment": "e", "package": "p",
+                                                "routes_model": None, **kw})
+        with self.assertRaisesRegex(SystemExit, "names no model version the set holds routes for.*abc123"):
+            rr.routes_of_served(ns(routes_model="nope"))
+        with unittest.mock.patch.object(rr.pin_rules, "served_pins", return_value={"packageSha": "abc123"}):
+            local = ns(target="local", publisher="http://x")
+            got, skipped, model = rr.routes_of_served(local)
+            self.assertEqual((sorted(got), skipped, model), (["q1"], None, "abc123"))
+            with self.assertRaisesRegex(SystemExit, "is not the model version the server serves \\(abc123\\)"):
+                rr.routes_of_served(ns(target="local", publisher="http://x", routes_model="other"))
+
     def test_a_platform_target_version_is_sent_in_the_scope(self):
         StubMcp.rest = True
         try:

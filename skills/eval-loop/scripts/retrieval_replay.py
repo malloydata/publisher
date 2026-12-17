@@ -550,23 +550,42 @@ def resolve(a: argparse.Namespace) -> config.Config:
 ROUTES_SKIPPED = "route scoring skipped: no served content hash"
 
 
-def routes_of_served(a: argparse.Namespace) -> tuple[dict[str, dict[str, Any]], str | None]:
-    """({qid: its routes line}, why none were read) for the model version
+def routes_of_served(a: argparse.Namespace) -> tuple[dict[str, dict[str, Any]], str | None, str | None]:
+    """({qid: its routes line}, why none were read, the model version they are of) for the model version
     under test (golden_routes.routes_for, by its content hash). The hash is
     --routes-model when given, which a platform replay needs because a host
     does not say what it serves; else the one the local server serves now.
     With no hash and a set that holds routes, the reason is ROUTES_SKIPPED,
     printed and recorded: each case is then scored by its targets' own labels
-    alone, which is not the same number. No routes in the set: ({}, None)."""
+    alone, which is not the same number. No routes in the set: ({}, None, hash).
+
+    Refused, before any search is sent: a --routes-model that names no model
+    version the set holds routes for (no case would be route-scored, yet the
+    run would name that version), and one that differs from the hash a local
+    server says it serves (the routes would be another model's)."""
     import golden_routes
-    if getattr(a, "routes_model", None):
-        return golden_routes.routes_for(a.set_dir, a.routes_model), None
-    sha = None
+    named = getattr(a, "routes_model", None)
+    served = None
     if not (a.target == "platform" or a.get_context_url or not getattr(a, "publisher", None)):
-        sha = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
-    if sha:
-        return golden_routes.routes_for(a.set_dir, sha), None
-    return {}, (ROUTES_SKIPPED if golden_routes.read_routes(a.set_dir) else None)
+        served = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
+    held = golden_routes.read_routes(a.set_dir)
+    if named:
+        if served and named != served:
+            raise SystemExit(f"--routes-model {named} is not the model version the server serves ({served}), so "
+                             f"its routes are another model's. Fix: drop --routes-model (a local replay reads the "
+                             f"served one), or serve that version")
+        got = golden_routes.routes_for(a.set_dir, named)
+        if held and not got:
+            known = sorted({str(x.get("model")) for x in held if x.get("model")})
+            raise SystemExit(f"--routes-model {named} names no model version the set holds routes for, so no case "
+                             f"would be scored by its routes. The set holds routes for: {', '.join(known[:5])}"
+                             + (f" and {len(known) - 5} more" if len(known) > 5 else "")
+                             + ". Fix: name one of those (the content hash the host serves), or write the routes "
+                               "for this version first (golden_routes.py)")
+        return got, None, named
+    if served:
+        return golden_routes.routes_for(a.set_dir, served), None, served
+    return {}, (ROUTES_SKIPPED if held else None), None
 
 
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
@@ -640,7 +659,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
         return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
 
-    routes, routes_skipped = routes_of_served(a)
+    routes, routes_skipped, routes_model = routes_of_served(a)
     if routes_skipped:
         print(f"! {routes_skipped}. The set holds routes, and none was read, so each case is scored by its "
               "targets' own labels alone. Fix: pass --routes-model <contentHash> naming the model version "
@@ -686,7 +705,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # answers came back in search's order because the model's ordering step did not answer.
         **rb.models_of_run([{"calls": events}]),
         "rankingFallback": rb.ranking_fallback([{"calls": events}]),
-        "routesModel": getattr(a, "routes_model", None) or None,
+        "routesModel": routes_model,
         **({"routeScoring": routes_skipped} if routes_skipped else {}),
         "harnessVersion": ledger.skills_git_sha(),
     }
