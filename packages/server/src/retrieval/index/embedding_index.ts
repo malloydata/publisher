@@ -101,5 +101,5 @@ export interface EmbeddingIndexStatus {
    /** Most recent write to the package's vectors (ISO 8601); absent before any. */
    lastSyncedAt?: string;
    /** The engine's own state: its build status and, once built, its build report. */
-   fcj?: Record<string, unknown>;
+   perSource?: Record<string, unknown>;
 }

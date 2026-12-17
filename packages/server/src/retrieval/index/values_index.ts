@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The value index: the stored values of `#(index)` dimensions, plus every
- * value list a doc gives, searchable by spelling.
+ * The value index: the stored values of `#(index)` dimensions, searchable by
+ * spelling and by meaning.
  *
  * Only a `dimensional_value` target reads it: its text ("Denver") nominates
- * the dimensions that store that value and answers with the stored string. A
- * value list in a doc ("one of DTC, B2B, Amazon") seeds its dimension even
- * without a tag.
+ * the dimensions that store that value and answers with the stored string.
+ * Values come only from the data, as in the hosted index: a value a
+ * doc lists ("one of DTC, B2B, Amazon") is found through the doc's words in
+ * the keyword index, not here.
  *
  * Governance. Values are data, and every read goes through the ordinary
  * query path and every gate, so a source the query path would refuse
@@ -30,7 +31,7 @@
  * Tagging a dimension `#(index)` is the author's
  * consent for its values to be searched, so the stored values go to
  * whatever provider the operator configured: the judge sees those that
- * matched, `retrieval.fcj.valueEmbeddings` (on by default) embeds them, and
+ * matched, `retrieval.perSource.valueEmbeddings` (on by default) embeds them, and
  * the `values` question wording shows the LLM those stored under no key.
  * With no provider configured they are matched by spelling alone and sent
  * nowhere.
@@ -73,7 +74,6 @@ import {
 } from "../search/values";
 import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
 import { fieldPathOf } from "../model/package_entities";
-import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
 import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 import { withPackageSandboxUse } from "../../service/package_sandbox_use";
@@ -82,11 +82,16 @@ import { withPackageSandboxUse } from "../../service/package_sandbox_use";
 export interface IndexedValue {
    value: string;
    normalized: string;
-   /** Rows holding the value; 0 for a value a doc lists. */
+   /** Rows holding the value. */
    count: number;
    /** Node key of the dimension. */
    dimension: string;
-   origin: "data" | "doc";
+   /**
+    * Where the value came from: always the data now. Kept as a column of
+    * `dimension_values`' key, where an older release also stored the values
+    * a doc listed (`doc`); a build's diff deletes those rows.
+    */
+   origin: "data";
    /**
     * For a source whose gate splits its rows (CatalogSource.partitionKey):
     * the key the value was read under, from {@link partitionKeyText}. A
@@ -719,7 +724,6 @@ export interface ValueBuildReport {
    /** Dimensions the replaced build read, whose values were kept rather than read again. */
    dimensionsReused: number;
    valuesFromData: number;
-   valuesFromDocs: number;
    /** Dimensions with more distinct values than the cap: the most frequent were kept. */
    cut: Array<{ dimension: string; kept: number }>;
    /** `#(index)` dimensions not read, and why. */
@@ -800,7 +804,6 @@ function readable(
 
 export async function buildValueIndex(args: {
    catalog: Catalog;
-   parts: ReadonlyMap<string, DocParts>;
    cap: number;
    read?: {
       environmentStore: PackageLookup;
@@ -874,7 +877,6 @@ export async function buildValueIndex(args: {
       dimensionsRead: 0,
       dimensionsReused: 0,
       valuesFromData: 0,
-      valuesFromDocs: 0,
       cut: [],
       skipped: [],
       failed: [],
@@ -882,18 +884,6 @@ export async function buildValueIndex(args: {
    };
    for (const node of args.catalog.nodes.values()) {
       if (node.kind !== "dimension") continue;
-      for (const value of args.parts.get(node.key)?.values ?? []) {
-         const normalized = normalizeText(value);
-         if (!normalized) continue;
-         values.push({
-            value,
-            normalized,
-            count: 0,
-            dimension: node.key,
-            origin: "doc",
-         });
-         report.valuesFromDocs += 1;
-      }
       if (!node.indexed) continue;
       const check = readable(
          args.catalog,
@@ -1085,7 +1075,7 @@ export async function buildValueIndex(args: {
          );
       } catch (error) {
          logger.warn(
-            "[get_context fcj] The value index could not be written to its table",
+            "[get_context] The value index could not be written to its table",
             {
                error: error instanceof Error ? error.message : String(error),
             },
@@ -1165,7 +1155,7 @@ async function connectionsDigest(read: {
    } catch (error) {
       // Unknown: a key no stored read matches, so every read runs again.
       logger.warn(
-         "[get_context fcj] The connections could not be read for the value read key; every dimension is read",
+         "[get_context] The connections could not be read for the value read key; every dimension is read",
          { error: error instanceof Error ? error.message : String(error) },
       );
       return `unknown-${Date.now()}`;
@@ -1218,7 +1208,7 @@ async function loadReads(
       );
    } catch (error) {
       logger.warn(
-         "[get_context fcj] Stored value reads could not be loaded; every dimension is read",
+         "[get_context] Stored value reads could not be loaded; every dimension is read",
          { error: error instanceof Error ? error.message : String(error) },
       );
       return out;

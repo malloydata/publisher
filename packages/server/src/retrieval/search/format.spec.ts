@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import type { ResolvedRequest } from "../model/types";
 import type { CatalogNode } from "../model/catalog";
@@ -30,9 +30,9 @@ import { toUnit } from "../index/vectors";
 import { RetrievalRegistry } from "../registry";
 import { valueFetcherFor } from "./values";
 
-let f: FcjIndexFixture;
+let f: PerSourceIndexFixture;
 beforeAll(async () => {
-   f = await buildFcjIndexFixture();
+   f = await buildPerSourceIndexFixture();
 });
 afterAll(async () => f.close());
 
@@ -771,7 +771,9 @@ source: orders is duckdb.sql("select 100 as order_id, 10 as sub_id") extend {
 `;
 
    it("carries description_inherited_from onto a field reached through a join", async () => {
-      const g = await buildFcjIndexFixture(undefined, { "m.malloy": MODEL });
+      const g = await buildPerSourceIndexFixture(undefined, {
+         "m.malloy": MODEL,
+      });
       try {
          const REGION = "dimension:subs@m.malloy:region";
          expect(g.index.catalog.nodes.get(REGION)?.docInheritedFrom).toBe(

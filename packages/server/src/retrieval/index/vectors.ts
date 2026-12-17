@@ -6,9 +6,8 @@
  * `catalog_embeddings` with the hash of the exact text embedded, and held in
  * memory as unit vectors for the search.
  *
- * Facets: `derived` (the node's derived text, see derived_text.ts), `q1` to
- * `q3` (generated questions) and `values` (the value list its doc gives). A
- * node's closeness to a phrase is its best row.
+ * Each field has one row, facet `keyphrase` (keyphrases.ts); a source has
+ * none. A node's closeness to a phrase is its best row.
  *
  * The sync: a row whose text hash and embedding model match is reused,
  * everything else is embedded in batches through the configured provider, and
@@ -30,7 +29,11 @@ import {
    prepareEmbeddingInput,
 } from "../llm/embedding_provider";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { sha256 } from "../llm/llm_cache";
+import { createHash } from "crypto";
+
+function sha256(text: string): string {
+   return createHash("sha256").update(text).digest("hex");
+}
 
 export interface VectorRow {
    node: string;

@@ -18,12 +18,12 @@ import {
 } from "../llm/embedding_provider";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
-   compileFcjFixture,
-   FCJ_FILES,
-   FCJ_IMPORTS,
-} from "../../test_helpers/fcj_fixture";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
-import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
+   compilePerSourceFixture,
+   PER_SOURCE_FILES,
+   PER_SOURCE_IMPORTS,
+} from "../../test_helpers/per_source_fixture";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package_retrieval_settings";
+import { perSourceValueFetcher } from "../../test_helpers/per_source_index_fixture";
 import {
    callPayload,
    embedText,
@@ -42,10 +42,10 @@ import { unresolvedWarnings } from "./engine";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
 import { sourceContextKey } from "../model/package_entities";
 import {
-   fcjLastSyncedAtOf,
-   fcjStateOf,
-   fcjVectorProgressOf,
-   kickFcjBuild,
+   perSourceLastSyncedAtOf,
+   perSourceStateOf,
+   perSourceVectorProgressOf,
+   kickPerSourceBuild,
    refreshValuesAfterBind,
    VALUE_RETRY_MAX_DELAY_MS,
    valueRetryDelayMs,
@@ -60,14 +60,12 @@ import type { IndexValueFetcher } from "../index/values_index";
 import type { Package } from "../../service/package";
 import type { ChatModel, EmbeddingModel } from "../llm/types";
 import { syncVectors, type VectorRow } from "../index/vectors";
-import { generateCached } from "../llm/llm_cache";
-import { SyncRequestBudget } from "../llm/llm_calls";
 
 let harness: SemanticHarness;
 beforeAll(async () => {
    harness = await semanticHarness();
    await createCatalogTables(harness.db);
-   harness.registry.valueFetcherOverride = fcjValueFetcher;
+   harness.registry.valueFetcherOverride = perSourceValueFetcher;
 });
 afterAll(async () => {
    harness.registry.valueFetcherOverride = undefined;
@@ -81,8 +79,8 @@ const full = {
 };
 
 describe("the search engine", () => {
-   it("answers a ranked call from the fcj engine once its index is built", async () => {
-      const { pkg } = await compileFcjFixture();
+   it("answers a ranked call from the per-source engine once its index is built", async () => {
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       const first = await callPayload(handler, {
          search_targets: [
@@ -102,11 +100,11 @@ describe("the search engine", () => {
          },
          full,
       );
-      expect(payload.engine).toBe("fcj");
+      expect(payload.engine).toBe("per-source");
       expect(
          payload.retrieval_trace.stages.map((s: { name: string }) => s.name),
       ).toContain("search");
-      const find = payload.retrieval_trace_full.fcj.search;
+      const find = payload.retrieval_trace_full.perSource.search;
       expect(find.map((t: { target_index: number }) => t.target_index)).toEqual(
          [0, 1],
       );
@@ -119,7 +117,7 @@ describe("the search engine", () => {
    });
 
    it("reports the built index's vectors as the embedding status counts", async () => {
-      const pkg = (await compileFcjFixture()).pkg as Package;
+      const pkg = (await compilePerSourceFixture()).pkg as Package;
       const before = await getPackageEmbeddingStatus(
          harness.registry,
          {} as PackageLookup,
@@ -135,7 +133,7 @@ describe("the search engine", () => {
          ],
          scopes,
       });
-      const state = fcjStateOf(harness.registry, pkg);
+      const state = perSourceStateOf(harness.registry, pkg);
       if (state?.status !== "ready") throw new Error("expected a ready index");
       const rows = state.index.report.vectors.rows;
       const status = await getPackageEmbeddingStatus(
@@ -170,7 +168,7 @@ describe("the search engine", () => {
       _setEmbeddingProviderForTests(slow);
       // Vectors an earlier spec stored would be reused, not embedded.
       await deleteEngineRows(harness.db, "env", "fixture");
-      const pkg = (await compileFcjFixture()).pkg as Package;
+      const pkg = (await compilePerSourceFixture()).pkg as Package;
       const handler = harness.handlerFor(pkg);
       const request = {
          search_targets: [{ target_type: "measure", search_text: "flights" }],
@@ -180,26 +178,33 @@ describe("the search engine", () => {
          await callPayload(handler, request);
          await pollUntil(
             () =>
-               fcjVectorProgressOf(harness.registry, pkg).embeddedRows === 20,
+               perSourceVectorProgressOf(harness.registry, pkg).embeddedRows ===
+               20,
          );
-         expect(fcjStateOf(harness.registry, pkg)?.status).toBe("building");
-         expect(fcjVectorProgressOf(harness.registry, pkg)).toMatchObject({
-            embeddedRows: 20,
-            embeddedEntities: 20,
-         });
+         expect(perSourceStateOf(harness.registry, pkg)?.status).toBe(
+            "building",
+         );
+         expect(perSourceVectorProgressOf(harness.registry, pkg)).toMatchObject(
+            {
+               embeddedRows: 20,
+               embeddedEntities: 20,
+            },
+         );
          expect(
-            fcjVectorProgressOf(harness.registry, pkg).totalRows,
+            perSourceVectorProgressOf(harness.registry, pkg).totalRows,
          ).toBeGreaterThan(20);
          expect(
-            Date.parse(fcjLastSyncedAtOf(harness.registry, pkg) ?? ""),
+            Date.parse(perSourceLastSyncedAtOf(harness.registry, pkg) ?? ""),
          ).not.toBeNaN();
       } finally {
          release();
       }
-      const midBuild = fcjLastSyncedAtOf(harness.registry, pkg) ?? "";
+      const midBuild = perSourceLastSyncedAtOf(harness.registry, pkg) ?? "";
       await untilSemantic(handler, request);
       // The ready index keeps the time of the build's last stored batch.
-      expect(fcjLastSyncedAtOf(harness.registry, pkg)! >= midBuild).toBe(true);
+      expect(perSourceLastSyncedAtOf(harness.registry, pkg)! >= midBuild).toBe(
+         true,
+      );
    });
 
    it("keeps the original write time when a rebuild reuses every vector", async () => {
@@ -209,27 +214,27 @@ describe("the search engine", () => {
          search_targets: [{ target_type: "measure", search_text: "flights" }],
          scopes,
       };
-      const first = (await compileFcjFixture()).pkg as Package;
+      const first = (await compilePerSourceFixture()).pkg as Package;
       await untilSemantic(harness.handlerFor(first), request);
-      const written = fcjLastSyncedAtOf(harness.registry, first);
+      const written = perSourceLastSyncedAtOf(harness.registry, first);
       expect(written).toBeDefined();
       await new Promise((resolve) => setTimeout(resolve, 20));
       // A fresh package instance builds again, reusing the stored vectors.
-      const second = (await compileFcjFixture()).pkg as Package;
+      const second = (await compilePerSourceFixture()).pkg as Package;
       await untilSemantic(harness.handlerFor(second), request);
-      expect(fcjLastSyncedAtOf(harness.registry, second)).toBe(written);
+      expect(perSourceLastSyncedAtOf(harness.registry, second)).toBe(written);
    });
 
    it("has no last sync time before any vector is written", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       expect(
-         fcjLastSyncedAtOf(harness.registry, pkg as Package),
+         perSourceLastSyncedAtOf(harness.registry, pkg as Package),
       ).toBeUndefined();
    });
 
    it("says lexical, not semantic, when no embedding provider is configured", async () => {
       _setEmbeddingProviderForTests(null);
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const { payload } = await pollFor(
          () =>
             callPayload(harness.handlerFor(pkg), {
@@ -241,16 +246,16 @@ describe("the search engine", () => {
          (out) => out.payload.retrieval !== "indexing",
          5_000,
       );
-      expect(payload.engine).toBe("fcj");
+      expect(payload.engine).toBe("per-source");
       expect(payload.retrieval).toBe("lexical");
       expect(payload.returned).toBeGreaterThan(0);
    });
 
    it("ranks named queries alone for a query target", async () => {
       _setEmbeddingProviderForTests(null);
-      const { pkg } = await compileFcjFixture(
+      const { pkg } = await compilePerSourceFixture(
          {
-            "shop.malloy": `${FCJ_FILES["shop.malloy"]}
+            "shop.malloy": `${PER_SOURCE_FILES["shop.malloy"]}
 #(doc) Fulfilled order revenue, month by month.
 query: monthly_fulfilled_revenue is orders -> {
   group_by: start_date.month
@@ -280,7 +285,7 @@ query: monthly_fulfilled_revenue is orders -> {
    });
 
    it("answers a listing from the package's entity index, not from the engine", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       const { payload } = await callPayload(handler, {
          search_targets: [{ target_type: "source" }],
@@ -315,7 +320,7 @@ query: monthly_fulfilled_revenue is orders -> {
       });
       harness.registry.chat.override(chat.model);
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -329,7 +334,7 @@ query: monthly_fulfilled_revenue is orders -> {
          const before = chat.prompts.length;
          const { payload } = await callPayload(handler, request, full);
          const sent = chat.prompts.slice(before);
-         const kept = payload.retrieval_trace_full.fcj.group.kept;
+         const kept = payload.retrieval_trace_full.perSource.group.kept;
          expect(kept.length).toBeGreaterThan(1);
          expect(kept.length).toBeLessThanOrEqual(7);
          // One pick call per kept source, and one ordering call.
@@ -351,7 +356,7 @@ query: monthly_fulfilled_revenue is orders -> {
             "rerank",
             "format",
          ]);
-         const rerank = payload.retrieval_trace_full.fcj.rerank;
+         const rerank = payload.retrieval_trace_full.perSource.rerank;
          expect(rerank).toMatchObject({ mode: "judged", order: "ordered" });
          // Served in the ordering call's order: box 4's, reversed (less any
          // source whose pick was empty).
@@ -374,7 +379,7 @@ query: monthly_fulfilled_revenue is orders -> {
       });
       harness.registry.chat.override(chat.model);
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -389,12 +394,14 @@ query: monthly_fulfilled_revenue is orders -> {
          expect(payload.warnings[0]).toStartWith(
             "The final ranking step was unavailable, so these results are the top few search matches without it.",
          );
-         expect(payload.retrieval_trace_full.fcj.rerank.mode).toBe("degraded");
+         expect(payload.retrieval_trace_full.perSource.rerank.mode).toBe(
+            "degraded",
+         );
          // The typed signal a client branches on, not the warning's text.
          expect(payload.ranking).toBe("search");
          // Two attempts per pick call.
          expect(
-            payload.retrieval_trace_full.fcj.rerank.calls.every(
+            payload.retrieval_trace_full.perSource.rerank.calls.every(
                (c: { attempts: number; outcome: string }) =>
                   c.attempts === 2 && c.outcome === "failed",
             ),
@@ -404,7 +411,7 @@ query: monthly_fulfilled_revenue is orders -> {
       }
    });
    it("carries the stale-package note on a ranked answer", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(
          pkg,
          new Map([
@@ -454,7 +461,7 @@ query: monthly_fulfilled_revenue is orders -> {
             }) as typeof fetch,
          ),
       );
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       const request = {
          search_targets: [
@@ -478,7 +485,7 @@ query: monthly_fulfilled_revenue is orders -> {
          concurrency: 1,
       });
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -500,7 +507,7 @@ query: monthly_fulfilled_revenue is orders -> {
    });
 });
 
-describe("fcj request deadline", () => {
+describe("perSource request deadline", () => {
    it("answers every target as unresolved, naming a narrower scope, when the search runs out of time", async () => {
       const reply = JSON.stringify({
          picks: [{ target: 1, candidates: [1] }],
@@ -513,7 +520,7 @@ describe("fcj request deadline", () => {
       );
       harness.registry.chat.override(chat.model);
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -571,7 +578,7 @@ describe("fcj request deadline", () => {
       };
       harness.registry.chat.override(hanging);
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -610,7 +617,7 @@ describe("fcj request deadline", () => {
       };
       harness.registry.chat.override(hanging);
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -651,7 +658,7 @@ describe("fcj request deadline", () => {
          },
       });
       try {
-         const { pkg } = await compileFcjFixture();
+         const { pkg } = await compilePerSourceFixture();
          const handler = harness.handlerFor(pkg);
          const request = {
             search_targets: [
@@ -724,11 +731,11 @@ const stageNames = (p: Payload) => p.retrieval_trace.stages.map((s) => s.name);
 const entityIds = (p: Payload) =>
    p.sources.flatMap((s) => (s.entities ?? []).map((e) => e.entity_id));
 
-describe("fcj paging", () => {
+describe("perSource paging", () => {
    /** A ready handler and the complete result, all on one page. */
    async function ready() {
       harness.registry.heldResults.clear();
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       const call = async (extra: Record<string, unknown>) =>
          (
@@ -820,7 +827,7 @@ describe("fcj paging", () => {
 
    it("pages one source's fields with entity_offset, past the cap a caller cannot raise", async () => {
       await ready();
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const listing = (limit: number, entity_offset?: number) =>
          callPayload(harness.handlerFor(pkg), {
             search_targets: [{ target_type: "dimension" }],
@@ -866,10 +873,12 @@ describe("fcj paging", () => {
 describe("a package removed while its index builds", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
-   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   afterAll(
+      () => (harness.registry.valueFetcherOverride = perSourceValueFetcher),
+   );
 
    it("stops the build, keeps no state, and leaves no stored value behind", async () => {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       let served: unknown = pkg;
       const environment = {
          getPackage: async () => pkg,
@@ -886,9 +895,9 @@ describe("a package removed while its index builds", () => {
          asked.push(req.source);
          // The package is deleted during its first value read.
          served = undefined;
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
-      kickFcjBuild({
+      kickPerSourceBuild({
          registry: harness.registry,
          environmentStore: store,
          catalog: { getDuckDbConnection: () => harness.db },
@@ -898,7 +907,8 @@ describe("a package removed while its index builds", () => {
       });
       expect(
          await pollUntil(
-            () => fcjStateOf(harness.registry, pkg as Package) === undefined,
+            () =>
+               perSourceStateOf(harness.registry, pkg as Package) === undefined,
             5_000,
          ),
       ).toBe(true);
@@ -916,7 +926,9 @@ describe("a package removed while its index builds", () => {
 describe("a package replaced while its index builds", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
-   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   afterAll(
+      () => (harness.registry.valueFetcherOverride = perSourceValueFetcher),
+   );
 
    /** Rows per engine table for the fixture package. */
    async function rowCounts(): Promise<Record<string, number>> {
@@ -931,17 +943,17 @@ describe("a package replaced while its index builds", () => {
    }
 
    it("leaves the stored rows the replacement shares, and the replacement reuses them", async () => {
-      const first = await compileFcjFixture();
-      const second = await compileFcjFixture();
+      const first = await compilePerSourceFixture();
+      const second = await compilePerSourceFixture();
       // The replacement that finally builds changes one field's doc, so a
       // kept row must be refused where its input changed.
-      const edited = FCJ_FILES["reports.malloy"]!.replace(
+      const edited = PER_SOURCE_FILES["reports.malloy"]!.replace(
          "#(doc) Number of races.",
          "#(doc) Number of races run.",
       );
-      expect(edited).not.toBe(FCJ_FILES["reports.malloy"]);
-      const third = await compileFcjFixture({
-         ...FCJ_FILES,
+      expect(edited).not.toBe(PER_SOURCE_FILES["reports.malloy"]);
+      const third = await compilePerSourceFixture({
+         ...PER_SOURCE_FILES,
          "reports.malloy": edited,
       });
       let served: unknown = first.pkg;
@@ -956,7 +968,7 @@ describe("a package replaced while its index builds", () => {
          peekEnvironment: () => environment as unknown as Environment,
       };
       const kick = (pkg: unknown) =>
-         kickFcjBuild({
+         kickPerSourceBuild({
             registry: harness.registry,
             environmentStore: store,
             catalog: { getDuckDbConnection: () => harness.db },
@@ -967,7 +979,8 @@ describe("a package replaced while its index builds", () => {
       const ready = (pkg: unknown) =>
          pollUntil(
             () =>
-               fcjStateOf(harness.registry, pkg as Package)?.status === "ready",
+               perSourceStateOf(harness.registry, pkg as Package)?.status ===
+               "ready",
             10_000,
          );
 
@@ -992,18 +1005,18 @@ describe("a package replaced while its index builds", () => {
       served = second.pkg;
       harness.registry.valueFetcherOverride = async (req) => {
          served = third.pkg;
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       kick(second.pkg);
       expect(
          await pollUntil(
             () =>
-               fcjStateOf(harness.registry, second.pkg as Package) ===
+               perSourceStateOf(harness.registry, second.pkg as Package) ===
                undefined,
             10_000,
          ),
       ).toBe(true);
-      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      harness.registry.valueFetcherOverride = perSourceValueFetcher;
       // Every stored row is still there: the stopped build deleted none.
       expect(await rowCounts()).toEqual(before);
 
@@ -1024,7 +1037,7 @@ describe("a package replaced while its index builds", () => {
       const old = await hashes();
       kick(third.pkg);
       expect(await ready(third.pkg)).toBe(true);
-      const state = fcjStateOf(harness.registry, third.pkg as Package);
+      const state = perSourceStateOf(harness.registry, third.pkg as Package);
       const report = state?.status === "ready" ? state.index.report : undefined;
       const now = await hashes();
       const changed = [...now.keys()].filter((k) => old.get(k) !== now.get(k));
@@ -1037,11 +1050,13 @@ describe("a package replaced while its index builds", () => {
 
 describe("a versioned package republished while its index builds", () => {
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
-   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   afterAll(
+      () => (harness.registry.valueFetcherOverride = perSourceValueFetcher),
+   );
 
    it("keeps the stored rows while the package has a latest version, even one not loaded yet", async () => {
-      const first = await compileFcjFixture();
-      const second = await compileFcjFixture();
+      const first = await compilePerSourceFixture();
+      const second = await compilePerSourceFixture();
       let served: unknown = first.pkg;
       let latest: string | null = "1.0.0";
       const environment = {
@@ -1056,7 +1071,7 @@ describe("a versioned package republished while its index builds", () => {
          peekEnvironment: () => environment as unknown as Environment,
       };
       const kick = (pkg: unknown) =>
-         kickFcjBuild({
+         kickPerSourceBuild({
             registry: harness.registry,
             environmentStore: store,
             catalog: { getDuckDbConnection: () => harness.db },
@@ -1072,7 +1087,8 @@ describe("a versioned package republished while its index builds", () => {
          ).length;
       const dropped = (pkg: unknown) =>
          pollUntil(
-            () => fcjStateOf(harness.registry, pkg as Package) === undefined,
+            () =>
+               perSourceStateOf(harness.registry, pkg as Package) === undefined,
             10_000,
          );
 
@@ -1080,8 +1096,8 @@ describe("a versioned package republished while its index builds", () => {
       expect(
          await pollUntil(
             () =>
-               fcjStateOf(harness.registry, first.pkg as Package)?.status ===
-               "ready",
+               perSourceStateOf(harness.registry, first.pkg as Package)
+                  ?.status === "ready",
             10_000,
          ),
       ).toBe(true);
@@ -1097,7 +1113,7 @@ describe("a versioned package republished while its index builds", () => {
       harness.registry.valueFetcherOverride = async (req) => {
          served = undefined;
          latest = "2.0.0";
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       kick(second.pkg);
       expect(await dropped(second.pkg)).toBe(true);
@@ -1108,7 +1124,7 @@ describe("a versioned package republished while its index builds", () => {
       harness.registry.valueFetcherOverride = async (req) => {
          served = undefined;
          latest = null;
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       await harness.db.run(
          "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
@@ -1117,13 +1133,15 @@ describe("a versioned package republished while its index builds", () => {
       kick(first.pkg);
       expect(await dropped(first.pkg)).toBe(true);
       expect(await count()).toBe(0);
-      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      harness.registry.valueFetcherOverride = perSourceValueFetcher;
    });
 });
 
 describe("a replaced build that finishes as its name is deleted", () => {
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
-   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   afterAll(
+      () => (harness.registry.valueFetcherOverride = perSourceValueFetcher),
+   );
 
    /**
     * Build once, then build a package that is replaced while it reads values,
@@ -1136,8 +1154,8 @@ describe("a replaced build that finishes as its name is deleted", () => {
          latestOf: () => Promise<string | null>;
       }) => void,
    ): Promise<{ stored: number; after: number }> {
-      const first = await compileFcjFixture();
-      const second = await compileFcjFixture();
+      const first = await compilePerSourceFixture();
+      const second = await compilePerSourceFixture();
       let served: unknown = first.pkg;
       const env = {
          deleting: false,
@@ -1156,7 +1174,7 @@ describe("a replaced build that finishes as its name is deleted", () => {
          peekEnvironment: () => environment as unknown as Environment,
       };
       const kick = (pkg: unknown) =>
-         kickFcjBuild({
+         kickPerSourceBuild({
             registry: harness.registry,
             environmentStore: store,
             catalog: { getDuckDbConnection: () => harness.db },
@@ -1174,8 +1192,8 @@ describe("a replaced build that finishes as its name is deleted", () => {
       expect(
          await pollUntil(
             () =>
-               fcjStateOf(harness.registry, first.pkg as Package)?.status ===
-               "ready",
+               perSourceStateOf(harness.registry, first.pkg as Package)
+                  ?.status === "ready",
             10_000,
          ),
       ).toBe(true);
@@ -1187,18 +1205,18 @@ describe("a replaced build that finishes as its name is deleted", () => {
       harness.registry.valueFetcherOverride = async (req) => {
          served = undefined;
          whileReading(env);
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       kick(second.pkg);
       expect(
          await pollUntil(
             () =>
-               fcjStateOf(harness.registry, second.pkg as Package) ===
+               perSourceStateOf(harness.registry, second.pkg as Package) ===
                undefined,
             10_000,
          ),
       ).toBe(true);
-      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      harness.registry.valueFetcherOverride = perSourceValueFetcher;
       return { stored, after: await count() };
    }
 
@@ -1262,66 +1280,6 @@ describe("a vector sync that stops", () => {
    });
 });
 
-describe("a cached index-time step that stops", () => {
-   // Answers every item of a batch with one question.
-   const chat = {
-      provider: "openai",
-      model: "stub",
-      completeJson: async <T>(req: {
-         prompt: string;
-         validate: (v: unknown) => T;
-      }) => {
-         const count = req.prompt
-            .split("\n")
-            .filter((l) => /^\d+\./.test(l)).length;
-         const results = Array.from({ length: count }, (_, i) => ({
-            index: i + 1,
-            questions: ["q"],
-         }));
-         return { value: req.validate({ results }) };
-      },
-   } as unknown as ChatModel;
-   const run = (keys: string[], shouldStop?: () => boolean) =>
-      generateCached<string[]>({
-         db: harness.db,
-         table: "node_questions",
-         environmentName: "env",
-         packageName: "cache-stop",
-         items: keys.map((k) => ({ key: k, inputHash: k, line: k })),
-         chat,
-         instructions: "i",
-         render: (lines) => lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
-         validate: (value, count) => {
-            const out = new Map<number, string[]>();
-            for (const r of (value as { results: { index: number }[] }).results)
-               if (r.index <= count) out.set(r.index, ["q"]);
-            return out;
-         },
-         batchSize: 10,
-         concurrency: 1,
-         maxTokensPerItem: 10,
-         budget: new SyncRequestBudget(10),
-         ...(shouldStop ? { shouldStop } : {}),
-      });
-   const keys = async () =>
-      (
-         await harness.db.all<{ item_key: string }>(
-            "SELECT item_key FROM node_questions WHERE environment_name = 'env' AND package_name = 'cache-stop' ORDER BY item_key",
-         )
-      ).map((r) => r.item_key);
-   afterAll(() => deleteEngineRows(harness.db, "env", "cache-stop"));
-
-   it("deletes no stored item it lacks, and a running one does", async () => {
-      await run(["a", "b"]);
-      expect(await keys()).toEqual(["a", "b"]);
-      // A stopping build with an older item set must not delete b.
-      await run(["a"], () => true);
-      expect(await keys()).toEqual(["a", "b"]);
-      await run(["a"]);
-      expect(await keys()).toEqual(["a"]);
-   });
-});
-
 describe("a bind that serves new data", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
@@ -1333,7 +1291,9 @@ describe("a bind that serves new data", () => {
          await harness.registry.embeddingSyncQueue.idle();
       }
    });
-   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+   afterAll(
+      () => (harness.registry.valueFetcherOverride = perSourceValueFetcher),
+   );
    const ask = {
       search_targets: [
          { target_type: "measure", search_text: "number of flights" },
@@ -1347,7 +1307,7 @@ describe("a bind that serves new data", () => {
     * counts each source's reads, waiting on `gate` while it is set.
     */
    async function bound() {
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const generation = { now: "g1" };
       (pkg as Record<string, unknown>).materialization = () => ({
          indexedDataIdentity: (f: { sourceName: string }) =>
@@ -1360,7 +1320,7 @@ describe("a bind that serves new data", () => {
             reads[req.source] += 1;
          }
          await control.gate;
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       const environment = {
          getPackage: async () => pkg,
@@ -1379,7 +1339,7 @@ describe("a bind that serves new data", () => {
       };
       const landed = () =>
          pollUntil(() => {
-            const state = fcjStateOf(harness.registry, pkg as Package);
+            const state = perSourceStateOf(harness.registry, pkg as Package);
             return state?.status === "ready" && !state.rebuilding;
          }, 5_000);
       return { pkg, generation, reads, control, args, landed };
@@ -1414,19 +1374,19 @@ describe("a bind that serves new data", () => {
       try {
          await untilSemantic(harness.handlerFor(pkg), ask);
          expect(reads).toEqual({ cities: 1, flights: 1 });
-         const state = fcjStateOf(harness.registry, pkg as Package);
+         const state = perSourceStateOf(harness.registry, pkg as Package);
          const dueAt =
             state?.status === "ready" ? state.valuesDueAt : undefined;
          expect(dueAt).toBe(start + 3_600_000);
 
          // Not due yet: a request rebuilds nothing.
-         kickFcjBuild(args);
+         kickPerSourceBuild(args);
          expect(await landed()).toBe(true);
          expect(reads).toEqual({ cities: 1, flights: 1 });
 
          // Past the window: the next request reads the live dimension again.
          setSystemTime(new Date(start + 3_600_000 + 1));
-         kickFcjBuild(args);
+         kickPerSourceBuild(args);
          expect(await landed()).toBe(true);
          expect(reads).toEqual({ cities: 1, flights: 2 });
       } finally {
@@ -1437,7 +1397,7 @@ describe("a bind that serves new data", () => {
    it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {
       const { pkg, generation, reads, args } = await bound();
       await untilSemantic(harness.handlerFor(pkg), ask);
-      const before = fcjStateOf(harness.registry, pkg as Package);
+      const before = perSourceStateOf(harness.registry, pkg as Package);
       generation.now = "g2";
       // Asked with the package's indexed dimensions.
       const asked: unknown[] = [];
@@ -1452,20 +1412,20 @@ describe("a bind that serves new data", () => {
       });
       const retrieval = (
          pkg as { getRetrievalSettings: () => unknown }
-      ).getRetrievalSettings() as { fcj: Record<string, unknown> };
+      ).getRetrievalSettings() as { perSource: Record<string, unknown> };
       (pkg as Record<string, unknown>).getRetrievalSettings = () => ({
          ...retrieval,
-         fcj: { ...retrieval.fcj, values: false },
+         perSource: { ...retrieval.perSource, values: false },
       });
       refreshValuesAfterBind(args, () => true);
-      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(perSourceStateOf(harness.registry, pkg as Package)).toBe(before);
       expect(reads).toEqual({ cities: 1, flights: 1 });
    });
 
    it("does nothing when the operator turned value search off", async () => {
       const { pkg, generation, reads, args } = await bound();
       await untilSemantic(harness.handlerFor(pkg), ask);
-      const before = fcjStateOf(harness.registry, pkg as Package);
+      const before = perSourceStateOf(harness.registry, pkg as Package);
       generation.now = "g2";
       let asked = false;
       const config = loadedRetrievalConfig();
@@ -1476,7 +1436,7 @@ describe("a bind that serves new data", () => {
          setRetrievalConfig(config);
       }
       expect(asked).toBe(false);
-      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(before);
+      expect(perSourceStateOf(harness.registry, pkg as Package)).toBe(before);
       expect(reads).toEqual({ cities: 1, flights: 1 });
    });
 
@@ -1484,7 +1444,7 @@ describe("a bind that serves new data", () => {
       const { generation, reads, control, args, landed } = await bound();
       let open = () => {};
       control.gate = new Promise((resolve) => (open = resolve));
-      kickFcjBuild(args);
+      kickPerSourceBuild(args);
       expect(
          await pollUntil(() => reads.cities + reads.flights > 0, 5_000),
       ).toBe(true);
@@ -1506,7 +1466,7 @@ describe("a bind that serves new data", () => {
     * old index serving, due again after `waitMs`.
     */
    function failedRebuild(pkg: unknown, waitMs: number) {
-      const state = fcjStateOf(harness.registry, pkg as Package);
+      const state = perSourceStateOf(harness.registry, pkg as Package);
       if (state?.status !== "ready") throw new Error("not ready");
       harness.registry.engineStates.set(pkg as Package, {
          ...state,
@@ -1514,7 +1474,7 @@ describe("a bind that serves new data", () => {
          rebuildFailures: 1,
          rebuildError: "the provider failed",
       });
-      return fcjStateOf(harness.registry, pkg as Package);
+      return perSourceStateOf(harness.registry, pkg as Package);
    }
 
    it("waits out a failed rebuild's cool-down, then reads the new data once it is due", async () => {
@@ -1526,13 +1486,13 @@ describe("a bind that serves new data", () => {
       // The bind lands inside the cool-down: nothing is built.
       generation.now = "g2";
       refreshValuesAfterBind(args, () => true);
-      expect(fcjStateOf(harness.registry, pkg as Package)).toBe(waiting);
+      expect(perSourceStateOf(harness.registry, pkg as Package)).toBe(waiting);
       expect(reads).toEqual({ cities: 1, flights: 1 });
 
       // Once it is due, the rebuild reads the dimension whose data changed.
       setSystemTime(new Date(Date.now() + PROVIDER_FAILURE_COOLDOWN_MS + 1));
       try {
-         kickFcjBuild(args);
+         kickPerSourceBuild(args);
       } finally {
          setSystemTime();
       }
@@ -1557,7 +1517,7 @@ describe("a value read the server refused", () => {
    const CITY = "dimension:cities@travel.malloy:city";
    /** The fixture's Package is typed unknown; the state is keyed by it. */
    const stateOf = (pkg: unknown) =>
-      fcjStateOf(harness.registry, pkg as Package);
+      perSourceStateOf(harness.registry, pkg as Package);
    const ask = {
       search_targets: [
          { target_type: "measure", search_text: "number of flights" },
@@ -1577,7 +1537,7 @@ describe("a value read the server refused", () => {
                );
             }
          }
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
       return { reads, fetcher };
    };
@@ -1611,13 +1571,13 @@ describe("a value read the server refused", () => {
 
    afterAll(() => {
       setSystemTime();
-      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      harness.registry.valueFetcherOverride = perSourceValueFetcher;
    });
 
    it("serves without the values, then reads them again after the cool-down when the first read failed", async () => {
       const { reads, fetcher } = refusing(1);
       harness.registry.valueFetcherOverride = fetcher;
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       await untilSemantic(handler, ask);
 
@@ -1658,7 +1618,7 @@ describe("a value read the server refused", () => {
    it("keeps serving, reads only the failed dimension again, and doubles the wait each time it fails", async () => {
       const { reads, fetcher } = refusing(Number.POSITIVE_INFINITY);
       harness.registry.valueFetcherOverride = fetcher;
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       await untilSemantic(handler, ask);
       expect(reads).toEqual({ city: 1, flights: 1 });
@@ -1700,9 +1660,9 @@ describe("a value read the server refused", () => {
             reads += 1;
             return { values: [], truncated: false };
          }
-         return fcjValueFetcher(req);
+         return perSourceValueFetcher(req);
       };
-      const { pkg } = await compileFcjFixture();
+      const { pkg } = await compilePerSourceFixture();
       const handler = harness.handlerFor(pkg);
       await untilSemantic(handler, ask);
       const state = stateOf(pkg);
@@ -1720,7 +1680,7 @@ describe("a value read the server refused", () => {
 
 describe("inScope with sources the caller may not see", () => {
    it("leaves out every node of a dropped source, in each file it resolves in, and nothing else", async () => {
-      const { catalog } = await compileFcjFixture();
+      const { catalog } = await compilePerSourceFixture();
       const request = {
          environmentName: "env",
          packageName: "fixture",
@@ -1744,7 +1704,7 @@ describe("inScope with sources the caller may not see", () => {
 
 describe("inScope under a model_path scope", () => {
    it("admits only the nodes that resolve in the named model file", async () => {
-      const { catalog } = await compileFcjFixture();
+      const { catalog } = await compilePerSourceFixture();
       const allow = inScope(
          {
             environmentName: "env",
@@ -1784,20 +1744,26 @@ describe("a package's retrieval settings reach box 5", () => {
          });
       });
 
-   it("sends no chat call when the package sets retrieval.fcj.judge to false, and answers unjudged with no warning", async () => {
+   it("sends no chat call when the package sets retrieval.perSource.judge to false, and answers unjudged with no warning", async () => {
       const chat = picksFirst();
       harness.registry.chat.override(chat.model);
       try {
-         const { pkg } = await compileFcjFixture(FCJ_FILES, FCJ_IMPORTS, {
-            prompts: {},
-            fcj: { ...DEFAULT_FCJ_SETTINGS, judge: false },
-         });
+         const { pkg } = await compilePerSourceFixture(
+            PER_SOURCE_FILES,
+            PER_SOURCE_IMPORTS,
+            {
+               prompts: {},
+               perSource: { ...DEFAULT_PER_SOURCE_SETTINGS, judge: false },
+            },
+         );
          const handler = harness.handlerFor(pkg);
          await pollUntilBuilt(handler, ask);
          const before = chat.prompts.length;
          const { payload } = await callPayload(handler, ask, full);
          expect(chat.prompts.length).toBe(before);
-         expect(payload.retrieval_trace_full.fcj.rerank.mode).toBe("unjudged");
+         expect(payload.retrieval_trace_full.perSource.rerank.mode).toBe(
+            "unjudged",
+         );
          expect(payload.sources.length).toBeGreaterThan(0);
          expect(payload.warnings ?? []).toEqual([]);
       } finally {
@@ -1810,9 +1776,15 @@ describe("a package's retrieval settings reach box 5", () => {
       harness.registry.chat.override(chat.model);
       try {
          const text = "This package's own judge instructions: prefer flights.";
-         const { pkg } = await compileFcjFixture(FCJ_FILES, FCJ_IMPORTS, {
-            prompts: { judge: { path: "prompts/judge.md", text, hash: "h" } },
-         });
+         const { pkg } = await compilePerSourceFixture(
+            PER_SOURCE_FILES,
+            PER_SOURCE_IMPORTS,
+            {
+               prompts: {
+                  judge: { path: "prompts/judge.md", text, hash: "h" },
+               },
+            },
+         );
          const handler = harness.handlerFor(pkg);
          await pollUntilBuilt(handler, ask);
          const before = chat.prompts.length;
@@ -1835,7 +1807,7 @@ describe("box 4 under the request's scope", () => {
       // through `port`. Pinned to airport_name, the scope admits trips'
       // own field, not port.airport_name: box 4 must read box 1's scope,
       // not an allow-all one.
-      const { pkg } = await compileFcjFixture(
+      const { pkg } = await compilePerSourceFixture(
          {
             "m.malloy": `
 source: airports is duckdb.sql("select 'DEN' as code, 'Denver Intl' as airport_name") extend {
@@ -1863,7 +1835,7 @@ source: trips is duckdb.sql("select 1 as id, 'DEN' as port_code, 'Denver' as air
          ],
       };
       const { payload } = await untilSemantic(handler, ask, full);
-      const kept = payload.retrieval_trace_full.fcj.group.kept as Array<{
+      const kept = payload.retrieval_trace_full.perSource.group.kept as Array<{
          source: string;
          offers: Record<string, Array<{ id: string }>>;
       }>;

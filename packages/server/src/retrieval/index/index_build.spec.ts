@@ -12,229 +12,25 @@ import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_setti
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
 import { setRetrievalConfig } from "../config";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
-   compileFcjFixture,
+   compilePerSourceFixture,
    openTempDb,
-   type FcjFixture,
-} from "../../test_helpers/fcj_fixture";
-import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
+   type PerSourceFixture,
+} from "../../test_helpers/per_source_fixture";
+import { perSourceValueFetcher } from "../../test_helpers/per_source_index_fixture";
 import {
-   numberedLines,
    scriptedChat,
    stubEmbeddingProvider,
 } from "../../test_helpers/get_context_llm_harness";
 import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
-import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
-import { buildFcjIndex } from "./index_build";
+import { buildPerSourceIndex } from "./index_build";
 import { callerKeyOf, lockedSourcesFor } from "./values_index";
-import { KeywordIndex, stem, terms } from "./keyword";
+import { KeywordIndex, FIELD_KEYWORD_WEIGHTS, stem, terms } from "./keyword";
 import { VectorSyncError, type VectorProgress } from "./vectors";
 import { SyncRequestBudget } from "../llm/llm_calls";
-
-describe("doc parts by rules", () => {
-   it("keeps a one-sentence doc whole", () => {
-      expect(splitDocByRules("City name.")).toEqual({
-         what: "City name.",
-         values: [],
-         rules: [],
-         examples: [],
-      });
-   });
-
-   it("takes a rule out of what the field is", () => {
-      expect(
-         splitDocByRules(
-            "Order amount in dollars. Exclude test orders when summing.",
-         ),
-      ).toEqual({
-         what: "Order amount in dollars.",
-         values: [],
-         rules: ["Exclude test orders when summing."],
-         examples: [],
-      });
-   });
-
-   it("reads a value list and an example query", () => {
-      expect(
-         splitDocByRules(
-            "Sales channel of the order. Values: DTC, B2B or Amazon. Example: run: orders -> { group_by: channel }",
-         ),
-      ).toEqual({
-         what: "Sales channel of the order.",
-         values: ["DTC", "B2B", "Amazon"],
-         rules: [],
-         examples: ["Example: run: orders -> { group_by: channel }"],
-      });
-   });
-
-   it("keeps the first sentence when every sentence is a rule", () => {
-      expect(
-         splitDocByRules("Never sum this. Always filter by region first."),
-      ).toEqual({
-         what: "Never sum this.",
-         values: [],
-         rules: ["Never sum this.", "Always filter by region first."],
-         examples: [],
-      });
-   });
-
-   it("keeps a link, a quoted value and Malloy code inside their sentence", () => {
-      const example = 'Example: run: orders -> { where: country = "U.S." }';
-      expect(splitDocByRules(`Amount. ${example}`)).toEqual({
-         what: "Amount.",
-         values: [],
-         rules: [],
-         examples: [example],
-      });
-      expect(splitDocByRules('Channel. Values: "Really? yes", "No".')).toEqual({
-         what: "Channel.",
-         values: ["Really? yes", "No"],
-         rules: [],
-         examples: [],
-      });
-      expect(splitDocByRules("Link to https://example.com/?q=x.").what).toBe(
-         "Link to https://example.com/?q=x.",
-      );
-   });
-
-   it("does not read a prose colon as a list", () => {
-      expect(
-         listItems("Note: the amount is gross of tax and of shipping fees"),
-      ).toEqual([]);
-      expect(listItems("One of Gold, Silver, Bronze.")).toEqual([
-         "Gold",
-         "Silver",
-         "Bronze",
-      ]);
-   });
-});
-
-describe("doc parts by the model", () => {
-   let db: DuckDBConnection;
-   let close: () => Promise<void>;
-   beforeEach(async () => {
-      ({ db, close } = await openTempDb(createCatalogTables));
-   });
-   afterEach(async () => close());
-
-   const docs = [
-      "Order amount in dollars. Exclude test orders when summing.",
-      "City name.",
-   ];
-
-   it("preserves ASCII admission and uses Unicode for non-ASCII docs", async () => {
-      const sent = [
-         "Bestellbetrag in Euro. Über alle Währungen nie summieren.",
-         "Importe del pedido. ¿Incluye impuestos?",
-         "Сумма заказа в рублях. Исключайте тестовые заказы.",
-         "Ποσό παραγγελίας. Εξαιρέστε τις δοκιμαστικές παραγγελίες.",
-         "注文金額です。テスト注文は除外してください。",
-         "مبلغ الطلب. استبعد طلبات الاختبار.",
-         '"注文金額です。" "テスト注文は除外してください。"',
-         "Сумма заказа. **Исключайте тестовые заказы.**",
-         // A control: `sentencesOf` already finds two sentences here.
-         "Amount. (exclude test orders.)",
-         // Known limitation of the per-doc non-ASCII guard.
-         "Größe laut https://example.com/?q=x.",
-      ];
-      const notSent = [
-         "Сумма заказа в рублях.",
-         "注文金額です。",
-         // One sentence under the fixed "en" locale: Greek's ends one at ";".
-         "Ποσό παραγγελίας; Εξαιρέστε τις δοκιμαστικές.",
-         // Unicode ends a sentence inside each of these ASCII docs.
-         "Link to https://example.com/?q=x.",
-         'Example: run: orders -> { where: country = "U.S." }',
-         "Uses a ?? b as default",
-         "Run: orders -> { group_by: a; aggregate: b }",
-      ];
-      const chat = scriptedChat((prompt) =>
-         JSON.stringify({
-            results: numberedLines(prompt).map(([index, what]) => ({
-               index,
-               what,
-            })),
-         }),
-      );
-      const out = await resolveDocParts({
-         docs: [...sent, ...notSent],
-         llm: {
-            db,
-            environmentName: "env",
-            packageName: "p",
-            chat: chat.model,
-            instructions: "split",
-            concurrency: 1,
-            budget: new SyncRequestBudget(10),
-         },
-      });
-      expect(
-         chat.prompts.flatMap((p) => numberedLines(p).map(([, line]) => line)),
-      ).toEqual(sent);
-      expect(out.longDocs).toBe(sent.length);
-   });
-
-   it("sends only multi-sentence docs, keeps the reply, and reuses it on the next build", async () => {
-      const chat = scriptedChat((prompt) => {
-         expect(numberedLines(prompt)).toEqual([
-            [1, "Order amount in dollars. Exclude test orders when summing."],
-         ]);
-         return JSON.stringify({
-            results: [
-               {
-                  index: 1,
-                  what: "Order amount in dollars.",
-                  values: [],
-                  rules: ["Exclude test orders when summing."],
-                  examples: [],
-               },
-            ],
-         });
-      });
-      const llm = {
-         db,
-         environmentName: "env",
-         packageName: "p",
-         chat: chat.model,
-         instructions: "split",
-         concurrency: 2,
-         budget: new SyncRequestBudget(10),
-      };
-      const first = await resolveDocParts({ docs, llm });
-      expect(first.longDocs).toBe(1);
-      expect(first.byModel).toBe(1);
-      expect(first.byRules).toBe(0);
-      expect(first.run).toMatchObject({ reused: 0, generated: 1, missing: 0 });
-      const second = await resolveDocParts({ docs, llm });
-      expect(second.run).toMatchObject({ reused: 1, generated: 0, missing: 0 });
-      expect(chat.prompts.length).toBe(1);
-   });
-
-   it("falls back to the rules when the model fails, and says why", async () => {
-      const chat = scriptedChat(() => {
-         throw new Error("vendor down");
-      });
-      const out = await resolveDocParts({
-         docs,
-         llm: {
-            db,
-            environmentName: "env",
-            packageName: "p",
-            chat: chat.model,
-            instructions: "split",
-            concurrency: 1,
-            budget: new SyncRequestBudget(10),
-         },
-      });
-      expect(out.byModel).toBe(0);
-      expect(out.byRules).toBe(1);
-      expect(out.run?.failure).toBeDefined();
-      expect(out.run?.missing).toBe(1);
-   });
-});
 
 describe("keyword index", () => {
    it("splits names the way a person reads them and stems lightly", () => {
@@ -244,11 +40,16 @@ describe("keyword index", () => {
       expect(stem("fulfilled")).toBe("fulfill");
    });
 
-   it("ranks by BM25 within what `allow` admits", () => {
-      const index = new KeywordIndex([
-         { key: "a", text: "flight count: number of flights" },
-         { key: "b", text: "city name of the city" },
-         { key: "c", text: "arrives at: airport the flight lands at" },
+   it("ranks by weighted BM25 within what `allow` admits", () => {
+      // A field's columns: name, name again (the hosted readable name), doc.
+      const field = (key: string, name: string, doc: string) => ({
+         key,
+         columns: [name, name, doc],
+      });
+      const index = new KeywordIndex(FIELD_KEYWORD_WEIGHTS, [
+         field("a", "flight_count", "Number of flights."),
+         field("b", "city", "City name."),
+         field("c", "arrives_at", "Airport the flight lands at."),
       ]);
       const hits = index.search("flights to Denver", () => true);
       expect(hits.map((h) => h.key)).toEqual(["a", "c"]);
@@ -256,26 +57,43 @@ describe("keyword index", () => {
          index.search("flights", (k) => k !== "a").map((h) => h.key),
       ).toEqual(["c"]);
    });
+
+   it("weighs a word in the name above the same word in a doc", () => {
+      const index = new KeywordIndex(FIELD_KEYWORD_WEIGHTS, [
+         {
+            key: "in_doc",
+            columns: ["total", "total", "Sum of the shipping fee."],
+         },
+         {
+            key: "in_name",
+            columns: ["shipping_fee", "shipping_fee", "Money."],
+         },
+      ]);
+      expect(index.search("shipping", () => true).map((h) => h.key)).toEqual([
+         "in_name",
+         "in_doc",
+      ]);
+   });
 });
 
 describe("index build", () => {
-   let fixture: FcjFixture;
+   let fixture: PerSourceFixture;
    let db: DuckDBConnection;
    let close: () => Promise<void>;
    beforeEach(async () => {
-      fixture = await compileFcjFixture();
+      fixture = await compilePerSourceFixture();
       ({ db, close } = await openTempDb(createCatalogTables));
    });
    afterEach(async () => close());
 
-   const build = (llm?: Parameters<typeof buildFcjIndex>[0]["llm"]) =>
-      buildFcjIndex({
+   const build = (llm?: Parameters<typeof buildPerSourceIndex>[0]["llm"]) =>
+      buildPerSourceIndex({
          pkgIndex: fixture.pkgIndex,
          db,
          provider: stubEmbeddingProvider(),
          environmentName: "env",
          packageName: "fixture",
-         settings: DEFAULT_FCJ_SETTINGS,
+         settings: DEFAULT_PER_SOURCE_SETTINGS,
          ...(llm ? { llm } : {}),
       });
 
@@ -288,13 +106,13 @@ describe("index build", () => {
          "dimensions",
          { value: 64 },
       );
-      const again = await buildFcjIndex({
+      const again = await buildPerSourceIndex({
          pkgIndex: fixture.pkgIndex,
          db,
          provider: resized,
          environmentName: "env",
          packageName: "fixture",
-         settings: DEFAULT_FCJ_SETTINGS,
+         settings: DEFAULT_PER_SOURCE_SETTINGS,
       });
       expect(again.report.vectors.reused).toBe(0);
       expect(again.report.vectors.embedded).toBe(first.report.vectors.rows);
@@ -304,49 +122,55 @@ describe("index build", () => {
       const chat = scriptedChat(() => "{}");
       // Source summaries spent the build's whole maxCallsPerSync.
       const budget = new SyncRequestBudget(0);
-      const built = await buildFcjIndex({
+      const built = await buildPerSourceIndex({
          pkgIndex: fixture.pkgIndex,
          db,
          provider: stubEmbeddingProvider(),
          environmentName: "env",
          packageName: "fixture",
-         settings: DEFAULT_FCJ_SETTINGS,
+         settings: DEFAULT_PER_SOURCE_SETTINGS,
          llm: { chat: chat.model, concurrency: 1, maxCallsPerSync: 100 },
          budget,
       });
       expect(chat.prompts).toHaveLength(0);
-      expect(built.report.questions.written).toBe(0);
+      expect(built.report.keyphrases.written).toBe(0);
+      expect(built.report.keyphrases.skipped).toBe(
+         "the per-sync LLM call limit ran out",
+      );
    });
 
-   it("embeds one derived row per node, and reuses every row on a rebuild", async () => {
+   it("embeds one keyphrase row per field and none for a source, and reuses every row on a rebuild", async () => {
       const first = await build();
+      // 43 fields (30 dimensions, 7 measures, 2 views, 4 joins); 8 sources.
       expect(first.report.vectors).toEqual({
-         rows: 51,
-         embedded: 51,
+         rows: 43,
+         embedded: 43,
          reused: 0,
          deleted: 0,
          charsEmbedded: first.report.vectors.charsEmbedded,
          dims: 64,
       });
-      expect(first.report.questions.skipped).toBe("no LLM is configured");
-      expect(first.report.docParts).toEqual({
-         longDocs: 1,
-         byModel: 0,
-         byRules: 1,
-         skipped: "no LLM is configured: split by rules",
-      });
-      // The rule in sales' doc is not in its search text.
-      expect(first.derived.get("measure:orders@shop.malloy:sales")).toBe(
-         "sales: Order amount in dollars. Computed from amount. In orders: One row per order placed in the web shop.",
-      );
       expect(
-         first.parts.get("measure:orders@shop.malloy:sales")?.rules,
-      ).toEqual(["Exclude test orders when summing."]);
+         [...first.vectors.keys()].some((k) => k.startsWith("source:")),
+      ).toBe(false);
+      expect(
+         [...first.vectors.values()].every(
+            (facets) => facets.length === 1 && facets[0]!.facet === "keyphrase",
+         ),
+      ).toBe(true);
+      // With no LLM: a short doc as written; a long one whole, rule included.
+      expect(first.report.keyphrases.skipped).toBe("no LLM is configured");
+      expect(
+         first.keyphrases.get("dimension:orders@shop.malloy:is_fulfilled"),
+      ).toBe("The order has shipped.");
+      expect(first.keyphrases.get("measure:orders@shop.malloy:sales")).toBe(
+         "Order amount in dollars. Exclude test orders when summing.",
+      );
       const second = await build();
       expect(second.report.vectors).toMatchObject({
-         rows: 51,
+         rows: 43,
          embedded: 0,
-         reused: 51,
+         reused: 43,
          deleted: 0,
       });
    });
@@ -359,13 +183,13 @@ describe("index build", () => {
       );
       const seen: VectorProgress[] = [];
       const run = () =>
-         buildFcjIndex({
+         buildPerSourceIndex({
             pkgIndex: fixture.pkgIndex,
             db,
             provider: batched,
             environmentName: "env",
             packageName: "fixture",
-            settings: DEFAULT_FCJ_SETTINGS,
+            settings: DEFAULT_PER_SOURCE_SETTINGS,
             onVectorProgress: (p) => seen.push(p),
          });
       await run();
@@ -374,19 +198,19 @@ describe("index build", () => {
          [0, 0],
          [20, 20],
          [40, 40],
-         [51, 51],
+         [43, 43],
       ]);
       expect(
          new Set(seen.map((p) => `${p.totalRows}/${p.totalEntities}`)),
-      ).toEqual(new Set(["51/51"]));
+      ).toEqual(new Set(["43/43"]));
       seen.length = 0;
       await run();
       expect(seen).toEqual([
          {
-            totalRows: 51,
-            embeddedRows: 51,
-            totalEntities: 51,
-            embeddedEntities: 51,
+            totalRows: 43,
+            embeddedRows: 43,
+            totalEntities: 43,
+            embeddedEntities: 43,
          },
       ]);
    });
@@ -400,13 +224,13 @@ describe("index build", () => {
          throw new Error("Embedding request failed: timed out after 30000ms");
       };
       const build = () =>
-         buildFcjIndex({
+         buildPerSourceIndex({
             pkgIndex: fixture.pkgIndex,
             db,
             provider: failing,
             environmentName: "env",
             packageName: "fixture",
-            settings: DEFAULT_FCJ_SETTINGS,
+            settings: DEFAULT_PER_SOURCE_SETTINGS,
          }).then(
             () => undefined,
             (e: Error) => e,
@@ -414,7 +238,7 @@ describe("index build", () => {
       const err = await build();
       expect(err).toBeInstanceOf(VectorSyncError);
       expect(err!.message).toBe(
-         "The vectors step failed after embedding 0 of 51 new rows (0 reused): " +
+         "The vectors step failed after embedding 0 of 43 new rows (0 reused): " +
             "Embedding request failed: timed out after 30000ms. Each embedding request of up to " +
             "256 rows has a 30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
             "or a 5xx is retried up to 5 attempts. The rows already embedded are stored, so the " +
@@ -437,10 +261,10 @@ describe("index build", () => {
    describe("value vectors", () => {
       afterEach(() => setRetrievalConfig(undefined));
       const withValues = (
-         settings = DEFAULT_FCJ_SETTINGS,
+         settings = DEFAULT_PER_SOURCE_SETTINGS,
          provider = stubEmbeddingProvider(),
       ) =>
-         buildFcjIndex({
+         buildPerSourceIndex({
             pkgIndex: fixture.pkgIndex,
             db,
             provider,
@@ -449,7 +273,7 @@ describe("index build", () => {
             settings,
             valueRead: {
                environmentStore: {} as never,
-               fetcher: fcjValueFetcher,
+               fetcher: perSourceValueFetcher,
             },
          });
       const VALUES = [
@@ -460,7 +284,10 @@ describe("index build", () => {
       ];
 
       it("embeds no stored value when there is no embedding provider, and says why", async () => {
-         const built = await withValues(DEFAULT_FCJ_SETTINGS, null as never);
+         const built = await withValues(
+            DEFAULT_PER_SOURCE_SETTINGS,
+            null as never,
+         );
          expect(built.values.embedded).toBe(0);
          expect(built.report.valueVectors).toMatchObject({
             values: 4,
@@ -518,7 +345,7 @@ describe("index build", () => {
             [...VALUES].sort().map((v) => [v, "value"]),
          );
          // The field rows are untouched by the value rows.
-         expect(first.report.vectors.rows).toBe(51);
+         expect(first.report.vectors.rows).toBe(43);
          const second = await withValues();
          expect(second.report.valueVectors).toMatchObject({
             embedded: 0,
@@ -529,7 +356,7 @@ describe("index build", () => {
 
       it("embeds nothing with valueEmbeddings off", async () => {
          const off = await withValues({
-            ...DEFAULT_FCJ_SETTINGS,
+            ...DEFAULT_PER_SOURCE_SETTINGS,
             valueEmbeddings: false,
          });
          expect(off.report.valueVectors).toEqual({
@@ -539,7 +366,7 @@ describe("index build", () => {
             deleted: 0,
             charsEmbedded: 0,
             ms: 0,
-            skipped: "retrieval.fcj.valueEmbeddings is false",
+            skipped: "retrieval.perSource.valueEmbeddings is false",
          });
          expect(off.values.embedded).toBe(0);
          const rows = await db.all("SELECT * FROM value_embeddings");
@@ -553,8 +380,8 @@ describe("index build", () => {
             if (texts.includes("Boulder")) throw new Error("rate limited");
             return stub.embedBatch(texts, timeoutMs, retry);
          };
-         const built = await withValues(DEFAULT_FCJ_SETTINGS, failing);
-         expect(built.report.vectors.embedded).toBe(51);
+         const built = await withValues(DEFAULT_PER_SOURCE_SETTINGS, failing);
+         expect(built.report.vectors.embedded).toBe(43);
          expect(built.values.embedded).toBe(0);
          expect(built.report.valueVectors.failure).toStartWith(
             "The value vectors step failed after embedding 0 of 4 new rows (0 reused): rate limited.",
@@ -562,44 +389,26 @@ describe("index build", () => {
       });
    });
 
-   it("adds three question rows per field and view when the model writes them", async () => {
+   it("embeds the keyphrase the model writes for a field with a long doc or none", async () => {
       const chat = scriptedChat((prompt) => {
-         if (prompt.includes("<docs>")) {
-            return JSON.stringify({
-               results: numberedLines(prompt).map(([i, line]) => ({
-                  index: i,
-                  what: line.split(". ")[0],
-                  values: [],
-                  rules: [],
-                  examples: [],
-               })),
-            });
-         }
-         return JSON.stringify({
-            results: numberedLines(prompt).map(([i]) => ({
-               index: i,
-               questions: [`how many ${i}?`, `by ${i}?`, `which ${i}?`],
-            })),
-         });
+         const name = /^Field name: (.*)$/m.exec(prompt)?.[1];
+         return JSON.stringify({ keyphrase: `kp ${name}.` });
       });
       const index = await build({
          chat: chat.model,
          concurrency: 2,
          maxCallsPerSync: 100,
       });
-      // 30 dimensions + 7 measures + 2 views get questions; sources and joins do not.
-      expect(index.report.questions).toEqual({
-         nodes: 39,
-         written: 39,
-         reused: 0,
-         missing: 0,
+      expect(index.report.keyphrases).toMatchObject({
+         fields: 43,
+         fromDoc: 12,
+         fallback: 0,
       });
-      expect(index.report.vectors.rows).toBe(51 + 39 * 3);
-      expect(
-         index.vectors
-            .get("measure:flights@travel.malloy:flight_count")
-            ?.map((f) => f.facet),
-      ).toEqual(["derived", "q1", "q2", "q3"]);
+      expect(index.report.keyphrases.written).toBe(31);
+      expect(index.keyphrases.get("measure:orders@shop.malloy:sales")).toBe(
+         "kp sales.",
+      );
+      expect(index.report.vectors.rows).toBe(43);
    });
 });
 
@@ -677,7 +486,7 @@ source: imported_ext is authorized extend {
    it("reads an ungated or lock-only source, keeps a lock-only one's values under its lock, and skips the rest", async () => {
       // Real Models: the compiled sources carry the gates (getSources), which
       // the compiler-only fixture does not.
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-gated-"));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "perSource-gated-"));
       const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
       const models = new Map<string, Model>();
       for (const [file, text] of Object.entries(GATED_FILES)) {
@@ -711,13 +520,13 @@ source: imported_ext is authorized extend {
       const { db, close } = await openTempDb(createCatalogTables);
       const asked: string[] = [];
       try {
-         const built = await buildFcjIndex({
+         const built = await buildPerSourceIndex({
             pkgIndex,
             db,
             provider: stubEmbeddingProvider(),
             environmentName: "env",
             packageName: "fixture",
-            settings: DEFAULT_FCJ_SETTINGS,
+            settings: DEFAULT_PER_SOURCE_SETTINGS,
             valueRead: {
                environmentStore: {} as never,
                fetcher: async (req) => {

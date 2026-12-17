@@ -88,44 +88,6 @@
           "resource_id": {
             "environment": "pin",
             "package": "fixture",
-            "model_path": "reports.malloy",
-            "source": "races"
-          },
-          "one_line_summary": "One row per running race.",
-          "docs": "One row per running race.",
-          "joins": []
-        },
-        "entities": [
-          {
-            "name": "race_count",
-            "entity_type": "measure",
-            "entity_id": "measure:races:race_count",
-            "description": "Number of races.",
-            "data_type": "number",
-            "matched_targets": [
-              {
-                "search_text": "number of flights"
-              }
-            ]
-          },
-          {
-            "name": "start_date",
-            "entity_type": "dimension",
-            "entity_id": "dimension:races:start_date",
-            "data_type": "date",
-            "matched_targets": [
-              {
-                "search_text": "start date"
-              }
-            ]
-          }
-        ]
-      },
-      {
-        "source_info": {
-          "resource_id": {
-            "environment": "pin",
-            "package": "fixture",
             "model_path": "shop.malloy",
             "source": "orders"
           },
@@ -163,6 +125,59 @@
           "resource_id": {
             "environment": "pin",
             "package": "fixture",
+            "model_path": "travel.malloy",
+            "source": "cities"
+          },
+          "one_line_summary": "One row per city in the gazetteer.",
+          "docs": "One row per city in the gazetteer.",
+          "joins": []
+        },
+        "entities": [
+          {
+            "name": "city_count",
+            "entity_type": "measure",
+            "entity_id": "measure:cities:city_count",
+            "description": "Number of cities.",
+            "data_type": "number",
+            "matched_targets": [
+              {
+                "search_text": "number of flights"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "source_info": {
+          "resource_id": {
+            "environment": "pin",
+            "package": "fixture",
+            "model_path": "reports.malloy",
+            "source": "races"
+          },
+          "one_line_summary": "One row per running race.",
+          "docs": "One row per running race.",
+          "joins": []
+        },
+        "entities": [
+          {
+            "name": "start_date",
+            "entity_type": "dimension",
+            "entity_id": "dimension:races:start_date",
+            "data_type": "date",
+            "matched_targets": [
+              {
+                "search_text": "start date"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "source_info": {
+          "resource_id": {
+            "environment": "pin",
+            "package": "fixture",
             "model_path": "shop.malloy",
             "source": "orders_public"
           },
@@ -186,12 +201,12 @@
       }
     ],
     "ranking": "relevance",
-    "total_available": 4,
-    "returned": 4,
+    "total_available": 5,
+    "returned": 5,
     "retrieval": "semantic",
     "retrieval_model": "stub-model@64",
     "judge_model": "off",
-    "engine": "fcj",
+    "engine": "per-source",
     "clusters": [
       {
         "query_from": {
@@ -219,30 +234,6 @@
       },
       {
         "query_from": {
-          "source": "races",
-          "model_path": "reports.malloy"
-        },
-        "sources": [
-          {
-            "source": "races",
-            "joins": []
-          }
-        ],
-        "covers": [
-          0,
-          1
-        ],
-        "picks": {
-          "0": [
-            "measure:races:race_count"
-          ],
-          "1": [
-            "dimension:races:start_date"
-          ]
-        }
-      },
-      {
-        "query_from": {
           "source": "orders",
           "model_path": "shop.malloy"
         },
@@ -259,6 +250,46 @@
           "1": [
             "dimension:orders:start_date",
             "dimension:orders:customer_email"
+          ]
+        }
+      },
+      {
+        "query_from": {
+          "source": "cities",
+          "model_path": "travel.malloy"
+        },
+        "sources": [
+          {
+            "source": "cities",
+            "joins": []
+          }
+        ],
+        "covers": [
+          0
+        ],
+        "picks": {
+          "0": [
+            "measure:cities:city_count"
+          ]
+        }
+      },
+      {
+        "query_from": {
+          "source": "races",
+          "model_path": "reports.malloy"
+        },
+        "sources": [
+          {
+            "source": "races",
+            "joins": []
+          }
+        ],
+        "covers": [
+          1
+        ],
+        "picks": {
+          "1": [
+            "dimension:races:start_date"
           ]
         }
       },
@@ -289,6 +320,7 @@
         "search_text": "number of flights",
         "clusters": [
           true,
+          false,
           true,
           false,
           false
@@ -300,6 +332,7 @@
         "clusters": [
           true,
           true,
+          false,
           true,
           true
         ]
@@ -425,7 +458,7 @@
     "retrieval": "semantic",
     "retrieval_model": "stub-model@64",
     "judge_model": "off",
-    "engine": "fcj",
+    "engine": "per-source",
     "clusters": [
       {
         "query_from": {

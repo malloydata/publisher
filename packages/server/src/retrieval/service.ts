@@ -21,11 +21,11 @@ import { rankTables } from "./index/schema_index";
 import { getPackageIndex } from "./model/package_entities";
 import type { PackageIndex, SearchResult } from "./model/types";
 import { RetrievalRegistry } from "./registry";
-import { type FcjQueryArgs, runFcjQuery } from "./search/engine";
+import { type PerSourceQueryArgs, runPerSourceQuery } from "./search/engine";
 
-/** One ranked search: everything runFcjQuery takes but the registry, the store, the catalog and its own signal. */
+/** One ranked search: everything runPerSourceQuery takes but the registry, the store, the catalog and its own signal. */
 export type SearchArgs = Omit<
-   FcjQueryArgs,
+   PerSourceQueryArgs,
    "registry" | "environmentStore" | "catalog" | "signal"
 >;
 
@@ -97,7 +97,7 @@ export class RetrievalService {
 
    /** A ranked get_context search over one package's index. */
    search(args: SearchArgs): Promise<SearchResult> {
-      return runFcjQuery({
+      return runPerSourceQuery({
          ...args,
          registry: this.registry,
          environmentStore: this.environmentStore,

@@ -59,16 +59,21 @@ import {
    type ResolvedRequest,
 } from "../model/types";
 import {
-   fcjStateOf,
-   fcjVectorProgressOf,
-   kickFcjBuild,
+   perSourceStateOf,
+   perSourceVectorProgressOf,
+   kickPerSourceBuild,
 } from "../index/engine_state";
 import type { AccessIdentity } from "../../service/access_record";
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import type { RetrievalRegistry } from "../registry";
-import { FCJ_RESULT_TTL_MS, type HeldResult } from "./held_results";
-import { FCJ_MAX_CHARS } from "../../constants";
-import { FCJ_RESERVE_CHARS, pageAt, resultKey, withoutDropped } from "./pages";
+import { PER_SOURCE_RESULT_TTL_MS, type HeldResult } from "./held_results";
+import { TOOL_RESULT_MAX_CHARS } from "../../constants";
+import {
+   PER_SOURCE_RESERVE_CHARS,
+   pageAt,
+   resultKey,
+   withoutDropped,
+} from "./pages";
 import { valueFetcherFor } from "./values";
 import { authorize, targetsOf } from "./authorize";
 import { buildQueries } from "./queries";
@@ -105,9 +110,9 @@ interface StageRow {
 }
 
 /** How long one get_context search may run before its targets are answered as unresolved. */
-const FCJ_REQUEST_DEADLINE_MS = 90_000;
-export type FcjQueryArgs = {
-   /** Aborted when the deadline passes or the client cancels; set by runFcjQuery. */
+const PER_SOURCE_REQUEST_DEADLINE_MS = 90_000;
+export type PerSourceQueryArgs = {
+   /** Aborted when the deadline passes or the client cancels; set by runPerSourceQuery. */
    signal?: AbortSignal;
    /** Aborted when the MCP client cancels the call. */
    clientSignal?: AbortSignal;
@@ -125,7 +130,7 @@ export type FcjQueryArgs = {
 };
 
 /**
- * Answer a ranked request within {@link FCJ_REQUEST_DEADLINE_MS}. A search
+ * Answer a ranked request within {@link PER_SOURCE_REQUEST_DEADLINE_MS}. A search
  * that runs out of time answers every target as unresolved, with a warning
  * naming the narrower scope to retry with; it never falls back to a cheaper
  * search. At the deadline, or when the client cancels the call, the search is
@@ -134,8 +139,10 @@ export type FcjQueryArgs = {
  * embedding of the search text and a lookup already running finish on their
  * own.)
  */
-export async function runFcjQuery(args: FcjQueryArgs): Promise<SearchResult> {
-   return withModels(args, await runFcjQueryInTime(args));
+export async function runPerSourceQuery(
+   args: PerSourceQueryArgs,
+): Promise<SearchResult> {
+   return withModels(args, await runPerSourceQueryInTime(args));
 }
 
 /**
@@ -143,7 +150,10 @@ export async function runFcjQuery(args: FcjQueryArgs): Promise<SearchResult> {
  * caller comparing two answers can tell whether the same models made them.
  * A payload with no `retrieval` (none here today) is left alone.
  */
-function withModels(args: FcjQueryArgs, result: SearchResult): SearchResult {
+function withModels(
+   args: PerSourceQueryArgs,
+   result: SearchResult,
+): SearchResult {
    const payload = result.payload;
    if (!("retrieval" in payload)) return result;
    const retrievalModel = retrievalModelOf(args);
@@ -172,9 +182,9 @@ function withModels(args: FcjQueryArgs, result: SearchResult): SearchResult {
  * else the width of the vectors the index holds. Undefined with no embedding
  * provider.
  */
-function retrievalModelOf(args: FcjQueryArgs): string | undefined {
+function retrievalModelOf(args: PerSourceQueryArgs): string | undefined {
    if (!embeddingConfigured()) return undefined;
-   const state = fcjStateOf(args.registry, args.pkgIndex.pkg);
+   const state = perSourceStateOf(args.registry, args.pkgIndex.pkg);
    const index = state?.status === "ready" ? state.index : undefined;
    let provider = index?.provider ?? null;
    if (!provider) {
@@ -245,12 +255,14 @@ interface VectorProgress {
    total: number;
 }
 
-async function runFcjQueryInTime(args: FcjQueryArgs): Promise<SearchResult> {
+async function runPerSourceQueryInTime(
+   args: PerSourceQueryArgs,
+): Promise<SearchResult> {
    // Already cancelled: start no search for an answer nobody reads.
    if (args.clientSignal?.aborted) return cancelledResult(args);
-   const ms = args.registry.searchDeadlineMs ?? FCJ_REQUEST_DEADLINE_MS;
+   const ms = args.registry.searchDeadlineMs ?? PER_SOURCE_REQUEST_DEADLINE_MS;
    const controller = new AbortController();
-   const search = runFcjSearch({ ...args, signal: controller.signal });
+   const search = runPerSourceSearch({ ...args, signal: controller.signal });
    // Once it is abandoned nobody awaits it; a later failure is not unhandled.
    search.catch(() => undefined);
    let timer: ReturnType<typeof setTimeout> | undefined;
@@ -283,7 +295,7 @@ async function runFcjQueryInTime(args: FcjQueryArgs): Promise<SearchResult> {
    );
 }
 
-function cancelledResult(args: FcjQueryArgs): SearchResult {
+function cancelledResult(args: PerSourceQueryArgs): SearchResult {
    return unansweredResult(
       args,
       "The call was cancelled before the search finished, so no target was answered.",
@@ -291,8 +303,11 @@ function cancelledResult(args: FcjQueryArgs): SearchResult {
 }
 
 /** Every target answered as unresolved, with `warning` saying why. */
-function unansweredResult(args: FcjQueryArgs, warning: string): SearchResult {
-   const state = fcjStateOf(args.registry, args.pkgIndex.pkg);
+function unansweredResult(
+   args: PerSourceQueryArgs,
+   warning: string,
+): SearchResult {
+   const state = perSourceStateOf(args.registry, args.pkgIndex.pkg);
    const index = state?.status === "ready" ? state.index : undefined;
    return searchAnswer({
       sources: [],
@@ -315,7 +330,7 @@ function unansweredResult(args: FcjQueryArgs, warning: string): SearchResult {
 }
 
 /** The hits' part of the full trace. */
-export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
+export function hitsTrace(index: PerSourceIndex, hits: readonly Hits[]) {
    return hits.map((r) => ({
       target_index: r.target.index,
       target_type: r.target.type,
@@ -365,14 +380,16 @@ function row(
 }
 
 /** The search's request first, then the held page, then the six boxes. */
-async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
+async function runPerSourceSearch(
+   args: PerSourceQueryArgs,
+): Promise<SearchResult> {
    const { request, registry, pkgIndex, traceMode } = args;
    const pkg = pkgIndex.pkg;
    // Starts a build when there is none; on a ready index, rebuilds one whose
    // cool-down is over or that was built without a key the file holds now.
    // Otherwise a no-op. Before the credential answer, so an LLM key that
    // arrived starts its rebuild even while the embedding file has no key.
-   kickFcjBuild({
+   kickPerSourceBuild({
       registry,
       environmentStore: args.environmentStore,
       catalog: args.catalog,
@@ -383,7 +400,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    let credential = credentialAnswer(embeddingCredential());
    if (credential?.retrieval === "error") return noCredentialFailure();
    // Read after the kick, so the search that starts a build or rebuild says so.
-   const state = fcjStateOf(registry, pkg);
+   const state = perSourceStateOf(registry, pkg);
    // An index built before the key arrived, while the file holds one now. It
    // answers lexically until the vectors land: `vectors-rebuilding` while
    // they are built, `vectors-rebuild-failed` while a failed rebuild waits to
@@ -427,7 +444,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
          });
       }
       leading.push(
-         `No held result matched this offset, so the search ran again. A result is held for ${FCJ_RESULT_TTL_MS / 60_000} minutes, for the same arguments and givens only. This page is from the new run and can differ from pages you already have; for a consistent set, start again without offset.`,
+         `No held result matched this offset, so the search ran again. A result is held for ${PER_SOURCE_RESULT_TTL_MS / 60_000} minutes, for the same arguments and givens only. This page is from the new run and can differ from pages you already have; for a consistent set, start again without offset.`,
       );
    }
    return runBoxes({ ...args, warnings: leading }, key, {
@@ -438,7 +455,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
 
 /** The six boxes, in order. */
 async function runBoxes(
-   args: FcjQueryArgs,
+   args: PerSourceQueryArgs,
    key: string,
    embedding: {
       /** Why this search is lexical for want of an embedding key, if it is. */
@@ -456,10 +473,10 @@ async function runBoxes(
    const auth = await authorize({
       request,
       pkgIndex,
-      state: fcjStateOf(registry, pkgIndex.pkg),
+      state: perSourceStateOf(registry, pkgIndex.pkg),
       warnings: args.warnings,
       progress: () => {
-         const p = fcjVectorProgressOf(registry, pkgIndex.pkg);
+         const p = perSourceVectorProgressOf(registry, pkgIndex.pkg);
          return { embedded: p.embeddedRows, total: p.totalRows };
       },
    });
@@ -657,7 +674,7 @@ async function runBoxes(
       ...(traceMode === "full"
          ? {
               full: {
-                 fcj: fullTrace({ index, hits, grouped, reranked, chat }),
+                 perSource: fullTrace({ index, hits, grouped, reranked, chat }),
               },
            }
          : {}),
@@ -717,7 +734,7 @@ function judgeModel(registry: RetrievalRegistry): ChatModel | null {
 
 /** The `full` trace's block: what each box kept. */
 function fullTrace(t: {
-   index: FcjIndex;
+   index: PerSourceIndex;
    hits: Hits[];
    grouped: Grouped;
    reranked: Reranked;
@@ -785,8 +802,8 @@ function pageResponse(args: {
    const started = args.formatStarted ?? performance.now();
    const total = result.cards.length;
    const page = pageAt(result.cards, request.offset, {
-      maxChars: FCJ_MAX_CHARS,
-      reserveChars: FCJ_RESERVE_CHARS,
+      maxChars: TOOL_RESULT_MAX_CHARS,
+      reserveChars: PER_SOURCE_RESERVE_CHARS,
       limit: request.limit,
    });
    args.hold?.(page.nextOffset !== undefined);
@@ -820,7 +837,7 @@ function pageResponse(args: {
          : []),
       ...(page.trimmed > 0
          ? [
-              `One source card is larger than a page by itself, so ${page.trimmed} of its descriptions were shortened (marked …).${page.oversized ? ` It is still over ${FCJ_MAX_CHARS} characters.` : ""}`,
+              `One source card is larger than a page by itself, so ${page.trimmed} of its descriptions were shortened (marked …).${page.oversized ? ` It is still over ${TOOL_RESULT_MAX_CHARS} characters.` : ""}`,
            ]
          : []),
    ];
@@ -828,7 +845,7 @@ function pageResponse(args: {
       logger.info("[MCP Tool getContext] Retrieval trace", {
          environmentName: request.environmentName,
          packageName: request.packageName,
-         retrieval_trace: { engine: "fcj", stages },
+         retrieval_trace: { engine: "per-source", stages },
       });
    }
    return searchAnswer({
@@ -845,14 +862,14 @@ function pageResponse(args: {
          : {}),
       ...(args.progress ? { retrieval_progress: args.progress } : {}),
       judge_model: result.judge_model,
-      engine: "fcj",
+      engine: "per-source",
       clusters: served.clusters,
       ...(result.coverage ? { coverage: result.coverage } : {}),
       unresolved_targets: result.unresolved_targets,
       ...skillsFor({ pkgIndex: args.pkgIndex }),
       ...(warnings.length > 0 ? { warnings } : {}),
       ...(traceMode !== "none"
-         ? { retrieval_trace: { engine: "fcj", stages } }
+         ? { retrieval_trace: { engine: "per-source", stages } }
          : {}),
       ...(traceMode === "full" && args.full
          ? { retrieval_trace_full: args.full }

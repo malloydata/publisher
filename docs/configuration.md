@@ -373,8 +373,9 @@ index and no model, and works in every state. The engine answers in six steps, e
 3. **Search.** For each target, ranked lists over the scope are fused by rank: embedding closeness,
    keyword match (BM25), and matches against the stored values of `#(index)` dimensions (a
    `dimensional_value` target's text, and a `dimension` target's `example_values`). A `source`
-   target's hits are sources, each scored by the best embedding row of the source or of any field it
-   holds. The best 30 hits per target go on.
+   target's hits are sources. A source has no embedding row of its own, so each is scored by the
+   best keyphrase of any field it holds, and by keyword over its name, one-line summary and doc. The
+   best 30 hits per target go on.
 4. **Group by source.** The hits are grouped by the source that holds them, and at most seven sources
    are kept: the source of each target's best hit first, then the rest by how high their hits rank
    across the targets (the sum of 1 / rank). A tie goes to the source seen first: by target in the
@@ -391,7 +392,10 @@ index and no model, and works in every state. The engine answers in six steps, e
    target, best first. It is asked for no reason and no score. A `source` target is in no judge
    call. Beside them, one ordering call puts the kept sources in order for the question; it ranks
    the source targets too. The judge chooses and orders; it never adds a field search did not find.
-   With no LLM configured, or `fcj.judge: false`, each target gets its top few hits and no call is
+   A reply may name a field by its number or by the name its line shows. A field picked for a
+   target it was not offered under is dropped, and the rest of the reply is kept; a field the call
+   was not shown at all fails the reply, which is asked again once.
+   With no LLM configured, or `perSource.judge: false`, each target gets its top few hits and no call is
    made.
 6. **Format.** One card per source, in that order, each field naming the targets it answers in
    `matched_targets`. There is no score and no reason: the order of the cards, and of the fields on
@@ -404,12 +408,17 @@ index and no model, and works in every state. The engine answers in six steps, e
    picked for a period the question names is marked `also_likely`, at most one per card. No warning
    names a field the response does not carry. Beside `sources` the response carries `clusters` (one
    entry per card: the source to query from and what it answers), `coverage` (target by entry, when
-   there is more than one), `unresolved_targets` and `engine: "fcj"`. An answer longer than one page
+   there is more than one), `unresolved_targets` and `engine: "per-source"`. An answer longer than one page
    carries `next_offset`; call again with the same arguments and that `offset` for the next page of
    the same result (held for 10 minutes).
 
-The engine builds its own index when a package loads (and on reload): a catalog of the package, search
-text for each field, a keyword index, a value index of `#(index)` dimensions and the embedding vectors.
+The engine builds its own index when a package loads (and on reload): a catalog of the package, a
+keyphrase for each field (see [Field keyphrases](#field-keyphrases)), a keyword index, a value index
+of `#(index)` dimensions and the embedding vectors. It is the index the hosted `get_context`
+builds. A field is embedded by its keyphrase alone. A source is not embedded. The keyword index scores
+a field by its name (weight 1.0, and again at 0.4, as the hosted index weighs a readable name that is
+the name itself) and its doc (0.2), and a source by its name (1.0), one-line summary (0.4) and doc
+(0.2), each part by BM25.
 It is built in the background, one package at a time across the whole server, because the embedding
 provider and its rate limit are shared. A reload does not repeat work: every model call and every
 embedding is stored by content, so a package that changed nothing costs none. `#(agent-hidden)` and
@@ -426,9 +435,10 @@ keyword and value matching still run, so a query only matches entities that shar
 
 What to know before turning it on:
 
-- What leaves the machine: for each field, its name, its doc text (`#(doc)`, else `#"`, else the database's
-  description on a connection with `dbmeta` on) and the sentences derived from
-  them; every value the value index holds, read from data or from a doc's value list (see [Dimension value search](#dimension-value-search)) (`fcj.valueEmbeddings: false` in a
+- What leaves the machine: for each field, its keyphrase: its doc text (`#(doc)`, else `#"`, else the
+  database's description on a connection with `dbmeta` on), its name in words when it has no doc, or a
+  phrase the chat model wrote from them (see [Field keyphrases](#field-keyphrases)); every value the
+  value index holds, read from data (see [Dimension value search](#dimension-value-search)) (`perSource.valueEmbeddings: false` in a
   package, or `retrieval.dimensionValues.enabled: false`, stops that); and the query strings agents pass to `get_context`. Model source code, other data and query
   results are never sent. Point `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` at a local OpenAI-compatible server (Ollama, vLLM)
   to keep everything on the machine; with a local server also set `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` to a model that
@@ -452,7 +462,7 @@ What to know before turning it on:
 - Checking readiness without watching the log: `GET /api/v0/environments/{env}/packages/{pkg}/embedding-index`
   returns the index's state (an older server carries the same object as `embeddingIndex` on
   `GET …/packages/{pkg}`, and this one does too while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on`). Its `status` is `lexical` (no embedding provider is configured: a mode, not a
-  failure), `indexing`, `ready` or `error`, and its `fcj` object holds the engine's own state, including
+  failure), `indexing`, `ready` or `error`, and its `perSource` object holds the engine's own state, including
   the build report once built and `lastError.message` after a failed build. The row and entity counts
   are `0`: the engine keeps no per-entity index to count. Poll until `ready` before measuring retrieval
   quality. After a restart every package reads `indexing` until its turn in the queue has checked its
@@ -532,7 +542,7 @@ variable fills in anything the file leaves out.
 **When the LLM is on.** LLM features are on if and only if `retrieval.llm.provider` is set and
 either `PUBLISHER_RETRIEVAL_LLM_API_KEY` is set or the provider is `ollama` or `vertex`. Otherwise they are all off and
 nothing errors: the server logs a warning if a provider is named without a key, and `get_context`
-answers without the judge, the index-time questions and the source summaries.
+answers without the judge, the model-written keyphrases and the source summaries.
 
 **Validation.** A bad value stops the server at startup with a message that names the key, what
 was expected and a fix, for example `Invalid retrieval.llm.provider: expected one of openai,
@@ -616,7 +626,7 @@ holds a key, the package's next `get_context` search, or the next read of its
 `GET …/packages/{pkg}/embedding-index`, starts the build again. Each package is built again at its
 own next search or read, not all at once. The same happens for a package built while the LLM file
 held no key, at the start of the build or at any index-time LLM call during it, whose index then
-lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
+lacks some keyphrases or summaries; the check reads the LLM file even when the package's
 judge is off. A key that arrives while a build is running is used too: that build lands without
 it, and the next search starts the build again. A key that leaves the file while a build runs,
 including while it embeds stored values, is recorded the same way, with no cool-down, so its
@@ -624,7 +634,7 @@ return starts the build again. A status read starts a rebuild only for a key tha
 only for the package version being served, never for an older one read by `versionId`. An index
 that has vectors is not rebuilt while the embedding file holds no key, for any reason: it waits
 for the key, so its vectors answer as soon as the key is back. A rebuild that runs while the LLM
-file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
+file holds no key reuses the keyphrases and summaries already stored, and asks the LLM for nothing. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
 hour.
@@ -669,7 +679,7 @@ on reload (and a reload that changes nothing keeps the warm index):
 {
   "name": "storefront",
   "retrieval": {
-    "fcj": { "valueCap": 2000 },
+    "perSource": { "valueCap": 2000 },
     "sourceSummary": { "enabled": "auto" },
     "prompts": { "judge": "prompts/judge.md" }
   }
@@ -678,40 +688,43 @@ on reload (and a reload that changes nothing keeps the warm index):
 
 | Key                                                                         | Values                    | Default  | Meaning                                                                                                                                                                         |
 | --------------------------------------------------------------------------- | ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fcj`                                                                       | an object                 | defaults | The engine's own settings, below. Every key is optional.                                                                                                                        |
+| `perSource`                                                                       | an object                 | defaults | The engine's own settings, below. Every key is optional.                                                                                                                        |
 | `sourceSummary.enabled`                                                     | `auto`, `true`, `false`   | `auto`   | See "Source summaries". `auto`: on when the operator has an LLM configured. `true` with no LLM configured is an error at package load.                                          |
-| `prompts.judge`, `prompts.docParts`, `prompts.questions`, `prompts.sourceSummary` | a path inside the package | built in | A file holding the instructions the LLM gets for that step. Absolute paths and anything that resolves outside the package directory (including through a symlink) are rejected. |
+| `prompts.judge`, `prompts.sourceSummary` | a path inside the package | built in | A file holding the instructions the LLM gets for that step. Absolute paths and anything that resolves outside the package directory (including through a symlink) are rejected. |
 
 An unknown key is an error that names the valid keys, and the package is not served until it is
 fixed (HTTP 424, like any unusable publisher.json).
 
 **Deprecated: keys that no longer do anything.** `representation`, `keyphrases`, `refine`, `rerank`,
 `sourceMatch`, and the prompts `prompts.keyphrase`, `prompts.refine`, `prompts.rerank` and
-`prompts.sourceMatch` belong to the search that this engine replaced. A package that still sets one
+`prompts.sourceMatch` belong to the search that this engine replaced. `prompts.docParts` and
+`prompts.questions` belong to index steps this release removed. `keyphrases` and `prompts.keyphrase`
+switched and worded the keyphrases of an earlier search: the keyphrases this index writes have no
+switch, and their prompt is fixed so it stays the hosted one. A package that still sets one
 loads, whatever the value; the key is ignored (a prompt file it names is not read), and the package's
 `warnings` carry one entry for each, naming the key and saying it no longer does anything. Remove them:
 they are deprecated, and a later release refuses them like any other unknown `retrieval` key
 ([#1540](https://github.com/malloydata/publisher/issues/1540)).
 `engine` is not one of them: no release read it, so it is an unknown key and fails the load.
-The judge replaces `refine`, `rerank` and `sourceMatch`: turn it off with `fcj.judge: false`, or give
+The judge replaces `refine`, `rerank` and `sourceMatch`: turn it off with `perSource.judge: false`, or give
 it other instructions with `prompts.judge`.
 
-The `fcj` keys, with their defaults:
+The `perSource` keys, with their defaults. Before this release the block was named `fcj`; a package that still says `fcj` loads as if it said `perSource`, with a warning.
 
 | Key                   | Default | Meaning                                                                                                                                                                                                                                            |
 | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fcj.judge`           | `auto`  | The judge's calls (step 5). `auto`: on when an LLM is configured. `false` returns each target's best few hits instead, and sends nothing to the LLM at request time.                                                                                 |
-| `fcj.values`          | `true`  | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                        |
-| `fcj.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
-| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. Each stored value is embedded, those read through a gate and those from a doc's value list included, unless the build stops first (a package removed mid-build), in which case a later build embeds the rest (see [Dimension value search](#dimension-value-search)). |
-| `fcj.questions`       | `auto`  | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`.                                                                                                                                    |
-| `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                               |
+| `perSource.judge`           | `auto`  | The judge's calls (step 5). `auto`: on when an LLM is configured. `false` returns each target's best few hits instead, and sends nothing to the LLM at request time.                                                                                 |
+| `perSource.values`          | `true`  | Use the value index of `#(index)` dimensions.                                                                                                                                                                        |
+| `perSource.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
+| `perSource.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. Each stored value is embedded, those read through a gate included, unless the build stops first (a package removed mid-build), in which case a later build embeds the rest (see [Dimension value search](#dimension-value-search)). |
 
-**Retired `fcj` keys.** `perTarget`, `keyword`, `connect`, `listTopK`, `listUnion`, `listRoutes`,
+**Retired `perSource` keys.** `perTarget`, `keyword`, `connect`, `listTopK`, `listUnion`, `listRoutes`,
 `dropRoutesAt`, `maxClusters`, `clusterTopK`, `hopDiscount`, `coverFraction`, `measureWeight`,
 `reachDepth`, `contenderShare`, `collapseCopies`, `joinedCopies`, `unservedCopies`, `alsoLikely`,
 `alsoLikelyTwins`, `twinRule`, `readingsRule`, `splitBundles`, `splitItemPicks`, `dateRange`,
-`questionsPrompt`, `questionsPerNode` and `judgeLlm` tuned the search modes this engine replaced. A
+`questionsPrompt`, `questionsPerNode` and `judgeLlm` tuned the search modes this engine replaced;
+`questions` and `docParts` switched index steps this release removed, so the index matches the hosted
+one. A
 package that still sets one loads, whatever the value; the key is ignored, and the package's
 `warnings` carry one entry for each, naming the key. Remove them.
 
@@ -771,7 +784,7 @@ search hits, with a warning that starts "The final ranking step was unavailable,
 the top few search matches without it." The ordering call gets one pick attempt's time once sent; a
 late or unusable ordering reply keeps the order of step 4. Either way the response's `ranking` is
 `"search"`.
-`fcj.judge: false` answers without the judge. A listing runs no LLM step.
+`perSource.judge: false` answers without the judge. A listing runs no LLM step.
 
 **Trace.** A request that carries the header `X-Publisher-Retrieval-Trace: summary` gets a
 `retrieval_trace` block with one row per step (`authorize`, `queries`, `search`, `group`, `rerank`,
@@ -784,7 +797,7 @@ holds counts and timings, and the header is a diagnostic only: it changes no res
 ```json
 {
   "retrieval_trace": {
-    "engine": "fcj",
+    "engine": "per-source",
     "stages": [
       {
         "name": "rerank",
@@ -800,7 +813,7 @@ holds counts and timings, and the header is a diagnostic only: it changes no res
 }
 ```
 
-`status` is `ran`, `skipped` (no LLM, or `fcj.judge: false`) or `failed` (for `rerank`: every pick call
+`status` is `ran`, `skipped` (no LLM, or `perSource.judge: false`) or `failed` (for `rerank`: every pick call
 failed, and the top search hits were served).
 
 ### Source summaries
@@ -848,9 +861,36 @@ keeping the ones already saved; a stored summary that is out of date and could n
 deleted, never served.
 
 When a summary is stored for a source, its card's `source_info.one_line_summary` is the model's
-one-liner in place of the first line of the source's doc, and the engine searches it as part of the
-source's text. A source with no stored summary, and any package or server with summaries off, answers
+one-liner in place of the first line of the source's doc, and the keyword index searches it as the
+source's one-line summary (see above). It is not part of any field's keyphrase. A source with no stored summary, and any package or server with summaries off, answers
 with the first line of its doc. Listings (a `source` target with no text) are unchanged.
+
+### Field keyphrases
+
+A field's keyphrase is the only text the index embeds for it, as in the hosted index:
+
+1. A field whose doc is at most 8 words (12 for a view) is its own keyphrase.
+2. Any other field, one with no doc included, gets a keyphrase from the LLM: one call per field, with
+   the hosted index's prompt, word for word. The model is shown the source's name, the field's name,
+   kind, data type, doc and code (or `No code, this is a raw database column`), the model file that
+   defines the source, and the names of the source's other fields, grouped by kind. Nothing else is sent:
+   no values and no access predicate. The reply is `{"keyphrase": "..."}`.
+3. A field reached through a join is the same field on the source it reaches, so it takes that field's
+   keyphrase.
+
+A written keyphrase is stored in `field_keyphrases` by the hash of everything the model was shown, so
+a reload or restart sends nothing for an unchanged field, and a change sends only the fields it
+touches. A doc edit changes only that field. A field added, removed or renamed changes the field names
+every other field of its source is shown, so all of them are sent again. A stored keyphrase is kept
+after its inputs change, so putting an edit back finds the earlier one; a build deletes the package's
+keyphrases no build has used for 30 days.
+
+Where Publisher differs from the hosted index: with no LLM, or when the calls fail or the build's
+`retrieval.llm.maxCallsPerSync` runs out, a field's keyphrase is its doc, or its name in words with no
+doc, and the build goes on (the hosted index fails the build). A model-written keyphrase is only
+searched: an undocumented field's card shows no doc (the hosted index shows the keyphrase as its
+description). The calls count against `retrieval.llm.maxCallsPerSync` with the source summaries, so a
+large package may take more than one build to get every keyphrase.
 
 ### Dimension value search
 
@@ -867,13 +907,14 @@ A value target also searches field descriptions by keyword, so a field whose val
 still be offered for it. Its card then carries no `values`, and a warning says its values were not checked.
 
 **Which values are searched.** The index build reads the distinct values of `#(index)` dimensions, on
-the sources **Access** below allows, through the same call `execute_query` uses. It also takes the value
-lists a doc gives ("one of DTC, B2B, Amazon"). It matches a phrase against them: the same string, the
+the sources **Access** below allows, through the same call `execute_query` uses. A value a doc lists
+("one of DTC, B2B, Amazon") is not a stored value: a value target finds it through the doc's words in
+the keyword index, as in the hosted index. It matches a phrase against the stored values: the same string, the
 same after case, accents, punctuation and spacing, a partial phrase, and a typo (one edit in a word of 4
 or 5 letters, two in a longer one). With an embedding provider they are also matched by meaning, and
 are sent to that provider. Tagging a dimension `#(index)` is what allows the values read from its data
-to be sent. A doc's value list is part of the doc, so it is sent whether or not its dimension is tagged.
-`fcj.valueEmbeddings: false` keeps every value on the server. A dimension no one tagged `#(index)` has no
+to be sent.
+`perSource.valueEmbeddings: false` keeps every value on the server. A dimension no one tagged `#(index)` has no
 values read from data.
 
 An `#(index)` dimension of a joined source is also read through a served source that joins it, when
@@ -888,7 +929,7 @@ A source that extends a deny-all source and declares its own `#(authorize)` is j
 one that declares none inherits the deny-all. The join walk goes up to 8 joins deep. Every served source that reaches
 the field within two joins gets a copy of it; past that, a field gets copies on at most three served
 sources in all, nearest first. To keep values read from data off the provider, leave the dimension
-untagged, or set `fcj.valueEmbeddings: false`.
+untagged, or set `perSource.valueEmbeddings: false`.
 
 Reads run one at a time, at most 60 seconds each and 5 minutes for the whole build. A read the server
 refuses because it is at `PUBLISHER_QUERY_MAX_CONCURRENT`, one that times out, and one the 5 minutes did
@@ -969,7 +1010,7 @@ A value search that pins no dimension says which gated sources it skipped.
 package never carries.
 
 - `retrieval.dimensionValues.enabled` (default `true`): `false` reads no `#(index)` value when a
-  package's index is built, whatever the package's `fcj.values` says. A `dimensional_value` target then
+  package's index is built, whatever the package's `perSource.values` says. A `dimensional_value` target then
   answers with the "No index for target_type" warning.
 - `retrieval.dimensionValues.givens`: for local development only. The givens the index reads with,
   per package. See the next section.

@@ -27,7 +27,7 @@ export interface ReplayPackage {
 
 /** Dimensions tagged #(index), for the stored-value cases. */
 export const VALUES_PACKAGE = "replay-values";
-/** A star, two extensions of its fact, four islands; its manifest sets retired fcj keys. */
+/** A star, two extensions of its fact, four islands; its manifest sets retired perSource keys. */
 export const CLUSTERS_PACKAGE = "replay-clusters";
 
 export const PACKAGES: Record<string, ReplayPackage> = {

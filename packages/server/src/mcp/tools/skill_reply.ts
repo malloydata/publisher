@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { FCJ_MAX_CHARS } from "../../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../../constants";
 import { jsonResource } from "../tool_response";
 import { largest, wireChars } from "../reply_budget";
 import type { RequestExtra } from "../request_extra";
@@ -68,7 +68,7 @@ export function withAvailable<T>(
    const listed = largest((n) => {
       const chars = wireChars(uri, answer(n), extra);
       if (n === 0) emptyChars = chars;
-      return chars <= FCJ_MAX_CHARS;
+      return chars <= TOOL_RESULT_MAX_CHARS;
    }, available.length);
    return {
       payload: answer(listed ?? 0),
@@ -97,7 +97,7 @@ export const tooLarge = (prior: {
    chars: number;
    atLeast: boolean;
 }) =>
-   `The ${prior.view} view would be ${prior.atLeast ? "at least " : ""}${prior.chars} characters as a tool result, over the limit of ${FCJ_MAX_CHARS}`;
+   `The ${prior.view} view would be ${prior.atLeast ? "at least " : ""}${prior.chars} characters as a tool result, over the limit of ${TOOL_RESULT_MAX_CHARS}`;
 
 /**
  * Sends the first rung that fits, each measured once and none past a floor
@@ -114,7 +114,11 @@ export function sendLadder<T>(
    let prior: { view: string; chars: number; atLeast: boolean } | undefined;
    for (const [i, rung] of rungs.entries()) {
       const last = i === rungs.length - 1;
-      if (!last && rung.floor !== undefined && rung.floor > FCJ_MAX_CHARS) {
+      if (
+         !last &&
+         rung.floor !== undefined &&
+         rung.floor > TOOL_RESULT_MAX_CHARS
+      ) {
          prior = { view: rung.view, chars: rung.floor, atLeast: true };
          continue;
       }

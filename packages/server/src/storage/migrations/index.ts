@@ -29,6 +29,7 @@ import { versionLineage } from "./0025_version_lineage";
 import { versionSeqUnique } from "./0026_version_seq_unique";
 import { runControlColumns } from "./0027_run_control_columns";
 import { settingsAndSecrets } from "./0028_settings_and_secrets";
+import { fieldKeyphrases } from "./0029_field_keyphrases";
 import type { Migration } from "./migration";
 
 /**
@@ -67,4 +68,5 @@ export const MIGRATIONS: readonly Migration[] = [
    versionSeqUnique,
    runControlColumns,
    settingsAndSecrets,
+   fieldKeyphrases,
 ];

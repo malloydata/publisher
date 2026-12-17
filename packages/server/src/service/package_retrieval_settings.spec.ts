@@ -7,9 +7,9 @@ import * as os from "os";
 import * as path from "path";
 import { PackageManifestError } from "../errors";
 import {
-   DEFAULT_FCJ_SETTINGS,
+   DEFAULT_PER_SOURCE_SETTINGS,
    DEFAULT_PACKAGE_RETRIEVAL,
-   fcjSettingsOf,
+   perSourceSettingsOf,
    assertRequiredStagesAvailable,
    ignoredRetrievalWarnings,
    parsePackageRetrieval,
@@ -24,8 +24,8 @@ describe("publisher.json retrieval block", () => {
          DEFAULT_PACKAGE_RETRIEVAL,
       );
       expect(DEFAULT_PACKAGE_RETRIEVAL).toEqual({ prompts: {} });
-      expect(fcjSettingsOf(DEFAULT_PACKAGE_RETRIEVAL)).toEqual(
-         DEFAULT_FCJ_SETTINGS,
+      expect(perSourceSettingsOf(DEFAULT_PACKAGE_RETRIEVAL)).toEqual(
+         DEFAULT_PER_SOURCE_SETTINGS,
       );
    });
 
@@ -35,19 +35,19 @@ describe("publisher.json retrieval block", () => {
       );
    });
 
-   it("reads the fcj knobs, defaulting each unset knob", () => {
+   it("reads the perSource knobs, defaulting each unset knob", () => {
       const parsed = parsePackageRetrieval({
-         fcj: { valueCap: 50, judge: false },
+         perSource: { valueCap: 50, judge: false },
       });
-      expect(parsed.fcj).toEqual({
-         ...DEFAULT_FCJ_SETTINGS,
+      expect(parsed.perSource).toEqual({
+         ...DEFAULT_PER_SOURCE_SETTINGS,
          valueCap: 50,
          judge: false,
       });
-      expect(fcjSettingsOf(undefined)).toEqual(DEFAULT_FCJ_SETTINGS);
-      expect(DEFAULT_FCJ_SETTINGS).toEqual({
-         questions: "auto",
-         docParts: "auto",
+      expect(perSourceSettingsOf(undefined)).toEqual(
+         DEFAULT_PER_SOURCE_SETTINGS,
+      );
+      expect(DEFAULT_PER_SOURCE_SETTINGS).toEqual({
          values: true,
          valueCap: 5_000,
          valueEmbeddings: true,
@@ -56,20 +56,24 @@ describe("publisher.json retrieval block", () => {
    });
 
    it("rejects a bad knob with the range and a fix", () => {
-      expect(() => parsePackageRetrieval({ fcj: { valueCap: 2.5 } })).toThrow(
-         'Invalid publisher.json retrieval.fcj.valueCap: expected an integer from 1 to 1000000, got 2.5. Fix: "valueCap": 5000',
+      expect(() =>
+         parsePackageRetrieval({ perSource: { valueCap: 2.5 } }),
+      ).toThrow(
+         'Invalid publisher.json retrieval.perSource.valueCap: expected an integer from 1 to 1000000, got 2.5. Fix: "valueCap": 5000',
       );
-      expect(() => parsePackageRetrieval({ fcj: { values: "yes" } })).toThrow(
-         'Invalid publisher.json retrieval.fcj.values: expected true or false, got "yes". Fix: "values": true',
+      expect(() =>
+         parsePackageRetrieval({ perSource: { values: "yes" } }),
+      ).toThrow(
+         'Invalid publisher.json retrieval.perSource.values: expected true or false, got "yes". Fix: "values": true',
       );
-      expect(() => parsePackageRetrieval({ fcj: { window: 3 } })).toThrow(
-         "Invalid publisher.json retrieval.fcj: unknown key 'window'. Valid keys: questions, docParts, values, valueCap, valueEmbeddings, judge, perTarget,",
+      expect(() => parsePackageRetrieval({ perSource: { window: 3 } })).toThrow(
+         "Invalid publisher.json retrieval.perSource: unknown key 'window'. Valid keys: values, valueCap, valueEmbeddings, judge, perTarget,",
       );
    });
 
-   it("loads a retired fcj knob, whatever its value, ignores it, and warns once naming it", () => {
+   it("loads a retired perSource knob, whatever its value, ignores it, and warns once naming it", () => {
       const raw = {
-         fcj: {
+         perSource: {
             connect: "clusters",
             perTarget: "not even a number",
             listRoutes: 3,
@@ -77,22 +81,24 @@ describe("publisher.json retrieval block", () => {
             values: false,
          },
       };
-      expect(parsePackageRetrieval(raw).fcj).toEqual({
-         ...DEFAULT_FCJ_SETTINGS,
+      expect(parsePackageRetrieval(raw).perSource).toEqual({
+         ...DEFAULT_PER_SOURCE_SETTINGS,
          values: false,
       });
       const warnings = ignoredRetrievalWarnings(raw);
       expect(warnings).toHaveLength(4);
       expect(warnings[0]).toBe(
-         "publisher.json retrieval.fcj.perTarget no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
+         "publisher.json retrieval.perSource.perTarget no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
       );
       expect(warnings.map((w) => w.split(" ")[1])).toEqual([
-         "retrieval.fcj.perTarget",
-         "retrieval.fcj.connect",
-         "retrieval.fcj.listRoutes",
-         "retrieval.fcj.judgeLlm",
+         "retrieval.perSource.perTarget",
+         "retrieval.perSource.connect",
+         "retrieval.perSource.listRoutes",
+         "retrieval.perSource.judgeLlm",
       ]);
-      expect(ignoredRetrievalWarnings({ fcj: { values: false } })).toEqual([]);
+      expect(
+         ignoredRetrievalWarnings({ perSource: { values: false } }),
+      ).toEqual([]);
    });
 
    it("an unknown key is an error that names the valid keys, so a typo or a later release's key is not silently ignored", () => {
@@ -104,12 +110,12 @@ describe("publisher.json retrieval block", () => {
       }
       expect(error).toBeInstanceOf(PackageManifestError);
       expect((error as Error).message).toBe(
-         "Invalid publisher.json retrieval: unknown key 'rephrase'. Valid keys: sourceSummary, prompts, fcj.",
+         "Invalid publisher.json retrieval: unknown key 'rephrase'. Valid keys: sourceSummary, prompts, perSource.",
       );
       expect(() =>
          parsePackageRetrieval({ prompts: { rephrase: "p.md" } }),
       ).toThrow(
-         "retrieval.prompts: unknown key 'rephrase'. Valid keys: sourceSummary, judge, docParts, questions.",
+         "retrieval.prompts: unknown key 'rephrase'. Valid keys: sourceSummary, judge.",
       );
    });
 });
@@ -144,7 +150,7 @@ describe("keys of the retrieval block that an earlier release read", () => {
    });
 
    it("do not include engine, which no release read: it is an unknown key", () => {
-      expect(() => parsePackageRetrieval({ engine: "fcj" })).toThrow(
+      expect(() => parsePackageRetrieval({ engine: "per-source" })).toThrow(
          "unknown key 'engine'",
       );
    });
@@ -152,10 +158,10 @@ describe("keys of the retrieval block that an earlier release read", () => {
    it("keep the keys that still work beside them", async () => {
       const parsed = parsePackageRetrieval({
          ...OLD_BLOCK,
-         fcj: { valueCap: 50 },
+         perSource: { valueCap: 50 },
          sourceSummary: { enabled: false },
       });
-      expect(parsed.fcj?.valueCap).toBe(50);
+      expect(parsed.perSource?.valueCap).toBe(50);
       expect(parsed.sourceSummary).toEqual({ enabled: false });
    });
 
@@ -163,11 +169,11 @@ describe("keys of the retrieval block that an earlier release read", () => {
       const warnings = ignoredRetrievalWarnings(OLD_BLOCK);
       expect(warnings).toEqual([
          "publisher.json retrieval.representation no longer does anything and is ignored: the search index no longer keeps a per-entity text representation. Fix: remove the key.",
-         "publisher.json retrieval.keyphrases no longer does anything and is ignored: the search index no longer writes keyphrases. Fix: remove the key.",
-         "publisher.json retrieval.refine no longer does anything and is ignored: the engine's judge step replaces it (retrieval.fcj.judge turns that step off). Fix: remove the key.",
-         "publisher.json retrieval.rerank no longer does anything and is ignored: the engine's judge step replaces it (retrieval.fcj.judge turns that step off). Fix: remove the key.",
-         "publisher.json retrieval.sourceMatch no longer does anything and is ignored: the engine's judge step replaces it (retrieval.fcj.judge turns that step off). Fix: remove the key.",
-         "publisher.json retrieval.prompts.keyphrase no longer does anything and is ignored: the search index no longer writes keyphrases. Fix: remove the key.",
+         "publisher.json retrieval.keyphrases no longer does anything and is ignored: the search index writes a keyphrase for a field with a long doc or none whenever an LLM is configured, and no setting turns that off. Fix: remove the key.",
+         "publisher.json retrieval.refine no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
+         "publisher.json retrieval.rerank no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
+         "publisher.json retrieval.sourceMatch no longer does anything and is ignored: the engine's judge step replaces it (retrieval.perSource.judge turns that step off). Fix: remove the key.",
+         "publisher.json retrieval.prompts.keyphrase no longer does anything and is ignored: the keyphrase prompt is fixed, so it matches the hosted index's. Fix: remove the key.",
          "publisher.json retrieval.prompts.refine no longer does anything and is ignored: the refine step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
          "publisher.json retrieval.prompts.rerank no longer does anything and is ignored: the rerank step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
          "publisher.json retrieval.prompts.sourceMatch no longer does anything and is ignored: the source match step is gone; retrieval.prompts.judge replaces the judge's instructions. Fix: remove the key.",
@@ -179,7 +185,7 @@ describe("keys of the retrieval block that an earlier release read", () => {
       expect(ignoredRetrievalWarnings("on")).toEqual([]);
       expect(
          ignoredRetrievalWarnings({
-            fcj: { valueCap: 50 },
+            perSource: { valueCap: 50 },
             sourceSummary: { enabled: "auto" },
             prompts: { judge: "prompts/j.md" },
          }),
@@ -189,6 +195,33 @@ describe("keys of the retrieval block that an earlier release read", () => {
    it("do not make a typo pass: an unknown key is still an error", () => {
       expect(() => parsePackageRetrieval({ rerankk: {} })).toThrow(
          "unknown key 'rerankk'",
+      );
+   });
+});
+
+describe("retrieval.fcj, the old name of retrieval.perSource", () => {
+   it("is read as perSource, with a warning to rename it", () => {
+      expect(
+         parsePackageRetrieval({ fcj: { valueCap: 2000 } }).perSource,
+      ).toEqual(
+         parsePackageRetrieval({ perSource: { valueCap: 2000 } }).perSource,
+      );
+      expect(ignoredRetrievalWarnings({ fcj: { valueCap: 2000 } })).toEqual([
+         'publisher.json retrieval.fcj is renamed retrieval.perSource; it is read as retrieval.perSource for now. Fix: rename the key to "perSource".',
+      ]);
+   });
+
+   it("loses to perSource when a package sets both, and says so", () => {
+      const raw = { fcj: { valueCap: 2000 }, perSource: { valueCap: 3000 } };
+      expect(parsePackageRetrieval(raw).perSource?.valueCap).toBe(3000);
+      expect(ignoredRetrievalWarnings(raw)).toEqual([
+         "publisher.json retrieval.fcj is ignored: retrieval.perSource, its new name, is also set and wins. Fix: remove retrieval.fcj.",
+      ]);
+   });
+
+   it("is still checked: a bad value under the old name is refused", () => {
+      expect(() => parsePackageRetrieval({ fcj: { valueCap: -1 } })).toThrow(
+         /retrieval\.perSource\.valueCap/,
       );
    });
 });
@@ -321,23 +354,21 @@ describe("prompt file", () => {
       expect(again.prompts.judge?.hash).not.toBe(s.prompts.judge?.hash);
    });
 
-   it("reads the questions prompt, with the same path rules as the others", async () => {
-      fs.writeFileSync(path.join(root, "prompts", "s.md"), "Write questions.");
-      const s = await readPackageRetrieval(root, {
-         prompts: { questions: "prompts/s.md" },
-      });
-      expect(s.prompts.questions).toMatchObject({
-         path: "prompts/s.md",
-         text: "Write questions.",
-      });
-      await expect(
-         readPackageRetrieval(root, { prompts: { questions: "../x.md" } }),
-      ).rejects.toThrow(
-         /retrieval\.prompts\.questions: "\.\.\/x\.md" resolves outside the package directory\. Fix: use a path inside the package, e\.g\. "prompts\/questions\.md"/,
+   it("loads the removed index steps' keys and prompts, and warns that each does nothing", () => {
+      const raw = {
+         perSource: { questions: true, docParts: false },
+         prompts: { questions: "prompts/q.md", docParts: "prompts/d.md" },
+      };
+      expect(parsePackageRetrieval(raw).perSource).toEqual(
+         DEFAULT_PER_SOURCE_SETTINGS,
       );
-      await expect(
-         readPackageRetrieval(root, { prompts: { questions: outside } }),
-      ).rejects.toThrow("is an absolute path");
+      expect(parsePackageRetrieval(raw).promptPaths).toEqual({});
+      expect(ignoredRetrievalWarnings(raw)).toEqual([
+         "publisher.json retrieval.perSource.questions no longer does anything and is ignored: the search index no longer writes questions. Fix: remove the key.",
+         "publisher.json retrieval.perSource.docParts no longer does anything and is ignored: the search index no longer splits docs: a field's whole doc is searched. Fix: remove the key.",
+         "publisher.json retrieval.prompts.docParts no longer does anything and is ignored: the search index no longer splits docs: a field's whole doc is searched. Fix: remove the key.",
+         "publisher.json retrieval.prompts.questions no longer does anything and is ignored: the search index no longer writes questions. Fix: remove the key.",
+      ]);
    });
 
    it("rejects an absolute path", async () => {

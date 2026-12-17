@@ -14,18 +14,18 @@ import { fakeOf } from "../../test_helpers/store_fakes";
 import { RetrievalRegistry } from "../registry";
 import { valueFetcherFor } from "../search/values";
 import { buildSourceSummaryInputs } from "../index/source_summaries";
-import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
+import { compilePerSourceFixture } from "../../test_helpers/per_source_fixture";
 import {
-   DEFAULT_FCJ_SETTINGS,
+   DEFAULT_PER_SOURCE_SETTINGS,
    DEFAULT_PACKAGE_RETRIEVAL,
 } from "../../service/package_retrieval_settings";
 import { buildCatalog, catalogInputOf } from "./catalog";
 import { registerGetContextTool } from "../../mcp/tools/get_context_tool";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { KINDS_BY_TARGET, search } from "../search/find";
 import { fieldOf, joinedKey } from "../search/fields";
 import {
@@ -78,9 +78,9 @@ source: orders is duckdb.sql("""${SQL}""") extend {
 }
 `;
 
-let fixture: FcjIndexFixture;
+let fixture: PerSourceIndexFixture;
 beforeAll(async () => {
-   fixture = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
+   fixture = await buildPerSourceIndexFixture(DEFAULT_PER_SOURCE_SETTINGS, {
       "shop.malloy": MODEL,
    });
 });
@@ -443,9 +443,12 @@ describe("record members on a wide table", () => {
          { length: MAX_RECORD_MEMBERS_PER_SOURCE + 20 },
          (_, i) => `'m${i}': ${i}`,
       ).join(", ");
-      const wide = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
-         "wide.malloy": `source: events is duckdb.sql("""select {${members}} as params""")`,
-      });
+      const wide = await buildPerSourceIndexFixture(
+         DEFAULT_PER_SOURCE_SETTINGS,
+         {
+            "wide.malloy": `source: events is duckdb.sql("""select {${members}} as params""")`,
+         },
+      );
       try {
          const indexed = wide.pkgIndex.directEntities.filter(
             (e) => e.recordPath !== undefined,
@@ -465,15 +468,18 @@ describe("record members on a wide table", () => {
       // The cap is shared, and spent in schema order. Malloy lists a source's
       // own fields before its joins, even ship_to here, declared after the
       // join, so the joined record cannot use up the source's own members.
-      const joined = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
-         "joined.malloy": `##! experimental.access_modifiers
+      const joined = await buildPerSourceIndexFixture(
+         DEFAULT_PER_SOURCE_SETTINGS,
+         {
+            "joined.malloy": `##! experimental.access_modifiers
 source: events is duckdb.sql("""select 1 as k, {${members}} as params""")
 source: orders is duckdb.sql("""select 1 as k, {'city': 'Denver'} as delivery""") extend {
   join_one: event is events on k = event.k
   dimension: ship_to is delivery
 } include { public: k, event, ship_to }
 `,
-      });
+         },
+      );
       try {
          expect(
             joined.pkgIndex.directEntities.find(
@@ -497,7 +503,7 @@ describe("record members of joined sources, on a budget", () => {
       // events lists params itself, so orders reaches params' members by
       // route; walking them on orders too would use up the budget before
       // the inline-SQL join's record, whose members exist nowhere else.
-      const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
+      const f = await buildPerSourceIndexFixture(DEFAULT_PER_SOURCE_SETTINGS, {
          "m.malloy": `
 source: events is duckdb.sql("""select 1 as k, {${members}} as params""")
 source: orders is duckdb.sql("""select 1 as k""") extend {
@@ -739,7 +745,7 @@ source: events is duckdb.sql("select 1 as k, {${members}} as params, {'x': 1} as
 
 describe("record members of an unserved joined source", () => {
    it("adds the members with the record when unservedCopies copies an unserved source's fields", async () => {
-      const f = await compileFcjFixture(
+      const f = await compilePerSourceFixture(
          {
             "customers.malloy": `
 source: customers is duckdb.sql("""select 7 as id, {'tier': 'gold', 'since': {'yr': 2020}} as profile, {'yr': 1} as "date" """)

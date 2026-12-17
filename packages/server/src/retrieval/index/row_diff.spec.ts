@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createCatalogTables } from "../../storage/duckdb/schema";
-import { openTempDb } from "../../test_helpers/fcj_fixture";
+import { openTempDb } from "../../test_helpers/per_source_fixture";
 import type { Catalog } from "../model/catalog";
 import { saveCatalog } from "./catalog_store";
 import {
@@ -218,7 +218,7 @@ const val = (
    dimension: string,
    value: string,
    count: number,
-   origin: "data" | "doc" = "data",
+   origin: "data" = "data",
 ): IndexedValue => ({
    dimension,
    value,

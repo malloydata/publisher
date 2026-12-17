@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, spyOn } from "bun:test";
-import { FCJ_MAX_CHARS } from "../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../constants";
 import * as replyBudget from "../mcp/reply_budget";
 import type { PackageLookup } from "../service/environment_ports";
 import { fakeOf } from "./store_fakes";
@@ -66,7 +66,7 @@ export async function measuredWhile(
 const edgeOf = async (
    handlerFor: (n: number) => Handler,
    params: Record<string, unknown>,
-) => 1000 + FCJ_MAX_CHARS - wire(await handlerFor(1000)(params));
+) => 1000 + TOOL_RESULT_MAX_CHARS - wire(await handlerFor(1000)(params));
 
 /** Every answer fits while one part of it grows through the limit; returns the shapes the answers took. */
 export async function sweep(
@@ -79,11 +79,11 @@ export async function sweep(
    const shapes = new Set<string>();
    for (let n = edge - 20; n <= edge + past; n++) {
       const result = await handlerFor(n)(params);
-      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(wire(result)).toBeLessThanOrEqual(TOOL_RESULT_MAX_CHARS);
       // A message that names a size names one over the limit, never one at or under it.
       const text = JSON.stringify(parse(result));
       for (const [, size] of text.matchAll(/would be (\d+) characters/g)) {
-         expect(Number(size)).toBeGreaterThan(FCJ_MAX_CHARS);
+         expect(Number(size)).toBeGreaterThan(TOOL_RESULT_MAX_CHARS);
       }
       shapes.add(shape(parse(result)));
    }

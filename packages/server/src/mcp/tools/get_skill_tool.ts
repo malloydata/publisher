@@ -7,7 +7,7 @@ import type { PackageLookup } from "../../service/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import type { RequestExtra } from "../request_extra";
-import { FCJ_MAX_CHARS } from "../../constants";
+import { TOOL_RESULT_MAX_CHARS } from "../../constants";
 import { type BundledSkill } from "../../service/skills/build_skills_bundle";
 import {
    fileChangedMessage,
@@ -95,7 +95,7 @@ function oversizeMessage(relative: string, wire: number): string {
       relative === SKILL_MD
          ? "Read one of the other files listed in `files`."
          : "Call get_skill with this skill_name and no path for its file list, then read a smaller file by `path`.";
-   return `'${relative}' would be ${wire} characters as a tool result, over the limit of ${FCJ_MAX_CHARS}, so get_skill cannot return it. ${next}`;
+   return `'${relative}' would be ${wire} characters as a tool result, over the limit of ${TOOL_RESULT_MAX_CHARS}, so get_skill cannot return it. ${next}`;
 }
 
 /**
@@ -146,7 +146,7 @@ function guideAnswer(
    };
    const full = answer(true, true, entries.length, 0);
    const wire = wireChars(uri, full, extra);
-   if (wire <= FCJ_MAX_CHARS) return full;
+   if (wire <= TOOL_RESULT_MAX_CHARS) return full;
    for (const [content, frontmatter] of [
       [true, true],
       [true, false],
@@ -154,13 +154,13 @@ function guideAnswer(
       [false, false],
    ] as const) {
       // JSON never shortens a text, so a body over the limit alone rules out every reply that carries it.
-      if (content && text.length > FCJ_MAX_CHARS) continue;
+      if (content && text.length > TOOL_RESULT_MAX_CHARS) continue;
       const listed = largest(
          (n) =>
             // The whole answer was measured above and did not fit.
             !(content && frontmatter && n === entries.length) &&
             wireChars(uri, answer(content, frontmatter, n, wire), extra) <=
-               FCJ_MAX_CHARS,
+               TOOL_RESULT_MAX_CHARS,
          entries.length,
       );
       if (listed !== undefined) {
@@ -216,7 +216,7 @@ function availableAnswer(
       };
    };
    const listed = largest(
-      (n) => wireChars(uri, answer(n), extra) <= FCJ_MAX_CHARS,
+      (n) => wireChars(uri, answer(n), extra) <= TOOL_RESULT_MAX_CHARS,
       entries.length,
    );
    return answer(listed ?? 0);
@@ -240,7 +240,7 @@ async function fileAnswer(
    if (relative === SKILL_MD) return guideAnswer(skill, read.text, uri, extra);
    const full = { skill: skillFileView(skill, relative, read.text) };
    const wire = wireChars(uri, full, extra);
-   return wire <= FCJ_MAX_CHARS
+   return wire <= TOOL_RESULT_MAX_CHARS
       ? full
       : {
            skill: skillFileView(skill, relative, undefined),

@@ -116,10 +116,10 @@
               ]
             },
             {
-              "name": "store_order_total",
+              "name": "order_shipping_total",
               "entity_type": "measure",
-              "entity_id": "measure:orders:store_order_total",
-              "description": "Order total of store orders only.",
+              "entity_id": "measure:orders:order_shipping_total",
+              "description": "Shipping charged on orders.",
               "data_type": "number",
               "matched_targets": [
                 {
@@ -128,10 +128,10 @@
               ]
             },
             {
-              "name": "web_order_total",
+              "name": "order_total",
               "entity_type": "measure",
-              "entity_id": "measure:orders:web_order_total",
-              "description": "Order total of web orders only.",
+              "entity_id": "measure:orders:order_total",
+              "description": "Sum of order totals, in US dollars.",
               "data_type": "number",
               "matched_targets": [
                 {
@@ -175,7 +175,7 @@
       "retrieval": "semantic",
       "retrieval_model": "replay-bag-of-words@64",
       "judge_model": "openai-compatible/replay-rules",
-      "engine": "fcj",
+      "engine": "per-source",
       "clusters": [
         {
           "query_from": {
@@ -199,8 +199,8 @@
               "measure:orders:min_order_total",
               "measure:orders:net_order_total",
               "measure:orders:order_discount_total",
-              "measure:orders:store_order_total",
-              "measure:orders:web_order_total"
+              "measure:orders:order_shipping_total",
+              "measure:orders:order_total"
             ]
           }
         },
@@ -252,30 +252,16 @@
       "freight cost",
       "order total"
     ],
-    "judge_calls": 5,
+    "judge_calls": 6,
     "judge": [
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "14a9715bf5d1c6e9be03048595518bf48ce19340b56149c6b0937918e6ad8aa6",
+        "prompt_sha256": "12c8524c59e378e9e873d7f9cf8f1958e141732acbcf0d518f0bb1f8ce819f67",
         "reply": {
           "picks": [
             {
               "target": 1,
-              "candidates": [
-                5,
-                1,
-                8,
-                2,
-                3,
-                9,
-                4,
-                6,
-                7
-              ]
-            },
-            {
-              "target": 2,
               "candidates": []
             }
           ]
@@ -284,61 +270,32 @@
       {
         "call": "order",
         "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
-        "prompt_sha256": "3c0228981c4f5bffd2dbb8e8e968e96a043f7813b1a63d9eb634d986d4a03f9f",
+        "prompt_sha256": "54665c866238c156be2fb86c6f9c126445eb2d5d651cc3583f3f22d23d1b03cf",
         "reply": {
           "sources": [
-            94
+            95
           ]
         }
       },
       {
         "call": "pick",
         "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "7122e7336d7bb9f356f576aca90fe6f6cae2cfc2144c52de07a487ae29226502",
+        "prompt_sha256": "5edd16006c656882f36ff86b5db280184f5c2177be85a62fe5f598dfd8329c50",
         "reply": {
           "picks": [
             {
               "target": 1,
               "candidates": [
-                6,
                 1,
-                8,
+                7,
                 2,
                 4,
-                9,
-                11,
-                12,
+                3,
                 10,
-                3,
                 5,
-                7
-              ]
-            },
-            {
-              "target": 2,
-              "candidates": []
-            }
-          ]
-        }
-      },
-      {
-        "call": "pick",
-        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
-        "prompt_sha256": "9b4dcd24fbf4418e9150d01bbb68f3734b897e381a740814dc68873b42335cc0",
-        "reply": {
-          "picks": [
-            {
-              "target": 1,
-              "candidates": [
-                5,
-                1,
                 8,
-                3,
-                6,
                 9,
-                2,
-                4,
-                7
+                6
               ]
             },
             {
@@ -359,6 +316,62 @@
               "candidates": [
                 1
               ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "e2adb3e5acba43f6ead79a3e61bc3f98776306ded90f4227724603d56dc7c090",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                8,
+                2,
+                4,
+                3,
+                10,
+                11,
+                7,
+                6,
+                9,
+                5
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "f3df45ea1a40ee740badcdbf6b5d51a16c074eb4a0cd08e214398f108459fa06",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                7,
+                2,
+                5,
+                4,
+                3,
+                8,
+                9,
+                6
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
             }
           ]
         }

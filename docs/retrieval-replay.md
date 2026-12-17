@@ -24,7 +24,7 @@ MCP endpoint calls, without the transport.
 
 | fixture                     | loaded as         | what it is for                                                                                                                                                                                                                                                                                     |
 | --------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retrieval-replay-clusters` | `replay-clusters` | An orders star with more measures than a target serves, a dimension three joins away, two extensions of the fact that hold other rows under the same fields, and four islands that each answer one target. Its `publisher.json` sets retired `retrieval.fcj` keys, which must load with a warning. |
+| `retrieval-replay-clusters` | `replay-clusters` | An orders star with more measures than a target serves, a dimension three joins away, two extensions of the fact that hold other rows under the same fields, and four islands that each answer one target. Its `publisher.json` sets retired keys under the old block name `retrieval.fcj`, which must load with a warning. |
 | `retrieval-replay-values`   | `replay-values`   | Dimensions tagged `#(index)`, for stored-value targets and `example_values` (none of the bundled examples tags one).                                                                                                                                                                               |
 
 Both are synthetic packages written for these tests, loaded in an environment named `replay`. A
@@ -38,7 +38,7 @@ Two providers are stood in for (`stand_ins.ts`):
 
 - **Embeddings**: the real OpenAI-compatible client over a stub endpoint that returns a
   bag-of-words vector for each text, so texts that share words are close.
-- **The chat model** (the judge, and the index-time doc parts, questions and source summaries): the
+- **The chat model** (the judge, and the index-time keyphrases and source summaries): the
   real chat client (JSON extraction, the one repair re-ask, retries) over replies computed by rule
   from the prompt, not recorded from a model. A rule never goes missing when a prompt changes, and
   the snapshot shows that the prompt changed.

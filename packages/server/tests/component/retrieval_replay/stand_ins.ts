@@ -15,7 +15,7 @@
  * - Chat: the real ChatModelImpl (JSON extraction, the one repair re-ask,
  *   usage counts) over a RawChat whose reply is a RULE of the prompt, not a
  *   recording. The judge's rule is {@link standInJudgeReply}. Index-time
- *   prompts (doc parts, questions, source summaries) get rule replies too,
+ *   prompts (keyphrases, source summaries) get rule replies too,
  *   so the index is built the way it is on a server with an LLM.
  *
  * Rules rather than a recorded model: a recording keyed by the prompt goes
@@ -37,7 +37,7 @@ import {
 } from "../../../src/retrieval/llm/chat_model";
 import { EmbeddingProvider } from "../../../src/retrieval/llm/embedding_provider";
 import type { ChatModel } from "../../../src/retrieval/llm/types";
-import { splitDocByRules } from "../../../src/retrieval/index/doc_parts";
+import { KEYPHRASE_SYSTEM } from "../../../src/retrieval/llm/prompts/keyphrase";
 import { QUESTION_HEADER } from "../../../src/retrieval/llm/prompts/judge";
 import { PERIOD_TARGET_TEXT } from "../../../src/retrieval/search/rerank";
 import {
@@ -65,8 +65,7 @@ export class StandInError extends Error {
 export type ChatKind =
    | "judge"
    | "order"
-   | "doc_parts"
-   | "questions"
+   | "keyphrase"
    | "source_summary"
    | "unrecognized";
 
@@ -139,70 +138,29 @@ function kindOf(system: string, prompt: string): ChatKind {
    if (prompt.includes("\n<sources>\n") && prompt.includes('{"sources": [')) {
       return "order";
    }
-   if (prompt.startsWith("<docs>\n")) return "doc_parts";
-   if (prompt.startsWith("<fields>\n") && prompt.includes('"questions"')) {
-      return "questions";
-   }
+   if (system.startsWith(KEYPHRASE_SYSTEM)) return "keyphrase";
    if (/^Source name: /m.test(prompt) || /source summar/i.test(system)) {
       return "source_summary";
    }
    return "unrecognized";
 }
 
-/** The numbered lines of a batch prompt, as [number, text]; at least one. */
-function numbered(prompt: string, kind: ChatKind): Array<[number, string]> {
-   const lines = [...prompt.matchAll(/^\[(\d+)\] (.*)$/gm)].map(
-      (m) => [Number(m[1]), m[2]] as [number, string],
-   );
-   if (lines.length === 0) {
-      throw new StandInError(
-         `a ${kind} prompt has no numbered "[n] ..." lines to answer`,
-      );
+/**
+ * A keyphrase: the field's name in words and the first words of its doc, so
+ * the stand-in keyphrase is fixed by the prompt and still says what the
+ * field is.
+ */
+function keyphraseReply(prompt: string): string {
+   const name = /^Field name: (.*)$/m.exec(prompt)?.[1];
+   if (name === undefined) {
+      throw new StandInError('a keyphrase prompt has no "Field name:" line');
    }
-   return lines;
-}
-
-/** Doc parts: the engine's own rule split of each doc. */
-function docPartsReply(prompt: string): string {
-   return JSON.stringify({
-      results: numbered(prompt, "doc_parts").map(([index, doc]) => ({
-         index,
-         ...splitDocByRules(doc),
-      })),
-   });
-}
-
-/** Questions: the right number of plain rewordings of each field's line. */
-function questionsReply(prompt: string): string {
-   const slots = /"questions": \[([^\]]*)\]/.exec(prompt)?.[1];
-   if (slots === undefined) {
-      throw new StandInError(
-         'a questions prompt has no "questions": [...] reply shape to count the questions per field from',
-      );
-   }
-   const perNode = Math.max(1, (slots.match(/"\.\.\."/g) ?? []).length);
-   return JSON.stringify({
-      results: numbered(prompt, "questions").map(([index, line]) => {
-         // "(dimension, string) name: doc" -> the words after the kind.
-         const words = line
-            .replace(/^\([^)]*\)\s*/, "")
-            .toLowerCase()
-            .match(/[a-z0-9]+/g)
-            ?.slice(0, 10) ?? ["field"];
-         const stems = [
-            `what is the ${words.join(" ")}`,
-            `break it down by ${words.slice(0, 5).join(" ")}`,
-            `show me ${words.slice(-5).join(" ")}`,
-         ];
-         return {
-            index,
-            questions: Array.from(
-               { length: perNode },
-               (_, i) => stems[i % stems.length],
-            ),
-         };
-      }),
-   });
+   const doc = /^Description: (.*)$/m.exec(prompt)?.[1] ?? "";
+   const words = [
+      ...name.replace(/[_.]+/g, " ").toLowerCase().split(/\s+/),
+      ...doc.toLowerCase().split(/\s+/).slice(0, 6),
+   ].filter(Boolean);
+   return JSON.stringify({ keyphrase: `${words.join(" ")}.` });
 }
 
 /** A source summary: the doc, then the field names, as the harness writes it. */
@@ -1013,10 +971,8 @@ function replyFor(kind: ChatKind, prompt: string): string {
       }
       case "order":
          return standInOrderReply(prompt);
-      case "doc_parts":
-         return docPartsReply(prompt);
-      case "questions":
-         return questionsReply(prompt);
+      case "keyphrase":
+         return keyphraseReply(prompt);
       case "source_summary":
          return summaryReply(prompt);
       case "unrecognized":

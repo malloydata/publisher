@@ -8,7 +8,7 @@ import type {
    SourceContextEntry,
 } from "../model/types";
 import { authorize } from "./authorize";
-import type { FcjState } from "../index/fcj_state";
+import type { PerSourceState } from "../index/per_source_state";
 import { sourceContextKey } from "../model/package_entities";
 import { checkDeclaredInputs } from "./declared_inputs";
 
@@ -178,7 +178,7 @@ describe("authorize refuses an undeclared given (box 1)", () => {
       const out = await authorize({
          request: request({ TENANT: "a" }),
          pkgIndex: index(),
-         state: { status: "error", message: "no index here" } as FcjState,
+         state: { status: "error", message: "no index here" } as PerSourceState,
          warnings: [],
       });
       // Past the check: the next refusal is the index's own.

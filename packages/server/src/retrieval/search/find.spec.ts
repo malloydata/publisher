@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import {
    fuseByRank,
@@ -17,9 +17,9 @@ import {
 import { toUnit } from "../index/vectors";
 import type { CatalogNode } from "../model/catalog";
 
-let f: FcjIndexFixture;
+let f: PerSourceIndexFixture;
 beforeAll(async () => {
-   f = await buildFcjIndexFixture();
+   f = await buildPerSourceIndexFixture();
 });
 afterAll(async () => f.close());
 
@@ -69,14 +69,19 @@ describe("find", () => {
       expect(r.candidates[0].key).toBe("join:flights@travel.malloy:origin");
    });
 
-   it("finds all four start dates, and nothing ranks them apart but text", () => {
+   it("finds all four start dates, which the index cannot rank apart", () => {
       const [r] = run([target(1, "dimension", "start date")]);
-      expect(top(r, 4)).toEqual([
-         "dimension:flights@travel.malloy:start_date",
-         "dimension:races@reports.malloy:start_date",
-         "dimension:orders@shop.malloy:start_date",
-         "dimension:orders_public@shop.malloy:start_date",
-      ]);
+      // None has a doc, so each one's keyphrase is "start date" and its
+      // keywords are its name: a tie, as in the hosted index. The
+      // judge, which sees each source, tells them apart.
+      expect(new Set(top(r, 4))).toEqual(
+         new Set([
+            "dimension:flights@travel.malloy:start_date",
+            "dimension:races@reports.malloy:start_date",
+            "dimension:orders@shop.malloy:start_date",
+            "dimension:orders_public@shop.malloy:start_date",
+         ]),
+      );
       expect(r.candidates.length).toBe(30);
       expect(r.candidates[0].ranks).toEqual({ close: 1, keyword: 1 });
    });
@@ -185,7 +190,9 @@ source: logbook is duckdb.sql("select 1 as id, 5.0 as km") extend {
 `;
 
    it("finds a source whose own doc is silent by the fields it holds, of any kind", async () => {
-      const g = await buildFcjIndexFixture(undefined, { "m.malloy": MODEL });
+      const g = await buildPerSourceIndexFixture(undefined, {
+         "m.malloy": MODEL,
+      });
       try {
          const t = target(0, "source", "athlete training sessions");
          const [r] = search({

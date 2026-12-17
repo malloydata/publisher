@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import { toUnit } from "../index/vectors";
 import { KINDS_BY_TARGET, search, type Target } from "./find";
@@ -20,7 +20,7 @@ import { fieldOf, joinedKey } from "./fields";
 import type { Hits } from "./find";
 import { inScope } from "./authorize";
 import { sourceContextKey } from "../model/package_entities";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { DEFAULT_PER_SOURCE_SETTINGS } from "../../service/package_retrieval_settings";
 
 const pairs = (...xs: Array<[string, number]>) =>
    xs.map(([source, rank]) => ({ source, rank }));
@@ -96,9 +96,9 @@ describe("keepSources (box 4's keep rule)", () => {
 });
 
 describe("groupBySource over the fixture", () => {
-   let f: FcjIndexFixture;
+   let f: PerSourceIndexFixture;
    beforeAll(async () => {
-      f = await buildFcjIndexFixture();
+      f = await buildPerSourceIndexFixture();
    });
    afterAll(async () => f.close());
 
@@ -279,9 +279,9 @@ describe("groupBySource over the fixture", () => {
 });
 
 describe("groupBySource, a field through a join that the scope refuses", () => {
-   let p: FcjIndexFixture;
+   let p: PerSourceIndexFixture;
    beforeAll(async () => {
-      p = await buildFcjIndexFixture();
+      p = await buildPerSourceIndexFixture();
    });
    afterAll(async () => p.close());
 
@@ -329,9 +329,9 @@ describe("groupBySource, a field through a join that the scope refuses", () => {
 describe("groupBySource, a field through a join that passes a dropped source", () => {
    // Gates are edge controls (docs/authorize.md): a query entering legs reads
    // through a join to a source dropped for the caller, so search offers it.
-   let p: FcjIndexFixture;
+   let p: PerSourceIndexFixture;
    beforeAll(async () => {
-      p = await buildFcjIndexFixture();
+      p = await buildPerSourceIndexFixture();
    });
    afterAll(async () => p.close());
 
@@ -405,7 +405,7 @@ describe("groupBySource, a field through a join that passes a dropped source", (
 
 describe("groupBySource, a field through a joined source", () => {
    it("is offered, and still offered when that source is dropped", async () => {
-      const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
+      const f = await buildPerSourceIndexFixture(DEFAULT_PER_SOURCE_SETTINGS, {
          "m.malloy": `
 source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
   primary_key: id
@@ -478,7 +478,7 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
 
 describe("groupBySource, a field through a deny-all source", () => {
    it("is offered, as a query entering a_src reads it: gates are edge controls", async () => {
-      const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
+      const f = await buildPerSourceIndexFixture(DEFAULT_PER_SOURCE_SETTINGS, {
          "m.malloy": `##! experimental { givens }
 source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
   primary_key: id
@@ -551,9 +551,9 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
 });
 
 describe("groupBySource: targets the kept sources do not hold", () => {
-   let g: FcjIndexFixture;
+   let g: PerSourceIndexFixture;
    beforeAll(async () => {
-      g = await buildFcjIndexFixture();
+      g = await buildPerSourceIndexFixture();
    });
    afterAll(async () => g.close());
 
@@ -602,9 +602,9 @@ describe("groupBySource: targets the kept sources do not hold", () => {
 });
 
 describe("groupBySource: fields offered through a join", () => {
-   let g: FcjIndexFixture;
+   let g: PerSourceIndexFixture;
    beforeAll(async () => {
-      g = await buildFcjIndexFixture();
+      g = await buildPerSourceIndexFixture();
    });
    afterAll(async () => g.close());
 
@@ -702,7 +702,9 @@ source: orders is duckdb.sql("select 1 as id, 1 as customer_id") extend {
   measure: n is count()
 }
 `;
-      const m = await buildFcjIndexFixture(undefined, { "m.malloy": MODEL });
+      const m = await buildPerSourceIndexFixture(undefined, {
+         "m.malloy": MODEL,
+      });
       try {
          const nodes = [...m.index.catalog.nodes.values()];
          const customers = m.index.catalog.sources.get("customers@m.malloy")!;

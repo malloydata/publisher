@@ -351,6 +351,14 @@ class TheServersOwnTrace(unittest.TestCase):
             "rerank": {"mode": "judged", "sources": [{"source": s, "picks": [{"target_index": 0, "ids": [f"dimension:{s}:{f}" for f in fs]}]}
                                                      for s, fs in sources]}}}}
 
+    def test_reads_the_per_source_trace_key_and_the_old_fcj_one(self):
+        # Servers since the engine's rename write "perSource"; older ones wrote "fcj".
+        from boxes import measure_rules as mr
+        old = self._answer([("a", ["f0"])])
+        new = {"retrieval_trace_full": {"perSource": old["retrieval_trace_full"]["fcj"]}}
+        self.assertIsNotNone(mr.trace_of(new, ["dimension:a:f0"]))
+        self.assertEqual(mr.trace_of(new, ["dimension:a:f0"]), mr.trace_of(old, ["dimension:a:f0"]))
+
     def test_a_target_returns_eight_fields_at_most(self):
         # The server's other cut (format.ts FIELDS_PER_TARGET): the first source keeps every pick, here seven,
         # the second its best two, and the eighth place is the last a target has.

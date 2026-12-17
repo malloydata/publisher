@@ -243,10 +243,10 @@ describe.serial("MCP getContext semantic retrieval (E2E Integration)", () => {
             expect(entity.relevance).toBeUndefined();
          }
          // With no model to pick, each cluster sends its best measure under the
-         // bigram embedding: percent_of_sales, whose indexed text ("Share of
-         // total sales. Computed from total sales (Total revenue)") lands
-         // nearer "total sales revenue" than total_sales' own.
-         expect(entities[0].name).toBe("percent_of_sales");
+         // bigram embedding. A field is embedded by its keyphrase alone (with
+         // no LLM, its doc), so total_sales, whose doc says total revenue,
+         // ranks first.
+         expect(entities[0].name).toBe("total_sales");
          for (const entity of entities) {
             expect(entity.entity_type).toBe("measure");
          }

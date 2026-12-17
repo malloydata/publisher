@@ -526,8 +526,8 @@
                "size": 36028
             },
             "scripts/boxes/measure_rules.py": {
-               "digest": "sha256:d58e1f835e70351e97bf1036e64761984ffd41cb6f1467c346316753398a43c4",
-               "size": 47307
+               "digest": "sha256:4e127511aadb5e60ff437e3975e7fa2aff469db47e23071917213fc48205c010",
+               "size": 47422
             },
             "scripts/boxes/measure_search.py": {
                "digest": "sha256:e07e27b86f4960080caaeafd0a0bd82893a0e2c0df0ab4c35577033261243897",

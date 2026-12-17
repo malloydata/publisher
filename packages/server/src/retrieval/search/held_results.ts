@@ -11,7 +11,7 @@ import type { RetrievalReason } from "../model/types";
 import type { SourceCard } from "./response";
 
 /** How long a complete result is held for its later pages. */
-export const FCJ_RESULT_TTL_MS = 10 * 60_000;
+export const PER_SOURCE_RESULT_TTL_MS = 10 * 60_000;
 /** Most results held at once; the oldest goes first. */
 const MAX_HELD_RESULTS = 256;
 /** Most characters of cards held at once, over every held result. */
@@ -63,14 +63,14 @@ interface Entry {
 /**
  * Complete results held for their later pages: at most
  * {@link MAX_HELD_RESULTS} of them and {@link MAX_HELD_CHARS} characters of
- * cards, each for {@link FCJ_RESULT_TTL_MS}. In memory, per server process.
+ * cards, each for {@link PER_SOURCE_RESULT_TTL_MS}. In memory, per server process.
  */
 export class HeldResults {
    private readonly entries = new Map<string, Entry>();
    private chars = 0;
 
    constructor(
-      private readonly ttlMs = FCJ_RESULT_TTL_MS,
+      private readonly ttlMs = PER_SOURCE_RESULT_TTL_MS,
       private readonly maxResults = MAX_HELD_RESULTS,
       private readonly maxChars = MAX_HELD_CHARS,
       private readonly now: () => number = Date.now,

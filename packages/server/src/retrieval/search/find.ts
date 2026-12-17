@@ -23,11 +23,11 @@
  * meaning as a value target's text is, so a dimension holding one is on the
  * value lists for the target, and each value it matched names the example.
  *
- * A `source` target's hits are sources. Its closeness list ranks the
- * embedding rows of the source and of every field of it, of any kind, and
- * folds each to its source (the source's best row), so a source whose doc
- * is silent is still found by its fields; its keyword list ranks the
- * sources' own texts.
+ * A `source` target's hits are sources. A source has no embedding row of
+ * its own (as in the hosted index), so its closeness list ranks the
+ * keyphrase rows of every field of it, of any kind, and folds each to its
+ * source (the source's best field); its keyword list ranks the sources' own
+ * name, one-line summary and doc.
  *
  * Fusing by rank, not by score, because the scores are not on one
  * scale: a cosine of 0.6 and a BM25 of 7 say nothing about each other, while
@@ -39,7 +39,7 @@
 
 import type { CatalogNode } from "../model/catalog";
 import type { SearchTargetType } from "../model/types";
-import type { FcjIndex } from "../index/index_build";
+import type { PerSourceIndex } from "../index/index_build";
 import type { ValueAllow, ValueMatch } from "../index/values_index";
 import { bestFacet } from "../index/vectors";
 
@@ -99,7 +99,7 @@ export interface Hit {
       valueMeaning?: number;
    };
    cosine?: number;
-   /** The embedding row that gave the cosine (`derived`, `q1`, ...). */
+   /** The embedding row that gave the cosine (`keyphrase`). */
    facet?: string;
    bm25?: number;
    /**
@@ -171,7 +171,7 @@ export function fuseByRank(
  * Score every node `allow` admits against one target, by the four lists.
  */
 export function rankTarget(
-   index: FcjIndex,
+   index: PerSourceIndex,
    target: Target,
    query: Float32Array | undefined,
    allow: (node: CatalogNode) => boolean,
@@ -290,13 +290,13 @@ export function rankTarget(
 
 /**
  * A `source` target's closeness list: every admitted source scored by the
- * best embedding row of the source itself or of any field it holds (its
- * own fields and record members, of every kind; not a field reached through
- * a join, which belongs to the source it was reached on). The facet names
- * the row's node when it is a field's (`dimension:...#derived`).
+ * best keyphrase row of any field it holds (its own fields and record
+ * members, of every kind; not a field reached through a join, which belongs
+ * to the source it was reached on). The facet names the row's field
+ * (`dimension:...#keyphrase`).
  */
 function closeBySource(
-   index: FcjIndex,
+   index: PerSourceIndex,
    query: Float32Array,
    admitted: ReadonlyMap<string, CatalogNode>,
    allow: (node: CatalogNode) => boolean,
@@ -364,11 +364,11 @@ export const HITS_PER_TARGET = 30;
  * holds its values (see {@link withPinnedDimensions}).
  */
 export function search(args: {
-   index: FcjIndex;
+   index: PerSourceIndex;
    queries: readonly Query[];
    /** Box 1's scope: whether a node may be searched. */
    allow: (node: CatalogNode) => boolean;
-   /** Rank by stored values (`retrieval.fcj.values`). */
+   /** Rank by stored values (`retrieval.perSource.values`). */
    values: boolean;
    /** Match value phrases by meaning (`valueEmbeddings`). */
    valueMeaning: boolean;
@@ -410,7 +410,7 @@ export function search(args: {
  * values through the query path with the caller's givens.
  */
 export function withPinnedDimensions(
-   index: FcjIndex,
+   index: PerSourceIndex,
    hits: Hits[],
    allow: (node: CatalogNode) => boolean,
 ): Hits[] {

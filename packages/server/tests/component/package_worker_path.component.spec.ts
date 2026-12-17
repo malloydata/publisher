@@ -1020,15 +1020,15 @@ run: mid_ungated -> { aggregate: c }`,
       [
          "an unknown retrieval key",
          JSON.stringify({ name: "pkg", retrieval: { rephrase: true } }),
-         /retrieval: unknown key 'rephrase'\. Valid keys: sourceSummary, prompts, fcj\./,
+         /retrieval: unknown key 'rephrase'\. Valid keys: sourceSummary, prompts, perSource\./,
       ],
       [
-         "an invalid retrieval.fcj.valueCap",
+         "an invalid retrieval.perSource.valueCap",
          JSON.stringify({
             name: "pkg",
-            retrieval: { fcj: { valueCap: 0 } },
+            retrieval: { perSource: { valueCap: 0 } },
          }),
-         /retrieval\.fcj\.valueCap: expected an integer from 1 to 1000000/,
+         /retrieval\.perSource\.valueCap: expected an integer from 1 to 1000000/,
       ],
       [
          "an invalid retrieval.sourceSummary.enabled",
@@ -1087,7 +1087,7 @@ run: mid_ungated -> { aggregate: c }`,
          JSON.stringify({
             name: "pkg",
             retrieval: {
-               fcj: { valueCap: 50 },
+               perSource: { valueCap: 50 },
                prompts: { judge: "prompts/j.md" },
             },
          }),
@@ -1100,7 +1100,7 @@ run: mid_ungated -> { aggregate: c }`,
       try {
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          const settings = pkg.getRetrievalSettings();
-         expect(settings.fcj?.valueCap).toBe(50);
+         expect(settings.perSource?.valueCap).toBe(50);
          expect(settings.prompts.judge?.text).toBe("first prompt");
 
          // A package with no block takes the defaults.
@@ -1133,7 +1133,7 @@ run: mid_ungated -> { aggregate: c }`,
                sourceMatch: { enabled: false },
                // No such file: a prompt of a removed step is never read.
                prompts: { refine: "prompts/refine.md" },
-               fcj: { valueCap: 50, perTarget: 50 },
+               perSource: { valueCap: 50, perTarget: 50 },
             },
          }),
       );
@@ -1146,7 +1146,7 @@ run: mid_ungated -> { aggregate: c }`,
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          // The settings that still work are read; the rest are not in them.
          expect(pkg.getRetrievalSettings()).toEqual({
-            fcj: expect.objectContaining({ valueCap: 50 }),
+            perSource: expect.objectContaining({ valueCap: 50 }),
             prompts: {},
          });
          const messages = (pkg.getPackageMetadata().warnings ?? []).map(
@@ -1159,7 +1159,7 @@ run: mid_ungated -> { aggregate: c }`,
             "retrieval.rerank",
             "retrieval.sourceMatch",
             "retrieval.prompts.refine",
-            "retrieval.fcj.perTarget",
+            "retrieval.perSource.perTarget",
          ]) {
             const mine = messages.filter((m) =>
                m?.startsWith(`publisher.json ${key} no longer does anything`),

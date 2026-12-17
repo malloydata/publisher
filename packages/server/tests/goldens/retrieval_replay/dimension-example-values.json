@@ -86,7 +86,7 @@
       "retrieval": "semantic",
       "retrieval_model": "replay-bag-of-words@64",
       "judge_model": "openai-compatible/replay-rules",
-      "engine": "fcj",
+      "engine": "per-source",
       "clusters": [
         {
           "query_from": {
@@ -129,7 +129,7 @@
       {
         "call": "pick",
         "system_sha256": "7068f978e7a1b04a88b151b08b9f77f40734f132febab3ddda385e576cc77ab6",
-        "prompt_sha256": "52d513eff0f9a9202bb932f754bbe79d544779098470b5bee228d43eddcdd231",
+        "prompt_sha256": "02faa15d503db6c1798d8a71fa6b10944a7c6e35e1dbaf3338548a8dd38e974f",
         "reply": {
           "picks": [
             {

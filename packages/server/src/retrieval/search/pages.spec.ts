@@ -3,9 +3,9 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
-   buildFcjIndexFixture,
-   type FcjIndexFixture,
-} from "../../test_helpers/fcj_index_fixture";
+   buildPerSourceIndexFixture,
+   type PerSourceIndexFixture,
+} from "../../test_helpers/per_source_index_fixture";
 import { embedText } from "../../test_helpers/get_context_llm_harness";
 import type { ResolvedRequest } from "../model/types";
 import type { SourceCard } from "./response";
@@ -19,9 +19,9 @@ import { toUnit } from "../index/vectors";
 import { RetrievalRegistry } from "../registry";
 import { valueFetcherFor } from "./values";
 
-let f: FcjIndexFixture;
+let f: PerSourceIndexFixture;
 beforeAll(async () => {
-   f = await buildFcjIndexFixture();
+   f = await buildPerSourceIndexFixture();
 });
 afterAll(async () => f.close());
 
