@@ -278,7 +278,7 @@ describe("an https .zip location", () => {
       expect(logs()).not.toContain(SECRET);
    });
 
-   it("refuses a query on any host before git, since fetch clones every location as GitHub's", async () => {
+   it("answers the unsupported-location 400 for a non-GitHub host with a query, before git and naming no secret", async () => {
       const logs = capturedLogs();
       let cloned = 0;
       const git = (() => ({
@@ -302,7 +302,7 @@ describe("an https .zip location", () => {
             s.fetchForPublish("env", "p", location, path.join(root, "gh")),
          );
          expect(error).toBeInstanceOf(BadRequestError);
-         expect(error.message).toContain("takes no query");
+         expect(error.message).toContain("Unsupported package location");
          expect(error.message).not.toContain(SECRET);
          expect(String(error.stack)).not.toContain(SECRET);
       }
@@ -774,6 +774,68 @@ describe("an https .zip location", () => {
       expect(error.message).toContain("http://h.example.test/p.zip");
       expect(error.message).not.toContain(SECRET);
       expect(calls).toEqual([]);
+   });
+
+   it.each([
+      "https://notgithub.com/o/r",
+      "https://notgithub.com:443/o/r/tree/v1",
+      "https://github.com.evil.test/o/r",
+      "git@gitlab.com:o/r",
+   ])(
+      "answers the unsupported-location 400 for %s, cloning nothing",
+      async (location) => {
+         const cloned: string[] = [];
+         const git = (() => ({
+            clone: (
+               url: string,
+               _dir: string,
+               _options: unknown,
+               cb: (e: null) => void,
+            ) => {
+               cloned.push(url);
+               cb(null);
+            },
+         })) as unknown as typeof simpleGit;
+         const error = await failure(
+            sources(git).fetchForPublish(
+               "env",
+               "sales",
+               location,
+               path.join(root, "p"),
+            ),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect(error.message).toContain("Unsupported package location");
+         expect(cloned).toEqual([]);
+      },
+   );
+
+   it("clones a GitHub location whatever the case of its host or its ssh form", async () => {
+      const cloned: string[] = [];
+      const git = (() => ({
+         clone: (
+            url: string,
+            _dir: string,
+            _options: unknown,
+            cb: (e: null) => void,
+         ) => {
+            cloned.push(url);
+            cb(null);
+         },
+      })) as unknown as typeof simpleGit;
+      for (const location of [
+         "https://GitHub.com/o/r",
+         "https://github.com:443/o/r",
+         "git@GitHub.com:o/r",
+      ]) {
+         await sources(git).fetchForPublish(
+            "env",
+            "sales",
+            location,
+            path.join(root, "p"),
+         );
+      }
+      expect(cloned).toEqual(Array(3).fill("https://github.com/o/r"));
    });
 
    it("logs the location without its query across a successful install", async () => {

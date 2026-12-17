@@ -18,6 +18,7 @@ import { AzureBlobPackageSource } from "./azure_source";
 import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
+import { gitHubHost } from "./github_url";
 import {
    HttpsArchivePackageSource,
    isHttpsArchiveURL,
@@ -242,7 +243,7 @@ export class PackageSources {
          });
       } else if (isAzureBlobURL(packageLocation)) {
          await this.azure.fetch(packageLocation, targetPath, opts);
-      } else if (scheme("https://") || packageLocation.startsWith("git@")) {
+      } else if (gitHubHost(packageLocation)) {
          // No progress context: a publish's clone is labeled by repo alone.
          await this.git.fetch(packageLocation, targetPath, { signal });
       } else if (scheme("gs://")) {

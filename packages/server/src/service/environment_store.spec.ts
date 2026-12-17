@@ -3355,7 +3355,7 @@ describe("parseGitHubUrl", () => {
       expect(parseGitHubUrl("https://gitlab.com/owner/repo")).toBeNull();
    });
 
-   it("is identical to the old regexes across a fuzzed input space", () => {
+   it("is identical to the old regexes across a fuzzed input space of GitHub locations, and refuses the rest", () => {
       const prefixes = [
          "https://github.com/",
          "http://github.com/",
@@ -3394,8 +3394,13 @@ describe("parseGitHubUrl", () => {
             for (const repo of repos) {
                for (const tail of tails) {
                   const input = `${prefix}${owner}/${repo}${tail}`;
+                  // The old regexes matched a GitHub host anywhere in the text; only a location that starts on one is GitHub's now.
+                  const onGitHub =
+                     /^(?:https:\/\/github\.com\/|git@github\.com:)/.test(
+                        input,
+                     );
                   expect(norm(parseGitHubUrl(input))).toEqual(
-                     norm(oldParseGitHubUrl(input)),
+                     onGitHub ? norm(oldParseGitHubUrl(input)) : null,
                   );
                   cases++;
                }

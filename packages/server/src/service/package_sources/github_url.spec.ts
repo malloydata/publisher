@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { isGitHubURL } from "./git_source";
+import { assertNoGitHubQuery, isGitHubURL } from "./git_source";
 import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 
 describe("gitHubTreeRef", () => {
@@ -49,6 +49,38 @@ describe("one rule for a GitHub location's host", () => {
       });
       expect(gitHubTreeRef(`${location}/tree/main`)).toBe("main");
    });
+
+   it.each(["git@GitHub.com:o/r", "git@GITHUB.COM:o/r.git"])(
+      "%s, an ssh form in any case, is a GitHub location that parses",
+      (location) => {
+         expect(isGitHubURL(location)).toBe(true);
+         expect(parseGitHubUrl(location)).toMatchObject({
+            owner: "o",
+            repoName: "r",
+         });
+         expect(() => assertNoGitHubQuery(`${location}?x=1`)).toThrow(
+            "A GitHub package location takes no query",
+         );
+      },
+   );
+
+   it.each([
+      "https://notgithub.com/o/r",
+      "https://notgithub.com:443/o/r",
+      "https://github.com.evil.test/o/r",
+      "https://evil.test/github.com/o/r",
+      "https://github.com:8443/o/r",
+      "git@gitlab.com:o/r",
+      "ssh://git@github.com:o/r",
+      "github.com/o/r",
+   ])(
+      "%s is no GitHub location, so nothing is cloned from github.com for it",
+      (location) => {
+         expect(isGitHubURL(location)).toBe(false);
+         expect(parseGitHubUrl(location)).toBeNull();
+         expect(() => assertNoGitHubQuery(`${location}?x=1`)).not.toThrow();
+      },
+   );
 
    it("is not GitHub's at another port, which a .zip there downloads as an archive", () => {
       expect(isGitHubURL("https://github.com:8443/o/r.zip")).toBe(false);

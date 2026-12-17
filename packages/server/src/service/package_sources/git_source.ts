@@ -17,7 +17,7 @@ import {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
+import { gitHubHost, gitHubTreeRef, parseGitHubUrl } from "./github_url";
 import {
    asFetchFailure,
    nothingAt,
@@ -25,26 +25,9 @@ import {
    type PackageSource,
 } from "./types";
 
-/**
- * A `git@github.com:...` location, or an https one on github.com, by its
- * parsed host (any case, one trailing dot, port 443 or none) and with no userinfo: a location that names
- * a user is a signed download, which an archive is read as.
- */
+/** A `git@github.com:...` location, or an https one on github.com, with no userinfo: a location that names a user is a signed download, which an archive is read as. */
 export function isGitHubURL(location: string): boolean {
-   if (location.startsWith("git@github.com:")) return true;
-   try {
-      const url = new URL(location.replace(/[\t\n\r]/g, ""));
-      // The one host rule (github_url.ts reads the same): any case, one trailing dot, port 443.
-      return (
-         url.protocol === "https:" &&
-         url.hostname.replace(/\.$/, "") === "github.com" &&
-         url.port === "" &&
-         url.username === "" &&
-         url.password === ""
-      );
-   } catch {
-      return location.startsWith("https://github.com/");
-   }
+   return gitHubHost(location)?.userinfo === false;
 }
 
 /**
@@ -79,29 +62,19 @@ function asCloneFailure(
    };
 }
 
-const GITHUB_LOCATION =
-   /^(?:https:\/\/(?:[^/?#]*@)?github\.com\/|git@github\.com:)/i;
-
 /**
- * Refuses a location with a query, whatever its host. A ref is written `/tree/<ref>` (spelled in the
- * message without a leading slash, which a caller-visible message would read as a path), and a git
- * ref cannot contain `?`, so a `?` is a query that would otherwise be dropped (serving
- * the default branch), read as part of a path, or echoed by git in its errors.
- * `#` is left alone: it can be in a ref.
+ * Refuses a GitHub location with a query, which the configured grouping and a publish check before the location is parsed.
+ * A ref is written `/tree/<ref>` (spelled in the message without a leading slash, which a
+ * caller-visible message would read as a path), and a git ref cannot contain `?`, so a `?` is a
+ * query that would otherwise be dropped (serving the default branch), read as part of a path, or
+ * echoed by git in its errors. `#` is left alone: it can be in a ref.
  */
-function refuseQuery(location: string): void {
-   if (!location.includes("?")) return;
+export function assertNoGitHubQuery(location: string): void {
+   if (!gitHubHost(location) || !location.includes("?")) return;
    const named = redactLocation(location, { userinfoOnly: true }).split("?")[0];
    throw new BadRequestError(
-      GITHUB_LOCATION.test(location)
-         ? `A GitHub package location takes no query: "${named}". Name a branch or tag as owner/repo/tree/<ref>.`
-         : `A package location takes no query: "${named}". An https location whose path does not end in .zip is cloned as a GitHub repository, which takes none; name a branch or tag as owner/repo/tree/<ref>.`,
+      `A GitHub package location takes no query: "${named}". Name a branch or tag as owner/repo/tree/<ref>.`,
    );
-}
-
-/** {@link refuseQuery} for a location on github.com: the configured grouping and a publish call it before the location is parsed. */
-export function assertNoGitHubQuery(location: string): void {
-   if (GITHUB_LOCATION.test(location)) refuseQuery(location);
 }
 
 /**
@@ -117,9 +90,8 @@ export class GitPackageSource implements PackageSource {
       absoluteDirPath: string,
       opts?: Pick<PackageFetchOptions, "progress" | "signal">,
    ): Promise<void> {
-      // Every location here is cloned as GitHub's (parseGitHubUrl matches the host anywhere), and git echoes the URL
-      // it is given in its errors, so a query is refused whatever the host and userinfo is stripped.
-      refuseQuery(location);
+      // Git echoes the URL it is given in its errors, so a query is refused and userinfo is stripped.
+      assertNoGitHubQuery(location);
       const githubUrl = redactLocation(location, { userinfoOnly: true });
       const progressContext = opts?.progress;
       const signal = opts?.signal;
