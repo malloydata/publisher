@@ -4,7 +4,7 @@
 /**
  * The freshness checks a package's derived plan answers (docs/freshness.md,
  * §3.6): the rules that hold one package's freshness settings consistent
- * with each other. Each is a warning for one release, then a load failure
+ * with each other. Each is a warning for one release, then a load failure (deprecation:freshness-check-warnings)
  * (the load gate's text, load_gate_text.ts, takes them then). The checks on
  * `publisher.json`'s own keys are in package_manifest.ts.
  *

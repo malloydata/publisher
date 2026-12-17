@@ -52,7 +52,7 @@ export function isLegacyReportAlias(
 
 /**
  * Count a Console page load at `requestPath` (`/<env>/<pkg>/<route>`, still
- * percent-encoded) that is the deprecated alias of a report, once per load:
+ * percent-encoded) that is the deprecated alias of a report, once per load: (deprecation:console-alias)
  * the SPA fallback calls this for every request it answers with the app, which
  * is where an old link or bookmark arrives. Anything else is not the alias in
  * use, so it is not counted.

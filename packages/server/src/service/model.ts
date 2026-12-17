@@ -4224,7 +4224,7 @@ export class Model {
          type: "source",
          packageName: this.packageName,
          path: this.modelPath,
-         // Deprecated alias of `path`, not in the spec.
+         // Deprecated alias of `path`, not in the spec (deprecation:model-path-field).
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),

@@ -1,0 +1,216 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The register's own rules: ids and counter labels unique, dates and slips
+ * well formed, every counted label recorded by some seam, every docs path
+ * real, and every comment in src that promises a removal naming the entry
+ * it is about (`deprecation:<id>`).
+ */
+import { describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { entryProblems } from "./expiry";
+import { DEPRECATIONS } from "./registry";
+import type { Deprecation } from "./types";
+
+const ENTRIES = DEPRECATIONS as readonly Deprecation[];
+const SERVER = path.resolve(import.meta.dir, "../..");
+const REPO = path.resolve(SERVER, "../..");
+const today = new Date().toISOString().slice(0, 10);
+
+/** The server's production sources, from src, as [path, text]. */
+function productionSources(): Array<[string, string]> {
+   return execFileSync("git", ["ls-files", "-z", "--", "src/*.ts"], {
+      cwd: SERVER,
+      encoding: "utf8",
+   })
+      .split("\0")
+      .filter(
+         (f) =>
+            f !== "" &&
+            !f.endsWith(".spec.ts") &&
+            !f.startsWith("src/test_helpers/") &&
+            !f.startsWith("src/deprecations/") &&
+            f !== "src/api.ts" &&
+            f !== "src/api_v1.ts",
+      )
+      .filter((f) => fs.existsSync(path.join(SERVER, f)))
+      .map((f) => [f, fs.readFileSync(path.join(SERVER, f), "utf8")]);
+}
+
+/**
+ * Comment text that promises a removal. Matched on comment lines only, so a
+ * message string that says the same is not a comment to annotate.
+ */
+const REMOVAL_PROMISE =
+   /for one (minor|release)|a later release removes|removed no earlier than|removable once|deprecated alias/i;
+
+/** Comment lines promising a removal with no `deprecation:<id>` near them. */
+function unannotatedPromises(
+   sources: ReadonlyArray<[string, string]>,
+   ids: ReadonlySet<string>,
+): string[] {
+   const found: string[] = [];
+   for (const [file, text] of sources) {
+      const lines = text.split("\n");
+      lines.forEach((line, i) => {
+         if (!/^\s*(\/\/|\/?\*)/.test(line) || !REMOVAL_PROMISE.test(line)) {
+            return;
+         }
+         // The tag may sit anywhere in the comment around the promise.
+         const near = lines.slice(Math.max(0, i - 4), i + 5).join("\n");
+         const named = [...near.matchAll(/deprecation:([a-z0-9-]+)/g)].map(
+            (m) => m[1],
+         );
+         if (!named.some((id) => ids.has(id))) {
+            found.push(`${file}:${i + 1}: ${line.trim()}`);
+         }
+      });
+   }
+   return found;
+}
+
+describe("the deprecation register", () => {
+   it("gives each entry a unique id and each counted use a unique label", () => {
+      const ids = ENTRIES.map((e) => e.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      const features = ENTRIES.flatMap((e) => e.uses.map((u) => u.feature));
+      expect(new Set(features).size).toBe(features.length);
+      for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+   });
+
+   it("holds every entry to its date and slip rules", () => {
+      expect(ENTRIES.flatMap((e) => entryProblems(e, today))).toEqual([]);
+   });
+
+   it("names a migration doc that exists", () => {
+      for (const entry of ENTRIES) {
+         expect(fs.existsSync(path.join(REPO, entry.docs)), entry.id).toBe(
+            true,
+         );
+      }
+   });
+
+   it("has every counted label recorded by a seam in src", () => {
+      const text = productionSources()
+         .map(([, t]) => t)
+         .join("\n");
+      for (const entry of ENTRIES) {
+         for (const use of entry.uses) {
+            if (use.feature === "config:<old name>") continue;
+            const recorded =
+               text.includes(`"${use.feature}"`) ||
+               (use.findingCodes ?? []).length > 0 ||
+               // `config:<name>` labels are recorded as `config:${name}`.
+               use.feature.startsWith("config:");
+            expect(recorded, `${entry.id}: ${use.feature}`).toBe(true);
+         }
+      }
+   });
+
+   it("has every comment that promises a removal name its entry", () => {
+      const ids = new Set(ENTRIES.map((e) => e.id));
+      expect(unannotatedPromises(productionSources(), ids)).toEqual([]);
+   });
+
+   describe("the rules, on a broken entry", () => {
+      const base: Deprecation = {
+         id: "fixture",
+         kind: "deprecation",
+         surface: "api-field",
+         oldForm: "x",
+         replacement: "y",
+         stage: "accepted",
+         deprecatedIn: "0.27.0",
+         removeIn: "0.28.0",
+         uses: [],
+         uncountedBecause: "fixture",
+         docs: "docs/deprecations.md",
+      };
+      const problems = (over: Partial<Deprecation>) =>
+         entryProblems({ ...base, ...over }, "2026-12-17");
+
+      it("passes a well-formed entry", () => {
+         expect(problems({})).toEqual([]);
+      });
+
+      it("refuses a removal at a patch, or before the deprecation", () => {
+         expect(problems({ removeIn: "0.28.1" })).toHaveLength(1);
+         expect(problems({ removeIn: "0.26.0" })).toHaveLength(1);
+      });
+
+      it("refuses an uncounted entry that does not say why", () => {
+         expect(problems({ uncountedBecause: undefined })).toHaveLength(1);
+      });
+
+      it("caps a new entry with nothing to wait on at two minors", () => {
+         expect(problems({ removeIn: "0.29.0" })).toEqual([]);
+         expect(problems({ removeIn: "0.30.0" })).toHaveLength(1);
+         expect(
+            problems({
+               removeIn: "0.30.0",
+               waitsOn: { party: "service", note: "n" },
+            }),
+         ).toEqual([]);
+      });
+
+      it("refuses a slip that does not match removeIn, is in the future, or is a third", () => {
+         const slip = {
+            from: "0.27.0",
+            to: "0.28.0",
+            date: "2026-12-17",
+            reason: "r",
+            approvedBy: "k",
+         } as const;
+         const waits = (slips: Array<typeof slip | object>) => ({
+            waitsOn: {
+               party: "service" as const,
+               note: "n",
+               slips: slips as never,
+            },
+         });
+         expect(problems(waits([slip]))).toEqual([]);
+         expect(
+            problems({ ...waits([slip]), removeIn: "0.29.0" }),
+         ).toHaveLength(1);
+         expect(
+            problems(waits([{ ...slip, date: "2026-12-18" }])),
+         ).toHaveLength(1);
+         expect(problems(waits([slip, slip, slip]))).toHaveLength(1);
+      });
+
+      it("finds a removal promise with no entry named, and passes one that names it", () => {
+         const ids = new Set(["fixture"]);
+         expect(
+            unannotatedPromises(
+               [
+                  [
+                     "a.ts",
+                     "// Kept for one release, then refused.\nconst x = 1;",
+                  ],
+               ],
+               ids,
+            ),
+         ).toHaveLength(1);
+         expect(
+            unannotatedPromises(
+               [
+                  [
+                     "a.ts",
+                     "// Kept for one release, then refused\n// (deprecation:fixture).\nconst x = 1;",
+                  ],
+               ],
+               ids,
+            ),
+         ).toEqual([]);
+         expect(
+            unannotatedPromises(
+               [["a.ts", 'const m = "read for one release";']],
+               ids,
+            ),
+         ).toEqual([]);
+      });
+   });
+});

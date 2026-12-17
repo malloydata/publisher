@@ -1746,7 +1746,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
  * reached along its chain (an own `#@ -persist` opts out). It follows that
  * table's freshness; the keys it writes of its own are recorded for the
- * freshness checks, and fold into the table for one release
+ * freshness checks, and fold into the table for one release (deprecation:freshness-check-warnings)
  * ({@link foldFollowingExtensionKeys}).
  */
 function recordServedThroughFreshness(
@@ -1784,7 +1784,7 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
-      // Its own keys, folded into the table it follows for one release
+      // Its own keys, folded into the table it follows for one release (deprecation:freshness-check-warnings)
       // (`foldFollowingExtensionKeys`) and reported by the freshness
       // checks (`freshness-key-on-follower`). An
       // extension's annotations carry its base's notes too, which are the
@@ -1807,7 +1807,7 @@ function recordServedThroughFreshness(
             | undefined,
       );
       // Its own retired `stale_ok`, which folds into its owner's table as
-      // `refuse` for one release: warned here, as a planned source's is.
+      // `refuse` for one release: warned here, as a planned source's is (deprecation:stale-ok).
       if (own.fallback === RETIRED_STALE_OK) {
          addAnnotationFinding(parts, {
             route: "materialize",

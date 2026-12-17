@@ -515,7 +515,7 @@ export class MaterializationController {
          // The generation a table built in generations writes (today an
          // extract's), checked by the run's create
          // (domain/extract_instructions.ts), which reads
-         // `extract.generation` as its deprecated alias.
+         // `extract.generation` as its deprecated alias (deprecation:extract-generation).
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),

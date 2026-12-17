@@ -733,6 +733,35 @@ const HAND_BUILT_FILE_URL = [
    },
 ];
 
+// ---------------------------------------------------------------------------
+// Deprecations go through the register (src/deprecations): a deprecated
+// response is marked with markDeprecated / deprecatedResponse /
+// setDeprecationHeaders, and a deprecation warning is logged with
+// noteDeprecated, whose text and code the register holds. So no hand-set
+// `Deprecation` header, and no logger call whose literal text says
+// "deprecated". src/deprecations/registry.spec.ts holds the third rule: a
+// comment that promises a removal names its entry (`deprecation:<id>`).
+// ---------------------------------------------------------------------------
+const DEPRECATION_THROUGH_REGISTER_MESSAGE =
+   "Signal a deprecation through the register (src/deprecations/notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
+const LOGGER_CALL =
+   "CallExpression[callee.object.name='logger'][callee.property.name=/^(warn|info|error)$/]";
+const DEPRECATION_THROUGH_REGISTER = [
+   {
+      selector:
+         "CallExpression[callee.property.name=/^(set|setHeader|header|append)$/][arguments.0.value=/^deprecation$/i]",
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      selector: `${LOGGER_CALL}[arguments.0.value=/deprecated/i]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      selector: `${LOGGER_CALL} > TemplateLiteral.arguments:first-child > TemplateElement[value.raw=/deprecated/i]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+];
+
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -930,7 +959,9 @@ export default [
       // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
-      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a
+      // deprecation signalled outside the register
+      // (DEPRECATION_THROUGH_REGISTER).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
@@ -942,6 +973,7 @@ export default [
             "error",
             ...UNBOUNDED_RUN_SQL,
             ...HAND_BUILT_FILE_URL,
+            ...DEPRECATION_THROUGH_REGISTER,
          ],
       },
    },
