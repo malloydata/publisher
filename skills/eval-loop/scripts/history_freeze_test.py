@@ -43,7 +43,7 @@ import history_freeze as hf  # noqa: E402
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
     "stored_tables": 46,
-    "stored_columns": 1120,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
+    "stored_columns": 1125,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason; +5 on purpose (2026-12-17): the search check's repeats (tool_call.repeat; search_try.repeats, repeat_outcomes, unsteady, competing)
     "sources": 246,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
     "joins": 220,                     # S5 part 2: a route reads its Routes value (route_rows)
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain

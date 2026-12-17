@@ -1181,7 +1181,7 @@ class SearchFamily(Served):
         self.assertEqual(len(rows), 10)
         q0 = next(r for r in rows if r["qid"] == "q0")
         self.assertEqual((q0["found"], q0["searches"], q0["searches_sent"]),
-                         (True, "measure: total q0; dimension: region q0", 2))
+                         (True, "measure: total q0; dimension: region q0", 6))  # 2 stored tries, each sent 3 times
         self.assertTrue(q0["first_hits"])
         # Missed first; a question not found carries the cause and owner Diagnose stored.
         self.assertFalse(rows[0]["found"])
@@ -1254,10 +1254,12 @@ class SearchFamily(Served):
                            "the package", "measure:s:total", 1, 0) for n, side in ((1, "a"), (2, "b"))])
         # The cards of the call that try sent: each source with its rank among the sources returned.
         # A try names where its calls are stored (a check's under its measurement), and `attempt` is the try.
+        # The check sent each stored try 3 times: its repeats are the try's calls in turn (seq 1 to 3).
         cards = SERVER.rows("done", f"run: search_cards -> of_call + {{ where: qid = 'q0' and run_id = "
                                     f"'{tries[0]['calls_run_id']}' }}")
         self.assertEqual([(c["attempt"], c["seq"], c["source"], c["source_rank"], c["field_list"]) for c in cards],
-                         [(1, 1, "s", 1, "measure:s:total"), (2, 1, "s", 1, "measure:s:total")])
+                         [(n, k, "s", 1, "measure:s:total") for n in (1, 2) for k in (1, 2, 3)])
+        self.assertEqual({(t["repeats"], t["repeat_outcomes"], t["unsteady"]) for t in tries}, {(3, "never,never,never", False)})
         calls = SERVER.rows("done", "run: search_calls -> by_run")
         self.assertTrue(calls and all(c["calls"] >= c["scoped_calls"] for c in calls), calls)
         # Each route of a question, with where it came from and whether it gives the golden's value.
