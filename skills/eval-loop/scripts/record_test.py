@@ -4824,6 +4824,27 @@ class SearchFirstTest(Base):
             search_loop.SETTINGS.clear()
             search_loop.SETTINGS.update(saved)
 
+    def test_an_answer_candidate_opened_after_the_search_phase_stalled_does_not_open_it_again(self):
+        # Local run 1 (2026-12-17). Every question the first search missed was left (no search change acts
+        # on its cause), so the phase was stalled and R show said "phase: answer". A define edit aimed at
+        # one of them was then opened, as the answer phase asks. Its aim made the question "aimed at", the
+        # phase read "search" again, and R measure refused the answer run: "has had no search check".
+        from boxes import diagnose_rules
+        self.baseline()
+        with mock.patch.object(diagnose_rules, "search_fixable", lambda cause, owner=None: "the agent's to fix"):
+            self.R("measure", "--search")
+            self.assertEqual(self.phase()["phase"], "answer")
+            self.R("candidate", "--targets", "q3", "--title", "define the city", "--edit-kind", "define",
+                   "--attested-by", "the finance handbook, s3", "--target-ok", "q3", "--why", "the city is asked for")
+            self.assertEqual(self.phase()["phase"], "answer")
+            self.served = "good"
+            try:
+                self.R("measure")
+                said = ""
+            except SystemExit as e:
+                said = str(e)
+            self.assertNotIn("has had no search check", said)
+
     def test_a_question_whose_changes_were_dropped_stays_open_until_the_phase_is_stalled(self):
         self.baseline()
         self.R("measure", "--search")

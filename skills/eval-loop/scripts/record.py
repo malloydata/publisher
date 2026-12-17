@@ -6938,12 +6938,17 @@ def search_ended(a, st: State) -> str:
 
 
 def aimed_at(st: State) -> dict[str, list[str]]:
-    """qid -> the quality changes of this run that aim at it and are not decided yet, oldest first. A
+    """qid -> the search changes of this run that aim at it and are not decided yet, oldest first. A
     change that was decided is not one, whatever was decided: a kept change that gave another question a
     better search outcome did not settle this one, so a question still not found after it is open again
-    (loop_rules.NOT_FOUND_FIRST_STATES)."""
+    (loop_rules.NOT_FOUND_FIRST_STATES). An answer candidate (a define edit, or one opened with
+    --skip-search) is not one either: the search check does not decide it, so its aim neither holds the
+    search phase open nor opens a stalled one again."""
+    from boxes import propose_rules
     out: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
+        if c.get("skip_search") or (c.get("edit_kind") or "") in propose_rules.ANSWER_KINDS:
+            continue
         if c.get("kind") == "quality" and (c.get("last") or "open") == "open":
             for q in c.get("targets") or []:
                 out.setdefault(q, []).append(c["id"])
