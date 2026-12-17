@@ -470,6 +470,40 @@ async function clearMountTarget(targetPath: string): Promise<void> {
    }
 }
 
+/**
+ * Under `publisher_data/`: an API environment's packages while its row is
+ * written (`<env>-<uuid>`). Dot-named, so the boot's check for lost rows
+ * never reads it (#2345); what a crash leaves is swept at boot.
+ */
+const CREATING_DIR_NAME = ".creating";
+
+/** Remove a dot-named folder this store set aside; a failure is logged. */
+async function removeSetAside(dir: string): Promise<void> {
+   await fs.promises
+      .rm(dir, { recursive: true, force: true })
+      .catch((error) =>
+         logger.warn(`Could not remove ${dir}`, { code: errorCodeOf(error) }),
+      );
+}
+
+/**
+ * Move each package `staged` holds into `environmentPath`, replacing an
+ * entry of the same name as a mount does, then remove `staged`. Its own
+ * dot-named leftovers (a download folder) are not moved.
+ */
+async function moveStagedPackages(
+   staged: string,
+   environmentPath: string,
+): Promise<void> {
+   for (const entry of await fs.promises.readdir(staged)) {
+      if (entry.startsWith(".")) continue;
+      const target = safeJoinUnderRoot(environmentPath, entry);
+      await clearMountTarget(target);
+      await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
+   }
+   await removeSetAside(staged);
+}
+
 /** `0.0.0.0`/`::` bind every interface; a script needs a host it can dial. */
 function displayHost(host: string): string {
    if (host === "0.0.0.0" || host === "::") {
@@ -2454,6 +2488,8 @@ export class EnvironmentStore
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
       await fs.promises.mkdir(uploadDocsPath, { recursive: true });
+      // An environment create a crash cut before its row: nothing names it.
+      await removeSetAside(path.join(uploadDocsPath, CREATING_DIR_NAME));
    }
 
    public async listEnvironments(
@@ -3068,24 +3104,53 @@ export class EnvironmentStore
             environmentConfig.packages.length > 0);
       let absoluteEnvironmentPath: string;
       let mountErrors: ReadonlyMap<string, string> = new Map();
+      // The packages are mounted under a dot-named folder and moved into the
+      // environment's only once its row is in (#2345): a crash or a failed
+      // row write must not leave package folders under an environment no
+      // row names, which the next boot reads as rows the store lost.
+      let staged: string | null = null;
       if (hasPackages) {
          const packagesToProcess =
             environment?.packages || environmentConfig?.packages || [];
-         const loaded = await this.loadEnvironmentIntoDisk(
-            environmentName,
-            packagesToProcess,
+         assertSafePackageName(environmentName);
+         staged = safeJoinUnderRoot(
+            this.serverRootPath,
+            PUBLISHER_DATA_DIR,
+            CREATING_DIR_NAME,
+            `${environmentName}-${crypto.randomUUID()}`,
          );
-         absoluteEnvironmentPath = loaded.path;
-         mountErrors = loaded.mountErrors;
+         try {
+            const loaded = await this.loadEnvironmentIntoDisk(
+               environmentName,
+               packagesToProcess,
+               staged,
+            );
+            mountErrors = loaded.mountErrors;
+         } catch (error) {
+            await removeSetAside(staged);
+            throw error;
+         }
+         absoluteEnvironmentPath = safeJoinUnderRoot(
+            this.serverRootPath,
+            PUBLISHER_DATA_DIR,
+            environmentName,
+         );
+         await fs.promises.mkdir(absoluteEnvironmentPath, { recursive: true });
       } else {
          absoluteEnvironmentPath = await this.scaffoldEnvironment(environment);
       }
-      const newEnvironment = await Environment.create(
-         environmentName,
-         absoluteEnvironmentPath,
-         environment.connections || [],
-         environment.storageDestinations || [],
-      );
+      let newEnvironment: Environment;
+      try {
+         newEnvironment = await Environment.create(
+            environmentName,
+            absoluteEnvironmentPath,
+            environment.connections || [],
+            environment.storageDestinations || [],
+         );
+      } catch (error) {
+         if (staged) await removeSetAside(staged);
+         throw error;
+      }
       newEnvironment.setMemoryGovernor(this.memoryGovernor);
       this.attachPackageHooks(newEnvironment);
 
@@ -3113,7 +3178,11 @@ export class EnvironmentStore
                error: closeError,
             }),
          );
+         if (staged) await removeSetAside(staged);
          throw error;
+      }
+      if (staged) {
+         await moveStagedPackages(staged, absoluteEnvironmentPath);
       }
       this.environments.set(environmentName, newEnvironment);
       // It loaded, so any earlier failure for this name is stale.

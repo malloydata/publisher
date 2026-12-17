@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
 import { VersionStore } from "./versions/version_store";
+import { EnvironmentRepository } from "../storage/duckdb/EnvironmentRepository";
 import { VersionRepository } from "../storage/duckdb/VersionRepository";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
@@ -66,11 +67,8 @@ async function boot(): Promise<EnvironmentStore> {
    return store;
 }
 
-/** A server with no configured environment, and the API environment `api`. */
-async function firstBoot(): Promise<{
-   s: EnvironmentStore;
-   environment: Environment;
-}> {
+/** A server with no configured environment. */
+async function emptyBoot(): Promise<EnvironmentStore> {
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "rows-missing-windows-")),
    );
@@ -81,7 +79,15 @@ async function firstBoot(): Promise<{
       JSON.stringify({ frozenConfig: false, environments: [] }),
    );
    restoreSettings = installSettings({ cwd: serverRoot }).restore;
-   const s = await boot();
+   return boot();
+}
+
+/** {@link emptyBoot}, and the API environment `api`. */
+async function firstBoot(): Promise<{
+   s: EnvironmentStore;
+   environment: Environment;
+}> {
+   const s = await emptyBoot();
    const environment = await s.addEnvironment({
       name: ENV,
       connections: [],
@@ -185,5 +191,55 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
          false,
       );
+   }, 60_000);
+
+   it("an environment create whose row write failed, after its packages were mounted", async () => {
+      const s = await emptyBoot();
+      spy(
+         spyOn(
+            EnvironmentRepository.prototype,
+            "createEnvironment",
+         ).mockRejectedValue(new Error("the process died here")),
+      );
+      await expect(
+         s.addEnvironment({
+            name: ENV,
+            connections: [],
+            packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+         }),
+      ).rejects.toThrow("the process died here");
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+
+      await expectNextBootServes();
+   }, 60_000);
+
+   it("an environment create cut after its packages were mounted, before its row", async () => {
+      const s = await emptyBoot();
+      // The crash: the row write never returns, and nothing cleans up.
+      spy(
+         spyOn(
+            EnvironmentRepository.prototype,
+            "createEnvironment",
+         ).mockImplementation(() => new Promise(() => {})),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      // Until its mount is on disk, wherever it is.
+      const mounted = () =>
+         fs.existsSync(path.join(environmentDir(), "sales")) ||
+         fs
+            .readdirSync(path.join(serverRoot, "publisher_data"), {
+               recursive: true,
+            })
+            .some((entry) => String(entry).endsWith("model.malloy"));
+      for (let i = 0; i < 200 && !mounted(); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(mounted()).toBe(true);
+
+      await expectNextBootServes();
    }, 60_000);
 });
