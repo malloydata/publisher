@@ -26,7 +26,9 @@ import {
    isConnectionFailure,
    isCredentialRejection,
    snowflakeObjectMissing,
+   isSessionSetupFailure,
    isStatementDataRejection,
+   markSessionSetupFailure,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -1028,6 +1030,46 @@ describe("statementRejection", () => {
       expect(statementRejection(wrapped)!.message).toBe(
          'column "sundance_name" does not exist',
       );
+   });
+
+   it("#2664: leaves an error a session's setup raised to the 502, whatever its SQLSTATE", () => {
+      // Setup runs on the same session just before the caller's statement:
+      // a connection's setupSQL, its lane settings. Its failure is the
+      // connection's, even when it carries a code the caller's SELECT could
+      // also raise.
+      for (const [code, message] of [
+         ["42601", 'syntax error at or near "SETT"'],
+         ["42704", 'unrecognized configuration parameter "nope"'],
+         ["22P02", 'invalid input syntax for type integer: "n/a"'],
+      ]) {
+         const setup = markSessionSetupFailure(
+            Object.assign(new Error(message), { code, severity: "ERROR" }),
+         );
+         expect([code, statementRejection(setup)]).toEqual([code, undefined]);
+         // Behind a wrapper, as a driver's "Failed to run SQL" puts it.
+         const wrapped = new Error("Failed to run SQL", { cause: setup });
+         expect(isSessionSetupFailure(wrapped)).toBe(true);
+         expect([code, statementRejection(wrapped)]).toEqual([code, undefined]);
+         // The same code from the statement itself is still the caller's.
+         expect([
+            code,
+            statementRejection(
+               Object.assign(new Error(message), { code, severity: "ERROR" }),
+            ),
+         ]).toEqual([code, expect.any(InvalidArgumentError)]);
+      }
+      // A thrown string cannot be marked, and is returned as it was.
+      expect(markSessionSetupFailure("refused")).toBe("refused");
+      expect(isSessionSetupFailure("refused")).toBe(false);
+      // Nor can a frozen error, which is returned as it was, not thrown over.
+      const frozen = Object.freeze(new Error("frozen"));
+      expect(markSessionSetupFailure(frozen)).toBe(frozen);
+      expect(isSessionSetupFailure(frozen)).toBe(false);
+      // Marking a second time is harmless.
+      const twice = markSessionSetupFailure(
+         markSessionSetupFailure(new Error("twice")),
+      );
+      expect(isSessionSetupFailure(twice)).toBe(true);
    });
 
    it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
