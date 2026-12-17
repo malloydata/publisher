@@ -68,6 +68,11 @@ describe("isForbiddenAddress", () => {
       "::ffff:0:6464:64c8",
       "::6464:64c8",
       "64:ff9b::6464:64c8",
+      // Azure's WireServer, and the local-use NAT64 prefix.
+      "168.63.129.16",
+      "::ffff:168.63.129.16",
+      "64:ff9b:1::1",
+      "64:ff9b:1:ffff::1",
    ])("refuses %s", (address) => {
       expect(isForbiddenAddress(address)).toBe(true);
    });
@@ -85,6 +90,8 @@ describe("isForbiddenAddress", () => {
       "fd00:ec2::24",
       "100.100.100.201",
       "100.100.101.200",
+      "168.63.129.17",
+      "64:ff9b:2::1",
       "::2",
       "::ffff:0:a00:1",
       "::ffff:0:7f00:1",
@@ -226,6 +233,28 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
       );
       expect(await response.text()).toBe("fine");
       expect(resolved).toEqual([GOOD]);
+   });
+
+   it("checks the certificate when the process is set to skip the check", async () => {
+      const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+      try {
+         // No `ca`: the test server's self-signed certificate is not trusted.
+         const error = await httpsGet(
+            url(GOOD, "/ok"),
+            "the package",
+            createGuardedFetch({ resolve }),
+         ).catch((err: unknown) => err as Error);
+         expect(error).toBeInstanceOf(HttpFetchError);
+         expect((error as HttpFetchError).code).toMatch(
+            /SELF_SIGNED|UNABLE_TO_VERIFY|CERT_/,
+         );
+         expect(requests).toEqual([]);
+      } finally {
+         if (before === undefined) {
+            delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+         } else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before;
+      }
    });
 
    it("follows a redirect to another allowed host, resolving each hop", async () => {

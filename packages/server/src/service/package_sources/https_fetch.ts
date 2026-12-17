@@ -152,7 +152,8 @@ function hextets(address: string): number[] | undefined {
 /**
  * The addresses a download never reaches: link-local (169.254/16 holds the AWS,
  * GCP, Azure and EKS Pod Identity endpoints, fe80::/10 its IPv6 form), Alibaba's
- * metadata and the EC2 and GCP IPv6 metadata addresses.
+ * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer and the
+ * local-use NAT64 prefix (64:ff9b:1::/48, which no NAT64 check above reads).
  */
 const METADATA_RANGES = [
    "169.254.0.0/16",
@@ -161,6 +162,8 @@ const METADATA_RANGES = [
    "fd00:ec2::254/128",
    "fd00:ec2::23/128",
    "fd20:ce::254/128",
+   "168.63.129.16/32",
+   "64:ff9b:1::/48",
 ] as const;
 
 /** An address as its integer value, or undefined when it is neither an IPv4 nor an IPv6 address. */
@@ -309,6 +312,8 @@ export function createGuardedFetch(
                agent: false,
                lookup: lookup as never,
                ca: options.ca,
+               // Explicit: NODE_TLS_REJECT_UNAUTHORIZED=0, set for anything else, must not unlock this path.
+               rejectUnauthorized: true,
                signal: init?.signal ?? undefined,
             },
             (res) => {
