@@ -99,6 +99,7 @@ there for the primitive, then follow the application you need.
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
+| [deprecations.md](deprecations.md) | Every deprecated route, field, setting and annotation: what replaces it, the release that removes it, what it waits on, and the counter that shows whether you still use it. |
 
 ## Develop & contribute
 

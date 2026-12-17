@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT
 
 "Today" means `main` as of 2026-11-08, after the architecture review's bug fixes merged; line numbers are into that branch's last commit, `ccd659a64`. Every claim about today in the storage sections carries a `path:line` under `packages/server/src/`, collected in [Appendix D](#appendix-d-storage-evidence); the API review's findings, with their evidence, are [Appendix A](#appendix-a-the-api-reviews-findings), and the route-by-consumer usage matrix is [Appendix B](#appendix-b-the-usage-matrix).
 
+**Progress, 2026-12-17.** Steps 1 and 3 are mostly done. Step 1 leaves only #2142, held for the 1.0 window. Step 3's storage work has merged (#2216, #2514, #2525, #2544, #2545), and [step 3](#step-3-the-catalog-becomes-the-system-of-record) marks each item and lists what remains. Step 4, serving `/api/v1`, has not started and has no owner; it is on the critical path. Two of v1's model-read pieces, `?include=` and `imports`, already reached v0 (#2588). The evidence below keeps its 2026-11-08 date.
+
 **How to read it.** [The goal](#1-the-goal) says what v1 is for and what 1.0 promises. [Today](#2-today) says what exists and where it falls short. [The target](#3-the-target) is the design, surface by surface: one resource model, then the API, the package, the configuration and the storage. [The order of work](#4-the-order-of-work) is the single sequence everything is built in, with each step's scope and acceptance; it is the part to come back to. [What 1.0 removes](#5-what-10-removes) is the inventory of everything deprecated, by surface. [Decisions](#6-decisions) and [Open questions](#7-open-questions) are the record.
 
 ## 1. The goal
@@ -770,18 +772,22 @@ Acceptance: a package POST reads one row and loads one package (spec on the repo
 
 ### Step 3: the catalog becomes the system of record
 
-- `storage/records/*` and `storage/mappers/*`, at the controller edge only (lint spec: nothing under `service/` imports from `api.ts` for persistence).
-- Per-resource repositories with `revision` and conditional writes; `addEnvironmentToDatabase`, `addPackages`, `syncStorageDestinations` deleted; every POST/PATCH/DELETE writes its one row inside the service method that changes memory.
-- The migration runner, migrations 0001–0019 (the history before the ledger), the column reconcile and the drop list removed; then a migration each for destinations' storage-owned settings beside connections, secrets split out, and run control fields promoted, numbered as they merge.
-- `revision` on every mutable record, for v1's `ETag`/`If-Match`.
-- The `Catalog` interface with two implementations, embedded DuckDB and Postgres (`store.backend`, `store.postgresUrl`); one migration ledger and one record set for both; every storage test, the hammer scenarios and the crash matrix run against both backends in CI (Postgres as a service container). The embedded file stays the default and the zero-flag quick start is unchanged.
-- The version columns v1 needs over today's storage: `seq`, `origin`, `parent_version`, `pinned` (a migration). Server-made versions (`+edit.N`, `+republish.N`) are full directory copies published through today's version store until B2 makes them content-addressed.
-- v0 mappers: v0's routes are served from the new records, keeping their shapes, until the 1.0.0 release; each later track B step that replaces a record v0 reads (runs and manifests in B1, version trees in B2) extends them.
-- A lint spec that nothing under `controller/` or `routes/` imports from `storage/`. (`server-old.ts` and the `/projects` aliases are removed at step 8, not here.)
+- `storage/records/*` and `storage/mappers/*`, at the controller edge only (lint spec: nothing under `service/` imports from `api.ts` for persistence). **Done in part** (#2544, 2026-12-16): records for environments, packages, connections, storage destinations and versions, and mappers for versions and runs; lint rule R14 keeps `storage/` from importing `api.ts` outside its mappers. The `service/` lint spec as written is not built.
+- Per-resource repositories with `revision` and conditional writes; `addEnvironmentToDatabase`, `addPackages`, `syncStorageDestinations` deleted; every POST/PATCH/DELETE writes its one row inside the service method that changes memory. **Done** (#2544): a write that names a stale revision is refused and changes nothing. A config load keeps one writer of the rows it declares until step 5's `apply`.
+- The migration runner, migrations 0001–0019 (the history before the ledger), the column reconcile and the drop list removed; then a migration each for destinations' storage-owned settings beside connections, secrets split out, and run control fields promoted, numbered as they merge. **Done:** the runner and 0001–0019 (#2216, 2026-12-03), rewritable shipped migrations through one storage driver (#2514, 2026-12-15), run control fields (0027) and settings with secrets apart for connections and destinations (0028; #2545, 2026-12-16). The new columns are written beside the old ones, and a later release switches readers and drops the old (expand, then contract).
+- `revision` on every mutable record, for v1's `ETag`/`If-Match`. **Done** (migration 0023, #2544): environments, packages, connections, storage destinations, versions and runs.
+- The `Catalog` interface with two implementations, embedded DuckDB and Postgres (`store.backend`, `store.postgresUrl`); one migration ledger and one record set for both; every storage test, the hammer scenarios and the crash matrix run against both backends in CI (Postgres as a service container). The embedded file stays the default and the zero-flag quick start is unchanged. **Done in part** (#2514, #2525, 2026-12-15): `CatalogDriver` with a DuckDB and a Postgres implementation, `store.backend` and `store.postgresUrl`, readiness that fails while Postgres cannot be reached, and the storage suite on both backends in CI. The contract and hammer suites and the crash matrix do not yet run on Postgres in CI.
+- The version columns v1 needs over today's storage: `seq`, `origin`, `parent_version`, `pinned` (a migration). Server-made versions (`+edit.N`, `+republish.N`) are full directory copies published through today's version store until B2 makes them content-addressed. **Done** for the columns (migrations 0025 and 0026, #2545); nothing reads them yet, and no server-made version exists until step 4's report write.
+- v0 mappers: v0's routes are served from the new records, keeping their shapes, until the 1.0.0 release; each later track B step that replaces a record v0 reads (runs and manifests in B1, version trees in B2) extends them. **Done in part** (#2544): the version and run mappers, with v0 answering as before.
+- A lint spec that nothing under `controller/` or `routes/` imports from `storage/`. (`server-old.ts` and the `/projects` aliases are removed at step 8, not here.) **Done** (#2544): lint rule R13, which allows `storage/mappers/`.
+
+**What of step 3 remains** (as of 2026-12-17; tracked in #2512): connection rows keep their `config` JSON for this release so a rollback can read them (environment and package rows lost theirs in migration 0024), and readers switching to the new columns, with the old ones dropped, is a later release; the contract and hammer suites and the crash matrix on Postgres in CI; and the `service/` lint spec in the first bullet.
 
 Acceptance: a connection write never reads or writes another resource (repository call log); the store from the previous release migrates in place with no row lost and a store too new is refused; the previous release still opens this release's store (downgrade test); `environments`, `connections`, `packages` rows carry no wire-shaped JSON; every v0 route answers as before over the new records (the existing contract and hammer suites, unchanged); the whole storage suite is green on the embedded DuckDB and on Postgres, and a server started with `store.backend=postgres` against an empty Postgres serves the example packages end to end.
 
 ### Step 4: ship `/api/v1`
+
+**Status, 2026-12-17: not started, with no owner, on the critical path.** Step 3, which it needs, has mostly landed. Of its checklist, #1563 has merged and the report findings carry their own codes; the model read's `?include=` and `imports` reached v0 in #2588, ahead of the v1 route.
 
 Built over today's storage through v1 mappers, once step 3 has landed. The v1 changes below name the storage each one needs; everything not marked arrives with step 4.
 
@@ -803,7 +809,7 @@ Everything below lands on `/api/v1`, never on v0; the one exception to the v0 fr
 | `compiledFrom`, `compiledAt`, `schemaAsOf`, `compiledModelBytes` on `VersionStatus` (optional fields, absent until then); `PUBLISHER_COMPILED_MODEL_CACHE` and `PUBLISHER_COMPILED_MODEL_CACHE_MAX_BYTES`; `POST …/versions/{versionId}:reload` is the guaranteed schema-refresh verb | B3 |
 | `GET`/`POST /admin/v1/gc` on the admin API | B4 |
 
-- [ ] #1563 merged: `api-doc.v1.yaml`, the planned `docs/api-v1-overview.md`, and this document.
+- [x] #1563 merged (2026-11-21): `api-doc.v1.yaml`, the planned `docs/api-v1-overview.md`, and this document.
 - [ ] The admin API's sibling spec, `admin-api-doc.v1.yaml` at `/admin/v1` (decision A21), owning catalogs, watch mode and GC.
 - [ ] v1 implemented over today's storage, through v1 mappers, once step 3 has landed: decision A20's whole day-one surface, as trimmed by decision A27, runs, manifests and the build plan included. The report write on a version is a copy-on-write over today's version store (the parent's directory copied, the file written, the copy published as `<root>+edit.N` on the tip of the edit chain, decisions A69 and A71); B2 later makes it content-addressed without changing the route. The compiled-model fields on `VersionStatus` arrive with B3 as an additive v1 change. Slices can ship as they complete.
 - [ ] Reads follow decision A24: `/status`, a version's `status`, the versions list, the version record, `:unload` and `…/index` never load a version; every other content read loads on demand and says so, and `VersionStatus.status` is the cost signal ([#1539](https://github.com/malloydata/publisher/issues/1539)).
@@ -824,6 +830,7 @@ Everything below lands on `/api/v1`, never on v0; the one exception to the v0 fr
 - [ ] Every v0 operation answers with `Deprecation: true` and a `Link` to the migration guide, and counts in `v0_route`. Today the dashboards and notebooks routes, among others, set no header.
 - [ ] `docs/api-migration.md`: every v0 operation, field and query parameter mapped to its v1 form, or to "removed, use …". Built from #1562's usage matrix. Among them: a package's and a version's `source` object is `location`, a plain string (`PackageSource` is gone); `Binding.origin` is `boundFrom`, and a run's `bind` says `unbound` where it said `not_bound`; Azure's `authType`, S3's `provider` and SQL Server's `authentication` are `authMethod`, which Postgres, Snowflake, Trino, Databricks and BigQuery gain too, SQL Server's `sql` and `azure-service-principal` becoming `password` and `service_principal`; a run created with `status` answers 400; `Given.default` is the encoded value, not the Malloy source literal, so the report builder switches to it; `queryClass` is removed from the query and SQL requests; `QueryResult.columns` is required; `Package.description` holds only the client-set value; a SQL result suffixes a duplicate column name (`id`, `id_2`); and v0's `drop-materialized-table` is v1's `drop-table`, addressed by `tableId` rather than connection and name, and its 409 `MATERIALIZATION_CONFLICT` for an active run is v1's `RUN_ACTIVE`; v0's `materializationId` evidence is the run record v1 finds by `tableId`. The values decision A80 renamed: a refusal reason is v0's snake_case value in UPPER_SNAKE (`RefusalReason`, and `SourceFailure.reason` for v0's `refusalReason`), except v0's `connection_cannot_hold_table`, whose retired `read_only_dialect` v1 does not keep; the path report's `kind: materialized` is `source`, and its `servedBy.tier` (always `database`) and the digest items' `tier` (`database`, or `extract` for an `#(extract)` item since 0.25.0, which `kind` already says) are gone; `realization` is gone from build instructions, manifest entries and plan entries (v0 accepts only `COPY`); an extract instruction's `mode` is `refresh`; `embeddingIndex.reason: credential-withheld` is `DiscoveryIndex.error.reason: CREDENTIAL_WITHHELD`, with `status: ready`; a data file's format is `csv`, `parquet`, `xlsx` or `json`, as the admin API names it. v0's `PACKAGE_IS_VERSIONED` (a write that would change a published version's content in place) and `PACKAGE_NOT_VERSIONED` (a package an earlier release installed in place, asked to take a new `location`) have no v1 reason: in v1 every package's content is a version, a report write makes a new one and a new `location` is a publish; v1's `PACKAGE_IS_LIVE` is the inverse case, a `PATCH` or `DELETE` of a live package's `live` pseudo-version. The v0 reasons are kept until v0 goes, since the CLI and SDK read them.
 - [ ] Materialization v2's requests, below: the path report on `/api/v1` before step 4 ships, and the agent tools' routes once its phase 6 has built the tools.
+- [ ] The pipeline origin kind is in `api-doc.v1.yaml` before step 4 ships ([materialization architecture](materialization-architecture.md#open-decisions), Decision 2, decided 2026-12-17): `StoredKind` gains `pipeline`, and a pipeline's plan entry, instruction, run, manifest entry, status and serve verdict carry `runner` (`dlt` or `dbt`), in the shapes every other kind uses. A value added to an enum after v1 ships breaks a strict generated client, so the kind is in the day-one contract even though no runner builds through it yet: dlt ingest lands in 0.28.0 (#2687), and dbt waits on the dbt child (S13). Spec only; no route changes.
 
 #### Requested by materialization v2: the path report and the agent tools' routes
 
@@ -1114,15 +1121,40 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 
 ### How usage is measured
 
-`publisher_deprecated_usage_total{feature}` counts these labels today:
-- `dashboards_list`, `dashboard_get`
-- `notebooks_list`, `notebook_get`, `notebook_cell`
-- `console_alias`
-- `malloynb`
-- `explores`, `queryable_sources`
-- `agents`, `skills_dir`
-- `filter_annotation`, `filter_params`, `bypass_filters`
-- `package_patch`
+`publisher_deprecated_usage_total{feature}` counts these labels today, one or more per entry of the [deprecation register](deprecations.md):
+
+<!-- deprecation-counters:start (generated by `bun run generate-deprecations-reference` in packages/server; do not edit) -->
+
+- `environment_reload` ([`environment-reload`](deprecations.md#environment-reload))
+- `storage_destination_routes` ([`storage-destination-routes`](deprecations.md#storage-destination-routes))
+- `console_alias` ([`console-alias`](deprecations.md#console-alias))
+- `storage_rewrite` ([`storage-rewrite`](deprecations.md#storage-rewrite))
+- `entry_origin_preaggregate` ([`preaggregate-origin`](deprecations.md#preaggregate-origin))
+- `stale_ok` ([`stale-ok`](deprecations.md#stale-ok))
+- `extract_generation` ([`extract-generation`](deprecations.md#extract-generation))
+- `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
+- `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
+- `strict_upstreams` ([`strict-upstreams`](deprecations.md#strict-upstreams))
+- `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
+- `drop_tables_false` ([`drop-tables-false`](deprecations.md#drop-tables-false))
+- `package_inline_fields` ([`package-inline-fields`](deprecations.md#package-inline-fields))
+- `watch_mode_routes` ([`watch-mode-routes`](deprecations.md#watch-mode-routes))
+- `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
+- `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
+- `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))
+- `bypass_filters` ([`filter-annotation`](deprecations.md#filter-annotation))
+- `package_patch` ([`package-patch`](deprecations.md#package-patch))
+- `legacy_package_name` ([`combined-package-name`](deprecations.md#combined-package-name))
+- `config:<old name>` ([`setting-aliases`](deprecations.md#setting-aliases))
+- `config:projects` ([`setting-aliases`](deprecations.md#setting-aliases))
+- `explores` ([`explores-keys`](deprecations.md#explores-keys))
+- `queryable_sources` ([`explores-keys`](deprecations.md#explores-keys))
+- `malloynb` ([`malloynb`](deprecations.md#malloynb))
+- `agents` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
+- `skills_dir` ([`agents-and-skills-dir`](deprecations.md#agents-and-skills-dir))
+- `config:environments` ([`frozen-config-and-environments-block`](deprecations.md#frozen-config-and-environments-block))
+
+<!-- deprecation-counters:end -->
 
 Steps 4 and 6 add what is missing, so that every deprecated thing is counted before the clock starts:
 - [ ] `v0_route{operation}`: every v0 operation, including the 42 `/projects` aliases, the admin routes on the public API (`watch-mode/*`, `storageDestinations/*`), and the responses served with inline package fields on.
@@ -1384,7 +1416,7 @@ Decided for 0.15.0. Every item has merged and shipped in 0.15.0, and 0.15.1 and 
 - **Two given refusals stay their own reasons** (on v0 already: `inherited_where_with_given` shipped, `given_where_over_unstored_field` merged in #1840; v1's spec carries them). `inherited_where_with_given`, a given-reading `where:` the declaration inherits rather than writes, and `given_where_over_unstored_field`, its own given-reading `where:` over a field its table does not store, have different fixes from a positional given and from each other, so they do not fold into `reads_given`. v1 lists them as `INHERITED_WHERE_WITH_GIVEN` and `GIVEN_WHERE_OVER_UNSTORED_FIELD`.
 - **The path report says which tier answered** (merged, #1825). v0's path report has `servedBy.tier`, only ever `database` (an extract answer is `servedBy.kind: extract`; the tier vocabulary is {`database`, `extract`}), and v1's `QueryPathServer` carries the same field (absent when `kind` is `live`). The values are vendor-neutral.
 - **One vocabulary** (shipped in 0.15.0). `database` replaces `colocated` for a table built in the source's own connection, in code, docs, logs and the API (v0's enums keep `colocated` as retained and no longer produced; v1 has only `database`). `#(rollup)` replaces `#(preaggregate)`, which was read as an alias for a time and is now retired: it fails the load as `preaggregate-retired` with the rewrite. `origin` (v1: `kind`) names what declared a persisted source as `persist`, `materialize`, `view`, `query` or `rollup` (`preaggregate` retained on v0); v1's `PersistedSourceKind` takes the same five values, and `RefusedSource.tier` is `database` or `extract`.
-- **A version a host has bound stays host-owned.** Once a host binds a version with a `manifestLocation`, the server never binds its own runs' tables to that version again: a clear, a reload or a restart means the version serves live. A clear serves live, through a reload or a restart too (shipped in 0.15.0). A standalone version keeps binding its runs' tables (#1818). This settles what clearing `manifestLocation` reverts to, which decision A59 builds on, and v1's `update-version` says so. **Amended 2026-12-16 ([design/server-domain.md](design/server-domain.md#143-transitions-composite-9), SD-H4):** a version a host has bound need not stay host-owned. Once v1's declared `owner` ships and SD-H4's gate is met, ownership comes only from that `owner`: a `manifestLocation` bound on a `standalone` version is an external binding that leaves the owner alone, and a clear returns that version to its own run store rather than to live. A host-owned version still serves live after a clear. Until SD-H4, and on v0 always, a bind on a `standalone` version adopts it as host-owned, so the rule above holds.
+- **A version a host has bound stays host-owned.** Once a host binds a version with a `manifestLocation`, the server never binds its own runs' tables to that version again: a clear, a reload or a restart means the version serves live. A clear serves live, through a reload or a restart too (shipped in 0.15.0). A standalone version keeps binding its runs' tables (#1818). This settles what clearing `manifestLocation` reverts to, which decision A59 builds on, and v1's `update-version` says so. **Amended 2026-12-16 ([design/server-domain.md](design/server-domain.md#143-transitions-composite-9), SD-H4):** a version a host has bound need not stay host-owned. Once v1's declared `owner` ships and SD-H4's gate is met, ownership comes only from that `owner`: a `manifestLocation` bound on a `standalone` version is an external binding that leaves the owner alone, and a clear returns that version to its own run store rather than to live. A host-owned version still serves live after a clear. Until SD-H4, and on v0 always, a bind on a `standalone` version adopts it as host-owned, so the rule above holds. SD-H4 is placed in the first minor after `/api/v1` ships ([design/server-domain.md](design/server-domain.md#53-placement)).
 - **Every DuckDB instance is locked down (0.15.0).** One with no network need runs under Malloy's `sandboxed` security policy; one that reads remote storage gets an allowlist (`allowed_directories`), then `enable_external_access=false`, then `lock_configuration`. No SQL, raw `run-sql`, a model's `duckdb.sql` or the version's `duckdb` sandbox, then reads local files, the host's credentials or the metadata server. Raw SQL on a DuckLake connection that holds bucket credentials is not refused, so isolating organizations within one shared bucket rests on per-organization scoped credentials, which the host supplies. [docs/security-posture.md](security-posture.md) describes the lockdown.
 - **What v0 shipped after the spec was drafted, v1 carries** (2026-11-19). `ManifestEntry.lateRows` (0.15.1), `PersistSourcePlan.asOfBuild` with the `persist-reads-current-time` warning code (merged for 0.16.1: a stored relation that reads the current time is served as of its build and rebuilt on every run), and `format: int64` on every unbounded count and byte total (#1925, #1942) are in the v1 spec under v0's names. The guarded table drop of 0.16.0 is v1's `drop-table` (decision A55).
 
@@ -2070,9 +2102,9 @@ Every claim about today's storage, with the file and lines it rests on, under `p
 - [x] Package versioning is always on (step 1): #2102 retired the setting and #2128 the in-place install through package `PATCH`; #1572 was closed as superseded. The rest of the unversioned path is #2142, held for the 1.0 window.
 - [ ] Step 2 ships as small PRs against `main`, H0 among them; the lint specs land with them so later steps cannot regress.
 - [x] D1 (#1481, #1556) merges when ready; it waits on nothing here.
-- [ ] D2 (#1847) is out no later than release R.
-- [ ] Step 3 opens with `storage/records/`, the migration runner and migrations 0001–0019 before any record moves, so every later PR is a migration.
-- [ ] Step 4 opens with #1563 merged and the admin sibling spec; the route-parity test holds both specs from the first v1 route.
+- [ ] D2 (#1847, still open) is out no later than release R.
+- [x] Step 3 opens with `storage/records/`, the migration runner and migrations 0001–0019 before any record moves, so every later PR is a migration: the runner and 0001–0019 in #2216 (2026-12-03), then #2514, #2525, #2544 and #2545 (2026-12-15 to 2026-12-16). What remains of step 3 is listed under [step 3](#step-3-the-catalog-becomes-the-system-of-record).
+- [ ] Step 4 opens with #1563 merged (done, 2026-11-21) and the admin sibling spec (still to do); the route-parity test holds both specs from the first v1 route.
 - [ ] Step 5 opens with the config split (`malloy-pub apply`, `--apply`, the deprecated `environments` block).
 - [ ] Step 6's first PR gives every row of [section 5](#5-what-10-removes) that has no coded warning and label one, so the counters run before release R.
 - [ ] Each step's hammer scenarios are written before its code, from its acceptance list.

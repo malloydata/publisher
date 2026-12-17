@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "../deprecations/notes";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
@@ -112,10 +113,9 @@ export class MaterializationController {
          const deprecated = parsed.deprecatedOptions;
          if (deprecated.length > 0) {
             // Once per request that sends it; it does not change the run.
-            logger.warn(
-               "buildInstructions options are deprecated and ignored: every build is strict",
-               { ...context, options: deprecated },
-            );
+            noteDeprecated("strict_upstreams", {
+               fields: { ...context, options: deprecated },
+            });
          }
          if (parsed.ledger !== undefined) {
             result.ledger = parsed.ledger;
@@ -516,6 +516,7 @@ export class MaterializationController {
          // extract's), checked by the run's create
          // (domain/extract_instructions.ts), which reads
          // `extract.generation` as its deprecated alias.
+         // deprecation:extract-generation
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),
