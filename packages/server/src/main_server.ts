@@ -213,6 +213,10 @@ export function startMaterializationSchedulerFromEnv(
       return null;
    }
    const scheduler = new MaterializationScheduler(store, service, config);
+   // A move of a package's `latest` re-arms its package-scoped schedule.
+   store.setLatestMovedHook((environmentName, packageName) =>
+      scheduler.latestMoved(environmentName, packageName),
+   );
    scheduler.start();
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.

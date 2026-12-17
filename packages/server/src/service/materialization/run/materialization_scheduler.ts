@@ -27,7 +27,7 @@ import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
 import type { Version } from "../../../storage/DatabaseInterface";
-import { newestVersions, scopeOf } from "./schedule_eligibility";
+import { scheduledVersions, scopeOf } from "./schedule_eligibility";
 import { locks } from "../../locks";
 
 /**
@@ -40,6 +40,13 @@ interface ScheduleState {
    schedule: string;
    /** Epoch ms of the next due fire (`cron.nextAfter`, strictly future when armed). */
    nextFireAtMs: number;
+   /**
+    * A published version's package-scoped schedule, armed because the
+    * version is its package's `latest`: a move of `latest` re-arms it.
+    */
+   followsLatest?: boolean;
+   /** Its package (`${environmentName}::${packageName}`), when it follows `latest`. */
+   packageKey?: string;
 }
 
 /**
@@ -68,7 +75,9 @@ const MAX_FIRES_PER_TICK = 10;
  * Sweeps **already-loaded** unversioned packages (never forces their load) and
  * every published version in service of a versioned package: a version's
  * schedule is read from its publisher.json without loading it, and the version
- * loads (through the memory governor) only when its cron comes due. Archiving a
+ * loads (through the memory governor) only when its cron comes due. A
+ * package-scoped schedule fires for the package's `latest` only, and a move
+ * of `latest` re-arms it ({@link latestMoved}). Archiving a
  * version takes it out of the sweep; unarchiving arms it again. Only packages
  * whose persistence policy is valid fire (the publish rule). Arming state is in
  * memory, re-anchored after a restart from the newest recorded `scheduler` fire
@@ -95,6 +104,12 @@ export class MaterializationScheduler {
       string,
       { startedAtMs: number; skipped: number }
    >();
+   /**
+    * Per package (`${environmentName}::${packageName}`), how many times its
+    * `latest` has moved, as {@link latestMoved} heard: a sweep that read
+    * `latest` before a move fires none of its package-scoped schedules.
+    */
+   private readonly latestMoves = new Map<string, number>();
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -122,6 +137,25 @@ export class MaterializationScheduler {
       });
    }
 
+   /**
+    * A package's `latest` moved (a `PUT …/latest`, or a publish that
+    * promoted its version): re-arm its package-scoped schedule. The arming
+    * of the version it moved from is dropped, and a sweep that read
+    * `latest` before the move fires none of the package's package-scoped
+    * schedules; the next sweep arms the new `latest`, from its own last
+    * scheduled fire. In memory only: a restart's first sweep reads `latest`
+    * afresh.
+    */
+   public latestMoved(environmentName: string, packageName: string): void {
+      const pkgKey = `${environmentName}::${packageName}`;
+      this.latestMoves.set(pkgKey, (this.latestMoves.get(pkgKey) ?? 0) + 1);
+      for (const [key, armed] of this.state) {
+         if (armed.followsLatest && armed.packageKey === pkgKey) {
+            this.state.delete(key);
+         }
+      }
+   }
+
    /** Stop the periodic sweep. Idempotent. */
    public stop(): void {
       this.stopped = true;
@@ -145,6 +179,8 @@ export class MaterializationScheduler {
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
       const seen = new Set<string>();
+      /** Packages with versions this sweep read, by `${env}::${package}`. */
+      const sweptPackages = new Set<string>();
       const sweep = { fired: 0 };
 
       // Each step checks `stopped`: once a shutdown begins, the sweep reads
@@ -177,9 +213,34 @@ export class MaterializationScheduler {
             });
             continue;
          }
-         const newest = newestVersions(active);
+         // Read after the moves heard so far: a move after this read
+         // stops the sweep firing what it chose from it.
+         const moves = new Map<string, number>();
+         const latest = new Map<string, string | null | undefined>();
+         for (const packageName of new Set(active.map((v) => v.packageName))) {
+            const pkgKey = `${environmentName}::${packageName}`;
+            moves.set(pkgKey, this.latestMoves.get(pkgKey) ?? 0);
+            sweptPackages.add(pkgKey);
+            latest.set(
+               packageName,
+               await versions.latestOf(packageName).catch((err: unknown) => {
+                  // Unknown: the newest active version, as before any
+                  // `latest`; a run of another version refuses itself.
+                  logger.warn("materialization.schedule.sweep_failed", {
+                     stage: "read_latest",
+                     environmentName,
+                     packageName,
+                     code: errorCodeOf(err),
+                  });
+                  return undefined;
+               }),
+            );
+         }
+         const chosen = scheduledVersions(active, (name) => latest.get(name));
          for (const version of active) {
             if (this.stopped) return;
+            const pkgKey = `${environmentName}::${version.packageName}`;
+            const choice = { followsLatest: false };
             await this.sweepOne(
                {
                   environmentName,
@@ -190,17 +251,26 @@ export class MaterializationScheduler {
                   this.versionCron(
                      env,
                      version,
-                     newest.get(version.packageName) === version,
+                     chosen.get(version.packageName) === version,
+                     choice,
                   ),
                seen,
                sweep,
                nowMs,
+               {
+                  followsLatest: () => choice.followsLatest,
+                  stillChosen: () =>
+                     (this.latestMoves.get(pkgKey) ?? 0) === moves.get(pkgKey),
+               },
             );
          }
       }
 
       for (const key of [...this.state.keys()]) {
          if (!seen.has(key)) this.state.delete(key);
+      }
+      for (const pkgKey of [...this.latestMoves.keys()]) {
+         if (!sweptPackages.has(pkgKey)) this.latestMoves.delete(pkgKey);
       }
    }
 
@@ -218,6 +288,12 @@ export class MaterializationScheduler {
       seen: Set<string>,
       sweep: { fired: number },
       nowMs: number,
+      /**
+       * A published version's: whether its schedule is the package-scoped
+       * one, armed for `latest`, and whether `latest` is still what the
+       * sweep read.
+       */
+      latest?: { followsLatest(): boolean; stillChosen(): boolean },
    ): Promise<void> {
       if (this.stopped) return;
       const { environmentName, packageName, versionId } = target;
@@ -246,6 +322,10 @@ export class MaterializationScheduler {
             nowMs,
             versionId,
          );
+         if (latest?.followsLatest()) {
+            armed.followsLatest = true;
+            armed.packageKey = `${environmentName}::${packageName}`;
+         }
          if (nowMs < armed.nextFireAtMs) return; // not due yet
 
          if (sweep.fired >= this.maxFiresPerTick) {
@@ -254,6 +334,10 @@ export class MaterializationScheduler {
          }
          // A sweep that resumed after stop() fires nothing.
          if (this.stopped) return;
+         // `latest` moved since the sweep read it: this version may no
+         // longer be the one a package-scoped run builds, and the move
+         // dropped its arming. The next sweep arms the new `latest`.
+         if (latest?.followsLatest() && !latest.stillChosen()) return;
          // Checked and set with no await between, so two sweeps never both
          // fire one schedule.
          const running = this.firing.get(key);
@@ -326,8 +410,13 @@ export class MaterializationScheduler {
    private async versionCron(
       env: MaterializationEnvironment,
       version: Version,
-      /** Whether it is its package's newest active version. */
-      newest: boolean,
+      /**
+       * Whether it is the version its package's package-scoped schedule
+       * fires for: its `latest` (scheduledVersions).
+       */
+      chosen: boolean,
+      /** Set when it arms its package's package-scoped schedule. */
+      choice: { followsLatest: boolean },
    ): Promise<string | null> {
       if (
          version.manifestPath ||
@@ -340,11 +429,10 @@ export class MaterializationScheduler {
          const cron = this.schedulableCron(loaded);
          const metadata = loaded.getPackageMetadata();
          const scope = scopeOf(metadata.scope, metadata.materialization);
-         return cron !== null &&
-            scope !== null &&
-            (newest || scope === "version")
-            ? cron
-            : null;
+         if (cron === null || scope === null) return null;
+         if (scope === "version") return cron;
+         choice.followsLatest = chosen;
+         return chosen ? cron : null;
       }
       const manifest = await env
          .getVersionService()
@@ -377,13 +465,14 @@ export class MaterializationScheduler {
       if (typeof schedule !== "string" || schedule === "") return null;
       // A scope a publish would refuse arms nothing. Under scope
       // `version` each version fires its own schedule over its own tables;
-      // under scope `package` the versions share their tables, so only the
-      // newest active version's schedule fires (a shared table takes the
-      // newest active version's declaration), never one per version.
+      // under scope `package` the versions share their tables, so only
+      // `latest`'s schedule fires (the one version whose auto-run may build
+      // them), never one per version.
       const scope = scopeOf(manifest?.scope, materialization);
       if (scope === null) return null;
-      if (scope !== "version" && !newest) return null;
+      if (scope !== "version" && !chosen) return null;
       if (!this.cron.isValid(schedule)) return null;
+      choice.followsLatest = scope !== "version";
       return schedule;
    }
 

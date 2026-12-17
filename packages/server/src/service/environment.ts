@@ -1115,6 +1115,12 @@ export class Environment {
    private owedReclaimHook:
       | ((packageName: string, versionId: string) => Promise<void>)
       | null = null;
+   // Called after a package's `latest` moved, so the scheduler re-arms its
+   // package-scoped schedule. Set by EnvironmentStore (see
+   // setLatestMovedHook).
+   private latestMovedHook:
+      | ((packageName: string, versionId: string) => void)
+      | null = null;
    public metadata: ApiEnvironment;
    /**
     * The constructor's read of README.md into `metadata.readme`. `create`
@@ -1684,6 +1690,7 @@ export class Environment {
          },
          versionsOf: (packageName) =>
             this.statusSnapshot.versionsOf(packageName),
+         latestOf: (packageName) => this.statusSnapshot.latestOf(packageName),
          dataInliningLimit: (name) =>
             recordedInliningLimit(
                (
@@ -3441,6 +3448,17 @@ export class Environment {
    }
 
    /**
+    * Attach (or detach with `null`) the callback run after a package's
+    * `latest` moved: the scheduler re-arms. It runs after the move, from a
+    * fresh context, holding no lock; it must only schedule work.
+    */
+   public setLatestMovedHook(
+      hook: ((packageName: string, versionId: string) => void) | null,
+   ): void {
+      this.latestMovedHook = hook;
+   }
+
+   /**
     * Set the callback an unarchive runs before it puts a version back in
     * service, which re-checks the storage-destination tables its kept runs
     * name. It must not throw.
@@ -4802,6 +4820,24 @@ export class Environment {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
                if (earlier) this.forgetVersionTransientFailures(earlier);
+            },
+            latestMoved: (packageName, versionId) => {
+               // The move's own lock may still be held: the event runs
+               // after it, holding nothing.
+               const hook = this.latestMovedHook;
+               if (!hook) return;
+               locks.detach(async () => {
+                  try {
+                     hook(packageName, versionId);
+                  } catch (error) {
+                     logger.warn("Could not report a move of latest", {
+                        environmentName: this.environmentName,
+                        packageName,
+                        versionId,
+                        error: errMessage(error),
+                     });
+                  }
+               });
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });

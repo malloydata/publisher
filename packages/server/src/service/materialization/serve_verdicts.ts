@@ -90,6 +90,11 @@ export interface DeploymentFacts {
     * package-scoped schedule the scheduler arms.
     */
    versionsOf?(packageName: string): readonly Version[] | undefined;
+   /**
+    * The package's `latest` as this server last read it: null when it has
+    * none, undefined when not read.
+    */
+   latestOf?(packageName: string): string | null | undefined;
 }
 
 /** What the verdicts read of the facade that holds them. */

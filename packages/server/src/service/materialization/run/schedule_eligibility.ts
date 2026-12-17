@@ -5,8 +5,9 @@
  * Which published version's package schedule the standalone scheduler
  * arms, read alike by the scheduler (materialization_scheduler.ts) and by
  * status (a version's `nextDueAt`): a version-scoped schedule fires for
- * each version, a package-scoped one only for its package's newest active
- * version.
+ * each version, a package-scoped one only for its package's `latest`, the
+ * one version a run of the package's shared tables may build (or, before
+ * any version is `latest`, its newest active version).
  */
 
 import { resolvePackageScope } from "../../package_manifest";
@@ -51,4 +52,29 @@ export function scopeOf(
    } catch {
       return null;
    }
+}
+
+/**
+ * Each package's version whose package-scoped schedule fires: its `latest`
+ * when `latestOf` names one (a package-scoped auto-run of any other version
+ * is refused, VERSION_NOT_LATEST), or, while it has none (an explicit
+ * promotion before the first `PUT …/latest`) or it is not known, its
+ * newest active version. A `latest` that is not among `active` fires
+ * nothing.
+ */
+export function scheduledVersions(
+   active: readonly Version[],
+   latestOf: (packageName: string) => string | null | undefined,
+): Map<string, Version> {
+   const chosen = newestVersions(active);
+   for (const packageName of [...chosen.keys()]) {
+      const latest = latestOf(packageName);
+      if (latest === null || latest === undefined) continue;
+      const version = active.find(
+         (v) => v.packageName === packageName && v.versionId === latest,
+      );
+      if (version) chosen.set(packageName, version);
+      else chosen.delete(packageName);
+   }
+   return chosen;
 }

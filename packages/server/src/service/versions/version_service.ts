@@ -220,6 +220,12 @@ export interface VersionHost<P> {
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
+    * The package's `latest` moved to `versionId` (a `PUT …/latest`, or a
+    * publish that promoted it), once the move is written. Must only
+    * schedule work, and must not throw.
+    */
+   latestMoved?(packageName: string, versionId: string): void;
+   /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
     */
@@ -1177,6 +1183,7 @@ export class VersionService<P = unknown> {
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            host.latestMoved?.(packageName, versionId);
          }
          if (held) {
             await store.dropLegacy(held);
@@ -1455,6 +1462,7 @@ export class VersionService<P = unknown> {
             if (moved) {
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
+               host.latestMoved?.(packageName, versionId);
                host.onVersionLoaded?.(packageName, loaded, true);
             }
          }
@@ -2454,6 +2462,7 @@ export class VersionService<P = unknown> {
          if (moved) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            this.requireHost().latestMoved?.(packageName, versionId);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).

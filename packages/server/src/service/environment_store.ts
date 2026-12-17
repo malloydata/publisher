@@ -548,6 +548,14 @@ interface EnvironmentHooks {
            versionId: string,
         ) => Promise<void>)
       | null;
+   /** A package's `latest` moved to `versionId`: the scheduler re-arms. */
+   latestMoved:
+      | ((
+           environmentName: string,
+           packageName: string,
+           versionId: string,
+        ) => void)
+      | null;
    /**
     * Takes the Environment itself: a configured package publishes while the
     * store is still initializing, when a lookup by name would wait for that
@@ -621,6 +629,12 @@ const ATTACH_HOOK: {
          hook &&
             ((packageName, versionId) => hook(env, packageName, versionId)),
       ),
+   latestMoved: (env, hook) =>
+      env.setLatestMovedHook(
+         hook &&
+            ((packageName, versionId) =>
+               hook(env.getEnvironmentName(), packageName, versionId)),
+      ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
          hook &&
@@ -636,6 +650,7 @@ const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
    "versionUnarchived",
+   "latestMoved",
    "owedReclaim",
 ] as const;
 
@@ -757,6 +772,7 @@ export class EnvironmentStore
       versionArchived: null,
       versionDeleted: null,
       versionUnarchived: null,
+      latestMoved: null,
       owedReclaim: null,
       packageDeleted: null,
       environmentDeleted: null,
@@ -938,6 +954,15 @@ export class EnvironmentStore
       hook: EnvironmentHooks["versionUnarchived"],
    ): void {
       this.setHook("versionUnarchived", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback run after a package's
+    * `latest` moved, which re-arms the scheduler's package-scoped schedule.
+    * It must only schedule work.
+    */
+   public setLatestMovedHook(hook: EnvironmentHooks["latestMoved"]): void {
+      this.setHook("latestMoved", hook);
    }
 
    /**
