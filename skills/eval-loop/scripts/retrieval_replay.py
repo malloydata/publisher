@@ -546,19 +546,27 @@ def resolve(a: argparse.Namespace) -> config.Config:
     return cfg
 
 
-def routes_of_served(a: argparse.Namespace) -> dict[str, dict[str, Any]]:
-    """{qid: its routes line} for the model version the server serves now
-    (golden_routes.routes_for, by the package's content hash). Empty when the
-    version cannot be read (a platform target, a bare REST endpoint) or the
-    set holds no routes for it: then each case is scored by its targets' own
-    labels alone."""
-    if a.target == "platform" or a.get_context_url or not getattr(a, "publisher", None):
-        return {}
-    sha = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
-    if not sha:
-        return {}
+# What a replay records when the set holds routes and none could be read.
+ROUTES_SKIPPED = "route scoring skipped: no served content hash"
+
+
+def routes_of_served(a: argparse.Namespace) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """({qid: its routes line}, why none were read) for the model version
+    under test (golden_routes.routes_for, by its content hash). The hash is
+    --routes-model when given, which a platform replay needs because a host
+    does not say what it serves; else the one the local server serves now.
+    With no hash and a set that holds routes, the reason is ROUTES_SKIPPED,
+    printed and recorded: each case is then scored by its targets' own labels
+    alone, which is not the same number. No routes in the set: ({}, None)."""
     import golden_routes
-    return golden_routes.routes_for(a.set_dir, sha)
+    if getattr(a, "routes_model", None):
+        return golden_routes.routes_for(a.set_dir, a.routes_model), None
+    sha = None
+    if not (a.target == "platform" or a.get_context_url or not getattr(a, "publisher", None)):
+        sha = pin_rules.served_pins(a.publisher, a.environment, a.package)["packageSha"]
+    if sha:
+        return golden_routes.routes_for(a.set_dir, sha), None
+    return {}, (ROUTES_SKIPPED if golden_routes.read_routes(a.set_dir) else None)
 
 
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
@@ -632,7 +640,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             return rest_call(a.get_context_url, args, a.timeout, a.mcp_headers)
         return rb.mcp_call(a.mcp_url, "get_context", args, timeout=a.timeout, headers=a.mcp_headers)
 
-    routes = routes_of_served(a)
+    routes, routes_skipped = routes_of_served(a)
+    if routes_skipped:
+        print(f"! {routes_skipped}. The set holds routes, and none was read, so each case is scored by its "
+              "targets' own labels alone. Fix: pass --routes-model <contentHash> naming the model version "
+              "the host serves.", flush=True)
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
@@ -670,6 +682,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "mcpUrl": ledger.public_url(a.mcp_url), "getContextUrl": ledger.public_url(a.get_context_url),
         "caseScopes": bool(a.case_scopes), "mcpHeaderNames": sorted(a.mcp_headers),
         "retrievalMode": mode, "retrievalCalls": calls, "retrievalGate": gate,
+        # The models the answers named (None when none did, as a hosted answer does not), and how many
+        # answers came back in search's order because the model's ordering step did not answer.
+        **rb.models_of_run([{"calls": events}]),
+        "rankingFallback": rb.ranking_fallback([{"calls": events}]),
+        "routesModel": getattr(a, "routes_model", None) or None,
+        **({"routeScoring": routes_skipped} if routes_skipped else {}),
         "harnessVersion": ledger.skills_git_sha(),
     }
     if picked:
@@ -729,6 +747,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--get-context-url", default=None,
                     help="POST each request to this REST get_context endpoint instead of an MCP "
                          "server; --mcp-header values are sent as its headers")
+    ap.add_argument("--routes-model", default=None, metavar="CONTENT_HASH",
+                    help="score each case by the routes the set holds for this model version (its "
+                         "content hash). Needed on a platform target, which does not say what it "
+                         "serves; recorded in run.json")
     ap.add_argument("--case-scopes", action="store_true",
                     help="every case carries its own `scope`, so no --environment or --package "
                          "is needed and a case without one is refused")

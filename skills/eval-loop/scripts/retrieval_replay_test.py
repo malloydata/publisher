@@ -517,6 +517,47 @@ class EndToEnd(unittest.TestCase):
         run = json.loads((self.d / "work" / "runs" / "r1" / "run.json").read_text())
         self.assertEqual((run["getContextUrl"], run["caseScopes"], run["target"]), (self.url, True, "platform"))
 
+    def platform_run(self, label: str, *extra: str) -> tuple[dict, str]:
+        StubMcp.rest = True
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                code = rr.main(["--set", str(self.d), "--get-context-url", self.url, "--environment", "org",
+                                "--package", "pk", "--label", label, *extra])
+        finally:
+            StubMcp.rest = False
+        self.assertEqual(code, 0)
+        return json.loads((self.d / "work" / "runs" / label / "run.json").read_text()), out.getvalue()
+
+    def test_a_host_that_names_no_model_is_recorded_as_naming_none_and_its_fallbacks_are_counted(self):
+        # A hosted answer: no `retrieval`, no `retrieval_model`, no `judge_model`, and `ranking: search`.
+        StubMcp.body = {**payload(SALES, BRAND, retrieval=None), "ranking": "search"}
+        run, _ = self.platform_run("r1")
+        self.assertEqual((run["retrievalMode"], run["retrievalModel"], run["retrievalJudgeModel"],
+                          run["rankingFallback"]), ("unreported", None, None, 2))
+        events = ledger.read_jsonl(self.d / "work" / "runs" / "r1" / "events.jsonl")
+        self.assertEqual({e.get("judge_model") for e in events}, {None})
+        # A server that names its models: both are pinned, and nothing fell back.
+        StubMcp.body = {**payload(SALES), "retrieval_model": "e@512", "judge_model": "m", "ranking": "relevance"}
+        run, _ = self.platform_run("r2")
+        self.assertEqual((run["retrievalModel"], run["retrievalJudgeModel"], run["rankingFallback"]),
+                         ("e@512", "m", 0))
+
+    def test_a_platform_replay_reads_routes_by_routes_model_and_says_when_it_cannot(self):
+        (self.d / "routes.jsonl").write_text(json.dumps(
+            {"qid": "q1", "model": "abc123", "missing": [],
+             "routes": [{"needs": [SALES, CAT], "state": "reproduces"}]}) + "\n")
+        run, said = self.platform_run("r1")
+        self.assertEqual(run["routeScoring"], rr.ROUTES_SKIPPED)
+        self.assertIsNone(run["routesModel"])
+        self.assertIn(rr.ROUTES_SKIPPED, said)
+        run, said = self.platform_run("r2", "--routes-model", "abc123")
+        self.assertEqual(run["routesModel"], "abc123")
+        self.assertNotIn("routeScoring", run)
+        self.assertNotIn(rr.ROUTES_SKIPPED, said)
+        rows = {r["qid"]: r for r in ledger.read_jsonl(self.d / "work" / "runs" / "r2" / "results.jsonl")}
+        self.assertEqual(rows["q1"]["route_search"]["missing"], [CAT])
+
     def test_a_platform_target_version_is_sent_in_the_scope(self):
         StubMcp.rest = True
         try:

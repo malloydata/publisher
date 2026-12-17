@@ -250,6 +250,45 @@ def setting_differences(instrument: str, base: dict | None, cand: dict | None) -
     return out
 
 
+# ---------------------------------------------------------------- which engine answered, when a side does not say
+# A search mode that says nothing: the answers named no retriever (a hosted answer today), or the run predates
+# the record of it.
+UNREPORTED_MODES = (None, "", "unreported")
+
+
+def unreported_provenance(mode: object, pins: dict | None = None) -> list[str]:
+    """What one side does not say about the retriever that answered it: `mode` when its search mode is
+    unreported, and each of `pins` (the models get_context named, by name) that is None."""
+    return (["mode"] if mode in UNREPORTED_MODES else []) + [k for k, v in (pins or {}).items() if v is None]
+
+
+def provenance_refusal(base: dict, cand: dict) -> str | None:
+    """Why a pair is not compared, or None. Each side is {"label", "engine": which server or target answered
+    (None when not recorded), "unreported": unreported_provenance(...)}. Refused when the two engines are both
+    recorded and differ and either side does not say which retriever answered it: a difference between them
+    is then the engine's or the retriever's, and nothing shows which. On one engine an unreported side still
+    compares; the caller says so (provenance_warning)."""
+    eb, ec = base.get("engine"), cand.get("engine")
+    if eb is None or ec is None or eb == ec or not (base.get("unreported") or cand.get("unreported")):
+        return None
+    said = "; ".join(f"{s['label']} reported no {', '.join(s['unreported'])}" for s in (base, cand)
+                     if s.get("unreported"))
+    return (f"Refused: the two sides ran on different engines ({base['label']} {eb!r}, {cand['label']} {ec!r}) "
+            f"and {said}, so a difference between them cannot be told from a change of retriever. Fix: measure "
+            f"both on a server whose answers name their retriever (`retrieval`, `retrieval_model`, `judge_model`), "
+            f"or compare runs from one engine.")
+
+
+def provenance_warning(base: dict, cand: dict) -> str | None:
+    """The note for a pair on one engine where a side does not say which retriever answered it, else None."""
+    if provenance_refusal(base, cand) or not (base.get("unreported") or cand.get("unreported")):
+        return None
+    said = "; ".join(f"{s['label']} reported no {', '.join(s['unreported'])}" for s in (base, cand)
+                     if s.get("unreported"))
+    return (f"{said}. Both ran on one engine, so they are compared, but a change of retriever inside it "
+            f"would not show.")
+
+
 # A replay's status when too many of its calls failed (measure_rules.run_status): it timed the harness.
 UNFINISHED = ("aborted", "incomplete")
 

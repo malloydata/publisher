@@ -358,6 +358,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
                 # The models get_context reported making its answers.
                 "retrievalModel", "retrievalJudgeModel",
+                # How many answers fell back to search's order, and which
+                # model version's routes a replay read, or why it read none.
+                "rankingFallback", "routesModel", "routeScoring",
                 "reExecution", "coverageReport",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash

@@ -79,7 +79,11 @@ Another MCP server: pass `--mcp-url`, and `--target platform` with
 `--mcp-header 'Name: value'` (repeatable) adds a header to every request; only
 header names are written to the run. `--get-context-url <url>` posts each
 request straight to a retrieval service over HTTP, with the `--mcp-header`
-values as headers and no readiness probe.
+values as headers and no readiness probe. A host does not say which model
+version it serves, so a platform replay reads no routes unless
+`--routes-model <contentHash>` names one; without it, a set that holds routes
+prints and records `route scoring skipped: no served content hash`, and each
+case is scored by its targets' own labels alone.
 
 For a set from a versioned bundle, `--set-version` and `--set-manifest` record
 the version and its manifest's sha256 in `run.json`.
