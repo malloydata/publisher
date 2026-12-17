@@ -101,7 +101,10 @@ export function decodeOwner(
    if (code === null || code === undefined || code === "") {
       return hostOwned ? LEGACY_HOST : STANDALONE;
    }
-   if (code === "standalone") return STANDALONE;
+   // A host's mark wins over a `standalone` code: 0.26.x, rolled back to,
+   // adopts by setting `host_owned` alone, and the mark is never cleared on
+   // v0, nor written beside `standalone` by this release.
+   if (code === "standalone") return hostOwned ? LEGACY_HOST : STANDALONE;
    if (code.startsWith("host:") && code.length > "host:".length) {
       return { kind: "host", hostId: code.slice("host:".length) };
    }
