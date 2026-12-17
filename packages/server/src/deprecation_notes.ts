@@ -94,6 +94,23 @@ export function noteDeprecated(
    else logger.warn(text, fields);
 }
 
+/**
+ * The register's warning for `feature`, its placeholders filled, for a
+ * deprecation that surfaces as a coded package warning rather than a log
+ * line: the caller attaches it to the package, and {@link
+ * recordDeprecatedFindings} counts it by its code.
+ */
+export function deprecationWarning(
+   feature: DeprecatedFeature,
+   vars: Readonly<Record<string, string>> = {},
+): { code: string; text: string } {
+   const { warning } = registeredUse(feature).use;
+   if (warning?.code === undefined) {
+      throw new Error(`The register gives ${feature} no coded warning`);
+   }
+   return { code: warning.code, text: filled(warning.text, vars) };
+}
+
 /** Narrower than `express.Response` so tests can pass a stub. */
 export interface HeaderSetter {
    setHeader(name: string, value: string): unknown;

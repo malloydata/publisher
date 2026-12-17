@@ -13,7 +13,9 @@ SPDX-License-Identifier: MIT
 > view or a named query fails the publish and the load as `persist-retired-key`. On a source it
 > builds and serves, with a `deprecated-persist-keys` warning: since 0.25.0 `#@ persist` on a source,
 > bare or keyed, is read as `#(materialize)` ([Upgrading to 0.25.0](#upgrading-to-0250-persist-on-a-source-is-materialize)).
-> Either message prints the `#(materialize)` line to write instead. `#@ -persist` keeps working.
+> Either message prints the `#(materialize)` line to write instead. A bare `#@ persist` on a source,
+> a view or a named query is deprecated too: it builds and serves as before, warns `deprecated-persist`,
+> and 0.28.0 fails the load. `#@ -persist` keeps working.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`, and the
 retired `#@ preaggregate`) to v2. It maps each v1 spelling to its v2 spelling, with before and after Malloy,
@@ -30,7 +32,8 @@ compared to live.
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | On a source, rewritten into an extract at load, with a `storage-rewritten` warning; will fail the load in a future release. On a view or named query, fails the load (`materialize-retired-key`, `persist-retired-key`) with the `#(extract)` line to write |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Read as that line since 0.25.0; on a source the v1 line warns (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` or `#(preaggregate)` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Required: either spelling fails the load (`preaggregate-retired`), naming the exact `#(rollup)` line |
-| `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
+| `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`) |
+| A bare `#@ persist` on a source, view or named query | [`#(materialize)`](#persist-on-a-view) | Built and served as before, with a `deprecated-persist` warning; 0.28.0 fails the load |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
 <a id="upgrading-to-0250-persist-on-a-source-is-materialize"></a>
@@ -42,10 +45,12 @@ means: its own `#@` lines read together (a later `-key` clears an earlier key), 
 `persist` directive. Every `#(materialize)` rule applies to it: the plan entry (`origin`, `kind`
 `materialize`), the refusals and warnings (`materialize-not-built`, `materialize-invalid` and the
 rest), the readable table name, freshness, `query_metadata`, the served copy and the schedule. A
-keyed line still warns `deprecated-persist-keys`, and does not fail the load. A source that carries
+keyed line still warns `deprecated-persist-keys`, and does not fail the load until 0.28.0. A source that carries
 both `#@ persist` and `#(materialize)` still fails the load (`materialize-invalid`). A `#@ persist`
 with `storage=` is not read this way: it is rewritten at load into an extract, answered only from
-its copy, never live. `#@ persist` on a view or a named query is unchanged.
+its copy, never live. `#@ persist` on a view or a named query is unchanged in 0.25.0. From 0.27.0
+every positive `#@ persist`, on a source, a view or a named query, warns `deprecated-persist`, and
+0.28.0 fails the load ([what is deprecated, and when](#what-is-deprecated-and-when)).
 
 **Nothing rebuilds.** A query-shaped `#@ persist` source stores its query's output, as its table
 always held it, and the dimensions its `extend` block adds are computed when it is read. Its build is
@@ -143,9 +148,9 @@ An extension that writes its own `#@` line inherits its base's keys, as before.
 **Write new work in v2:** `#(materialize)` on a source, a view or a named query, and `#(rollup)` on
 a measure. A `#@ persist` line with a Publisher key is retired: on a view or a named query it fails
 the load as `persist-retired-key`, and on a source it warns `deprecated-persist-keys`. The message is the rewrite, `#@ persist name="t" freshness.window="24h"`
-becoming `#(materialize) name="t" freshness.window="24h"`. A bare `#@ persist` keeps its meaning,
-since it is Malloy's own directive. `#@ -persist` is not deprecated
-either: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
+becoming `#(materialize) name="t" freshness.window="24h"`. A bare `#@ persist` is deprecated as
+well: on a source, a view or a named query it warns `deprecated-persist`, is read as `#(materialize)`,
+and 0.28.0 fails the load (`persist-retired`). `#@ -persist` is not deprecated: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
 Publisher keeps honouring it under `#(materialize)` too ([below](#persist-opt-out)). One v1 form has
 no future in v2:
 
@@ -158,9 +163,9 @@ no future in v2:
 
 1. **Run a server**, somewhere other than production.
 2. **Find the v1 annotations.** `grep -rn -e '#@ *persist' -e '#@ *preaggregate' -e '#(preaggregate)' --include='*.malloy' .`
-   lists them. Leave `#@ -persist` lines and bare `#@ persist` lines as they are; every `#@ persist`
-   line with a key must move: on a view or a named query it fails the load now, and on a source it
-   warns now and will fail in a future release.
+   lists them. Leave `#@ -persist` lines as they are; every `#@ persist` line must move. One with a
+   key fails the load now on a view or a named query, and warns on a source; a bare one warns
+   (`deprecated-persist`) anywhere. 0.28.0 fails the load for each.
 3. **Rewrite each one** by the sections below. Move a source at a time if the package is large: v1
    and v2 annotations can sit in one package, and in one file.
 4. **Preview the publish.** `POST /api/v0/environments/{env}/packages?dryRun=true` with
@@ -440,9 +445,9 @@ source: region_totals is orders -> {
 }
 ```
 
-A query-shaped source with a bare `#@ persist` need not move: it is also served through the served
-copy, as written. One whose `#@ persist` line carries a key warns (`deprecated-persist-keys`) and
-must move to `#(materialize)` before a future release, which will fail it.
+A query-shaped source with a bare `#@ persist` is also served through the served copy, as written,
+but it warns (`deprecated-persist`), as one whose line carries a key does (`deprecated-persist-keys`):
+move it to `#(materialize)` before 0.28.0, which fails the load. The move rebuilds it once.
 
 <a id="incremental-refresh"></a>
 
@@ -590,7 +595,8 @@ the givens from a verified identity
 
 ### `#@ persist` on a view or a named query
 
-**Rewrite a line with a key; a bare one stays.** `#(materialize)` on a view or a named query
+**Rewrite every line.** A line with a key fails the load; a bare one warns `deprecated-persist`, and
+0.28.0 fails the load. `#(materialize)` on a view or a named query
 declares exactly what `#@ persist` declares there: the same build, the same table and name, and the
 same serving, so moving one rebuilds nothing. A `#@ persist name=` line there fails the load
 (`persist-retired-key`). The view's result is built and answers a query only when the query calls
@@ -717,8 +723,8 @@ source the package serves may be at its name, or while another of the rule's gua
 
 ## What is not migrated
 
-- **A bare `#@ persist`** (on a source, a view or a named query) and **`#@ -persist`**: Malloy's own
-  directives, read as they always were.
+- **`#@ -persist`**: Malloy's own opt-out, read as it always was. A bare `#@ persist` is still read
+  until 0.28.0, with a `deprecated-persist` warning; rewrite it as `#(materialize)`.
 - **`realization=`** is retired: on `#@ persist` it is `persist-retired-key`, and on `#(materialize)`, which never read it, `materialize-unknown-key`. Remove it; every table is built by CREATE TABLE AS SELECT.
 - **`partition=`** is retired on both forms, and fails the publish and the load; remove it.
 - **An incremental source on a DuckDB origin**: refused alone and answered live

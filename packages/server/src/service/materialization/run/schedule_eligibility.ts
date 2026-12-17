@@ -11,7 +11,7 @@
 
 import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
-import { compareSemver } from "../../versions/semver";
+import { compareSemver } from "../../../semver";
 
 /** When a version was created, in epoch ms; 0 when unknown. */
 function createdMs(version: Version): number {

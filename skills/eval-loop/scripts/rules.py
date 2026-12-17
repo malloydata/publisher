@@ -404,8 +404,8 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
 
 def annotation_refusal(a: dict[str, Any]) -> str | None:
     """Why an edit may not add this table annotation, or None. Refused in
-    every `[performance] serving` mode: `#@ persist` on a source,
-    `#@ preaggregate`, and `storage=` on any table annotation (retired:
+    every `[performance] serving` mode: `#@ persist` anywhere (deprecated:
+    `#(materialize)` in its place), `#@ preaggregate`, and `storage=` on any table annotation (retired:
     Publisher rewrites it into an extract, and a host refuses a version that
     adds it)."""
     on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
@@ -414,9 +414,9 @@ def annotation_refusal(a: dict[str, Any]) -> str | None:
                 f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
                 f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
                 f"(the malloy-materialization skill's reference/serving.md).")
-    if a["tag"] == "#@ persist" and a.get("on") == "source":
-        return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
-                f"Fix: `#(materialize)` on the source.")
+    if a["tag"] == "#@ persist":
+        return (f"`#@ persist` on {on}: it is deprecated, and 0.28.0 fails the load. "
+                f"Fix: `#(materialize)` in its place.")
     if a["tag"] in ("#@ preaggregate", "#(preaggregate)"):
         return (f"`{a['tag']}` on {on}: it is retired, and fails the load. "
                 f"Fix: `#(rollup) grain=[...]`.")
