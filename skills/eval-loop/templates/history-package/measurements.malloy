@@ -9,7 +9,7 @@ source: measurement_named is measurement extend {
   where: (measurement_id ?? '') != run_id
     and ((kind = 'quality' and (instrument ?? '') = '' | 'answer')
       or (kind = 'latency' and (instrument ?? '') = '' | 'replay'))
-  join_one: void is workflow_event extend { where: from_table = 'measurement_void' } on void.run_id = run_id
+  join_one: void is workflow_event -> { where: from_table = 'measurement_void'; select: * } on void.run_id = run_id
   #(doc) Why it was voided, as the person who voided it said.
   dimension: void_why is void.why
   #(doc) When it was voided.

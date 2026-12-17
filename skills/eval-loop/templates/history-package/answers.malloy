@@ -49,7 +49,7 @@ source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
   join_one: i is measurement_item on i.run_id = s.named_run and i.qid = qid
-  join_one: o is workflow_event extend { where: from_table = 'answer_override' } on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
+  join_one: o is workflow_event -> { where: from_table = 'answer_override'; select: * } on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
 } -> {
   where: s.scorecard_id is not null
   select:

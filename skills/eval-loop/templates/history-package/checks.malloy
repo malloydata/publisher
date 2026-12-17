@@ -9,7 +9,7 @@ import "candidates.malloy"
 
 #(doc) Each check's runs, comma-joined per try in order, its first run, and whether any of its runs was voided.
 source: check_run_lists is check_item extend {
-  join_one: void is workflow_event extend { where: from_table = 'measurement_void' } on void.run_id = run_id
+  join_one: void is workflow_event -> { where: from_table = 'measurement_void'; select: * } on void.run_id = run_id
 } -> {
   where: from_table = 'check_try_run'
   group_by: workflow_run_id, check_n

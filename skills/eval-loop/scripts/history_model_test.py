@@ -548,7 +548,9 @@ BOX_PARTS = {"measurement", "candidate", "workload", "workload_item", "subject",
              "comparison", "comparison_item", "finding", "scorer", "decision",
              "candidate_target", "model_edit", "measurement_stored", "candidate_stored", "box_runs",
              "tool_call_stored", "search_target_stored", "search_hit_stored", "search_scorecards",
-             "search_comparisons", "finding_item", "search_try", "try_field"}
+             "search_comparisons", "finding_item", "search_try", "try_field",
+             # the shared stored tables a box's kinds of row are read from (record.MERGED_INTO)
+             "call", "call_field"}
 
 
 def every_part(d: pathlib.Path) -> dict[str, str]:

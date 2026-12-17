@@ -54,7 +54,8 @@ BUDGET = {
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
 # S3b part 2 (2026-12-17): a change's words and life moved out of the model; 91.0 MB, 4.28 MB, 262 entries. S5 part 1:
-# 48 stored tables, each reader filters a shared table by from_table: 103.9 MB, 4.40 MB, 246 entries. The size is information,
+# 48 stored tables, each reader filters a shared table by from_table (a join reads a kind through a query, as
+# Publisher refuses a filtered extend joined inline): 129.2 MB, 4.45 MB, 246 entries. The size is information,
 # not a target (the owner, 2026-12-17): a budget follows what the model lands on.
 # Measured at S2: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Lowered by S3 and S4 of the
 # rebuild (2026-12-16) to 314.7 MB, 4.67 MB and 289 names. Raised twice: by the loop
@@ -62,7 +63,7 @@ BUDGET = {
 # source (one name, 2.4 KB in memory). Lowered by S3b (2026-12-17) to 118.3 MB, 4.40 MB and 269 names: a change's
 # tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source;
 # then to 101.2 MB, 4.38 MB and 267: the options stop joining candidate_status.
-COMPILED_BUDGET = {"json_bytes_less_folder": 104_000_000, "memory_bytes_less_folder": 4_410_000, "entries": 246}
+COMPILED_BUDGET = {"json_bytes_less_folder": 129_300_000, "memory_bytes_less_folder": 4_460_000, "entries": 246}
 
 
 class AppQueries(unittest.TestCase):

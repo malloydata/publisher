@@ -963,7 +963,7 @@ SHARED_TABLES = ("workflow_event", "check_item", "search_try", "call", "call_fie
 RULED = RULED + (
     Ruled(ruling=9, facts=(), target="*", texts=(r"run: stored_workflow -> \{.*",), added=("record_shape",),
           moved=(rf"run: stored_({'|'.join(SHARED_KINDS + SHARED_TABLES)}) -> \{{.*",
-                 r"run: workflow_event -> \{\s*where: from_table = 'step' and workflow_run_id = '[^']*'.*"),
+                 r"(?s)run: workflow_event -> \{\s*where: from_table = 'step' and workflow_run_id = '[^']*'.*"),
           why="Record shape 2: a kind is read from its shared table by from_table (querying-the-record.md shows "
               "how); a run's workflow row says its record shape."),
 )

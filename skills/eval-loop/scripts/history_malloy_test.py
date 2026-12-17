@@ -2361,7 +2361,8 @@ class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 
     def steps(self) -> list[dict]:
-        return SERVER.rows("types", "run: step -> { select: seq, command, `at`, event; order_by: event }",
+        return SERVER.rows("types", "run: workflow_event -> { where: from_table = 'step'; select: seq, command, `at`, event; "
+                           "order_by: event }",
                            model="record.malloy")
 
     def test_an_integer_a_boolean_and_a_timestamp_survive_a_write_and_a_read_through_the_model(self):
@@ -2383,13 +2384,13 @@ class StoredRecord(Served):
                 {"workflow_run_id": "w_typed", "target": "t", "seq": 3, "event": "ended", "task": "measure-quality",
                  "kind": "measure_quality", "command": False, "at": "2026-12-12T11:00:00+00:00", "status": "done"}])
         try:
-            record.local_load(SERVER.rows_dir("types"), [src / f"{record.PREFIX}step__again.csv"])
+            record.local_load(SERVER.rows_dir("types"), [src / f"{record.table_name('step', 'again')}.csv"])
             got = [(r["event"], r["command"]) for r in self.steps()]
             self.assertEqual(got, [("ended", False), ("started", False)])
         finally:
             # Put the first row back for the other test, whatever the order the tests run in.
             shutil.rmtree(SERVER.rows_dir("types"))
-            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.PREFIX}step__typed.csv"])
+            record.local_load(SERVER.rows_dir("types"), [TMP / "rows-types" / f"{record.table_name('step', 'typed')}.csv"])
 
 
 def hosted_tables_sql() -> str:
@@ -2498,7 +2499,8 @@ class ReadersOfStoredRows(Served):
                 from_store, read = self.resumed(wf, SERVER.rows_dir(name))
                 self.assertEqual(from_queries, from_store)
                 # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
-                self.assertEqual(sorted(read - set(record.RESUME_TABLES)), [])
+                # A kind of a shared table is read from its table's query (record.RESUME_KINDS).
+                self.assertEqual(sorted(read - set(record.RESUME_TABLES) - set(record.RESUME_KINDS)), [])
                 if name == "probed":
                     # A resume after a search probe reads the subject the probe pinned, and rebuilds which
                     # run of tries the base's search check sent, how the server searched, and the next label.

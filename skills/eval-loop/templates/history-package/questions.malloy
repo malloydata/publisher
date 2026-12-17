@@ -39,7 +39,7 @@ source: question_rows is slots extend {
 
 #(doc) Each question's answers over every measurement that was not voided: how many were right, and how many were scored (pass or fail).
 source: question_answers is answer extend {
-  join_one: void is workflow_event extend { where: from_table = 'measurement_void' } on void.run_id = run_id
+  join_one: void is workflow_event -> { where: from_table = 'measurement_void'; select: * } on void.run_id = run_id
 } -> {
   where: void.run_id is null
   group_by: target, qid
@@ -185,7 +185,7 @@ source: set_versions is set_version extend {
 
 #(doc) The set and model each check's runs measured: the set_sha its measurements read, and its model (the content hash, else the version).
 source: check_measured is measurement_named extend {
-  join_many: cr is check_item extend { where: from_table = 'check_try_run' } on cr.run_id = run_id
+  join_many: cr is check_item -> { where: from_table = 'check_try_run'; select: * } on cr.run_id = run_id
 } -> {
   where: cr.run_id is not null
   group_by: workflow_run_id is cr.workflow_run_id, check_n is cr.check_n

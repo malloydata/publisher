@@ -40,10 +40,10 @@ join in a query of your own.
 
 Each stored table is a source of its own name (`recording.md` lists them).
 Some tables hold rows of several kinds, and `from_table` says which: read one
-kind by filtering on it. A workflow run's steps:
+kind by filtering on it. A workflow run's steps (`<workflow>` is its id):
 
     run: workflow_event -> {
-      where: from_table = 'step' and workflow_run_id = '<run>'
+      where: from_table = 'step' and workflow_run_id = '<workflow>'
       select: seq, event, task, status, reason
       order_by: seq, event
     }
