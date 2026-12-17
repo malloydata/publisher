@@ -201,7 +201,7 @@ export interface LoadedRoutes {
    hasPackage(environmentName: string, packageName: string): boolean;
    /**
     * Whether `routePath` (decoded, under the package) is the Console route of a
-    * report the package serves: its path without `.malloy`, or a legacy alias.
+    * report the package serves: its path without `.malloy`.
     */
    isReportRoute(
       environmentName: string,

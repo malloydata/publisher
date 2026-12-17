@@ -24,7 +24,6 @@ import { PackageController } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { ReportController } from "./controller/report.controller";
 import { SkillController } from "./controller/skill.controller";
-import { StorageDestinationController } from "./controller/storage_destination.controller";
 import { ThemeController } from "./controller/theme.controller";
 import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
@@ -527,9 +526,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          ),
       );
    });
-   const storageDestinationController = new StorageDestinationController(
-      environmentStore,
-   );
    const materializationController = new MaterializationController(
       materializationService,
       environmentStore,
@@ -635,7 +631,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       queryController,
       compileController,
       materializationController,
-      storageDestinationController,
       versionController,
       querySlots,
    };

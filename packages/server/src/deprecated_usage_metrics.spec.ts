@@ -34,12 +34,7 @@ import {
    recordDeprecatedManifestKeys,
    recordSkillsDirNotRead,
 } from "./service/deprecated/manifest_keys";
-import {
-   isLegacyReportAlias,
-   recordConsoleAliasUse,
-} from "./service/legacy_report_views";
 import type { Model } from "./service/model";
-import type { Package } from "./service/package";
 import { linesMentioning } from "./test_helpers/log_lines";
 import { buildRouteApp } from "./test_helpers/route_app";
 import {
@@ -66,53 +61,6 @@ describe("publisher_deprecated_usage_total", () => {
    afterEach(async () => {
       resetDeprecatedUsageMetricsForTest();
       await harness.shutdown();
-   });
-
-   describe("the Console alias", () => {
-      const paths = [
-         "deep/sales.malloy",
-         "dashboards/q3.malloy",
-         "a/my q.malloy",
-      ];
-      const pkg = {
-         servedReportPaths: () => paths.values(),
-         isServedReport: (path: string) => paths.includes(path),
-      } as unknown as Package;
-      const packageOf = (environmentName: string, packageName: string) =>
-         environmentName === "env" && packageName === "pkg" ? pkg : undefined;
-
-      it("counts each app route that is the alias of a report, once", async () => {
-         for (const route of [
-            "/env/pkg/dashboards/sales",
-            "/env/pkg/notebooks/sales",
-            "/env/pkg/dashboards/my%20q",
-         ])
-            recordConsoleAliasUse(route, packageOf);
-         expect(await used("console_alias")).toBe(3);
-      });
-
-      it("does not count a route that is no alias in use", async () => {
-         for (const route of [
-            // No report has the name.
-            "/env/pkg/dashboards/missing",
-            // A report's own route, not an alias of it.
-            "/env/pkg/dashboards/q3",
-            // Not the alias shape.
-            "/env/pkg/sales",
-            "/env/pkg/dashboards/deep/sales",
-            "/env/pkg",
-            // A package that is not loaded.
-            "/env/other/dashboards/sales",
-         ])
-            recordConsoleAliasUse(route, packageOf);
-         expect(await used("console_alias")).toBe(0);
-      });
-
-      it("leaves the counting to the route: asking whether a path is an alias counts nothing", async () => {
-         expect(isLegacyReportAlias(pkg, "dashboards/sales")).toBe(true);
-         expect(isLegacyReportAlias(pkg, "dashboards/q3")).toBe(false);
-         expect(await used("console_alias")).toBe(0);
-      });
    });
 
    describe("the package PATCH", () => {
@@ -219,12 +167,12 @@ describe("publisher_deprecated_usage_total", () => {
    });
 
    describe("GET /environments/{env}?reload=true", () => {
-      it("marks a reload deprecated and counts it; a plain read is neither", async () => {
-         const seen: boolean[] = [];
+      it("is refused since 0.27.0 removed it; reload=false and a plain read answer", async () => {
+         let reads = 0;
          const app = buildRouteApp({
             environmentStore: {
-               getEnvironment: async (_name: unknown, reload?: boolean) => {
-                  seen.push(reload === true);
+               getEnvironment: async () => {
+                  reads++;
                   return { serialize: () => ({ name: "env" }) } as never;
                },
             } as never,
@@ -232,15 +180,21 @@ describe("publisher_deprecated_usage_total", () => {
          const reload = await request(app).get(
             "/api/v0/environments/env?reload=true",
          );
-         expect(reload.status).toBe(200);
-         expect(reload.headers["deprecation"]).toBe("true");
+         expect(reload.status).toBe(400);
+         expect(reload.body.message).toContain(
+            "Environment reload was removed in 0.27.0",
+         );
+         expect(reload.headers["deprecation"]).toBeUndefined();
 
-         const plain = await request(app).get("/api/v0/environments/env");
-         expect(plain.status).toBe(200);
-         expect(plain.headers["deprecation"]).toBeUndefined();
-
-         expect(seen).toEqual([true, false]);
-         expect(await used("environment_reload")).toBe(1);
+         for (const path of [
+            "/api/v0/environments/env?reload=false",
+            "/api/v0/environments/env",
+         ]) {
+            const read = await request(app).get(path);
+            expect(read.status).toBe(200);
+            expect(read.headers["deprecation"]).toBeUndefined();
+         }
+         expect(reads).toBe(2);
       });
    });
 
@@ -313,17 +267,11 @@ describe("publisher_deprecated_usage_total", () => {
          app.get("/watch", markDeprecated("watch_mode_routes"), (_req, res) =>
             res.json({}),
          );
-         app.get(
-            "/tables",
-            markDeprecated("storage_destination_routes"),
-            (_req, res) => res.json({}),
-         );
-         for (const path of ["/watch", "/watch", "/tables"]) {
+         for (const path of ["/watch", "/watch"]) {
             const res = await request(app).get(path);
             expect(res.headers["deprecation"]).toBe("true");
          }
          expect(await used("watch_mode_routes")).toBe(2);
-         expect(await used("storage_destination_routes")).toBe(1);
       });
 
       it("counts dropTables=false, and not an absent dropTables", async () => {

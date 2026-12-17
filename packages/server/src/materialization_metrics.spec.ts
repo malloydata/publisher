@@ -1144,6 +1144,10 @@ function sourceFiles(): Map<string, string> {
                file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
          )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         // So does the id a guard's generic refusal is read by.
+         .map((line) =>
+            line.replace(/guardRefusal\("[^"]*"\)/g, "guardRefusal()"),
+         )
          .join("\n");
       out.set(file, text);
    }
