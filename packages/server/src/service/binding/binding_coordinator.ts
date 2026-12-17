@@ -2,24 +2,25 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The one writer of what a loaded copy serves, both tiers together, and of
- * whether it serves live. Every bind site asks it,
- * under its own row of {@link BIND_POLICY}, whether to skip, to check the
- * plan first, and to apply a source's two tiers: the database tables the
- * models compile over (`Package.reloadAllModels`, or a bind over the models
- * that serve) and the extract generations in a storage destination
- * (`PackageMaterialization.bindCompiled`). No other code in the environment
- * moves either tier (`reload_all_models_callers_ratchet.spec.ts`).
+ * The one writer of what a loaded copy serves: both tiers, in one commit,
+ * and its binding status (bound, live, `bind_failed`). Every bind site asks
+ * it, under its own row of {@link BIND_POLICY}, whether to skip, to check
+ * the plan first, and to apply a source's two tiers: the database tables
+ * the models compile over (`Package.reloadAllModels`, or a bind over the
+ * models that serve) and the extract generations in a storage destination
+ * (`PackageMaterialization.bindCompiled`). Both go in one
+ * `BindingLifecycle` commit, which moves both or neither. No other code in
+ * the environment moves either tier or writes the status
+ * (`reload_all_models_callers_ratchet.spec.ts`).
  *
  * The caller holds the lock of the copy's package or version.
  */
 import { logger } from "../../logger";
-import { errMessage } from "../../utils";
-import type { FreshnessManifest } from "../materialization/domain/types";
+import { externalEnv } from "../../settings/external";
 import type { Package } from "../package";
 import { simulationActive } from "../simulation";
 import { BIND_POLICY, type BindPolicy, type BindSite } from "./bind_policy";
-import type { SourcedEntries } from "./binding_sources";
+import type { BindingSource } from "./binding_sources";
 
 /** Why a site binds nothing: the guard of its row that stopped it. */
 export type BindSkip = "simulation" | "host_manifest" | "host_owned";
@@ -54,23 +55,15 @@ export interface ApplyOptions {
     * never holds back, since what serves while it runs is not one to keep.
     */
    hold?: boolean;
-   /** Filled with the tier being applied, so a caller can say which step failed. */
-   at?: { tier?: "database" | "extracts" };
-   /** Logged with a put-back that fails (see {@link DatabaseTierBoundError}). */
-   context?: Record<string, unknown>;
+   /**
+    * Filled with the step under way: `database` while the models recompile,
+    * `commit` once both tiers commit, so a caller can say which failed.
+    */
+   at?: { tier?: "database" | "commit" };
 }
 
-/**
- * A bind's extract tier failed after its database tier moved, and the
- * database tier could not be put back: the new database tables serve.
- */
-export class DatabaseTierBoundError extends Error {
-   constructor(readonly extractError: unknown) {
-      super(
-         `The bind's extracts did not bind, and its stored tables serve: ${errMessage(extractError)}`,
-      );
-   }
-}
+/** Whether a source handed to a row of another kind throws: under test only. */
+const strictSourceKinds = externalEnv("NODE_ENV") === "test";
 
 export class BindingCoordinator {
    constructor(private readonly ports: BindingPorts) {}
@@ -104,110 +97,100 @@ export class BindingCoordinator {
    }
 
    /**
-    * Apply `entries` to `pkg` in the shape `site`'s row gives, unless a guard
-    * of the row skips it: the database tier, then the extract tier. With the row's `atomicTiers`, an extract
-    * tier that fails after the database tier moved puts the database tier
-    * back, and throws {@link DatabaseTierBoundError} when it cannot.
+    * Apply `source` to `pkg` in the shape `site`'s row gives, unless a guard
+    * of the row skips it: both tiers in one commit, which moves both or
+    * neither (a row that is not atomic applies the database tier, then the
+    * extract tier).
     */
    async apply(
       pkg: Package,
       site: BindSite,
-      entries: SourcedEntries,
+      source: BindingSource,
       options: ApplyOptions = {},
    ): Promise<TierApply> {
       const policy = BIND_POLICY[site];
+      this.checkSourceKind(site, policy, source);
       // The row's guards hold however the site reached here.
       const skipped = this.skip(pkg, site);
       if (skipped !== undefined) {
          return { skipped, databaseApplied: false, recompiled: false };
       }
       const mz = pkg.materialization();
-      // Both `had*` reads before either tier applies: each tier's apply
-      // overwrites what its guard reads.
-      const hadExtracts = mz.hasBoundExtractEntries();
-      const databaseBefore = policy.atomicTiers
-         ? mz.boundTables().boundDatabaseEntries()
-         : undefined;
       const at = options.at ?? {};
       const result: TierApply = { databaseApplied: false, recompiled: false };
-      const database = entries.database;
+      const { database, extracts } = source.entries;
+      const hasExtracts =
+         extracts !== undefined && Object.keys(extracts).length > 0;
+      const applyExtracts =
+         policy.extracts === "always" ||
+         (policy.extracts === "changed" &&
+            (hasExtracts || mz.hasBoundExtractEntries())) ||
+         (policy.extracts === "non_empty" && hasExtracts) ||
+         (policy.extracts === "given" && extracts !== undefined);
+      // The extract tier this commit binds, if it binds one.
+      const extractTier = applyExtracts ? (extracts ?? {}) : undefined;
+      const together = policy.atomicTiers && extractTier !== undefined;
       at.tier = "database";
-      if (database !== undefined) {
-         if (policy.database === "recompile") {
-            if (
-               Object.keys(database).length > 0 ||
-               mz.binding.hasBoundTableNameManifest()
-            ) {
-               // A table served from a stored table now whose read failed on
-               // a transient database error stops the recompile before it
-               // changes anything; a restore never holds back.
-               const hold = policy.transientUnreadHold
-                  ? options.hold === false
-                     ? new Set<string>()
-                     : mz.binding.servedTableIds()
-                  : undefined;
-               result.databaseApplied = true;
-               result.recompiled = await pkg.reloadAllModels(database, {
-                  ...(options.ifChanged !== undefined
-                     ? { ifChanged: options.ifChanged }
-                     : {}),
-                  ...(hold !== undefined
-                     ? { refuseTransientlyUnread: hold }
-                     : {}),
-               });
+      if (database !== undefined && policy.database === "recompile") {
+         if (
+            Object.keys(database).length > 0 ||
+            mz.binding.hasBoundTableNameManifest()
+         ) {
+            // A table served from a stored table now whose read failed on
+            // a transient database error stops the recompile before it
+            // changes anything; a restore never holds back.
+            const hold = policy.transientUnreadHold
+               ? options.hold === false
+                  ? new Set<string>()
+                  : mz.binding.servedTableIds()
+               : undefined;
+            result.databaseApplied = true;
+            result.recompiled = await pkg.reloadAllModels(database, {
+               ...(options.ifChanged !== undefined
+                  ? { ifChanged: options.ifChanged }
+                  : {}),
+               ...(hold !== undefined ? { refuseTransientlyUnread: hold } : {}),
+               ...(together ? { extracts: extractTier } : {}),
+               onCommit: () => {
+                  at.tier = "commit";
+               },
+            });
+            if (together) {
+               at.tier = undefined;
+               return result;
             }
-         } else if (policy.database === "bind") {
-            if (Object.keys(database).length > 0) {
-               result.databaseApplied = true;
-               await mz.bindCompiled({
-                  database,
-                  observed: await mz.binding.readDatabaseColumns(database),
-               });
+         }
+      } else if (database !== undefined && policy.database === "bind") {
+         if (Object.keys(database).length > 0) {
+            result.databaseApplied = true;
+            const observed = await mz.binding.readDatabaseColumns(database);
+            at.tier = "commit";
+            await mz.bindCompiled({
+               database,
+               observed,
+               ...(together ? { extracts: extractTier } : {}),
+            });
+            if (together) {
+               at.tier = undefined;
+               return result;
             }
          }
       }
-      const extracts = entries.extracts;
-      const applyExtracts =
-         policy.extracts === "always"
-            ? true
-            : policy.extracts === "changed"
-              ? (extracts !== undefined && Object.keys(extracts).length > 0) ||
-                hadExtracts
-              : policy.extracts === "non_empty"
-                ? extracts !== undefined && Object.keys(extracts).length > 0
-                : policy.extracts === "given"
-                  ? extracts !== undefined
-                  : false;
-      if (applyExtracts) {
-         at.tier = "extracts";
-         try {
-            await mz.bindCompiled({ extracts: extracts ?? {} });
-         } catch (extractError) {
-            if (policy.atomicTiers && result.databaseApplied) {
-               await this.putBackDatabaseTier(
-                  pkg,
-                  policy.database,
-                  databaseBefore,
-                  extractError,
-                  options.context ?? {},
-               );
-            }
-            throw extractError;
-         }
+      if (extractTier !== undefined) {
+         at.tier = "commit";
+         await mz.bindCompiled({ extracts: extractTier });
       }
       at.tier = undefined;
       return result;
    }
 
    /**
-    * Revert `pkg` to live, both tiers, when either was bound (`wasBound`),
-    * and only then say it serves live: the live status is written here,
-    * with the tiers. Both tiers go live or neither: an extract tier that
-    * fails puts the database tier back. `onDatabaseError`, for a site that
-    * must not fail on the database tier (a host's run before it commits):
-    * told of a recompile that failed, the extract tier still goes live,
-    * and the copy is not said to be live. Says whether the database tier
-    * was recompiled.
+    * Revert `pkg` to live, both tiers in one commit, when either was bound
+    * (`wasBound`), and then say it serves live. `onDatabaseError`, for the
+    * one site that is not atomic (markVersionHostOwned): told of a revert
+    * that failed, after which the extract tier goes live on its own, so a
+    * version a host now owns serves none of this server's extracts; the
+    * copy is not said to be live. Says whether the database tier went live.
     */
    async goLive(
       pkg: Package,
@@ -219,64 +202,54 @@ export class BindingCoordinator {
          mz.binding.markServingLive();
          return false;
       }
-      const before = mz.boundTables().boundDatabaseEntries();
-      let recompiled = true;
       try {
-         await pkg.reloadAllModels({});
+         await pkg.reloadAllModels({}, { extracts: {} });
       } catch (error) {
          if (!onDatabaseError) throw error;
-         recompiled = false;
          onDatabaseError(error);
-      }
-      try {
          await mz.bindCompiled({ extracts: {} });
-      } catch (extractError) {
-         if (recompiled && !onDatabaseError) {
-            await this.putBackDatabaseTier(
-               pkg,
-               "recompile",
-               before,
-               extractError,
-               {},
-            );
-         }
-         throw extractError;
+         return false;
       }
-      if (recompiled) mz.binding.markServingLive();
-      return recompiled;
+      mz.binding.markServingLive();
+      return true;
    }
 
-   /** Put the database tier back on `before`, after the extract tier failed. */
-   private async putBackDatabaseTier(
+   /** `pkg` serves the host manifest at `uri`: its status, and the bind's key when one is given. */
+   markBound(
       pkg: Package,
-      shape: BindPolicy["database"],
-      before: FreshnessManifest | undefined,
-      extractError: unknown,
-      context: Record<string, unknown>,
-   ): Promise<void> {
-      try {
-         if (shape === "bind") {
-            const mz = pkg.materialization();
-            const entries = before ?? {};
-            await mz.bindCompiled({
-               database: entries,
-               observed: await mz.binding.readDatabaseColumns(entries),
-            });
-         } else {
-            await pkg.reloadAllModels(before ?? {});
-         }
-      } catch (error) {
-         logger.error(
-            "Could not put back a package's stored tables after its extracts failed to bind; the new tables serve",
-            {
-               ...context,
-               packageName: pkg.getPackageName(),
-               versionId: pkg.getVersionId(),
-               extractError: errMessage(extractError),
-               error: errMessage(error),
-            },
-         );
-         throw new DatabaseTierBoundError(extractError);
+      uri: string,
+      digest: string | undefined,
+      bindKey?: string,
+   ): void {
+      pkg.materialization().markManifestBound(uri, digest);
+      if (bindKey !== undefined) {
+         pkg.materialization().binding.recordManifestBound(bindKey);
       }
+   }
+
+   /** `pkg`'s manifest did not bind: it serves what it served, reported `bind_failed`. */
+   markBindFailed(pkg: Package): void {
+      pkg.materialization().binding.markManifestBindFailed();
+   }
+
+   /** Simulation left `pkg`'s manifest unbound: it serves live, and says why. */
+   markSkippedUnderSimulation(pkg: Package): void {
+      pkg.materialization().markManifestSkippedUnderSimulation();
+   }
+
+   /** A source handed to a row of another kind is a wiring mistake: thrown under test, logged otherwise. */
+   private checkSourceKind(
+      site: BindSite,
+      policy: BindPolicy,
+      source: BindingSource,
+   ): void {
+      if (source.kind === policy.source) return;
+      const message = `Bind site ${site} applies ${policy.source} entries, not ${source.kind}`;
+      if (strictSourceKinds) throw new Error(message);
+      logger.error(message, {
+         site,
+         expected: policy.source,
+         got: source.kind,
+      });
    }
 }

@@ -13,6 +13,7 @@ import * as path from "path";
 import type { Package } from "../package";
 import { BIND_POLICY, type BindPolicy, type BindSite } from "./bind_policy";
 import { BindingCoordinator } from "./binding_coordinator";
+import { BindingSources } from "./binding_sources";
 
 const ENVIRONMENT = fs.readFileSync(
    path.resolve(__dirname, "../environment.ts"),
@@ -58,16 +59,10 @@ describe("BIND_POLICY", () => {
    });
 
    it("guards every bind of this server's own tables alike", () => {
-      // Each exception, and why: bindStoreEntries is a step of two sites
-      // whose rows guard it; bindLocalStoreOrLive's restore of a refused
-      // manifest on a package with no versions reads the store with that
-      // manifest still named.
+      // The exception, and why: bindLocalStoreOrLive's restore of a
+      // refused manifest on a package with no versions reads the store
+      // with that manifest still named.
       const exceptions: Partial<Record<BindSite, Partial<BindPolicy>>> = {
-         bindStoreEntries: {
-            simulationSkip: false,
-            hostManifestSkip: false,
-            ownerCheck: false,
-         },
          bindLocalStoreOrLive: { hostManifestSkip: "versioned" },
       };
       for (const [site, row] of Object.entries(BIND_POLICY) as [
@@ -126,10 +121,32 @@ describe("BIND_POLICY", () => {
 
    it("applies no guard a row leaves off", () => {
       const c = coordinator(true);
-      const site: BindSite = "bindStoreEntries";
+      const site: BindSite = "simulateAndBind";
       expect(BIND_POLICY[site].ownerCheck).toBe(false);
-      expect(
-         c.skip(copy({ versionId: "1.0.0", manifestLocation: "m" }), site),
-      ).toBeUndefined();
+      expect(c.skip(copy({ versionId: "1.0.0" }), site)).toBeUndefined();
+   });
+
+   it("applies nothing a row's guard skips, however the site reached it", async () => {
+      // A copy with no materialization: applying anything would throw.
+      const result = await coordinator(false).apply(
+         copy({ manifestLocation: "m" }),
+         "loadRunManifest",
+         BindingSources.run({}, {}),
+      );
+      expect(result).toEqual({
+         skipped: "host_manifest",
+         databaseApplied: false,
+         recompiled: false,
+      });
+   });
+
+   it("refuses a source of another kind than the row's, under test", async () => {
+      await expect(
+         coordinator(false).apply(
+            copy({}),
+            "loadRunManifest",
+            BindingSources.store({}, {}),
+         ),
+      ).rejects.toThrow(/applies run entries, not run_store/);
    });
 });

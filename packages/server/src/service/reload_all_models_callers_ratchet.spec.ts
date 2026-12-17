@@ -30,7 +30,6 @@ const SRC = path.resolve(__dirname, "..");
 const CALLERS: Record<string, number> = {
    "service/binding/binding_coordinator.ts:apply": 1,
    "service/binding/binding_coordinator.ts:goLive": 1,
-   "service/binding/binding_coordinator.ts:putBackDatabaseTier": 1,
 };
 
 /**
@@ -42,10 +41,27 @@ const CALLERS: Record<string, number> = {
 const BIND_COMPILED_CALLERS: Record<string, number> = {
    "service/binding/binding_coordinator.ts:apply": 2,
    "service/binding/binding_coordinator.ts:goLive": 1,
-   "service/binding/binding_coordinator.ts:putBackDatabaseTier": 1,
-   "service/package.ts:reloadAllModelsBounded": 2,
+   "service/package.ts:reloadAllModelsBounded": 3,
    "service/package.ts:keepModelsThroughRefusedReload": 1,
    "service/package.ts:bindOverGatedModels": 1,
+};
+
+/**
+ * Each writer of a copy's binding status outside the materialization
+ * itself: the coordinator, which writes it with the tiers.
+ */
+const STATUS_WRITERS: Record<string, Record<string, number>> = {
+   markServingLive: { "service/binding/binding_coordinator.ts:goLive": 2 },
+   markManifestBound: { "service/binding/binding_coordinator.ts:markBound": 1 },
+   recordManifestBound: {
+      "service/binding/binding_coordinator.ts:markBound": 1,
+   },
+   markManifestBindFailed: {
+      "service/binding/binding_coordinator.ts:markBindFailed": 1,
+   },
+   markManifestSkippedUnderSimulation: {
+      "service/binding/binding_coordinator.ts:markSkippedUnderSimulation": 1,
+   },
 };
 
 function sources(dir: string): string[] {
@@ -116,15 +132,15 @@ describe("Package.reloadAllModels", () => {
       expect(found).toEqual(BIND_COMPILED_CALLERS);
    });
 
-   it("leaves the live status to the same writer, which writes it with the tiers", () => {
-      const found = callersOf("markServingLive");
-      // The materialization's own: simulation's skipped manifest.
-      delete found[
-         "service/materialization/package_materialization.ts:markManifestSkippedUnderSimulation"
-      ];
-      expect(found).toEqual({
-         "service/binding/binding_coordinator.ts:goLive": 2,
-      });
+   it("leaves every binding status to the same writer, which writes it with the tiers", () => {
+      for (const [method, expected] of Object.entries(STATUS_WRITERS)) {
+         const found = Object.fromEntries(
+            Object.entries(callersOf(method)).filter(
+               ([key]) => !key.startsWith("service/materialization/"),
+            ),
+         );
+         expect({ method, found }).toEqual({ method, found: expected });
+      }
    });
 
    it("checks what it read against what the load gates passed before it installs a model", () => {
