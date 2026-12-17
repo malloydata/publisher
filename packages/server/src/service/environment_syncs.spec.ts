@@ -690,7 +690,7 @@ describe("syncs on an environment push", () => {
       });
    });
 
-   it("lands a push's syncs only when it adds a sync or carries connections or storage destinations, and a load always", async () => {
+   it("lands a push's syncs when it carries syncs, connections or storage destinations, and a load always", async () => {
       const current = await openStore();
       const land = spyOn(
          Environment.prototype,
@@ -702,26 +702,35 @@ describe("syncs on an environment push", () => {
          expect(land.mock.calls[0][0]).toEqual(["twilio"]);
          expect(land.mock.calls[0][1]).toEqual({ reopen: true });
 
-         // A host re-pushing what it already pushed touches no catalog.
+         // A host re-pushing what it already pushed lands again, so a landing that failed is retried; the environment's receipts keep that from touching a catalog it has landed in.
          await push(current, [twilio()]);
          await push(current, [twilio({ account_sid: "rotated-secret" })]);
-         expect(land).toHaveBeenCalledTimes(1);
+         expect(land).toHaveBeenCalledTimes(3);
+         expect(land.mock.calls[1]).toEqual([["twilio"], { reopen: false }]);
+         expect(land.mock.calls[2]).toEqual([["twilio"], { reopen: false }]);
+
+         // A write that carries no syncs and brings no landing pair touches nothing.
+         await current.updateEnvironment(ENV, {
+            name: ENV,
+            readme: "notes",
+         } as never);
+         expect(land).toHaveBeenCalledTimes(3);
 
          await push(current, [
             twilio(),
             { name: "hubspot", source: "builtin:hubspot", package: "shop" },
          ]);
-         expect(land).toHaveBeenCalledTimes(2);
-         expect(land.mock.calls[1][0]).toEqual(["hubspot", "twilio"]);
-         expect(land.mock.calls[1][1]).toEqual({ reopen: true });
+         expect(land).toHaveBeenCalledTimes(4);
+         expect(land.mock.calls[3][0]).toEqual(["hubspot", "twilio"]);
+         expect(land.mock.calls[3][1]).toEqual({ reopen: true });
 
          // A connection in the push may list a sync's schema: lands, with no reopen of its own.
          await current.updateEnvironment(ENV, {
             name: ENV,
             connections: [lake()],
          } as never);
-         expect(land).toHaveBeenCalledTimes(3);
-         expect(land.mock.calls[2][1]).toEqual({ reopen: false });
+         expect(land).toHaveBeenCalledTimes(5);
+         expect(land.mock.calls[4][1]).toEqual({ reopen: false });
 
          // A storage destination in the push may be the landing pair's other half.
          await current.updateEnvironment(ENV, {
@@ -743,11 +752,14 @@ describe("syncs on an environment push", () => {
                },
             ],
          } as never);
-         expect(land).toHaveBeenCalledTimes(4);
-         expect(land.mock.calls[3][1]).toEqual({ reopen: false });
+         expect(land).toHaveBeenCalledTimes(6);
+         expect(land.mock.calls[5][1]).toEqual({ reopen: false });
 
+         // The restart's own landing: the spy is cleared first.
+         land.mockClear();
          const second = await restart();
-         expect(land.mock.calls.length).toBeGreaterThan(3);
+         expect(land).toHaveBeenCalledTimes(1);
+         expect(land.mock.calls[0][0]).toEqual(["hubspot", "twilio"]);
          expect(await syncNames(second)).toEqual(["hubspot", "twilio"]);
       } finally {
          land.mockRestore();

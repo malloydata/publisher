@@ -3387,9 +3387,10 @@ export class EnvironmentStore
     * stores the plan, hands the environment its syncs, and lands their
     * schemas. The stored syncs are read back when `read` (the request carried
     * some, or the environment is just loaded); otherwise the environment's own
-    * are used, so a request that carried none reads nothing else. Lands when a
-    * sync was added or `land`: a push that adds no sync and brings no landing
-    * pair touches no catalog, and a host may push on a loop.
+    * are used, so a request that carried none reads nothing else. Lands when the
+    * request carried syncs or `land`, so a push that repeats an earlier one
+    * retries a landing that failed; the environment's receipts keep that from
+    * opening a catalog it has landed in, which a host pushing on a loop needs.
     */
    private async settleSyncs(
       environment: Environment,
@@ -3403,7 +3404,7 @@ export class EnvironmentStore
       const names = read
          ? await this.publishSyncs(environment)
          : [...environment.syncs()];
-      if (land || added.length > 0) {
+      if (land || plan !== undefined) {
          await environment.landSyncs(names, { reopen: added.length > 0 });
       }
    }
