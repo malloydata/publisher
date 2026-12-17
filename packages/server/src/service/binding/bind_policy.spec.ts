@@ -11,7 +11,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import type { Package } from "../package";
-import { BIND_POLICY, type BindSite } from "./bind_policy";
+import { BIND_POLICY, type BindPolicy, type BindSite } from "./bind_policy";
 import { BindingCoordinator } from "./binding_coordinator";
 
 const ENVIRONMENT = fs.readFileSync(
@@ -54,6 +54,39 @@ describe("BIND_POLICY", () => {
       }
       for (const site of named) {
          expect(Object.keys(BIND_POLICY)).toContain(site);
+      }
+   });
+
+   it("guards every bind of this server's own tables alike", () => {
+      // Each exception, and why: bindStoreEntries is a step of two sites
+      // whose rows guard it; bindLocalStoreOrLive's restore of a refused
+      // manifest on a package with no versions reads the store with that
+      // manifest still named.
+      const exceptions: Partial<Record<BindSite, Partial<BindPolicy>>> = {
+         bindStoreEntries: {
+            simulationSkip: false,
+            hostManifestSkip: false,
+            ownerCheck: false,
+         },
+         bindLocalStoreOrLive: { hostManifestSkip: "versioned" },
+      };
+      for (const [site, row] of Object.entries(BIND_POLICY) as [
+         BindSite,
+         BindPolicy,
+      ][]) {
+         if (row.source !== "run" && row.source !== "run_store") continue;
+         expect({
+            site,
+            simulationSkip: row.simulationSkip,
+            hostManifestSkip: row.hostManifestSkip,
+            ownerCheck: row.ownerCheck,
+         }).toEqual({
+            site,
+            simulationSkip: true,
+            hostManifestSkip: true,
+            ownerCheck: true,
+            ...exceptions[site],
+         });
       }
    });
 

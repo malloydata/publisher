@@ -109,9 +109,12 @@ const NO_GUARDS = {
 } as const;
 
 /**
- * Each site's guard set as it stands. A guard a row leaves off is a guard
- * that site does not apply; a difference between two rows of the same
- * source is a decision, and changing one changes what serves.
+ * Each site's guard set. A guard a row leaves off is a guard that site does
+ * not apply; a difference between two rows of the same source is a
+ * decision, and changing one changes what serves. Every bind of this
+ * server's own tables (a `run` or `run_store` source) skips under
+ * simulation, a copy bound to a host manifest, and a version a host owns,
+ * except where a row says why not (`bind_policy.spec.ts`).
  */
 export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // A load's bind of what this server's store holds for the copy. Under
@@ -148,6 +151,9 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    reloadAllModelsForPackage: {
       ...NO_GUARDS,
       source: "run",
+      simulationSkip: true,
+      hostManifestSkip: true,
+      ownerCheck: true,
       database: "recompile",
       extracts: "none",
    },
@@ -155,6 +161,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    rebindVersionFromStore: {
       ...NO_GUARDS,
       source: "run_store",
+      simulationSkip: true,
       hostManifestSkip: true,
       ownerCheck: true,
       replanBeforeBind: true,
@@ -163,7 +170,8 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
       database: "recompile",
       extracts: "always",
    },
-   // Store entries a caller read, bound to a copy no host manifest binds.
+   // Store entries a caller read: a step of rebindVersionFromStore and
+   // bindLocalStoreOrLive, whose rows guard it.
    bindStoreEntries: {
       ...NO_GUARDS,
       source: "run_store",
@@ -214,6 +222,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    loadRunManifest: {
       ...NO_GUARDS,
       source: "run",
+      simulationSkip: true,
       hostManifestSkip: true,
       ownerCheck: true,
       database: "recompile",
@@ -225,6 +234,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
       source: "run_store",
       simulationSkip: true,
       hostManifestSkip: true,
+      ownerCheck: true,
       replanBeforeBind: true,
       database: "recompile",
       extracts: "given",

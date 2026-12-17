@@ -37,6 +37,8 @@ export interface BindingPorts {
 
 /** How an apply went, for a site that reports it. */
 export interface TierApply {
+   /** A guard of the site's row stopped the bind: nothing was applied. */
+   skipped?: BindSkip;
    /** The database tier was applied (a recompile was asked for, or a bind made). */
    databaseApplied: boolean;
    /** What `Package.reloadAllModels` answered: the models were recompiled. */
@@ -101,8 +103,8 @@ export class BindingCoordinator {
    }
 
    /**
-    * Apply `entries` to `pkg` in the shape `site`'s row gives: the database
-    * tier, then the extract tier. With the row's `atomicTiers`, an extract
+    * Apply `entries` to `pkg` in the shape `site`'s row gives, unless a guard
+    * of the row skips it: the database tier, then the extract tier. With the row's `atomicTiers`, an extract
     * tier that fails after the database tier moved puts the database tier
     * back, and throws {@link DatabaseTierBoundError} when it cannot.
     */
@@ -113,6 +115,11 @@ export class BindingCoordinator {
       options: ApplyOptions = {},
    ): Promise<TierApply> {
       const policy = BIND_POLICY[site];
+      // The row's guards hold however the site reached here.
+      const skipped = this.skip(pkg, site);
+      if (skipped !== undefined) {
+         return { skipped, databaseApplied: false, recompiled: false };
+      }
       const mz = pkg.materialization();
       // Both `had*` reads before either tier applies: each tier's apply
       // overwrites what its guard reads.
