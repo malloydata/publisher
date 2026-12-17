@@ -70,8 +70,8 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
 - **A Postgres run's `threads` count against the session broker's build lane.** A dbt run on a
   Postgres connection is a reservation, like a DuckDB attach to Postgres
   ([build runner §7](build-runner.md#7-database-sessions)), from the build lane of that
-  connection's session broker (the database-sessions design, proposed in
-  [PR #2456](https://github.com/malloydata/publisher/pull/2456)). As this design reads it (relayed,
+  connection's session broker (the [database-sessions design](database-sessions.md), #2456,
+  merged; the Postgres broker is built, #2461). As this design reads it (relayed,
   to confirm): Publisher reserves `threads + 1` sessions, since dbt holds one connection
   on its main thread beside its worker threads, and writes `threads` into the generated profile
   from the sessions granted. A reservation above the build lane's ceiling waits, and then fails the
