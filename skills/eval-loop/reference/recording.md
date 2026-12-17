@@ -101,11 +101,11 @@ older shape is refused, never read in part or converted: start a new record.
 | `host_build` | `run_id` and `build_id` | 23 |  |
 | `host_build_unit` | `run_id` and `build_id` and `unit_kind` and `name` | 9 |  |
 | `log_sample` | `sample_id` | 19 |  |
-| `measurement` | `run_id` | 61 |  |
+| `measurement` | `run_id` | 63 |  |
 | `measurement_item` | `run_id` and `qid` | 43 |  |
 | `message` | `run_id` and `qid` and `attempt` and `seq` and `part` | 14 |  |
 | `model_edit` | `edit_id` | 20 |  |
-| `option` | `simulation_id` and `option` | 40 |  |
+| `option` | `simulation_id` and `option` | 44 |  |
 | `option_query` | `simulation_id` and `option` and `query_id` | 15 |  |
 | `review` | `target` and `qid` and `revision` | 10 |  |
 | `route` | `routes_id` and `qid` and `seq` | 22 |  |
@@ -121,8 +121,8 @@ older shape is refused, never read in part or converted: start a new record.
 | `subject_field` | `subject_id` and `source` and `name` | 14 |  |
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 49 |  |
-| `workflow` | `workflow_run_id` | 81 |  |
-| `workflow_event` | kind and the kind's key | 52 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
+| `workflow` | `workflow_run_id` | 83 |  |
+| `workflow_event` | kind and the kind's key | 53 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
 
