@@ -133,12 +133,8 @@ async function extractBoundConnections(args: {
    return bound;
 }
 
-/**
- * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
- * every table from its catalog again (an explicit reload or publish);
- * otherwise a table read before in this process keeps that reading.
- */
-export async function readUpstreamSchemas(args: {
+/** What {@link readUpstreamSchemas} reads, and how. */
+export interface UpstreamSchemaReadArgs {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;
@@ -192,7 +188,16 @@ export async function readUpstreamSchemas(args: {
     * build writes. Absent: none is.
     */
    extractBound?: (connectionName: string) => Promise<boolean>;
-}): Promise<Record<string, UpstreamSchemaReading>> {
+}
+
+/**
+ * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
+ * every table from its catalog again (an explicit reload or publish);
+ * otherwise a table read before in this process keeps that reading.
+ */
+export async function readUpstreamSchemas(
+   args: UpstreamSchemaReadArgs,
+): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
    const { connections, connectionFailures, digests } =
