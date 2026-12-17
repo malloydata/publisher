@@ -43,6 +43,14 @@ info:
     For worked examples, see the packages this server bundles
     (https://github.com/malloydata/publisher/tree/main/examples); the package format is documented in
     docs/packages.md (https://github.com/malloydata/publisher/blob/main/docs/packages.md).
+
+    ## Audience
+
+    `x-audience: host` marks an operation, or a field, that a host uses: a control plane that places
+    packages on workers, or a build runner (a process started with `role: build`). The mark names who
+    calls it; it grants nothing and refuses nothing, and an unmarked caller may use a marked operation.
+    Every operation a `role: build` process answers is marked. What a host may rely on is
+    docs/host-integration.md (https://github.com/malloydata/publisher/blob/main/docs/host-integration.md).
   version: v0
 
 servers:
@@ -105,6 +113,7 @@ paths:
       tags:
         - publisher
       operationId: get-status
+      x-audience: host
       summary: Get server status and health information
       description: |
         Returns the current status of the Malloy Publisher server, including initialization state,
@@ -248,6 +257,7 @@ paths:
       tags:
         - environments
       operationId: create-environment
+      x-audience: host
       summary: Create a new environment
       description: |
         Creates a new Malloy environment with the specified configuration. An environment serves as a
@@ -328,6 +338,7 @@ paths:
       tags:
         - environments
       operationId: update-environment
+      x-audience: host
       summary: Update environment configuration
       description: |
         Updates the configuration and metadata of an existing environment. This allows you to
@@ -1912,6 +1923,7 @@ paths:
       tags:
         - packages
       operationId: create-package
+      x-audience: host
       summary: Create a new package
       description: |
         Creates a new Malloy package within the specified environment. A package serves as a
@@ -2620,6 +2632,7 @@ paths:
       tags:
         - versions
       operationId: get-package-version-inputs
+      x-audience: host
       summary: A published version's inputs
       description: |
         One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
@@ -2654,6 +2667,7 @@ paths:
       tags:
         - versions
       operationId: put-package-version-inputs
+      x-audience: host
       summary: Apply a host's binding record to a published version
       description: |
         A host's push of the version's binding record (docs/inputs.md, §3, "The binding record";
@@ -2823,6 +2837,7 @@ paths:
       tags:
         - versions
       operationId: set-package-version-manifest
+      x-audience: host
       summary: Bind a version to a build manifest
       description: |
         Sets the version's `manifestLocation`, the externally computed build manifest its persist
@@ -3862,6 +3877,7 @@ paths:
       tags:
         - packages
       operationId: get-package-status
+      x-audience: host
       summary: Read how this server holds a package right now
       description: |
         The package's serving state on this server: whether a compiled copy
@@ -3977,6 +3993,7 @@ paths:
       tags:
         - packages
       operationId: get-package-build-plan
+      x-audience: host
       summary: Read the persist build plan of a loaded package
       description: |
         The persist build plan of the load: per persist source its
@@ -4856,6 +4873,7 @@ paths:
       tags:
         - materializations
       operationId: create-materialization
+      x-audience: host
       summary: Create a materialization
       description: |
         Creates a materialization and starts building. Behavior depends on the request
@@ -5006,6 +5024,7 @@ paths:
       tags:
         - materializations
       operationId: get-materialization
+      x-audience: host
       summary: Get a specific materialization
       description: >-
         A run's id is unique, so with no `versionId` the run is found whichever
@@ -5034,6 +5053,7 @@ paths:
       tags:
         - materializations
       operationId: materialization-action
+      x-audience: host
       summary: Perform an action on a materialization
       description: |
         Performs an action on a materialization. The action is specified via
@@ -6060,6 +6080,7 @@ components:
             which build answered, for instance to rule out an old copy served
             from the npx cache.
         bootId:
+          x-audience: host
           type: string
           readOnly: true
           description: >-
@@ -6167,6 +6188,7 @@ components:
                 type: integer
                 description: The version's inputs bound to the refusal provider.
               appliedGeneration:
+                x-audience: host
                 type: integer
                 description: >-
                   The generation of the binding record the version has applied
@@ -8114,6 +8136,7 @@ components:
             to the sha256 of the bytes the host wrote. See
             `PackageServingState.boundManifestDigest`.
         appliedGeneration:
+          x-audience: host
           type: integer
           description: >-
             Set only on a version's entry: the generation of the binding record
@@ -8557,6 +8580,7 @@ components:
             `#(authorize)`-gated source from listings while authorized callers
             can still query it by name.
         manifestLocation:
+          x-audience: host
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
@@ -8639,6 +8663,7 @@ components:
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on (it is off by default); a later release removes it.
         contractLocation:
+          x-audience: host
           type: string
           minLength: 1
           writeOnly: true
@@ -8666,6 +8691,7 @@ components:
             `formatVersion`) publishes: that part compiles live, with the
             warning `load-contract-unreadable`.
         bindingRecord:
+          x-audience: host
           allOf:
             - $ref: "#/components/schemas/BindingRecord"
           writeOnly: true
@@ -14765,6 +14791,7 @@ components:
             the package writes. An auto-run learns its tables only when it
             starts building, so one that would write such a table fails then.
         buildInstructions:
+          x-audience: host
           oneOf:
             - $ref: "#/components/schemas/BuildInstructions"
             - type: "null"

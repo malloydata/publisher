@@ -104,6 +104,10 @@ info:
     set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
     request can carry is `readOnly` as a whole.
 
+    - `x-audience: host` marks an operation, or a field, that a host uses: a control plane that places packages on
+    workers, or a build runner (a `role: build` process). The mark names who calls it; it grants nothing and refuses
+    nothing, and an unmarked caller may use a marked operation.
+
     - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
     sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
     write-only field is never in it either (a field a create needs says "Required on create." in its description). So
@@ -278,6 +282,7 @@ paths:
   /status:
     get:
       operationId: get-status
+      x-audience: host
       tags:
         - server
       summary: Read the server's state and every version it knows
@@ -348,6 +353,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-environment
+      x-audience: host
       tags:
         - environments
       summary: Create an environment
@@ -437,6 +443,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-environment
+      x-audience: host
       tags:
         - environments
       summary: Update an environment's fields
@@ -823,6 +830,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-package
+      x-audience: host
       tags:
         - packages
       summary: Create a package
@@ -1064,6 +1072,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: publish-version
+      x-audience: host
       tags:
         - versions
       summary: Publish a new version of the package
@@ -1260,6 +1269,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-version-status
+      x-audience: host
       tags:
         - versions
       summary: Read a version's serving state on this server
@@ -1345,6 +1355,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-version
+      x-audience: host
       tags:
         - versions
       summary: Update a version's lifecycle fields
@@ -2827,6 +2838,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-build-plan
+      x-audience: host
       tags:
         - materialization
       summary: Read the version's build plan
@@ -3058,6 +3070,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-run
+      x-audience: host
       tags:
         - materialization
       summary: Start a materialization run
@@ -3133,6 +3146,7 @@ paths:
       - $ref: "#/components/parameters/runId"
     get:
       operationId: get-run
+      x-audience: host
       tags:
         - materialization
       summary: Read a run
@@ -3171,6 +3185,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-run
+      x-audience: host
       tags:
         - materialization
       summary: Cancel a run
@@ -9823,6 +9838,7 @@ components:
           x-immutable: true
           description: How to run the build. Set on create; never changed.
         buildInstructions:
+          x-audience: host
           $ref: "#/components/schemas/BuildInstructions"
           writeOnly: true
           x-immutable: true
@@ -10094,6 +10110,7 @@ components:
           description: The host this server runs on (`os.hostname()`; the pod name on Kubernetes). Stable identity for an
             orchestrator.
         bootId:
+          x-audience: host
           type: string
           description: One UUID per process start.
         generatedAt:
@@ -11334,6 +11351,7 @@ components:
           default: false
           description: Exempt from server-made-version retention. Set with `PATCH`.
         manifestLocation:
+          x-audience: host
           type: string
           description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
             with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
