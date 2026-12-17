@@ -157,6 +157,16 @@ source: keyword_columns is duckdb.sql("""
   measure: sale_count is count()
   view: by_keywords is { group_by: \`now\`, \`true\`, \`null\`; aggregate: sale_count }
 }
+source: named_now is duckdb.sql("""
+  select * from (values
+    (1, TIMESTAMP '2020-01-15 00:00:00'),
+    (2, TIMESTAMP '2021-01-15 00:00:00'),
+    (3, TIMESTAMP '2021-01-20 00:00:00')
+  ) t(id, ts)
+""") extend {
+  measure: sale_count is count()
+  dimension: \`now\` is ts.month
+}
 source: private_orders is duckdb.sql("""
   select * from (values
     (1, TIMESTAMP '2026-11-10 22:01:22.100438', 'SAVE10'),
@@ -682,6 +692,13 @@ describe("values and shapes a rows query must spell exactly", () => {
       );
       expect(queriesOf(months)).toContain(
          "where: `now`.month = @2021-01-01 00:00:00;",
+      );
+      // A timeframe dimension named `now` is a field too, not the constant.
+      const { outcomes: named } = await expectEveryRowMatches(
+         "named_now -> { group_by: `now`; aggregate: sale_count }",
+      );
+      expect(queriesOf(named)).toContain(
+         "where: `now` = @2021-01-01 00:00:00;",
       );
    });
 

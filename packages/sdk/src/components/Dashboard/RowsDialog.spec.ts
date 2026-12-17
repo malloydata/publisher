@@ -87,12 +87,14 @@ describe("the rows query", () => {
       );
    });
 
-   it("adds no condition for a constant `now`, which every row shares", () => {
+   it("writes no query for a bare `now`, a constant or an older server's column", () => {
+      // A constant `t is now` and, from a server before #2043's quoting, a
+      // column named `now` both arrive as bare `now`; neither is guessed.
       const now = {
          code: "now",
          value: {
             kind: "timestamp_literal",
-            timestamp_value: "2026-12-16T23:09:21.710Z",
+            timestamp_value: "2021-01-01T00:00:00.000Z",
          },
       } as const;
       const target = { source: "orders", filters: ["region = 'West'"] };
@@ -110,18 +112,28 @@ describe("the rows query", () => {
                },
             ],
          }),
-      ).toBe(
-         "run: orders -> { where: region = 'West', id = 2; select: *; limit: 200 }",
-      );
+      ).toBeUndefined();
       expect(
          rowsQuery({
-            target: { source: "orders", filters: [] },
-            field: "t",
+            target,
+            field: "now",
+            rawValue: "2021-01-01T00:00:00.000Z",
+            label: "x",
+            code: "NOW",
+         }),
+      ).toBeUndefined();
+      // The server's back-quoted column is a field, filtered by its value.
+      expect(
+         rowsQuery({
+            target,
+            field: "now",
             rawValue: "x",
             label: "x",
-            dimensions: [now],
+            dimensions: [{ ...now, code: "`now`" }],
          }),
-      ).toBe("run: orders -> { select: *; limit: 200 }");
+      ).toBe(
+         "run: orders -> { where: region = 'West', `now` ? @2021-01-01 00:00:00 to @2021-01-01 00:00:00.001; select: *; limit: 200 }",
+      );
    });
 
    it("keeps a column named like a keyword as the server back-quotes it", () => {

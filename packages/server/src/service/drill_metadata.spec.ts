@@ -46,6 +46,14 @@ source: keywords is duckdb.sql("""
 """) extend {
   view: by_keywords is { group_by: \`now\`, \`true\`, \`null\`, \`select\`, flag is true }
 }
+source: now_month is duckdb.sql("""select TIMESTAMP '2021-01-15 00:00:00' as ts""") extend {
+  dimension: \`now\` is ts.month
+}
+source: stored_now_month is duckdb.sql("""
+  select TIMESTAMP '2021-01-01 00:00:00' as now__stored
+""") extend {
+  dimension: \`now\` is now__stored.month
+}
 `;
 
 const connection = new DuckDBConnection("duckdb", ":memory:");
@@ -141,6 +149,19 @@ describe("a column named like a keyword", () => {
          "run: keywords -> { group_by: `now`.month }",
       );
       expect(field("now").text("drill_expression", "code")).toBe("`now`.month");
+   });
+
+   it("is back-quoted as a named timeframe, computed or a served copy's stored column", async () => {
+      const computed = await tags("run: now_month -> { group_by: `now` }");
+      expect(computed.field("now").text("drill_expression", "code")).toBe(
+         "`now`",
+      );
+      // A served copy redefines the field over `now__stored`, which a live
+      // compile does not have, so the code is the field's own name.
+      const stored = await tags("run: stored_now_month -> { group_by: `now` }");
+      expect(stored.field("now").text("drill_expression", "code")).toBe(
+         "`now`",
+      );
    });
 });
 

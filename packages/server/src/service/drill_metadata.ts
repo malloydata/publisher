@@ -199,14 +199,14 @@ function drillCode(
    // timeframe truncated again, a column an older build typed cast on read:
    // `order_month is order_month__stored.month`) would name that internal
    // column, which no live compile has; the field's own name filters the
-   // same rows in both.
+   // same rows in both, back-quoted if a keyword (`now`).
    if (
       sourceExpression &&
       sourceField &&
       !sourceField.includes(".") &&
       storedInternalName(sourceField).test(sourceExpression)
    )
-      return sourceField;
+      return identifier(sourceField);
    // A dotted source field is a field declared in a join. Its declaration
    // text names the join's fields, so its path is the code.
    if (sourceExpression && sourceField?.includes(".")) return sourceField;

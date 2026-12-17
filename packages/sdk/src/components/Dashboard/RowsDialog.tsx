@@ -141,12 +141,14 @@ function operand(code: string): string {
 }
 
 /**
- * Whether a dimension's code is a constant `now` group-by (`t is now`): every
- * row has the query's own instant, so the rows behind it are all of them and
- * it adds no condition. Its value is the instant the tile ran, which no row
- * matches. The server back-quotes a column named `now`.
+ * Whether a dimension's code is a bare `now`, which no rows query can be
+ * written for. It is a constant group-by (`t is now`), whose value is the
+ * instant the tile ran, or, from a server older than the one that
+ * back-quotes a column named `now`, that column. The result cannot say
+ * which, so rows are not offered rather than guessed: dropped, a column's
+ * value filter would show too many rows; kept, a constant's would show none.
  */
-function isNow(code: string): boolean {
+function isBareNow(code: string): boolean {
    return /^now$/i.test(code);
 }
 
@@ -155,7 +157,7 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
    if (request.dimensions) {
       const out: string[] = [];
       for (const { code, value } of request.dimensions) {
-         if (isNow(code)) continue;
+         if (isBareNow(code)) return undefined;
          // A row whose dimension is null is the rows where it is null.
          if (value.kind === "null_literal") {
             out.push(`${operand(code)} is null`);
@@ -172,7 +174,7 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
       }
       return out;
    }
-   if (request.code !== undefined && isNow(request.code)) return [];
+   if (request.code !== undefined && isBareNow(request.code)) return undefined;
    const literal = malloyLiteral(request.rawValue);
    return request.code !== undefined && literal
       ? [`${operand(request.code)} = ${literal}`]
