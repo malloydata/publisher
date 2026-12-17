@@ -32,6 +32,12 @@ read there. An environment deleted on 0.26.x leaves its syncs and their secrets 
 no foreign key to `environments`, so 0.26.x can delete the row); the next open of 0.27.0 removes
 them.
 
+Rolling back to 0.27.x from a later release that encrypts stored secrets would leave a sync's secret
+under a key 0.27.x cannot read. Boot reads sync names only and still works, but an environment `GET`
+and the response of a push read each sync's secret values to name its `withheldFields`: the `GET`
+answers 500, and a push commits and then answers 500, until the key is readable. 0.27.0 writes no
+encrypted secret.
+
 ## 4. Check before you upgrade
 
 1. **Find `servingApiEnabled`** in config files (`"servingApiEnabled"`), in the environment
