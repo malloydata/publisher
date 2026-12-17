@@ -63,6 +63,8 @@ import { mkSourceID } from "../source_identity";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    Annotations,
+   CacheManager,
+   InMemoryModelCache,
    PersistSource,
    Runtime,
    type Connection,
@@ -72,6 +74,7 @@ import {
    type LookupConnection,
    type MalloyConfig,
    type MalloyQueryData,
+   type ModelMaterializer,
    type PersistSQLResults,
    type PooledConnection,
    type PreparedQuery,
@@ -84,6 +87,7 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
+import { createEventLoopYielder } from "../event_loop_yield";
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
@@ -1334,7 +1338,10 @@ export class ExtractBoundConnection implements Connection {
       { target: BoundTarget; refusal?: ExtractRefusal }[]
    > {
       const out: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      // Each prediction compiles its target's query on this thread first.
+      const yielder = createEventLoopYielder();
       for (const target of this.args.targets.values()) {
+         await yielder.maybeYield();
          if (target.unaddressable) {
             out.push({ target, refusal: target.unaddressable });
             continue;
@@ -3087,6 +3094,34 @@ export function extractBinderOf(
  * A package's extract bindings: which targets it declares, read at each
  * compile, and the bound connection each set of targets compiles against.
  */
+/**
+ * How long a scan's shared translations outlive their last use. The steps of
+ * one load (scan, re-root, plan) reuse them within seconds of each other;
+ * past that they are dropped, so a served package keeps no translated model
+ * of its extracts, each of which holds every definition its query reaches.
+ */
+const SCAN_TRANSLATIONS_IDLE_MS = 60_000;
+
+/** A value per scan that is dropped once unused for {@link SCAN_TRANSLATIONS_IDLE_MS}. */
+class IdlePerScan<V> {
+   private readonly held = new WeakMap<
+      ExtractScan,
+      { value: V; timer: ReturnType<typeof setTimeout> }
+   >();
+
+   get(scan: ExtractScan, make: () => V): V {
+      const was = this.held.get(scan);
+      if (was) clearTimeout(was.timer);
+      const value = was ? was.value : make();
+      const timer = setTimeout(() => {
+         if (this.held.get(scan)?.value === value) this.held.delete(scan);
+      }, SCAN_TRANSLATIONS_IDLE_MS);
+      timer.unref?.();
+      this.held.set(scan, { value, timer });
+      return value;
+   }
+}
+
 export class ExtractBinder {
    /** The scan the package's served models were compiled from. */
    private adopted: ExtractScan | undefined;
@@ -3435,6 +3470,55 @@ export class ExtractBinder {
     */
    private readonly liveCalls = new WeakMap<ExtractDeclaration, LiveCall>();
 
+   /**
+    * Each scan's extract models, by their own text (`compileText`): one
+    * translation per text per scan, which every compile of that text shares
+    * (its shape, build query, generated query and view reads). The text is
+    * each extract's query and every definition it reaches, so a large shared
+    * source is in every one of them, and translating it again for each use
+    * held the main thread for minutes on a package of many extracts.
+    */
+   private readonly ownTextModels = new IdlePerScan<
+      Map<string, ModelMaterializer>
+   >();
+
+   /**
+    * `text`'s model under `scan`'s connections, compiled from its own text
+    * (an import is refused), shared with every other compile of the same
+    * text in the scan. A translation that fails is dropped, so the next
+    * compile of the text tries again.
+    */
+   private ownTextModel(text: string, scan: ExtractScan): ModelMaterializer {
+      const byText = this.ownTextModels.get(scan, () => new Map());
+      const known = byText.get(text);
+      if (known) return known;
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      const model = runtime.loadModel(text);
+      byText.set(text, model);
+      model.getModel().catch(() => {
+         if (byText.get(text) === model) byText.delete(text);
+      });
+      return model;
+   }
+
+   /**
+    * Each scan's declaring files compiled as written ({@link
+    * outputsAsWritten}): one runtime per scan, whose model cache keeps each
+    * translated import so a source many files import is translated once, and
+    * one model per file, which every declaration in it queries.
+    */
+   private readonly asWrittenModels = new IdlePerScan<{
+      runtime: Runtime;
+      byPath: Map<string, ModelMaterializer>;
+   }>();
+
    /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
    private readonly shapes = new WeakMap<
       ExtractScan,
@@ -3456,7 +3540,9 @@ export class ExtractBinder {
       this.shapes.set(scan, byDeclaration);
       // An unchanged declaration's shape is the served scan's.
       const served = this.adopted ? this.shapes.get(this.adopted) : undefined;
+      const yielder = createEventLoopYielder();
       for (const d of scan.declarations) {
+         await yielder.maybeYield();
          const same = [...(served?.keys() ?? [])].find(
             (o) =>
                o.modelPath === d.modelPath &&
@@ -3468,17 +3554,10 @@ export class ExtractBinder {
             continue;
          }
          try {
-            const runtime = new Runtime({
-               urlReader: {
-                  readURL: async () => {
-                     throw new Error(
-                        "an extract query compiles from its own text",
-                     );
-                  },
-               },
-               connections: this.connectionsFor(scan),
-            });
-            const model = await runtime.loadModel(d.compileText).getModel();
+            const model = await this.ownTextModel(
+               d.compileText,
+               scan,
+            ).getModel();
             const def = (modelDefOf(model).contents as Record<string, unknown>)[
                d.compileQueryName
             ];
@@ -4481,16 +4560,7 @@ export class ExtractBinder {
 
    /** A generated extract query's prepared query, compiled from its own text. Throws what the compile throws. */
    private async compileGenerated(d: ExtractDeclaration, scan: ExtractScan) {
-      const runtime = new Runtime({
-         urlReader: {
-            readURL: async () => {
-               throw new Error("an extract query compiles from its own text");
-            },
-         },
-         connections: this.connectionsFor(scan),
-      });
-      return runtime
-         .loadModel(d.compileText)
+      return this.ownTextModel(d.compileText, scan)
          .loadQueryByName(d.compileQueryName)
          .getPreparedQuery();
    }
@@ -4524,11 +4594,15 @@ export class ExtractBinder {
       into: ReadonlySet<string>,
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
+      // Each describe compiles its query first, on this thread: the event
+      // loop gets a turn between them, so a package of many extracts never
+      // holds it for the whole set.
+      const yielder = createEventLoopYielder();
       return runBounded(
-         declarations.map(
-            (declaration) => () =>
-               this.describeAtOrigin(declaration, scan, into, describes),
-         ),
+         declarations.map((declaration) => async () => {
+            await yielder.maybeYield();
+            return this.describeAtOrigin(declaration, scan, into, describes);
+         }),
          LOAD_DESCRIBE_CONCURRENCY,
       );
    }
@@ -5250,7 +5324,9 @@ export class ExtractBinder {
       await this.assertModelRefinements(scan);
       // Each target's re-root, carrying what its output looks like live.
       const carried = new Map<TextEdit, TextEdit>();
+      const yielder = createEventLoopYielder();
       for (const d of scan.declarations) {
+         await yielder.maybeYield();
          if (!d.reroot) continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
@@ -5373,7 +5449,9 @@ export class ExtractBinder {
          }
       }
       const planned: PlannedExtract[] = [];
+      const yielder = createEventLoopYielder();
       for (const { target, refusal: held, undescribed } of all) {
+         await yielder.maybeYield();
          const d = target.declaration;
          let compiled: CompiledExtractQuery | undefined;
          try {
@@ -5512,17 +5590,7 @@ export class ExtractBinder {
       scan: ExtractScan,
    ): Promise<Pick<PlannedExtract, "viewReads">> {
       try {
-         const runtime = new Runtime({
-            urlReader: {
-               readURL: async () => {
-                  throw new Error(
-                     "an extract query compiles from its own text",
-                  );
-               },
-            },
-            connections: this.connectionsFor(scan),
-         });
-         const model = await runtime.loadModel(d.compileText).getModel();
+         const model = await this.ownTextModel(d.compileText, scan).getModel();
          const reads = viewReadsOf(
             modelDefOf(model).contents as Record<string, unknown>,
             d.compileQueryName,
@@ -5544,17 +5612,9 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<CompiledExtractQuery> {
-      const runtime = new Runtime({
-         urlReader: {
-            readURL: async () => {
-               throw new Error("an extract query compiles from its own text");
-            },
-         },
-         connections: this.connectionsFor(scan),
-      });
-      const query = runtime
-         .loadModel(d.compileText)
-         .loadQueryByName(d.compileQueryName);
+      const query = this.ownTextModel(d.compileText, scan).loadQueryByName(
+         d.compileQueryName,
+      );
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
       const runTargetSource = await runTargetSourceOf(query);
@@ -5590,17 +5650,15 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<string> {
-      const runtime = new Runtime({
-         urlReader: {
-            readURL: async () => {
-               throw new Error("an extract query compiles from its own text");
-            },
-         },
-         connections: this.connectionsFor(scan),
-      });
-      // malloy-text: the extract's own model, as its declaration's scan wrote it
-      const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.compileQueryName)}\n`;
-      const model = await runtime.loadModel(text).getModel();
+      // The extract's own model, extended with its build source: only the
+      // added statement is compiled, against the translation every other
+      // compile of the text shares.
+      const model = await this.ownTextModel(d.compileText, scan)
+         // malloy-text: the build source over the extract's own query, an identifier
+         .extendModel(
+            `source: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.compileQueryName)}\n`,
+         )
+         .getModel();
       return buildSQL(
          declaredBuild(
             new PersistSource(
@@ -5697,31 +5755,44 @@ export class ExtractBinder {
               ? `run: ${identifier(d.sourceName!)} -> ${identifier(d.viewName!)}`
               : `run: ${identifier(d.sourceName!)} -> { select: * }`;
       const root = nodePath.resolve(this.pkg.packagePath);
-      const runtime = new Runtime({
-         urlReader: {
-            readURL: async (url: URL) => {
-               const abs = nodePath.resolve(fileURLToPath(url));
-               if (!abs.startsWith(root + nodePath.sep)) {
-                  throw new Error(`${url} is not a package file`);
-               }
-               const modelPath = nodePath
-                  .relative(root, abs)
-                  .replace(/\\/g, "/");
-               return (
-                  scan.originals?.get(modelPath) ??
-                  scan.texts?.get(modelPath) ??
-                  fsp.readFile(abs, "utf8")
-               );
+      const { runtime, byPath } = this.asWrittenModels.get(scan, () => ({
+         runtime: new Runtime({
+            urlReader: {
+               readURL: async (url: URL) => {
+                  const abs = nodePath.resolve(fileURLToPath(url));
+                  if (!abs.startsWith(root + nodePath.sep)) {
+                     throw new Error(`${url} is not a package file`);
+                  }
+                  const modelPath = nodePath
+                     .relative(root, abs)
+                     .replace(/\\/g, "/");
+                  return (
+                     scan.originals?.get(modelPath) ??
+                     scan.texts?.get(modelPath) ??
+                     fsp.readFile(abs, "utf8")
+                  );
+               },
             },
-         },
-         connections: { lookupConnection: (name) => this.base(name) },
-      });
-      try {
-         const prepared = await compileFacts(
-            runtime
-               .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
-               .loadQuery(run),
+            connections: { lookupConnection: (name) => this.base(name) },
+            // The scan's files cannot change under it, so an import
+            // translated for one declaring file serves every other.
+            cacheManager: new CacheManager(new InMemoryModelCache()),
+         }),
+         byPath: new Map(),
+      }));
+      let model = byPath.get(d.modelPath);
+      if (!model) {
+         const loaded = runtime.loadModel(
+            pathToFileURL(nodePath.join(root, d.modelPath)),
          );
+         model = loaded;
+         byPath.set(d.modelPath, loaded);
+         loaded.getModel().catch(() => {
+            if (byPath.get(d.modelPath) === loaded) byPath.delete(d.modelPath);
+         });
+      }
+      try {
+         const prepared = await compileFacts(model.loadQuery(run));
          const fields = (
             prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
          ).fields;
