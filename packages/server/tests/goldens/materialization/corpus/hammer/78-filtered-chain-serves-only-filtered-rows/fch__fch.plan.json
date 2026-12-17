@@ -2,9 +2,22 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 32,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/fch/fch.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "fch.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -12,9 +25,22 @@
         "subject": "deals"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 31,
+              "line": 9
+            },
+            "start": {
+              "character": 0,
+              "line": 9
+            }
+          },
+          "url": "<hammer>/fch/fch.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "fch.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",

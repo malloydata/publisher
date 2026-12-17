@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { PackageFetched } from "../package_sources";
 import {
    commitLoad,
    outsideLoadSignal,
@@ -79,7 +80,7 @@ export interface VersionHost<P> {
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       > &
-         Partial<Pick<Version, "contentHash">>,
+         Partial<Pick<Version, "contentHash" | "gitRef">>,
       options?: {
          refreshSchemas?: boolean;
          contractLocation?: string;
@@ -117,7 +118,7 @@ export interface VersionHost<P> {
    downloaderFor(
       packageName: string,
       location: string,
-   ): (stagingPath: string) => Promise<void>;
+   ): (stagingPath: string) => Promise<PackageFetched | void>;
    /** Refuse new work under memory pressure (503). */
    admit(packageName: string, reason: string): void;
    /**
@@ -332,6 +333,12 @@ export interface RecordedContractLocation<P> {
 export interface PublishOptions<P> {
    /** The location the version is fetched from, recorded as given. */
    sourceLocation: string;
+   /**
+    * The ref a GitHub clone of `sourceLocation` came from, when the clone
+    * was made before the publish (a configured package's, shared by the
+    * packages at one location); else the downloader's own answer is used.
+    */
+   gitRef?: string;
    /**
     * Where the version's host keeps its input contract (docs/inputs.md,
     * §2): the load reads it from there in place of capturing its own.
@@ -750,7 +757,7 @@ export class VersionService<P = unknown> {
     */
    async publish(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: PublishOptions<P>,
    ): Promise<PublishResult<P>> {
       const host = this.requireHost();
@@ -942,6 +949,7 @@ export class VersionService<P = unknown> {
          // under that lock are final: a concurrent first publish of another
          // version committed before this one got it.
          const first = holdingPackageLock && versions.length === 0;
+         const gitRef = options.gitRef ?? staged.gitRef;
          let held: Awaited<ReturnType<VersionStore["holdLegacy"]>> = null;
          let loaded: P | undefined;
          let committed: { version: Version; promoted: boolean };
@@ -970,6 +978,7 @@ export class VersionService<P = unknown> {
                   sourceLocation: options.sourceLocation,
                   hostOwned: false,
                   contentHash: staged.contentHash,
+                  gitRef: gitRef ?? null,
                },
                options.refreshSchemas || options.contractLocation
                   ? {
@@ -1023,6 +1032,7 @@ export class VersionService<P = unknown> {
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
+                     ...(gitRef !== undefined ? { gitRef } : {}),
                   },
                   promoteOnPublish(versionId, options.promotion),
                   {

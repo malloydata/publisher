@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { PackageFetched } from "./package_sources";
 import { recordDeprecatedFindings } from "../deprecation_notes";
 import type { InputVerdict } from "./inputs/refusal";
 import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
@@ -4464,7 +4465,7 @@ export class Environment {
          downloaderFor(
             packageName: string,
             location: string,
-         ): (stagingPath: string) => Promise<void>;
+         ): (stagingPath: string) => Promise<PackageFetched | void>;
          /** A package went with its last version: drop what is kept on it. */
          packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
          /** Delete what is derived from the package on the transaction that deletes its row. */
@@ -6503,6 +6504,7 @@ export class Environment {
          sourceLocation: string | null;
          hostOwned: boolean;
          contentHash?: string;
+         gitRef?: string | null;
       },
       refreshSchemas: boolean = false,
       contractLocation?: string,
@@ -6600,6 +6602,7 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         loaded.setFetchedRef(version.sourceLocation, version.gitRef ?? null);
          // A record passed over for this version, still standing: reported
          // on this copy too, while it has no contract to apply one to.
          const passedOver = this.passedOverRecords.get(verdictKey);
@@ -8071,7 +8074,7 @@ export class Environment {
     */
    public async installPackage(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          allowAdmission?: boolean;
          /**
@@ -8130,7 +8133,7 @@ export class Environment {
     */
    public async dryRunInstall<T>(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
@@ -8171,7 +8174,7 @@ export class Environment {
 
    private async dryRunInstallAdmitted<T>(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
@@ -8227,7 +8230,7 @@ export class Environment {
     */
    private async stageDownload(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<string> {
       const stagingPath = this.allocateStagingPath(packageName);
       await fs.promises.mkdir(path.dirname(stagingPath), { recursive: true });
@@ -8349,7 +8352,7 @@ export class Environment {
 
    private async _installPackageTracked(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          update?: ApiPackage;
          reload?: boolean;
