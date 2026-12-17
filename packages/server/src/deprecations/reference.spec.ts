@@ -44,6 +44,15 @@ describe("the generated deprecations reference", () => {
       }
    });
 
+   it("refuses a doc whose markers are missing or reversed, which would read as up to date", () => {
+      const reversed = `${REFERENCE_END}\n\n| old |\n\n${REFERENCE_START}\n`;
+      expect(() => withDeprecationsReference(reversed)).toThrow();
+      expect(() => withDeprecationsReference("# Deprecations\n")).toThrow();
+      expect(() =>
+         withCountersList(`${COUNTERS_END}\n- x\n${COUNTERS_START}\n`),
+      ).toThrow();
+   });
+
    it("catches a stale table: it is not what the register generates", () => {
       const stale = `# Deprecations\n\n${REFERENCE_START}\n\n| old |\n\n${REFERENCE_END}\n`;
       expect(withDeprecationsReference(stale)).not.toBe(stale);

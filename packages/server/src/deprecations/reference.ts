@@ -136,7 +136,10 @@ function between(
 ): string {
    const from = doc.indexOf(start);
    const to = doc.indexOf(end);
-   if (from < 0 || to < from) return doc;
+   // Returning the doc unchanged would read as up to date: refuse instead.
+   if (from < 0 || to < 0 || to < from) {
+      throw new Error(`Expected ${start} and then ${end} in the doc`);
+   }
    return `${doc.slice(0, from + start.length)}\n\n${body}\n\n${doc.slice(to)}`;
 }
 
