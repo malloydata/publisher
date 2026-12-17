@@ -1531,6 +1531,12 @@ export interface DeltaTarget {
    runner: SqlRunner;
    /** The run's cancel signal: the delta's script and the reads before it, never the rollback. */
    abortSignal?: AbortSignal;
+   /**
+    * The run's cancel signal, checked once before the delta commits, also on a
+    * target whose statements do not take {@link abortSignal} (Snowflake's
+    * scripting block, see incremental_delta_strategy.ts).
+    */
+   runSignal?: AbortSignal;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */
@@ -1584,6 +1590,8 @@ export function warehouseDeltaTarget(params: {
    sourceSQL: string;
    /** The run's cancel signal, for the delta's script. */
    abortSignal?: AbortSignal;
+   /** The run's cancel signal, checked before the delta commits ({@link DeltaTarget.runSignal}). */
+   runSignal?: AbortSignal;
 }): DeltaTarget {
    const { dialect, runner, lineage, sourceSQL } = params;
    const { watermarkName } = lineage;
@@ -1613,6 +1621,7 @@ export function warehouseDeltaTarget(params: {
          return frontier;
       },
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+      ...(params.runSignal ? { runSignal: params.runSignal } : {}),
       deltaColumnTypes: async (deltaSQL, columns) => {
          const read = deltaColumnTypesSql(dialect, deltaSQL, columns);
          if (!read) return {};

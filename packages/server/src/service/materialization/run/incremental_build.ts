@@ -72,6 +72,7 @@ import {
    probeServerVersion,
    lineageMatchColumns,
    seedCoveredThrough,
+   throwIfCancelled,
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
@@ -1154,6 +1155,11 @@ export async function applyIncrementalStep(params: {
    ) {
       throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
    }
+   // Last check before the table changes, as a full build checks before its
+   // swap (database_build_strategy.ts): an abort that arrived while the delta
+   // was planned or probed stops the run here, with the table and its boundary
+   // as they were. One that arrives while the script runs can still commit.
+   throwIfCancelled(target.runSignal ?? target.abortSignal);
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
