@@ -210,7 +210,8 @@ A golden file that leaves out `authority`, `definitions`, `unclearPolicy` or
 judges the stored answers to that question again. A reworded question is
 answered again, alone, once for each base run, in a copy of the run
 (`<run>-rq<n>`), on the model that run measured. A run whose model R cannot
-serve is not answered again, and sets the question aside.
+serve is not answered again, and sets the question aside. So does an answer
+the server reloaded under: R sets it aside and refuses once the rest are done.
 
 **Reply to the conductor:** the question id; which parts you found wrong; what
 you stored (`repaired`, `reworded`, `held`, `cleared`) and why, in one

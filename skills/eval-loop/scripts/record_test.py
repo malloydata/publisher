@@ -12223,7 +12223,8 @@ class ReanswerServesKeptTest(unittest.TestCase):
         self.a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.tmp / "set"),
                                              "--workdir", str(self.work)])
         st = record.State.load(self.out)
-        st.update({"workflow": "w", "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
+        st.update({"workflow": "w", "step": {"seq": 1, "task": "improve-quality"}, "seq": 2,
+                   "checks": {"2": {"a": ["k-a"], "b": ["k-b"]}}, "baseline_check": 2,
                    "origin": {"a": ["o-a"], "b": []}, "base_candidate": "w_c1",
                    "candidates": {"1": {"id": "w_c1", "base_tree": "T0", "cand_tree": "T1", "last": "kept"}}})
         st.save()
@@ -12231,7 +12232,7 @@ class ReanswerServesKeptTest(unittest.TestCase):
             (self.work / "runs" / lab).mkdir(parents=True)
             (self.work / "runs" / lab / "run.json").write_text("{}")
             (self.work / "runs" / lab / "events.jsonl").write_text("")
-        self.served, self.serve_ok = [], True
+        self.served, self.serve_ok, self.after_answer = [], True, None
         self._serve, self._wait, self._call = record.serve_model, record.wait_for_index, record.call
         record.serve_model = self.serve
         record.call = self.answer
@@ -12244,6 +12245,9 @@ class ReanswerServesKeptTest(unittest.TestCase):
         d = pathlib.Path(words[words.index("--out") + 1])
         d.mkdir(parents=True)
         (d / "events.jsonl").write_text(json.dumps({"kind": "score", "qid": "q1", "verdict": "match"}) + "\n")
+        (d / "run.json").write_text("{}")
+        if self.after_answer:
+            self.after_answer(d)
         return 0, ""
 
     def serve(self, a, st, c, side):
@@ -12251,7 +12255,9 @@ class ReanswerServesKeptTest(unittest.TestCase):
         return self.serve_ok or side == "baseline"
 
     def index_refuses(self, a, st):
-        raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
+        # The served model's index is read for its own runs; the model before the kept edits' index refuses.
+        if self.served:
+            raise record.Refused("the model server cannot build the target's retrieval index.", "fix it")
 
     def test_an_index_refusal_still_serves_the_kept_edits_again(self):
         record.wait_for_index = self.index_refuses
@@ -12295,6 +12301,27 @@ class ReanswerServesKeptTest(unittest.TestCase):
             record.served_guards(self.a, record.State.load(self.out), "baseline")
         self.assertEqual(self.served[-1], ("w_c1", "candidate"))
         self.assertNotIn("kept_unserved", record.State.load(self.out))
+
+    def test_an_answer_the_server_moved_under_is_set_aside_and_refused(self):
+        """A reworded question's re-answers called the runner directly, so a reload while one ran went unseen
+        and its answer was read as the run's. They now go through the check every measurement takes: that
+        answer is set aside, its run sets the question aside, and R refuses once the others are done."""
+        record.wait_for_index = lambda a, st: None
+        calls = []
+
+        def moved(a, st, mark=None):
+            calls.append(mark)
+            return "the server loaded the target again while it ran" if len(calls) == 1 else None
+        with mock.patch.object(record, "moved_during", moved), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as e:
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        self.assertEqual(len(calls), 3, "every re-answer is checked")
+        self.assertIn("k-a-rq1a is not recorded: the server loaded the target again while it ran", str(e.exception))
+        self.assertTrue((self.work / "set-aside" / "k-a-rq1a-1" / "run.json").is_file())
+        st = record.State.load(self.out)
+        self.assertEqual(st["rejudged"], {"k-b": "k-b-rq1", "o-a": "o-a-rq1"})
+        self.assertEqual(st["repairs"][-1]["base_runs"], 2)
+        self.assertEqual(self.served, [("w_c1", "baseline"), ("w_c1", "candidate")])
 
     def test_a_run_whose_model_could_not_be_served_is_not_answered_on_another(self):
         """The model before the kept edits could not be served, so R served the kept edits again. The

@@ -6186,8 +6186,9 @@ def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label:
     anything is moved, so a run that could not be moved aside is still never recorded (moved_run_guard)."""
     st.setdefault("moved_runs", {})[run.name] = why
     st.save()
-    write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
-               run_id=label, label=words_)
+    if task:  # a repair after the run ended answers with no step open
+        write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
+                   run_id=label, label=words_)
     archive_moved(a, st, run, label, why, again)
 
 
@@ -14627,7 +14628,9 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     is kept as it was. Nothing else is answered again. Each run answers it
     on the model it measured: after a kept edit, the baseline check of every
     question measured the model before it, which R serves for those runs
-    and then serves the kept edits again."""
+    and then serves the kept edits again. Each answer is checked like every
+    measurement (answer_run): one the server moved under is set aside, that
+    run sets the question aside, and R refuses once the others are done."""
     import shutil
     from ledger import read_jsonl
     m = dict(st.get("rejudged") or {})
@@ -14637,6 +14640,8 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     labels = list(dict.fromkeys(rejudged(st, base_labels_now(st))))
     labels.sort(key=lambda lab: lab not in now_)  # the served model's runs first
     back = origin = None
+    ready = False  # whether the index of the model served now was read (search_ready)
+    moved: list[str] = []
     try:
         for lab in labels:
             src = run_dir(a, lab)
@@ -14645,20 +14650,38 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             if lab not in now_ and origin is None:
                 got = serve_origin_model(a, st)
                 origin, back = got is not False, got or None
-                if back:
-                    # Held before the wait, so a refused index still serves
-                    # the kept edits again below.
-                    search_ready(a, st)
+                # A model R served is read again; `back` is held before the read, so a refused index
+                # still serves the kept edits again below.
+                ready = ready and not back
             if lab not in now_ and not origin:
                 # Its answer would come from another model and be read as this run's.
                 print(f"# {lab}: {qid} not answered again: the model it measured could not be served; that run "
                       f"sets the question aside", file=sys.stderr)
                 continue
+            if not ready:
+                search_ready(a, st)
+                ready = True
             tiny, new = f"{lab}-rq{k}a", f"{lab}-rq{k}"
             budget_refusal(a, st, answer_cost(a), f"answering the reworded {qid} again")
-            rc, _ = call(with_cap(a, [*eval_run(a, tiny), "--only", qid,
-                                      "--skip-golden-check", "--no-coverage"], 1), a.env_file)
             t = run_dir(a, tiny)
+            # A step's command when a step is open; a repair after the run ended has none to write.
+            task, seq = (st.get("step") or {}).get("task"), st.next_seq()
+            st.save()
+            said = f"{qid} answered again after it was reworded, on the model {lab} measured"
+            if task:
+                write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
+            try:
+                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check",
+                                                    "--no-coverage"], 1), t, seq, task, tiny, said,
+                                "measure")
+            except Refused as exc:
+                moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))
+                print(f"# {lab}: {qid} not answered again: the server moved while it ran; that run sets the "
+                      f"question aside", file=sys.stderr)
+                continue
+            if task:
+                write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
+                           reason="" if rc == 0 else f"exit {rc}", run_id=tiny, label=said)
             if rc != 0 or not (t / "events.jsonl").is_file():
                 print(f"# {lab}: {qid} not answered again (exit {rc}); that run sets the question aside", file=sys.stderr)
                 continue
@@ -14687,6 +14710,12 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
                                          "base_runs": done})
     st.save()
     print(f"# {qid}: reworded, so the base answered it again: {done} run(s), that question alone", file=sys.stderr)
+    if moved:
+        raise Refused(f"{qid}'s new wording is stored, but the server moved while it was answered again for "
+                      f"{len(moved)} run(s), so those answers are set aside and those runs set the question "
+                      f"aside. " + " ".join(moved),
+                      "stop whatever saved the model's files or reloaded the server before the next "
+                      "measurement; nothing needs running again for this repair")
 
 
 def serve_origin_model(a, st: State) -> dict | bool | None:
