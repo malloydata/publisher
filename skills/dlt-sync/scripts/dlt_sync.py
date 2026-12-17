@@ -80,6 +80,7 @@ TYPE_HINTS: dict[str, dict[str, Any]] = {
     "timestamp": {"data_type": "timestamp", "timezone": False},
     "timestamptz": {"data_type": "timestamp", "timezone": True},
 }
+MAX_LINE = 1 << 20  # the protocol's most for one event line, its newline included
 BUDGET_CHECK_ITEMS = 10_000  # dict items between two looks at the run's staging and scratch
 MAX_COLUMNS = 300
 MAX_KEY_COLUMNS = 16
@@ -856,6 +857,8 @@ class Wire:
 
     def emit(self, kind: str, **fields: Any) -> None:
         line = json.dumps({"type": kind, **fields}, separators=(",", ":")) + "\n"
+        if len(line.encode()) > MAX_LINE:  # a range's objects ride in one line, which the host refuses past its limit
+            raise Refusal(f"a {kind} event is over the protocol's {MAX_LINE >> 20} MiB line limit", "narrow the stream with --streams, or the window with --start and --end", "stream-too-large")
         with self.lock:
             self.out.write(line)
             self.out.flush()

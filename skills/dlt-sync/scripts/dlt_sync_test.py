@@ -1191,6 +1191,17 @@ class WireTests(unittest.TestCase):
             self.assertIn(line["code"], dlt_sync.FIXED_MESSAGES)
         self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"})
 
+    def test_a_line_over_the_protocols_frame_limit_is_refused_before_it_is_written(self):
+        out = io.StringIO()
+        wire = dlt_sync.Wire(out)
+        objects = [{"path": f"/staging/out/orders.r0.{i}.parquet", "rows": 1, "bytes": 1} for i in range(20_000)]
+        with self.assertRaises(Refusal) as refused:
+            wire.emit("range_complete", stream="orders", range=0, objects=objects, **{"from": 0, "to": 1})
+        self.assertEqual(refused.exception.code, "stream-too-large")
+        self.assertEqual(out.getvalue(), "")
+        wire.emit("range_complete", stream="orders", range=0, objects=objects[:100], **{"from": 0, "to": 1})
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+
     def test_an_unknown_code_has_no_message_and_so_cannot_be_sent(self):
         with self.assertRaises(KeyError):
             dlt_sync.Wire(io.StringIO()).failed("free text with a SECRET")
