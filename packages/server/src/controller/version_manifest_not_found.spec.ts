@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import express from "express";
 import * as fs from "fs";
 import * as os from "os";
@@ -316,6 +316,30 @@ describe("GET …/versions/{v}/contract on a held version with no contract", () 
       const res = await request(app()).get(
          `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/contract`,
       );
+      expect(res.status).toBe(404);
+      expect(res.body.reason).toBeUndefined();
+   });
+});
+
+describe("a held version with no loaded copy is a reasonless 404, never PACKAGE_NOT_FOUND", () => {
+   const url = `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0`;
+
+   it.each([
+      ["GET …/inputs", () => request(app()).get(`${url}/inputs`)],
+      [
+         "PUT …/inputs",
+         () =>
+            request(app())
+               .put(`${url}/inputs`)
+               .send({ generation: 1, handles: [] }),
+      ],
+   ])("%s", async (_name, call) => {
+      await publish("1.0.0");
+      // The race: the copy is evicted between the registry read and the load.
+      const versions = env.getVersionService()!;
+      const spy = spyOn(versions, "getLoaded").mockResolvedValue(null);
+      const res = await call();
+      spy.mockRestore();
       expect(res.status).toBe(404);
       expect(res.body.reason).toBeUndefined();
    });

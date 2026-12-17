@@ -259,7 +259,8 @@ export class VersionController {
             const row = await versions.getVersion(packageName, version);
             const loaded = await versions.getLoaded(packageName, row.versionId);
             if (!loaded) {
-               throw new PackageNotFoundError(
+               // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
+               throw new ModelNotFoundError(
                   `Version ${row.versionId} of package ${packageName} is not published here.`,
                );
             }
@@ -352,7 +353,8 @@ export class VersionController {
             const row = await versions.getVersion(packageName, version);
             const loaded = await versions.getLoaded(packageName, row.versionId);
             if (!loaded) {
-               throw new PackageNotFoundError(
+               // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
+               throw new ModelNotFoundError(
                   `Version ${row.versionId} of package ${packageName} is not published here.`,
                );
             }
