@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/skills": minor
+"@malloy-publisher/skills": patch
 ---
 
 Eval loop: the history model reads stored facts, and the record is 46 tables
