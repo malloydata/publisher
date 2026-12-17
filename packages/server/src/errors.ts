@@ -118,6 +118,9 @@ export type ErrorReason =
    // 400: an archive this server will not extract (not a zip, corrupt, or
    // holding a symbolic link). Never retried.
    | "PACKAGE_ARCHIVE_INVALID"
+   // 404: the environment, or the package, the request names is not served.
+   | "ENVIRONMENT_NOT_FOUND"
+   | "PACKAGE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -351,7 +354,8 @@ export type PackageVersionErrorReason =
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
    | "VERSION_ARCHIVED"
-   // 400: a package location that is no valid URL, which no fetch can read;
+   // 400: a malformed request: a package location that is no valid URL,
+   // or a manifest bind's body or location no manifest can be at;
    // resending it unchanged fails the same way.
    | "INVALID_REQUEST"
    // A publish whose package name differs only in letter case from a
@@ -4690,10 +4694,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
+      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
+   package_not_found: {
+      ...NOT_FOUND,
+      reason: "PACKAGE_NOT_FOUND",
+      mcpSetup: "package",
+   },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
