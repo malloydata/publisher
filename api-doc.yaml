@@ -8495,6 +8495,14 @@ components:
             as a table path, until environment bindings exist.
           items:
             $ref: "#/components/schemas/PackageInput"
+        buildPlan:
+          $ref: "#/components/schemas/BuildPlan"
+          readOnly: true
+          description: >-
+            Present only on the answer to `POST …/packages?dryRun=true`, and
+            only when the package plans a table: the build plan a publish
+            would produce. A served package reports its plan at
+            `GET …/packages/{packageName}/build-plan`.
         serveVerdicts:
           type: array
           readOnly: true
