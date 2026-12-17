@@ -10,7 +10,7 @@
  * the package serves the old table while its metadata names the manifest.
  */
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -146,13 +146,39 @@ describe("a reload of a package bound to a manifest rewritten in place", () => {
       expect(served.getManifestLocation()).toBe(manifest);
       expect(await total(served)).toBe(7);
    }, 30_000);
+});
 
-   it("holds the kept manifest in the canonical publisher.json before the reload commits, whatever the downloaded one names", async () => {
+describe("a reload whose re-fetched publisher.json cannot be read", () => {
+   let root: string;
+   let env: Environment;
+
+   beforeEach(() => {
+      root = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "reload-bad-publisher-json-")),
+      );
+   });
+
+   afterEach(async () => {
+      await env?.closeAllConnections().catch(() => {});
+      fs.rmSync(root, { recursive: true, force: true });
+   });
+
+   /** Installs `pkg` (bound to a manifest when asked), breaks the location's publisher.json with `break_`, reloads, and says what was answered and what is left. */
+   async function reloadBroken(
+      bound: boolean,
+      break_: (publisherJson: string) => void,
+   ) {
       const source = path.join(root, "source");
       writePackageFiles(
          source,
          { "m.malloy": MODEL },
-         { manifest: { name: "pkg" } },
+         {
+            manifest: {
+               name: "pkg",
+               description: "declared",
+               explores: ["m.malloy"],
+            },
+         },
       );
       fs.mkdirSync(path.join(root, "env"));
       env = await Environment.create("testEnv", path.join(root, "env"), []);
@@ -175,30 +201,13 @@ describe("a reload of a package bound to a manifest rewritten in place", () => {
       ).runSQL(
          "CREATE OR REPLACE TABLE old_t AS SELECT 1 AS a, 42::BIGINT AS n",
       );
-      await env.updatePackage("pkg", { manifestLocation: manifest });
-
-      // The location now serves a publisher.json that names an https manifest.
-      fs.writeFileSync(
-         path.join(source, "publisher.json"),
-         JSON.stringify({
-            name: "pkg",
-            manifestLocation: "https://h.example.test/downloaded.json",
-         }),
+      if (bound) await env.updatePackage("pkg", { manifestLocation: manifest });
+      const publisherJson = path.join(source, "publisher.json");
+      const before = fs.readFileSync(
+         path.join(root, "env", "pkg", "publisher.json"),
+         "utf-8",
       );
-      // The process dies between the commit and the post-commit rewrite: what is on disk then is what the next boot binds.
-      let onDisk: { manifestLocation?: string } | undefined;
-      const commit = spyOn(
-         env as unknown as { commitLoadedPackage: () => Promise<unknown> },
-         "commitLoadedPackage",
-      ).mockImplementation(async () => {
-         onDisk = JSON.parse(
-            fs.readFileSync(
-               path.join(root, "env", "pkg", "publisher.json"),
-               "utf-8",
-            ),
-         );
-         throw new Error("the process died");
-      });
+      break_(publisherJson);
       const store = fakeOf<PackageAdmin>({
          getEnvironment: async () => env,
          downloadPackageInto: async (
@@ -208,98 +217,68 @@ describe("a reload of a package bound to a manifest rewritten in place", () => {
             target: string,
          ) => fs.cpSync(location, target, { recursive: true }),
       } as never);
-      try {
-         await new PackageController(store, testRetrieval(store))
-            .reloadPackage("testEnv", "pkg")
-            .catch(() => undefined);
-      } finally {
-         commit.mockRestore();
-      }
-      expect(onDisk?.manifestLocation).toBe(manifest);
-   }, 30_000);
-
-   describe("when the location's publisher.json is read-only", () => {
-      /** A package installed from `source`, bound to a manifest when asked, then reloaded from a source whose publisher.json is `downloaded`, mode 0444. */
-      async function reloadFromReadOnly(
-         bound: boolean,
-         downloaded: (manifest: string) => Record<string, unknown>,
-      ) {
-         const source = path.join(root, "source");
-         writePackageFiles(
-            source,
-            { "m.malloy": MODEL },
-            { manifest: { name: "pkg" } },
+      const answer = await new PackageController(store, testRetrieval(store))
+         .reloadPackage("testEnv", "pkg")
+         .then(
+            (reloaded) => ({ mode: reloaded.mode }),
+            (error: unknown) => ({
+               status: internalErrorToHttpError(error as Error, { log: false })
+                  .status,
+            }),
          );
-         fs.mkdirSync(path.join(root, "env"));
-         env = await Environment.create("testEnv", path.join(root, "env"), []);
-         env.setRunStoreBindingResolver(async () => ({}));
-         await env.installPackage(
-            "pkg",
-            async (staging) => fs.cpSync(source, staging, { recursive: true }),
-            { update: { location: source } },
-         );
-         const pkg = await env.getPackage(parsePackageName("pkg"), false);
-         const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!
-            .sourceEntityId!;
-         const manifest = path.join(root, "b.manifest.json");
-         fs.writeFileSync(
-            manifest,
-            manifestText(id, "old_t", "2026-01-01T00:00:00Z"),
-         );
-         await (
-            await pkg.getMalloyConfig().connections.lookupConnection("duckdb")
-         ).runSQL(
-            "CREATE OR REPLACE TABLE old_t AS SELECT 1 AS a, 42::BIGINT AS n",
-         );
-         if (bound)
-            await env.updatePackage("pkg", { manifestLocation: manifest });
-         const publisherJson = path.join(source, "publisher.json");
-         fs.writeFileSync(publisherJson, JSON.stringify(downloaded(manifest)));
-         fs.chmodSync(publisherJson, 0o444);
-         const store = fakeOf<PackageAdmin>({
-            getEnvironment: async () => env,
-            downloadPackageInto: async (
-               _environment: string,
-               _package: string,
-               location: string,
-               target: string,
-            ) => fs.cpSync(location, target, { recursive: true }),
-         } as never);
-         const answer = await new PackageController(store, testRetrieval(store))
-            .reloadPackage("testEnv", "pkg")
-            .then(
-               (reloaded) => ({ mode: reloaded.mode }),
-               (error: unknown) => ({
-                  status: internalErrorToHttpError(error as Error, {
-                     log: false,
-                  }).status,
-               }),
-            );
-         return { answer, manifest, pkg };
-      }
+      return {
+         answer,
+         pkg,
+         publisherJsonUnchanged:
+            fs.readFileSync(
+               path.join(root, "env", "pkg", "publisher.json"),
+               "utf-8",
+            ) === before,
+      };
+   }
 
-      it("reloads a package never bound to a manifest, writing nothing", async () => {
-         const { answer } = await reloadFromReadOnly(false, () => ({
-            name: "pkg",
-         }));
-         expect(answer).toEqual({ mode: "reinstalled" });
-      }, 30_000);
-
-      it("reloads a package bound to the manifest the file names, writing nothing", async () => {
-         const { answer } = await reloadFromReadOnly(true, (manifest) => ({
-            name: "pkg",
-            manifestLocation: manifest,
-         }));
-         expect(answer).toEqual({ mode: "reinstalled" });
-      }, 30_000);
-
-      it("refuses a reload whose file names another manifest than the one bound, and the served copy goes on", async () => {
-         const { answer, pkg } = await reloadFromReadOnly(true, () => ({
-            name: "pkg",
-            manifestLocation: "https://h.example.test/downloaded.json",
-         }));
-         expect(answer).toEqual({ status: 500 });
+   const INVALID_JSON = '{ "name": "pkg", "description": "new", }';
+   const cases: [
+      string,
+      boolean,
+      (publisherJson: string) => void,
+      { status: number },
+   ][] = [
+      [
+         "invalid JSON, bound to a manifest",
+         true,
+         (pj) => fs.writeFileSync(pj, INVALID_JSON),
+         { status: 424 },
+      ],
+      [
+         "a JSON array, bound to a manifest",
+         true,
+         (pj) => fs.writeFileSync(pj, "[]"),
+         { status: 424 },
+      ],
+      [
+         "missing, bound to a manifest",
+         true,
+         (pj) => fs.rmSync(pj),
+         { status: 400 },
+      ],
+      [
+         "invalid JSON, bound to none",
+         false,
+         (pj) => fs.writeFileSync(pj, INVALID_JSON),
+         { status: 424 },
+      ],
+      ["missing, bound to none", false, (pj) => fs.rmSync(pj), { status: 400 }],
+   ];
+   for (const [label, bound, break_, expected] of cases) {
+      it(`refuses a re-fetched publisher.json that is ${label}, and the served copy and its file go on`, async () => {
+         const { answer, pkg, publisherJsonUnchanged } = await reloadBroken(
+            bound,
+            break_,
+         );
+         expect(answer).toEqual(expected);
          expect(env.peekPackage("pkg")).toBe(pkg);
+         expect(publisherJsonUnchanged).toBe(true);
       }, 30_000);
-   });
+   }
 });

@@ -8524,18 +8524,6 @@ export class Environment {
       let newPackage: Package;
       try {
          await fs.promises.rename(stagingPath, canonicalPath);
-         // On disk before the commit: a process that dies after it must not leave the downloaded value for the next boot to bind.
-         // Only where the downloaded file names another manifest (or none while one is kept), so a read-only file that agrees still reloads.
-         if (
-            keptManifestLocation !== undefined &&
-            (await this.downloadedManifestLocation(canonicalPath)) !==
-               keptManifestLocation
-         ) {
-            await this.writePackageManifest(packageName, {
-               name: packageName,
-               manifestLocation: keptManifestLocation,
-            });
-         }
 
          this.transition(packageName, { type: "beginLoad" });
          // A refusal is thrown inside the try so the swap rolls back.
@@ -8545,6 +8533,13 @@ export class Environment {
             undefined,
             { dryRun: false },
          );
+         // Set before the bind below, so the bind the load's deadline and
+         // cancel judge is the kept manifest's, not the downloaded file's.
+         if (keptManifestLocation !== undefined) {
+            newPackage.updateStoredMetadata({
+               manifestLocation: keptManifestLocation,
+            });
+         }
          // The body's listing decides what the gates judge, so a refusal
          // here rolls the swap back rather than 400ing a tree already live.
          const gateMsg = update
@@ -10173,18 +10168,6 @@ export class Environment {
       } catch {
          return [];
       }
-   }
-
-   /** The `manifestLocation` the package at `packagePath` names in its publisher.json, null for none or for a file that cannot be read. */
-   private async downloadedManifestLocation(
-      packagePath: string,
-   ): Promise<string | null> {
-      const read = await readPackageManifest(packagePath).catch(
-         () => undefined,
-      );
-      const named =
-         read && "manifest" in read ? read.manifest.manifestLocation : null;
-      return typeof named === "string" && named !== "" ? named : null;
    }
 
    private async writePackageManifest(

@@ -536,11 +536,7 @@ follow from how an install is recorded:
   copy that is still serving.
 - A reload of an installed package re-fetches from the recorded location (except an https `.zip`'s, above) and re-applies the
   manifest binding it had. Everything else, the description, `explores`, policy, is what the
-  re-fetched `publisher.json` declares. The binding is written into the package's `publisher.json`
-  before the reload commits, only when the re-fetched file names another manifest than the bound
-  one (or none while one is bound), so a read-only `publisher.json` that agrees reloads. One that
-  does not is refused with `500` and the copy that was serving goes on, because the alternative
-  binds the wrong manifest at the next boot.
+  re-fetched `publisher.json` declares.
 
 While a package is loading, reinstalling or recompiling, the `status` on its entry in
 `GET /api/v0/status` reports `loading: true`
