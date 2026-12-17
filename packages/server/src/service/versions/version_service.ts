@@ -1322,6 +1322,22 @@ export class VersionService<P = unknown> {
                      options.bindingRecord,
                   );
                }
+               // A copy held to a capture, now bound to a host's manifest
+               // naming no contract location, loads again, live, as a
+               // manifest bind's does (setManifestLocked); a load that fails
+               // leaves it bound in place.
+               if (
+                  newManifest &&
+                  options.contractLocation === undefined &&
+                  host.holdsCapturedContract?.(loaded) === true
+               ) {
+                  return this.loadSettingCaptureAside(
+                     packageName,
+                     versionId,
+                     loaded,
+                     version,
+                  );
+               }
                return loaded;
             }),
       );

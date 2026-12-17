@@ -3291,6 +3291,59 @@ describe("a manifest bind with no contractLocation on a version holding a captur
       );
    });
 
+   it("loads a placement of the version again live when it names a manifest and no contractLocation, and keeps the copy when that load fails", async () => {
+      const env = await newEnvironment();
+      const location = csvSource("1.0.0");
+      const published = await publish(env, location);
+      const versions = env.getVersionService()!;
+      const place = (manifestLocation: string) =>
+         versions.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+            },
+         );
+      // The load again fails: the copy bound in place serves, and the
+      // placement answers.
+      const internals = versions as unknown as {
+         loadOffCache(...args: unknown[]): Promise<unknown>;
+      };
+      const original = internals.loadOffCache;
+      internals.loadOffCache = async () => {
+         throw new PackageAdmissionRefusedError("injected: memory pressure");
+      };
+      const first = hostManifest();
+      let kept: Package;
+      try {
+         kept = (await place(first)).loaded;
+      } finally {
+         internals.loadOffCache = original;
+      }
+      expect(kept).toBe(published);
+      expect(kept.getManifestLocation()).toBe(first);
+      expect(kept.getInputContract()).toBeDefined();
+      // Another manifest, and the load succeeds: a live copy serves.
+      const second = path.join(root, "bind-manifest-2.json");
+      fs.writeFileSync(
+         second,
+         JSON.stringify({ builtAt: new Date().toISOString(), entries: {} }),
+      );
+      const placed = (await place(second)).loaded;
+      expect(placed).not.toBe(published);
+      expect(versions.cache.peek(PKG, "1.0.0")).toBe(placed);
+      expect(placed.getInputContract()).toBeUndefined();
+      expect(
+         placed
+            .getInputFindings()
+            .find((f) => f.code === "load-contract-absent")?.detail,
+      ).toEqual({ reason: "capture_set_aside" });
+   });
+
    it("loads nothing again for a bind that clears the manifest", async () => {
       const env = await newEnvironment();
       const published = await publish(env, csvSource("1.0.0"));
