@@ -54,10 +54,7 @@ import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
-import {
-   firstDeprecationLog,
-   recordDeprecatedUsage,
-} from "../../deprecated_usage_metrics";
+import { noteDeprecated } from "../../deprecations/notes";
 import {
    recordIncompatibleDetected,
    recordReadRetry,
@@ -1454,26 +1451,15 @@ export class BindingLifecycle implements BoundTables {
          const alias = (entry.extract as { generation?: unknown } | undefined)
             ?.generation;
          if (entry.generation !== undefined || alias === undefined) continue;
-         recordDeprecatedUsage("extract_generation_entry");
          const address = entry.extract?.address ?? entry.sourceEntityId;
-         if (
-            !firstDeprecationLog([
-               "deprecated-extract-generation-entry",
-               this.owner.packagePath(),
-               address,
-            ])
-         ) {
-            continue;
-         }
-         logger.warn(
-            "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
-            {
-               code: "deprecated-extract-generation-entry",
+         noteDeprecated("extract_generation_entry", {
+            lineage: [this.owner.packagePath(), address],
+            fields: {
                packageName: this.owner.packageName(),
                address,
                target: entry.extract?.target,
             },
-         );
+         });
       }
    }
 
