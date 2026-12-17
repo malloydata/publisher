@@ -1432,6 +1432,7 @@ export class EnvironmentStore
                ...conn.config,
             })),
             destinations,
+            { keepPendingPlacements: this.rowCheckFailed },
          );
          // A fallback, not the set of record: see
          // markStorageDestinationsUnknown.

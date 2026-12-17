@@ -8,6 +8,7 @@ import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
 import { VersionStore } from "./versions/version_store";
 import { EnvironmentRepository } from "../storage/duckdb/EnvironmentRepository";
+import { PackageRepository } from "../storage/duckdb/PackageRepository";
 import { VersionRepository } from "../storage/duckdb/VersionRepository";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
@@ -346,5 +347,50 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       await expectNextBootServes();
       // Its rows were never deleted, so its folder is put back.
       expect(fs.existsSync(path.join(versionDir, "publisher.json"))).toBe(true);
+   }, 60_000);
+
+   it("a boot whose check cannot read the store keeps the uncommitted placements' markers", async () => {
+      const { environment } = await firstBoot();
+      spy(
+         spyOn(VersionRepository.prototype, "commitPublish").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      spy(spyOn(VersionStore.prototype, "remove").mockResolvedValue(undefined));
+      for (const name of ["sales", "orders"]) {
+         await expect(publish(environment, name, "1.0.0")).rejects.toThrow(
+            "the process died here",
+         );
+      }
+      const markers = path.join(environmentDir(), ".staging", ".placing");
+      expect(fs.readdirSync(markers).sort()).toEqual(["orders", "sales"]);
+      restoreSpies();
+      await closeStore();
+
+      // This boot's check cannot read the store: nothing is cleaned up, and
+      // the markers stay for the next boot's check.
+      const real = PackageRepository.prototype.listPackages;
+      let failed = false;
+      spy(
+         spyOn(PackageRepository.prototype, "listPackages").mockImplementation(
+            function (
+               this: PackageRepository,
+               ...args: Parameters<typeof real>
+            ) {
+               if (!failed) {
+                  failed = true;
+                  return Promise.reject(new Error("the store did not answer"));
+               }
+               return real.apply(this, args);
+            },
+         ),
+      );
+      const s = await boot();
+      expect(failed).toBe(true);
+      expect(s.storeRowsMissing).toBeUndefined();
+      expect(fs.readdirSync(markers).sort()).toEqual(["orders", "sales"]);
+
+      // And the next boot, whose check reads the store, is not refused.
+      await expectNextBootServes();
    }, 60_000);
 });

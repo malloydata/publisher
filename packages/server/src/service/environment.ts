@@ -227,7 +227,11 @@ import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
-import { readManifestVersion, VersionStore } from "./versions/version_store";
+import {
+   PENDING_PLACEMENTS_DIR,
+   readManifestVersion,
+   VersionStore,
+} from "./versions/version_store";
 import {
    commitLoad,
    enterLoadPhase,
@@ -1344,6 +1348,8 @@ export class Environment {
       environmentPath: string,
       connections: ApiConnection[],
       storageDestinations: ApiConnection[] = [],
+      /** See {@link sweepStaleInstallDirs}. */
+      sweep: { keepPendingPlacements?: boolean } = {},
    ): Promise<Environment> {
       assertSafeEnvironmentPath(environmentPath);
       if (!(await fs.promises.stat(environmentPath))?.isDirectory()) {
@@ -1397,7 +1403,7 @@ export class Environment {
 
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.
-      await Environment.sweepStaleInstallDirs(environmentPath);
+      await Environment.sweepStaleInstallDirs(environmentPath, sweep);
 
       return environment;
    }
@@ -2923,6 +2929,12 @@ export class Environment {
     */
    public static async sweepStaleInstallDirs(
       environmentPath: string,
+      /**
+       * Keep `.staging/.placing/`, the markers of uncommitted placements: on
+       * a boot whose check for lost rows could not read the store, they are
+       * what tells such a placement from a lost row on the next (#2345).
+       */
+      options: { keepPendingPlacements?: boolean } = {},
    ): Promise<void> {
       assertSafeEnvironmentPath(environmentPath);
       await Environment.finishInterruptedRestores(environmentPath);
@@ -2939,7 +2951,9 @@ export class Environment {
             const kept =
                dirName === RETIRED_DIR_NAME
                   ? await Environment.pendingDuckDBMoveEntries(dir)
-                  : [];
+                  : options.keepPendingPlacements
+                    ? [path.basename(PENDING_PLACEMENTS_DIR)]
+                    : [];
             if (kept.length === 0) {
                await fs.promises.rm(dir, { recursive: true, force: true });
                continue;
