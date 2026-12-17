@@ -61,6 +61,7 @@ import {
    buildJoinBaseMap,
    buildSourceAliasMap,
    collectIdentifierNames,
+   extractRunTargets,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
    namesOnlyAsPathHeads,
@@ -2081,6 +2082,9 @@ export class QueryGovernor {
       // A key here means the author declared the source, and its gates were
       // already folded in by name.
       if (this.entryPointGatesBySource.has(entryPoint)) return;
+      // So does an exported named query's own base, hidden or not: `run: q ->
+      // {…}` compiles to it, and the text cannot redefine what `q` reads.
+      if (this.runsExportedQueryOver(entryPoint, query)) return;
       // A re-rooted extract target reads its copy, which no gate covers.
       if (this.host.isExtractTable?.(entryPoint)) return;
       // Ephemeral: denied unless the chain is positively proven.
@@ -2135,7 +2139,7 @@ export class QueryGovernor {
          proven: true,
          gatesByBase: proof.gatedBases.map(
             (base) =>
-               [base, this.entryPointGatesBySource.get(base) ?? []] as const,
+               [base, this.allEntryPointGatesBySource.get(base) ?? []] as const,
          ),
       };
    }
@@ -2251,6 +2255,9 @@ export class QueryGovernor {
          (name) => this.entryPointGatesBySource.has(name),
          REQUEST_CHAIN_MAX_NAMES,
          (name) => this.modelQuerySource(name),
+         // An exported named query's own base may be off the caller's
+         // surface; its gates apply through the derivation all the same (#1161).
+         (name) => this.allEntryPointGatesBySource.has(name),
       );
       if (!chain.proven) {
          return {
@@ -2264,7 +2271,8 @@ export class QueryGovernor {
       return {
          proven: true,
          gatedBases: chain.terminals.filter(
-            (name) => (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0,
+            (name) =>
+               (this.allEntryPointGatesBySource.get(name)?.length ?? 0) > 0,
          ),
       };
    }
@@ -2405,6 +2413,19 @@ export class QueryGovernor {
          });
       }
       throw new BadRequestError(refusal);
+   }
+
+   /**
+    * Whether the `run:` Malloy executes (the last) in `query` names an
+    * exported named query whose own base is `source`: `run: q -> {…}` compiles
+    * to that base, which may be off the surface (#1161).
+    */
+   public runsExportedQueryOver(source: string, query: string): boolean {
+      const last = extractRunTargets(query).at(-1);
+      if (!last || last.connectionCall || !this.isCuratedQuery(last.name)) {
+         return false;
+      }
+      return this.modelQuerySource(last.name) === source;
    }
 
    private modelQuerySource(name: string): string | undefined {

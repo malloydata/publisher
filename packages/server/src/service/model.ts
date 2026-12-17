@@ -2286,6 +2286,14 @@ export class Model {
             this.derivesFromCurated(compiledSource, query, derivationContext)
          )
             return;
+         // `run: q -> {…}` over an exported named query compiles to the
+         // query's own base, which may be hidden: running the query further is
+         // admitted as running it is (#1161). The base's gates still apply.
+         if (
+            query &&
+            this.governor.runsExportedQueryOver(compiledSource, query)
+         )
+            return;
       }
       throw this.notQueryable(
          "Query target is not queryable.",

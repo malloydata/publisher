@@ -6,8 +6,9 @@
  * boundary (#1161, changed in 0.27.0), as the named query itself does, and
  * every gate on the source behind the query still applies to it:
  * `#(authorize)` and `#(access_filter)` follow the named query back to its
- * base and read the caller's givens. When that base is hidden, a gate on it
- * cannot be applied through the derivation, so the query is denied.
+ * base and read the caller's givens, whether or not that base is exported.
+ * `run: q -> {…}` is admitted the same way. Gates follow the derivation, never
+ * a join: a join still cannot reach a source the surface hides.
  *
  * `base.malloy` declares the gated sources and a named query over each; the
  * root `index.malloy` is the surface and exports the queries, with or without
@@ -15,7 +16,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
-import { NotQueryableError } from "../errors";
+import { NotQueryableError, QueryCompileError } from "../errors";
 import { expectAccessDenied } from "../test_helpers/authorize_fixture";
 import { GIVENS_FLAG, inlineRows } from "../test_helpers/gate_shape_fixtures";
 import {
@@ -46,6 +47,20 @@ query: cust_q is customers -> { group_by: id, org_id }
 source: accounts is ${ROWS} extend { measure: n is count() }
 
 query: acct_q is accounts -> { group_by: id, org_id }
+`;
+
+// A gated model whose surface exports only the named queries: the sources
+// behind them are hidden. `plain` is ungated; `slim_q` drops the filter field.
+const HIDDEN_BASES = `${BASE}
+#(access_filter) org_id = $ORG
+source: filtered is ${ROWS}
+
+query: filt_q is filtered -> { group_by: id, org_id }
+query: slim_q is filtered -> { group_by: id }
+
+source: plain is ${ROWS}
+
+query: plain_q is plain -> { group_by: id, org_id }
 `;
 
 const PLAIN = `source: plain is ${ROWS}
@@ -125,28 +140,88 @@ describe("a source derived from an exported named query, its base exported too",
    });
 });
 
-describe("a source derived from an exported named query over a hidden source", () => {
+describe("an exported named query over a hidden source, run further", () => {
    let temp: LoadedTempPackage | undefined;
    beforeAll(async () => {
-      temp = await loadTempPackage(packageExporting("cust_q, acct_q"), {
-         prefix: "publisher-nqd-",
-      });
+      temp = await loadTempPackage(
+         packageExporting(
+            "cust_q, acct_q, filt_q, slim_q, plain_q",
+            HIDDEN_BASES,
+         ),
+         { prefix: "publisher-nqd-" },
+      );
    });
    afterAll(async () => {
       await temp?.cleanup();
    });
    const run = runner(() => temp);
+   const further = (query: string) =>
+      `run: ${query} -> { group_by: id order_by: id }`;
 
-   it("fails closed on a gate on the hidden base: 403, never its rows", async () => {
-      // A gate on a source no file publishes has nothing published to land on
-      // through the query, so it cannot be applied and the query is denied
-      // rather than run ungated: #(authorize) and #(access_filter) alike, and
-      // whatever the caller's givens. The boundary admitted it: the refusal
-      // is the gate's 403, not the boundary's 404.
-      for (const query of ["acct_q", "cust_q"]) {
-         await expectAccessDenied(run(derived(query), ANALYST("o1")));
-         await expectAccessDenied(run(derived(query), {}));
+   it("keeps the hidden base's #(access_filter): the given scopes the rows", async () => {
+      for (const shape of [derived, further]) {
+         expect(await run(shape("filt_q"), ANALYST("o1"))).toEqual([
+            { id: 1 },
+            { id: 2 },
+         ]);
+         expect(await run(shape("cust_q"), ANALYST("o2"))).toEqual([{ id: 3 }]);
       }
+   });
+
+   it("keeps the hidden base's #(authorize): a caller without the role is denied", async () => {
+      for (const shape of [derived, further]) {
+         expect(await run(shape("acct_q"), ANALYST("o1"))).toHaveLength(3);
+         await expectAccessDenied(
+            run(shape("acct_q"), { ORG: "o1", ROLES: ["viewer"] }),
+         );
+      }
+   });
+
+   it("keeps the hidden base's givens required: a caller who supplies none is denied", async () => {
+      for (const shape of [derived, further]) {
+         await expectAccessDenied(run(shape("cust_q"), {}));
+         await expectAccessDenied(run(shape("acct_q"), {}));
+      }
+   });
+
+   it("admits an ungated hidden base in a gated model, with no givens", async () => {
+      for (const shape of [derived, further]) {
+         expect(await run(shape("plain_q"), {})).toEqual([
+            { id: 1 },
+            { id: 2 },
+            { id: 3 },
+         ]);
+      }
+   });
+
+   it("filters on the base, so a relabelled output column cannot choose the rows", async () => {
+      const relabelled = `query: lbl is filt_q -> { group_by: id, org_id is 'o2' }
+source: b is lbl extend {}
+run: b -> { group_by: id order_by: id }`;
+      expect(await run(relabelled, ANALYST("o1"))).toEqual([
+         { id: 1 },
+         { id: 2 },
+      ]);
+   });
+
+   it("denies a derivation whose output drops the access-filter field", async () => {
+      // The filter has no field to land on in the derived source, so it is
+      // refused rather than run unfiltered.
+      await expectAccessDenied(run(derived("slim_q"), ANALYST("o1")));
+   });
+
+   it("never lets a join reach the hidden source", async () => {
+      const err = await rejection(
+         run(
+            `source: b is plain_q extend { join_one: f is filtered on f.id = id }
+run: b -> { group_by: f.org_id }`,
+            ANALYST("o1"),
+         ),
+      );
+      // Query text compiles against the published surface, where the hidden
+      // source is no name at all.
+      expect(err).toBeInstanceOf(QueryCompileError);
+      expect(String(err)).toContain("undefined object 'filtered'");
    });
 });
 
