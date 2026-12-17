@@ -79,10 +79,10 @@ the full note for each change.
 - **Startup warnings.** Start 0.26.x with the configuration you will upgrade (the same flags,
   variables and `publisher.config.json`) and read its startup warnings. Do it on a copy of the
   server root, or with `initializeStorage` off: it is a real start. Each warning fails startup in
-  0.27.0, except a deprecated name's (`… is deprecated`), a removed setting's (`… is ignored: …
-was removed` or `… is deprecated, replaced by …`), and an unknown key that starts with `$`, which
-  0.27.0 no longer reads. 0.27.0 prints every failure at once under `PUBLISHER_INIT_FAILED`, except
-  that a `publisher.config.json` it cannot parse is reported alone, and the rest after it is fixed.
+  0.27.0 but three: a deprecated name's, a removed setting's (it says the setting was removed or is
+  replaced), and an unknown key that starts with `$`, which 0.27.0 no longer reads. 0.27.0 prints
+  every failure at once under `PUBLISHER_INIT_FAILED`, except that a `publisher.config.json` it
+  cannot parse is reported alone, and the rest after it is fixed.
 - **Keep what each refused value did.** Fix a refused boolean by writing the value 0.26.x read it
   as, not by moving its text to another name, and remove a key the file never read rather than
   moving it to a variable. Then check the effective freeze, storage reset and proxy settings in the
