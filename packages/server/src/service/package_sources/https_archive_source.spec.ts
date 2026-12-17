@@ -294,9 +294,9 @@ describe("an https .zip location", () => {
       })) as unknown as typeof simpleGit;
       const s = sources(git);
       for (const location of [
-         `https://www.github.com/owner/repo?x=${SECRET}`,
+         `https://notgithub.com/owner/repo?x=${SECRET}`,
          `https://mirror.example.test/github.com/owner/repo?x=${SECRET}`,
-         `https://user:${SECRET}@www.github.com/owner/repo?ref=v1`,
+         `https://user:${SECRET}@notgithub.com/owner/repo?ref=v1`,
       ]) {
          const error = await failure(
             s.fetchForPublish("env", "p", location, path.join(root, "gh")),
@@ -826,6 +826,7 @@ describe("an https .zip location", () => {
       for (const location of [
          "https://GitHub.com/o/r",
          "https://github.com:443/o/r",
+         "https://www.github.com/o/r",
          "git@GitHub.com:o/r",
       ]) {
          await sources(git).fetchForPublish(
@@ -835,7 +836,7 @@ describe("an https .zip location", () => {
             path.join(root, "p"),
          );
       }
-      expect(cloned).toEqual(Array(3).fill("https://github.com/o/r"));
+      expect(cloned).toEqual(Array(4).fill("https://github.com/o/r"));
    });
 
    it("logs the location without its query across a successful install", async () => {

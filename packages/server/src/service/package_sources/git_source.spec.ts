@@ -317,6 +317,7 @@ describe("assertNoGitHubQuery", () => {
       for (const location of [
          "HTTPS://GitHub.com/owner/repo?ref=v1.2",
          "https://GITHUB.COM/owner/repo/tree/main?x=1",
+         "https://www.github.com/owner/repo?ref=v1.2",
          "git@GitHub.com:owner/repo?ref=v1.2",
       ]) {
          expect(() => assertNoGitHubQuery(location), location).toThrow(

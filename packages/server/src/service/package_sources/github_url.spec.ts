@@ -41,6 +41,8 @@ describe("one rule for a GitHub location's host", () => {
       "https://GitHub.com/o/r",
       "https://github.com./o/r",
       "https://GITHUB.COM.:443/o/r",
+      "https://www.github.com/o/r",
+      "https://WWW.GitHub.com.:443/o/r",
    ])("%s is a GitHub location that parses and clones", (location) => {
       expect(isGitHubURL(location)).toBe(true);
       expect(parseGitHubUrl(location)).toMatchObject({
@@ -70,7 +72,10 @@ describe("one rule for a GitHub location's host", () => {
       "https://github.com.evil.test/o/r",
       "https://evil.test/github.com/o/r",
       "https://github.com:8443/o/r",
+      "https://www.www.github.com/o/r",
+      "https://ww.github.com/o/r",
       "git@gitlab.com:o/r",
+      "git@www.github.com:o/r",
       "ssh://git@github.com:o/r",
       "github.com/o/r",
    ])(

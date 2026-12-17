@@ -4,8 +4,8 @@
 /**
  * The one host rule for a GitHub location, which every reader of one applies:
  * `git@github.com:` in any case, or an https URL whose parsed host is
- * github.com (any case, one trailing dot) at port 443 or none. Userinfo is
- * reported, not judged: a location that names a user is a signed download,
+ * github.com or www.github.com (any case, one trailing dot) at port 443 or none.
+ * Userinfo is reported, not judged: a location that names a user is a signed download,
  * which an archive is read as.
  */
 export function gitHubHost(
@@ -16,7 +16,7 @@ export function gitHubHost(
       const url = new URL(location.replace(/[\t\n\r]/g, ""));
       if (
          url.protocol === "https:" &&
-         url.hostname.replace(/\.$/, "") === "github.com" &&
+         /^(?:www\.)?github\.com$/.test(url.hostname.replace(/\.$/, "")) &&
          url.port === ""
       ) {
          return { userinfo: url.username !== "" || url.password !== "" };
@@ -57,7 +57,9 @@ export function parseGitHubUrl(
    if (!gitHubHost(githubUrl)) return null;
    // HTTPS: https://github.com/owner/repo/tree/branch/subdir, as redacted (no userinfo).
    const httpsMatch =
-      /^https:\/\/github\.com\.?(?::443)?\/([^/]+)\/([^/]+)/i.exec(githubUrl);
+      /^https:\/\/(?:www\.)?github\.com\.?(?::443)?\/([^/]+)\/([^/]+)/i.exec(
+         githubUrl,
+      );
    if (httpsMatch) {
       const afterRepo = githubUrl.slice(httpsMatch[0].length);
       return {
@@ -113,7 +115,7 @@ export function parseGitHubUrl(
  */
 export function gitHubTreeRef(location: string): string | undefined {
    const match =
-      /^https:\/\/github\.com\.?(?::443)?\/[^/]+\/[^/]+\/tree\/([^/]+)/i.exec(
+      /^https:\/\/(?:www\.)?github\.com\.?(?::443)?\/[^/]+\/[^/]+\/tree\/([^/]+)/i.exec(
          location,
       );
    return match ? match[1] : undefined;
