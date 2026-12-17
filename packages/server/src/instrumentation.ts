@@ -69,16 +69,9 @@ const DISCARD_SPANS: SpanProcessor = {
    shutdown: () => Promise.resolve(),
 };
 
-function instrument() {
-   if (slot[SDK_SLOT]) return;
-   const otelCollectorUrl = externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT");
-
-   const prometheusExporter = new PrometheusExporter({
-      preventServerStart: true,
-   });
-
-   // The auto set already includes Express; a second instance would patch it twice.
-   const instrumentations = [
+/** The instrumentations the SDK registers: the auto set (which already includes Express; a second instance would patch it twice), with a download's signed URL kept out of its spans. */
+export function autoInstrumentations() {
+   return [
       getNodeAutoInstrumentations({
          "@opentelemetry/instrumentation-express": {
             ignoreLayersType: [ExpressLayerType.MIDDLEWARE],
@@ -93,6 +86,17 @@ function instrument() {
          },
       }),
    ];
+}
+
+function instrument() {
+   if (slot[SDK_SLOT]) return;
+   const otelCollectorUrl = externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT");
+
+   const prometheusExporter = new PrometheusExporter({
+      preventServerStart: true,
+   });
+
+   const instrumentations = autoInstrumentations();
 
    // Both lists are always passed, empty or not: given none, the SDK builds
    // its own OTLP exporters, aimed at localhost:4318. The span list is never
