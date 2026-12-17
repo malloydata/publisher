@@ -19,6 +19,7 @@ import type {
    PackageLookup,
 } from "../service/environment_ports";
 import type { Package } from "../service/package";
+import { refuseUnderSimulation } from "../service/simulation";
 import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
 import {
@@ -172,6 +173,8 @@ export class VersionController {
             ? undefined
             : parseBindingRecord(recorded, "`bindingRecord`");
       const { versions, environment } = await this.service(environmentName);
+      // Refused ahead of the lookup below, as the service refuses it ahead of its own.
+      refuseUnderSimulation("binding a version's manifest");
       // Read before anything is bound: a failed bind may not have put its row
       // back (VersionService.setManifest logs a failed restore and goes on).
       const recordedRow = await versions.getVersion(packageName, version);

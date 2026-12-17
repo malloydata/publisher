@@ -28,6 +28,7 @@ import type {
    VersionContractStore,
 } from "../storage/DatabaseInterface";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
+import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {
@@ -223,5 +224,27 @@ describe("a PUT that names the recorded https manifest again with more than an e
             }),
          ),
       ).toEqual({ status: 200 });
+   });
+});
+
+describe("a PUT under simulated materialization", () => {
+   it("is refused with 409 SIMULATION_ACTIVE before the version is looked up, a version that does not exist included", async () => {
+      const { controller } = await bound(false);
+      const { restore } = installSettings({
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+      });
+      try {
+         const refused = await controller()
+            .setManifest("testEnv", PKG, "9.9.9", {
+               manifestLocation: MANIFEST,
+            })
+            .catch((error: unknown) => answer(error));
+         expect(refused).toMatchObject({
+            status: 409,
+            json: { reason: "SIMULATION_ACTIVE" },
+         });
+      } finally {
+         restore();
+      }
    });
 });
