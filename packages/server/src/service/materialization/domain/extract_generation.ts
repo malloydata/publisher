@@ -407,8 +407,10 @@ export const readsUpstream = (
  * an upstream, {@link readsUpstream}) writes a full generation. Whether the
  * prior is still the table's head is the build's check, inside its
  * transaction. A full generation of an incremental extract says why
- * (`reason`); `notHead` says a prior generation exists that is no longer its
- * table's head, so it was not offered.
+ * (`reason`): a prior whose table the destination no longer holds is
+ * `base_snapshot_missing`, checked before `notHead` (the prior is no longer
+ * its table's head, or a newer generation is tagged), `head_mismatch`, since
+ * a table that is gone has no head to read.
  */
 export function autoMode(
    planned: PlannedExtract,
@@ -426,15 +428,11 @@ export function autoMode(
       return { mode: "full", reason: "upstream_generation_skipped" };
    }
    if (options.reseed) return { mode: "full", reason: "forced" };
-   if (!prior) {
-      return {
-         mode: "full",
-         reason: options.notHead ? "head_mismatch" : "no_boundary",
-      };
-   }
+   if (!prior) return { mode: "full", reason: "no_boundary" };
    if (!options.tableHeld(prior.table)) {
       return { mode: "full", reason: "base_snapshot_missing" };
    }
+   if (options.notHead) return { mode: "full", reason: "head_mismatch" };
    return { mode: "incremental", base: prior.generation };
 }
 

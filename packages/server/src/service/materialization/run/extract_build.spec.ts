@@ -1156,6 +1156,22 @@ describe("a standalone run's extract orders", () => {
          },
       );
       expect(reseeded.fullReason).toBe("forced");
+      // A prior generation whose table the destination no longer lists:
+      // base_snapshot_missing, not head_mismatch (its head cannot be read).
+      await lake.query(`DROP TABLE "lake"."main"."${ADDRESS}__g1"`);
+      const [missing] = await autoExtractOrders(
+         [p],
+         { [ADDRESS]: g1 },
+         {
+            environment: context(() => ROWS).environment,
+            runId: "run",
+            reseed: false,
+         },
+      );
+      expect([missing.mode, missing.fullReason]).toEqual([
+         "full",
+         "base_snapshot_missing",
+      ]);
    });
 
    it("numbers past a generation the catalog tags, in full, when the run's records do not know it", async () => {

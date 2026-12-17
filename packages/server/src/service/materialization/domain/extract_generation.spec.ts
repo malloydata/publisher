@@ -489,10 +489,18 @@ describe("a standalone run's generation", () => {
          reason: "no_boundary",
       });
       // A prior generation the destination's head moved past.
-      expect(autoMode(inc, undefined, { ...held, notHead: true })).toEqual({
+      expect(autoMode(inc, prior, { ...held, notHead: true })).toEqual({
          mode: "full",
          reason: "head_mismatch",
       });
+      // One whose table is gone: no head to read, so never head_mismatch.
+      expect(
+         autoMode(inc, prior, {
+            reseed: false,
+            tableHeld: () => false,
+            notHead: true,
+         }),
+      ).toEqual({ mode: "full", reason: "base_snapshot_missing" });
       expect(autoMode(inc, prior, { ...held, reseed: true })).toEqual({
          mode: "full",
          reason: "forced",

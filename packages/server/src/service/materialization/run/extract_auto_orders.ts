@@ -115,10 +115,10 @@ export async function autoExtractOrders(
          mine[0] !== undefined &&
          head === mine[0].snapshot &&
          !tagged.some((t) => t.generation > mine[0].generation);
-      const mode = autoMode(p, extendable ? mine[0] : undefined, {
+      const mode = autoMode(p, mine[0], {
          reseed: context.reseed,
          tableHeld: (table) => listed.includes(table),
-         notHead: mine[0] !== undefined && !extendable,
+         notHead: !extendable,
       });
       const upstreamEntries: Record<string, EchoedGeneration> = {};
       for (const target of p.upstreams) {
