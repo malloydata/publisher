@@ -795,6 +795,8 @@ export class CatalogAdmin {
             // before the statement it guards, as a load checks its table lock
             // before its commit.
             await assertHeld();
+            // A sync or destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
+            this.refuseDestinationSchema(name, schema);
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );

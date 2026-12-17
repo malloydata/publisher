@@ -293,6 +293,52 @@ describe("a storage destination's schema", () => {
       ).toBeUndefined();
    });
 
+   it("is refused again, with the schema's lock held, to a schema drop for a sync declared since the request was admitted", async () => {
+      const environment: StubEnvironment = {
+         name: "prod",
+         destinations: [],
+         syncSchemas: [],
+      };
+      const a = adminOver([environment]);
+      const sent: string[] = [];
+      const internals = a as unknown as Record<string, unknown>;
+      // The sync is declared as the lock is confirmed held, after the admission check passed.
+      const locked = spyOn(
+         internals,
+         "withSchemaLock" as never,
+      ).mockImplementation(((
+         _c: string,
+         _s: string,
+         fn: (held: () => Promise<void>) => unknown,
+      ) =>
+         fn(async () => {
+            environment.syncSchemas = ["shop"];
+         })) as never);
+      const attached = spyOn(
+         internals,
+         "withAttached" as never,
+      ).mockImplementation(((
+         _n: string,
+         _m: string,
+         fn: (s: unknown) => unknown,
+      ) =>
+         fn({
+            runSQL: async (sql: string) => {
+               sent.push(sql);
+            },
+         })) as never);
+      try {
+         expect(await refusalOf(() => a.deleteSchema("c", "shop"))).toEqual([
+            409,
+            "SCHEMA_IS_DESTINATION",
+         ]);
+         expect(sent).toEqual([]);
+      } finally {
+         locked.mockRestore();
+         attached.mockRestore();
+      }
+   });
+
    it("is refused as the target of a define, as of a copy", async () => {
       const a = adminOver([
          {
