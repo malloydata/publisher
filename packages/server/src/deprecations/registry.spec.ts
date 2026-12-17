@@ -115,6 +115,8 @@ function unrecordedLabels(
          }
          const literal = `"${escape(use.feature)}"`;
          const inCall = new RegExp(`${RECORDING_CALL}[^;]{0,240}?${literal}`);
+         // A known, accepted hole: in a table-driven file (manifest_keys.ts,
+         // lints.ts) any "label" literal passes, not only one in the table.
          const fromTable = new RegExp(`recordDeprecatedUsage\\((?!")[A-Za-z_]`);
          const recorded = sources.some(
             ([, t]) =>
