@@ -471,9 +471,9 @@ describe("a package load's build-plan instruments", () => {
 
    it("publisher_materialization_build_plan_compute_duration_ms: one sample per load, by where it was computed", async () => {
       const { pm, pkg } = await materialization(ONE_PERSIST_SOURCE);
-      expect(await pm.applyLoadBuildPlan(undefined)).toBeNumber();
+      expect(await pm.plan.load(undefined)).toBeNumber();
       const outcome = await computePackageBuildPlan(pkg);
-      await pm.applyLoadBuildPlan({
+      await pm.plan.load({
          ok: true,
          packagePlan: outcome,
          durationMs: 42,
@@ -498,7 +498,7 @@ describe("a package load's build-plan instruments", () => {
    it("publisher_materialization_build_plan_compute_failed_total: a plan the worker failed, its refusals still counted", async () => {
       const { pm } = await materialization(ONE_PERSIST_SOURCE);
       expect(
-         await pm.applyLoadBuildPlan({
+         await pm.plan.load({
             ok: false,
             error: "compile failed",
             durationMs: 5,

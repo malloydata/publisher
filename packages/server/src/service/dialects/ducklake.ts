@@ -46,6 +46,8 @@ import {
 } from "../ducklake_catalog_unavailable";
 import {
    resolveCloudStorageCredentials,
+   type StorageAttachment,
+   validateAzureStorageShape,
    validateS3ProviderShape,
 } from "../gcs_s3_utils";
 import {
@@ -92,25 +94,24 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   DestinationAttachMode,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type DestinationAttachMode,
+   type NamedConnection,
 } from "./types";
 import { runSQLBounded } from "../bounded_sql";
 
-type AttachedDatabase = components["schemas"]["AttachedDatabase"];
+type AttachedDatabase = StorageAttachment;
 
-export const DUCKLAKE: ConnectionDialect = Object.freeze({
+export const DUCKLAKE: ConnectionDialect<"ducklake"> = Object.freeze({
    type: "ducklake",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("ducklake", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateDuckLakeShape,
@@ -191,6 +192,13 @@ function validateDuckLakeShape(
    const storage = connection.ducklakeConnection.storage;
    if (storage?.s3Connection) {
       validateS3ProviderShape(storage.s3Connection, connection.name, origin);
+   }
+   if (storage?.azureConnection) {
+      validateAzureStorageShape(
+         storage.azureConnection,
+         connection.name,
+         origin,
+      );
    }
    // The attach applies the catalog's own sslmode (buildPgConnectionString) and
    // throws on a value it cannot honor, at every query or build. An enum check,
@@ -642,6 +650,9 @@ async function attachDuckLakeWithMode(
    await installAndLoadExtension(connection, "postgres");
    await installAndLoadExtension(connection, "aws");
    await installAndLoadExtension(connection, "httpfs");
+   if (ducklakeConfig.storage?.azureConnection) {
+      await installAndLoadExtension(connection, "azure");
+   }
    if (!ducklakeConfig.catalog?.postgresConnection) {
       throw new Error(
          `PostgreSQL connection configuration is required for DuckLake catalog: ${dbName}`,
@@ -818,6 +829,7 @@ async function storageAttachment(
 ): Promise<AttachedDatabase | undefined> {
    const hasS3 = !!ducklakeConfig.storage?.s3Connection;
    const hasGCS = !!ducklakeConfig.storage?.gcsConnection;
+   const hasAzure = !!ducklakeConfig.storage?.azureConnection;
    if (hasS3) {
       // DuckDB signs an S3 read that no secret matches with a legacy key seeded
       // from the AWS_* environment, which would bypass the scope on the secret
@@ -845,7 +857,13 @@ async function storageAttachment(
              type: "gcs",
              gcsConnection: ducklakeConfig.storage!.gcsConnection,
           }
-        : undefined;
+        : hasAzure
+          ? {
+               name: `${dbName}_storage`,
+               type: "azure_storage",
+               azureStorageConnection: ducklakeConfig.storage!.azureConnection,
+            }
+          : undefined;
    if (storage) {
       resolveCloudStorageCredentials(storage, origin ?? "connection");
    }
@@ -1163,7 +1181,8 @@ async function listTablesForDuckLake(
 /**
  * Why a DuckLake `connection` reaches DuckLake `destination`'s tables
  * (destination_overlap.ts): it names the same catalog database and metadata
- * schema, or its data path overlaps the destination's.
+ * schema (an unset one is {@link DEFAULT_METADATA_SCHEMA}, where DuckLake
+ * keeps it), or its data path overlaps the destination's.
  */
 function ducklakeOverlap(
    connection: ApiConnection,
@@ -1176,7 +1195,8 @@ function ducklakeOverlap(
    if (
       cCatalog !== undefined &&
       cCatalog === catalogKey(d.catalog?.postgresConnection) &&
-      (c.catalog?.metadataSchema ?? "") === (d.catalog?.metadataSchema ?? "")
+      effectiveMetadataSchema(c.catalog?.metadataSchema) ===
+         effectiveMetadataSchema(d.catalog?.metadataSchema)
    ) {
       return {
          reason: "it names the same DuckLake catalog",
@@ -1192,6 +1212,21 @@ function ducklakeOverlap(
       };
    }
    return undefined;
+}
+
+/**
+ * The schema of the catalog database a DuckLake catalog keeps its metadata
+ * in when `metadataSchema` is unset: `public`, whatever the catalog role's
+ * `search_path` names (the attach's own default, not the role's; see
+ * implicit_metadata_schema_postgres.spec.ts).
+ */
+export const DEFAULT_METADATA_SCHEMA = "public";
+
+/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
+export function effectiveMetadataSchema(
+   metadataSchema: string | null | undefined,
+): string {
+   return metadataSchema || DEFAULT_METADATA_SCHEMA;
 }
 
 /** A data path, normalized for a prefix comparison. */

@@ -1127,9 +1127,10 @@ source: s is p extend { dimension: x is id + 1 }
 });
 
 /**
- * A source served through a `#@ persist` base's table votes its own
- * freshness into that table's, unless a source between them opts out with
- * `#@ -persist`: then it reads no stored table, and casts no vote.
+ * A source served through a `#@ persist` base's table folds its own
+ * freshness keys into that table's for one release (freshness v1), unless
+ * a source between them opts out with `#@ -persist`: then it reads no
+ * stored table, and folds nothing.
  */
 describe("freshness served through a #@ persist base, past an opt-out", () => {
    const packages = planPackages();

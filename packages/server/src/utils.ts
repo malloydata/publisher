@@ -235,7 +235,8 @@ export function packageRelativePath(
    filePath: string,
 ): string | undefined {
    const inside = (rel: string) =>
-      rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
+      // A `..` segment, not a name that starts with two dots (`..shared/`).
+      rel !== "" && !stepsOutside(rel)
          ? rel.split(path.sep).join("/")
          : undefined;
    const lexical = inside(

@@ -28,6 +28,7 @@ import {
 } from "../../../storage/DatabaseInterface";
 import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import { MaterializationStatus } from "../domain/types";
 import { VALID_TRANSITIONS } from "./run_status";
 import { errorCodeOf } from "../../../error_code";
@@ -347,6 +348,12 @@ export class RunLifecycle {
          : "";
       return new MaterializationConflictError(
          `Package ${packageName} already has an active materialization${suffix}`,
+         activeId
+            ? {
+                 materializationId: activeId,
+                 ...(activeVersion ? { version: activeVersion } : {}),
+              }
+            : undefined,
       );
    }
 
@@ -382,7 +389,10 @@ export class RunLifecycle {
             // no connection to redact against but can still echo a DSN, so
             // redactSecrets (which needs none) is the floor for log and record,
             // storage paths included: the record is read back by callers.
-            const message = redactSecrets(errMessage(err));
+            // A DuckDB INTERNAL or FATAL error's text is withheld, as a
+            // source's is.
+            const message =
+               withheldFatalMessage(err) ?? redactSecrets(errMessage(err));
             const cancelled = abortController.signal.aborted;
             const next = cancelled ? "CANCELLED" : "FAILED";
             const code = errorCodeOf(err);

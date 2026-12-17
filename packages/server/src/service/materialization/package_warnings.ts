@@ -7,6 +7,7 @@
  * models): one wording per code, read by `Package` through the facade.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
@@ -23,7 +24,15 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
+import {
+   freshnessGateFindings,
+   loadGateText,
+   refusalCodeOf,
+} from "./plan/load_gate_text";
+import type {
+   CheckedMaterialization,
+   FreshnessCheckFinding,
+} from "./plan/freshness_checks";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -36,11 +45,12 @@ import {
    type IncrementalCheck,
    type IncrementalCheckFinding,
 } from "./domain/incremental";
-import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { UnprovenGeneration } from "./domain/incremental";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    type MaterializePlan,
+   viewSubject,
 } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -50,6 +60,7 @@ import type {
    UnreadReason,
 } from "./domain/types";
 import { entryDestination } from "./domain/types";
+import type { IndexFreshnessFact } from "./domain/freshness_facts";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
@@ -59,10 +70,7 @@ import {
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
-import {
-   VERDICT_WARNING_CODES,
-   type ServeVerdict,
-} from "./serve/serve_verdict";
+import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
@@ -109,8 +117,15 @@ export function loadVerdictOfPlan(
       | "modelGateLines"
       | "persistedViews"
       | "persistedQueries"
+      | "freshnessFacts"
    >,
-   judgement: { versionScoped: boolean },
+   judgement: {
+      versionScoped: boolean;
+      /** The package's `materialization`, which the freshness checks read. */
+      materialization?: CheckedMaterialization | null;
+      /** The package's `#(index)` dimensions, which checks 1, 3, 6 and 8 read. */
+      indexes?: readonly IndexFreshnessFact[];
+   },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
       .split("\n")
@@ -118,10 +133,55 @@ export function loadVerdictOfPlan(
    return {
       refusals,
       // A malformed finding is one of the refusals above.
-      warnings: annotationFindingWarnings(
-         outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
-      ),
+      warnings: [
+         ...annotationFindingWarnings(
+            outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
+         ),
+         ...freshnessCheckWarnings(
+            freshnessGateFindings(
+               outcome,
+               judgement.materialization,
+               judgement.indexes ?? [],
+               scheduleGapSeconds,
+            ),
+         ),
+      ],
    };
+}
+
+/**
+ * The longest gap between a cron's firings (check 9), read by the cron
+ * evaluator once per schedule and bound: the scan walks up to 50,000
+ * firings, and the checks run on every package read.
+ */
+export function scheduleGapSeconds(
+   schedule: string,
+   stopAbove?: number,
+): number | undefined {
+   const key = `${schedule}\u0000${stopAbove ?? ""}`;
+   if (scheduleGaps.has(key)) return scheduleGaps.get(key);
+   const gap = new CronEvaluator().longestGapSeconds(schedule, stopAbove);
+   // Bounded: a process sees few schedules, but nothing caps them.
+   if (scheduleGaps.size >= SCHEDULE_GAP_MEMO_SIZE) scheduleGaps.clear();
+   scheduleGaps.set(key, gap);
+   return gap;
+}
+
+/** The memo of {@link scheduleGapSeconds}, by schedule and bound. */
+const scheduleGaps = new Map<string, number | undefined>();
+const SCHEDULE_GAP_MEMO_SIZE = 256;
+
+/** The freshness checks' findings as package warnings, each `warn`. */
+export function freshnessCheckWarnings(
+   findings: readonly FreshnessCheckFinding[],
+): ApiPackageWarning[] {
+   return findings.map((f) => ({
+      ...(f.model ? { model: f.model } : {}),
+      ...(f.subject ? { subject: f.subject } : {}),
+      code: f.code,
+      message: f.message,
+      severity: "warn",
+   }));
 }
 
 /**
@@ -645,9 +705,9 @@ function authoredSubject(
    >,
 ): string {
    const view = persistedViews[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return isPersistedQuerySourceID(sourceID)
-      ? name.replace(/__query$/, "")
+      ? queryNameOfBuildName(name)
       : name;
 }
 
@@ -689,7 +749,7 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? queryNameOfBuildName(table.name)
             : undefined;
       const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view
@@ -844,7 +904,9 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason ? VERDICT_WARNING_CODES[v.reason] : undefined;
+      const code = v.reason
+         ? verdictReasonFacts(v.reason)?.warningCode
+         : undefined;
       if (!code) return [];
       return [
          {
@@ -875,47 +937,40 @@ export function persistencePolicyWarnings(
    // so it must reach the cron rule rather than skip every rule.
    const packageSchedule = metadata.materialization?.schedule ?? null;
    const packageFreshness = metadata.materialization?.freshness ?? null;
-   const scope = metadata.scope ?? "package";
+   // A schedule holds in either scope (freshness design v1,
+   // docs/freshness.md §3.3): a fire rebuilds everything the package builds.
 
-   // A package-level cron is legal only with scope: version.
-   if (packageSchedule !== null && scope !== "version") {
-      warnings.push(
-         `materialization.schedule (cron) in ${PACKAGE_MANIFEST_NAME} requires ` +
-            `"scope": "version": a package-scoped lineage is reused across ` +
-            `versions, so a single per-version cadence is meaningless. Set ` +
-            `"scope": "version", or remove the schedule.`,
-      );
-   }
-
-   // Schedule and freshness are mutually exclusive. The message names where
-   // the freshness is declared: the package's manifest, or a source in a
-   // model file (a refused source's window counts too, R-06).
+   // Schedule and a freshness WINDOW are mutually exclusive: a package uses
+   // one of the two modes (freshness design v1, docs/freshness.md §3.3).
+   // Under a schedule, `freshness.fallback` and `freshness.max` are allowed:
+   // what answers once a table expires, and when, with no default bound. The
+   // message names where the window is declared: the package's manifest, or
+   // a source in a model file (a refused source's window counts too, R-06).
+   // The coded load warning that names every one is
+   // `freshness-schedule-with-window` (plan/freshness_checks.ts).
    if (packageSchedule !== null) {
-      const packageDeclares = !!(
-         packageFreshness &&
-         (packageFreshness.window || packageFreshness.fallback)
-      );
+      const packageDeclares = !!packageFreshness?.window;
       const sourceDeclaring = [
          ...sources,
          ...Object.values(plan?.refusedSources ?? {}),
-      ].find((s) => s.freshness != null);
+      ].find((s) => !!s.freshness?.window);
       if (packageDeclares) {
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive in ` +
-               `${PACKAGE_MANIFEST_NAME}: declare either a schedule (power tier) ` +
-               `or freshness (objective tier), never both.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive in ${PACKAGE_MANIFEST_NAME}: declare either a ` +
+               `schedule or a window, never both.`,
          );
       } else if (sourceDeclaring) {
          const where = sourceDeclaring.modelPath
             ? ` in ${sourceDeclaring.modelPath}`
             : "";
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive: ` +
-               `${PACKAGE_MANIFEST_NAME} sets materialization.schedule, and ` +
-               `source '${sourceDeclaring.name}'${where} declares freshness ` +
-               `(on the source or its model file). Declare either a schedule ` +
-               `(power tier) or freshness (objective tier), never both: remove ` +
-               `the schedule, or the source's freshness.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive: ${PACKAGE_MANIFEST_NAME} sets ` +
+               `materialization.schedule, and source ` +
+               `'${sourceDeclaring.name}'${where} declares ` +
+               `freshness.window. Declare either a schedule or a window, ` +
+               `never both: remove the schedule, or the source's window.`,
          );
       }
    }
@@ -1059,6 +1114,16 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 /** The code of the warning for a bound database table the bind could not read. */
 const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
+/** The longest read error a `database-table-unreadable` warning quotes. */
+const UNREAD_DETAIL_MAX = 300;
+
+/** `detail`'s first line, bounded, as a warning quotes it after its reason. */
+function unreadDetailText(detail: string | undefined): string {
+   const line = detail?.split("\n")[0]?.trim();
+   if (!line) return "";
+   return `: ${line.length > UNREAD_DETAIL_MAX ? `${line.slice(0, UNREAD_DETAIL_MAX - 3)}...` : line}`;
+}
+
 /** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
@@ -1073,23 +1138,30 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 /**
  * One warning per bound table whose columns the bind could not read
  * (`database-table-unreadable`): its sources answer live until a read succeeds.
- * The reason is a fixed class, never the driver's text (the log has that).
- * Named by the table, and by the source a query names (a rollup's base), in
- * the model that declares it; `sourceEntityId` and `sourceName` name the
- * unread table's own source (a rollup's, not its base).
+ * The reason is a fixed class; the message also quotes the read's own
+ * error (`detail`), its connection's secrets already redacted, first line
+ * only and bounded. Named by the table, and by the source a query names (a
+ * rollup's base), in the model that declares it; `sourceEntityId` and
+ * `sourceName` name the unread table's own source (a rollup's, not its
+ * base).
  */
 export function databaseTableUnreadWarnings(
    unread: readonly {
       sourceEntityId: string;
       reason: UnreadReason;
       tableName?: string;
+      /** The read's own error, its connection's secrets redacted. */
+      detail?: string;
    }[],
    plan: BuildPlan | null,
-   retryPending: boolean,
+   /** Whether a retry is pending: for every table, or for the table a source entity names. */
+   retryPending: boolean | ((sourceEntityId: string) => boolean),
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
+   const pending = (id: string) =>
+      typeof retryPending === "boolean" ? retryPending : retryPending(id);
    const sources = Object.values(plan?.sources ?? {});
-   for (const { sourceEntityId, reason, tableName } of unread) {
+   for (const { sourceEntityId, reason, tableName, detail } of unread) {
       const source = sources.find((s) => s.sourceEntityId === sourceEntityId);
       const name = source?.preaggregate?.baseSourceName ?? source?.name;
       const table = source?.preaggregate
@@ -1109,8 +1181,8 @@ export function databaseTableUnreadWarnings(
          ...(source ? { sourceName: source.name } : {}),
          severity: "warn",
          message:
-            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}), so its queries are answered live. ` +
-            (retryPending
+            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
+            (pending(sourceEntityId)
                ? "A retry is pending."
                : "It is read again at the next bind or manifest poll."),
       });

@@ -36,12 +36,16 @@
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { identifier } from "../../malloy_text";
-import {
-   extractTargetFormOf,
-   type PlannedExtract,
-} from "../domain/extract_generation";
+import type { PlannedExtract } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
+import {
+   BIGINT_MAX,
+   BIGINT_MIN,
+   checkColumn,
+   lostAt,
+   precisionLost,
+} from "./origin_read_checks";
 import { duckdbLiteral, snowflakeIdentifier } from "../../quoting";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -79,10 +83,6 @@ function timestampKind(originType: string): TimestampKind | undefined {
 /** The epoch microseconds of the first and last instants the copy holds. */
 const FIRST_US = "-62135596800000000";
 const LAST_US = "253402300799999999";
-
-/** The signed 64-bit range a BIGINT holds. */
-const BIGINT_MIN = "-9223372036854775808";
-const BIGINT_MAX = "9223372036854775807";
 
 /** A check over one column, and what its flag means. */
 type Check = {
@@ -182,8 +182,8 @@ export function snowflakeOriginRead(
          if (c.duckdbType === "BIGINT" && widerThanBigint(c.originType)) {
             const i = checks.length;
             checks.push({
-               check: `__publisher_bigint_${i}`,
-               witness: `__publisher_bigint_value_${i}`,
+               check: checkColumn("bigint", i),
+               witness: checkColumn("bigint_value", i),
                column: c.name,
                kind: "NUMBER",
                flags: "bigint_range",
@@ -193,16 +193,16 @@ export function snowflakeOriginRead(
       }
       const i = checks.length;
       checks.push({
-         check: `__publisher_sub_us_${i}`,
-         witness: `__publisher_sub_us_value_${i}`,
+         check: checkColumn("sub_us", i),
+         witness: checkColumn("sub_us_value", i),
          column: c.name,
          kind,
          flags: "sub_microsecond",
       });
       if (kind === "TIMESTAMP_TZ") {
          checks.push({
-            check: `__publisher_range_${i}`,
-            witness: `__publisher_range_value_${i}`,
+            check: checkColumn("range", i),
+            witness: checkColumn("range_value", i),
             column: c.name,
             kind,
             flags: "out_of_range",
@@ -254,9 +254,8 @@ export function snowflakeOriginRead(
             .join(", ")}) ${fromSubselect(relation, "__snowflake")}`,
       findings: (row) =>
          checks.flatMap((k) => {
-            const v = row[k.check];
-            if (v === null || v === undefined || Number(v) !== 0) return [];
-            return [finding(planned, label, k, String(row[k.witness] ?? ""))];
+            if (!lostAt(row[k.check])) return [];
+            return [finding(planned, k, String(row[k.witness] ?? ""))];
          }),
    };
 }
@@ -303,60 +302,35 @@ function stored(
  */
 function finding(
    planned: PlannedExtract,
-   label: string,
    check: Check,
    witness: string,
 ): ExtractFinding {
    const m = /^(\S+) (.*)$/s.exec(witness);
    const originType = m ? m[1].replace(/\[[^\]]*\]$/, "") : check.kind;
    const value = m ? m[2] : witness;
-   const target = extractTargetFormOf(planned);
-   const location = {
-      file: planned.modelPath,
-      line: planned.line,
-      ...target,
-      column: check.column,
-   };
+   const lost = (what: string, why: string) =>
+      precisionLost(planned, { column: check.column, value, what, why });
    if (check.flags === "bigint_range") {
-      return {
-         code: "extract-precision-lost",
-         severity: "error",
-         location,
-         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} past the signed 64-bit range; the extract stores it as a BIGINT`,
-         why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
-         fix: [],
-      };
+      return lost(
+         `a ${originType} past the signed 64-bit range; the extract stores it as a BIGINT`,
+         "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
+      );
    }
    if (check.flags === "out_of_range") {
-      return {
-         code: "extract-precision-lost",
-         severity: "error",
-         location,
-         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`,
-         why: "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
-         fix: [],
-      };
+      return lost(
+         `a ${originType} whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`,
+         "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
+      );
    }
    const kind = timestampKind(originType) ?? check.kind;
-   return {
-      code: "extract-precision-lost",
-      severity: "error",
-      location,
-      message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+   return precisionLost(planned, {
+      column: check.column,
+      value,
+      what: `a ${originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
       why: "an extract must hold every value exactly, and its timestamps hold microseconds",
-      fix: [
-         {
-            requiresConfirmation: true,
-            note: "truncates to the microsecond at the origin",
-            edits: [
-               {
-                  kind: "set_query_column",
-                  ...target,
-                  column: check.column,
-                  expression: `${identifier(check.column)}::"${kind}(6)"`,
-               },
-            ],
-         },
-      ],
-   };
+      fix: {
+         note: "truncates to the microsecond at the origin",
+         expression: `${identifier(check.column)}::"${kind}(6)"`,
+      },
+   });
 }

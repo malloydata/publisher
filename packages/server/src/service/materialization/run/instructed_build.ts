@@ -25,7 +25,7 @@ import {
    parseContract,
 } from "../domain/column_contract";
 import { packageRelativeSourceID } from "../text/read_text";
-import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
+import { assertPairLeafKeysPassed, pairLeafReliance } from "./pair_leaf_gate";
 import {
    instructedTable,
    placedLeafKey,
@@ -55,6 +55,7 @@ import { assertManagedWriteResolvable } from "./managed_build";
 import type { ParentKeyCheck } from "../domain/table_plans";
 import {
    rollupKeyCheckOf,
+   overStoredSource,
    rollupKeyChecksRun,
    rollupStoredBaseIDs,
 } from "./rollup_key_checks";
@@ -131,10 +132,12 @@ import {
    HostSuppliedWrongTierError,
    manifestExcludingStorage,
    manifestForCompiler,
-   upstreamEntryIsCurrent,
    refuseUnprovenUpstreams,
-   wrongTierDetail,
 } from "./build_upstreams";
+import {
+   resolveUpstream,
+   unusableEntryDetail,
+} from "../domain/build_resolution";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
 import { packageOwner } from "./table_mark_sql";
@@ -1111,14 +1114,11 @@ export class InstructedBuild {
             );
          }
 
-         // A view or query over a pair table relies on the leaf key check
-         // its upstream's table recorded: refused before anything is
-         // written when it failed or is not recorded (pair_leaf_gate.ts).
-         if (overStoredUpstreams) {
-            assertPairLeafKeysOfUpstream(run, persistSource);
-         }
-         // So does an extension table over a pair-table parent.
-         assertPairLeafKeysOfParent(run, persistSource);
+         // A view or query over a pair table, and an extension table over
+         // a pair-table parent, rely on the leaf key check that table
+         // recorded: refused before anything is written when it failed or
+         // is not recorded (pair_leaf_gate.ts).
+         assertPairLeafKeys(run, persistSource);
 
          // An inlined join_one must match at most one row: checked on
          // the source's own connection before anything is written.
@@ -2175,8 +2175,8 @@ function baseFreshEnough(
 /**
  * Why a rollup the plan built over its base's table cannot read the table
  * the run holds for it, or undefined when it can: none is built in this run
- * or carried into it, it is not a current warehouse table
- * ({@link upstreamEntryIsCurrent}), or, with a declared window, it is of
+ * or carried into it, it is not a warehouse table the build may read
+ * (`resolveUpstream`), or, with a declared window, it is of
  * unknown age or past it ({@link baseFreshEnough}). A host's reference that
  * is not current is refused as the host's (HostSuppliedWrongTierError).
  */
@@ -2201,10 +2201,9 @@ function rollupBaseUnusable(
          addressBySourceId: { [baseAddress]: baseAddress },
       },
    );
-   if (
-      entryDestination(baseEntry) ||
-      !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)
-   ) {
+   // The base's entry, resolved once for this build.
+   const resolution = resolveUpstream(baseAddress, baseEntry, run.planFacts);
+   if (resolution.state === "refused") {
       // A host's reference the build cannot use: the host must change it.
       if (
          run.planFacts.hostInstructed &&
@@ -2213,10 +2212,11 @@ function rollupBaseUnusable(
          throw new HostSuppliedWrongTierError(sourceName, [
             {
                name: baseName,
-               detail: wrongTierDetail(
+               detail: unusableEntryDetail(
                   baseName,
                   baseAddress,
                   baseEntry,
+                  resolution,
                   run.planFacts,
                ),
             },
@@ -2273,108 +2273,73 @@ function overStoredUpstreamSource(
    run: InstructedRun,
    persistSource: PersistSource,
 ): PersistSource | undefined {
-   const table = run.compiled.tables[persistSource.sourceID];
-   if (table?.kind !== "view" || !table.overStoredBase) return undefined;
-   return table.overStoredBase.source;
+   return run.compiled.tables[persistSource.sourceID]?.kind === "view"
+      ? overStoredSource(run.compiled, persistSource.sourceID)
+      : undefined;
 }
 
 /**
- * Refuse a view or query planned over a pair table with its join put back
- * (`OverStoredBase.pairLeafKeys`) unless the upstream's current entry in the
- * run records each leaf key check it relies on as passed
- * ({@link assertPairLeafKeysPassed}). A view over any other table passes.
+ * Refuse a build over a pair table read with its join put back
+ * ({@link pairLeafReliance}: a view or query re-rooted onto one, an
+ * extension table over a pair parent) unless the pair table's current entry
+ * in the run records each leaf key check it relies on as passed
+ * ({@link assertPairLeafKeysPassed}). A parent whose bound contract the plan
+ * found failing (`unusableUpstream`) is judged by it only when this run did
+ * not rebuild the parent's table: the extension is then refused
+ * (`upstream_table_unusable`), never attempted, so that table never fails it
+ * twice. A parent rebuilt in this run is judged by its fresh contract
+ * instead.
  */
-function assertPairLeafKeysOfUpstream(
+function assertPairLeafKeys(
    run: InstructedRun,
    persistSource: PersistSource,
 ): void {
    const { compiled } = run;
    const table = compiled.tables[persistSource.sourceID];
-   if (table?.kind !== "view" || !table.overStoredBase?.pairLeafKeys) return;
-   const { pairLeafKeys, rerootedSourceID } = table.overStoredBase;
-   const upstream =
-      rerootedSourceID === undefined
-         ? undefined
-         : compiled.tables[rerootedSourceID];
-   let entry: ManifestEntry | undefined;
-   if (upstream) {
-      try {
-         entry =
-            run.entries[
-               plannedAddressOf(
-                  compiled,
-                  rerootedSourceID!,
-                  upstream.source,
-                  upstream.target,
-               )
-            ];
-      } catch {
-         entry = undefined;
+   for (const upstream of pairLeafReliance(
+      compiled.tables,
+      persistSource.sourceID,
+   )) {
+      const plan =
+         upstream.sourceID === undefined
+            ? undefined
+            : compiled.tables[upstream.sourceID];
+      let entry: ManifestEntry | undefined;
+      if (plan) {
+         try {
+            entry =
+               run.entries[
+                  plannedAddressOf(
+                     compiled,
+                     upstream.sourceID!,
+                     plan.source,
+                     plan.target,
+                  )
+               ];
+         } catch {
+            entry = undefined;
+         }
       }
-   }
-   assertPairLeafKeysPassed(
-      persistSource.name,
-      upstream?.source.name ?? rerootedSourceID ?? "its upstream",
-      pairLeafKeys,
-      entry,
-   );
-}
-
-/**
- * Refuse an extension table whose parent is a pair table
- * (`buildsOver.mode.pair`, read back with its join put back) unless the
- * parent's current entry in the run records each leaf key check the re-root
- * relies on as passed ({@link assertPairLeafKeysPassed}). A parent whose
- * bound contract the plan found failing (`unusableUpstream`) is judged by it
- * only when this run did not rebuild the parent's table: the extension is
- * then refused (`upstream_table_unusable`), never attempted, so that table
- * never fails it twice. A parent rebuilt in this run is judged by its fresh
- * contract instead.
- */
-function assertPairLeafKeysOfParent(
-   run: InstructedRun,
-   persistSource: PersistSource,
-): void {
-   const { compiled } = run;
-   const over =
-      compiled.tables[persistSource.sourceID]?.materialize?.buildsOver;
-   if (!over?.mode.pair) return;
-   const parent = compiled.tables[over.sourceID];
-   let entry: ManifestEntry | undefined;
-   if (parent) {
-      try {
-         entry =
-            run.entries[
-               plannedAddressOf(
-                  compiled,
-                  over.sourceID,
-                  parent.source,
-                  parent.target,
-               )
-            ];
-      } catch {
-         entry = undefined;
+      if (
+         upstream.parent &&
+         table?.unusableUpstream &&
+         table.unusableUnlessParentRebuilt &&
+         !(entry && run.builtAddresses.has(entry.sourceEntityId))
+      ) {
+         throw new MaterializationEligibilityError({
+            reason: "upstream_table_unusable",
+            message:
+               `'${persistSource.name}' is not built: ${table.unusableUpstream}; ` +
+               `a downstream is never built by recomputing its upstreams from raw`,
+         });
       }
+      assertPairLeafKeysPassed(
+         persistSource.name,
+         upstream.name,
+         upstream.leafKeys,
+         entry,
+      );
    }
-   const table = compiled.tables[persistSource.sourceID];
-   if (
-      table?.unusableUpstream &&
-      table.unusableUnlessParentRebuilt &&
-      !(entry && run.builtAddresses.has(entry.sourceEntityId))
-   ) {
-      throw new MaterializationEligibilityError({
-         reason: "upstream_table_unusable",
-         message:
-            `'${persistSource.name}' is not built: ${table.unusableUpstream}; ` +
-            `a downstream is never built by recomputing its upstreams from raw`,
-      });
-   }
-   assertPairLeafKeysPassed(
-      persistSource.name,
-      over.sourceName,
-      over.mode.pair.leafKeys,
-      entry,
-   );
 }
 
 /**
@@ -2519,7 +2484,9 @@ async function readableRollupBase(
 }
 
 /**
- * A built entry with its provenance: `builtAt`, now, and in `builtFrom` each
+ * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
+ * content address it was built at (a bind declines it filed under any other,
+ * `address_moved`), and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2547,6 +2514,7 @@ function withBuiltProvenance(
    return {
       ...rest,
       builtAt: new Date().toISOString(),
+      builtAddress: address,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
    };
 }

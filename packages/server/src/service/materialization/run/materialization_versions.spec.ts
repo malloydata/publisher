@@ -1566,10 +1566,11 @@ describe("memory pressure's unload of an idle version", () => {
          versionId: VersionRef.parse("1.0.0"),
       });
       const mz = pkg.materialization();
-      const bound = spyOn(mz, "hasBoundTableNameManifest").mockReturnValue(
-         true,
-      );
-      const connections = spyOn(mz, "planConnectionNames");
+      const bound = spyOn(
+         mz.binding,
+         "hasBoundTableNameManifest",
+      ).mockReturnValue(true);
+      const connections = spyOn(mz.plan, "connectionNames");
       const old = () =>
          env.versionUnloadCandidates().find((c) => c.versionId === "1.0.0")!;
       try {

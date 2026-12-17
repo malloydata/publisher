@@ -32,9 +32,9 @@
  * made only of files its storage scope reaches, same_catalog_tables.ts), or
  * a base table of the extract schema (this package's own extracts, and any
  * other read by name), never a declared target's name in `main`. An extract it
- * reads must not have been refused at load (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), must have a
+ * reads must not have been refused at load (`SOURCE_REFUSED`, its own `extract-*` finding), must have a
  * generation its manifest entry names and the destination holds
- * (legacy reason `EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
+ * (`load-table-unbuilt`), and that entry's `dataAsOf` must be within its
  * `freshness.max=` (409 `SOURCE_REFUSED`, `load-table-expired`); none of these is ever answered from
  * anywhere else.
  *
@@ -52,6 +52,10 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import {
+   describeTurnedAwayByBroker,
+   markTurnedAwayAs,
+} from "./describe_turned_away";
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
 import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
@@ -81,9 +85,9 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import {
-   pinnedExtractDecisions,
    pinnedExtractEntries,
    pinnedExtractInstant,
+   pinnedRelations,
 } from "./extract_pin";
 import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
@@ -124,6 +128,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connection_type";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,
@@ -135,20 +140,32 @@ import {
    moveTableReferences,
    type TableMove,
 } from "../managed_catalog_scope";
-import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import {
+   type DestinationMove,
+   destinationTablePath,
+} from "../materialization/domain/destination_table_path";
 import {
    entryGeneration,
    generationPrefix,
-   generationTable,
-   namedGeneration,
-   tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import {
    freshnessBoundSeconds,
-   freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import type { RelationEntry } from "../materialization/domain/binding";
+import {
+   dateOf,
+   extractFreshnessFactsOf,
+   generationOf,
+   resolveExtracts,
+   ServedGenerations,
+   type ExtractFreshnessFacts,
+   type ExtractManifestEntry,
+   type ExtractResolution,
+   type ExtractTableFacts,
+   type ServedGeneration,
+} from "../materialization/domain/extract_resolution";
 import {
    extractUnavailableFinding,
    tableExpiredFinding,
@@ -160,7 +177,7 @@ import {
    watermarkType,
 } from "../materialization/domain/watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
-import { isSameCatalog } from "../materialization/domain/same_catalog_build";
+import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
 import {
@@ -257,6 +274,21 @@ import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
 
+/** An extract's declared window and max in seconds, which its expiry is judged by. */
+function freshnessSecondsOf(
+   declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
+): { windowSeconds?: number; maxSeconds?: number } {
+   const facts = extractFreshnessFacts(declaration, undefined);
+   return {
+      ...(facts.freshnessWindowSeconds !== undefined
+         ? { windowSeconds: facts.freshnessWindowSeconds }
+         : {}),
+      ...(facts.freshnessMaxSeconds !== undefined
+         ? { maxSeconds: facts.freshnessMaxSeconds }
+         : {}),
+   };
+}
+
 /**
  * An extract generation's freshness facts, by the one rule every stored
  * table follows (domain/freshness.ts): its declared window, and the bound
@@ -267,12 +299,7 @@ type ApiConnection = components["schemas"]["Connection"];
 export function extractFreshnessFacts(
    declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
    dataAsOf: string | undefined,
-): {
-   dataAsOf?: string;
-   freshnessWindowSeconds?: number;
-   freshnessMaxSeconds?: number;
-   freshnessFallback: "refuse";
-} {
+): ExtractFreshnessFacts {
    return extractFreshnessFactsOf(
       declaration.freshnessWindow !== undefined
          ? freshnessWindowSeconds(declaration.freshnessWindow)
@@ -282,21 +309,6 @@ export function extractFreshnessFacts(
          : undefined,
       dataAsOf,
    );
-}
-
-/** {@link extractFreshnessFacts}, from the declaration's window and max in seconds. */
-function extractFreshnessFactsOf(
-   window: number | undefined,
-   max: number | undefined,
-   dataAsOf: string | undefined,
-): ReturnType<typeof extractFreshnessFacts> {
-   return {
-      ...(dataAsOf !== undefined ? { dataAsOf } : {}),
-      ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
-      ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
-      // An extract resolves to `refuse`: an unknown age reads as expired.
-      freshnessFallback: "refuse",
-   };
 }
 
 /** What a package's binding reads of its environment, each call live. */
@@ -330,7 +342,7 @@ export interface ExtractEnvironment {
     * and the target's qualified path. A target whose origin cannot be
     * described now answers its readers' compile with it, so a definition
     * naming one of its columns still compiles and only its readers are
-    * refused (`SOURCE_REFUSED`, legacy reason `EXTRACT_REFUSED`), while the rest of the file serves. Absent,
+    * refused (`SOURCE_REFUSED`, its own `extract-*` finding), while the rest of the file serves. Absent,
     * or undefined for a target, the readers' compile fails as before.
     */
    contractSchemaOf?(
@@ -655,7 +667,7 @@ interface BoundTarget {
     * Why it has no address: it reads a table not named in full, or a
     * connection that did not resolve or has no dataset identity
     * (extract_connection_identity.ts). It is refused, and its readers fail
-    * `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`), rather than bind to a name that could move.
+    * `SOURCE_REFUSED` (its own `extract-*` finding), rather than bind to a name that could move.
     */
    unaddressable?: ExtractRefusal;
    /** Its content address, lower case: what its readers compile to. */
@@ -675,39 +687,28 @@ interface BoundTarget {
    packageFiles?: string[];
 }
 
-/** The generation a statement reads in place of a target's address. */
-interface ServedGeneration {
-   generation: number;
-   /**
-    * The table it is read from, lower case, in the destination's schema:
-    * `<address>__g<generation>` for a full generation; for an incremental
-    * one, the table of the full generation its chain of bases began at.
-    */
-   table: string;
-   /** Its manifest entry's `dataAsOf`, which its age is measured from. */
-   dataAsOf: string;
-   /**
-    * The DuckLake snapshot the generation is read at, its entry's
-    * `extract.snapshot`, which the catalog must tag as this generation
-    * (extract_snapshots.ts). A table holds every later incremental
-    * generation's rows too, so a generation is read `AT (VERSION =>
-    * <snapshot>)`.
-    */
-   snapshot: number;
-   /** An incremental generation (its entry names a base). */
-   incremental?: true;
-}
+/** What a statement may read of one target now (`ExtractResolution`). */
+type TargetState = ExtractResolution<ExtractRefusal>;
 
 /**
- * What a statement may read of one target now: a generation, or why
- * not. `problem` says why a manifest entry was not accepted, for the log.
+ * The relation-map entry an extract's resolution delivers: its generation
+ * at its snapshot, or refused (not built, refused, or unreadable).
  */
-type TargetState =
-   | { state: "bound"; served: ServedGeneration; problem?: string }
-   | { state: "refused"; refusal: ExtractRefusal }
-   | { state: "awaiting_build"; problem?: string }
-   /** The destination's catalog could not be read, and nothing was bound here before. */
-   | { state: "catalog_unreadable"; problem: string };
+function relationEntryOf(state: TargetState): RelationEntry {
+   if (state.state === "bound" && state.expired) {
+      return { kind: "refused", code: "load-table-expired" };
+   }
+   return state.state === "bound"
+      ? {
+           kind: "table@snapshot",
+           table: state.served.table,
+           snapshot: state.served.snapshot,
+        }
+      : {
+           kind: "refused",
+           code: state.state === "refused" ? state.refusal.code : state.state,
+        };
+}
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -722,24 +723,25 @@ interface ExtractDestination {
 
 /**
  * The destination over the same catalog as managed connection `name`
- * (`isSameCatalog`): one of that name first, else the first by name.
+ * (`onSameCatalog`): one of that name first, else the first by name.
  */
 function destinationFor(
    name: string,
    managed: ApiConnection | undefined,
    destinations: readonly ApiConnection[],
 ): ExtractDestination | undefined {
-   const same = destinations
-      .filter((d) => !!d.name && isSameCatalog(managed, d))
-      .sort((a, b) =>
-         a.name === name
-            ? -1
-            : b.name === name
-              ? 1
-              : (a.name ?? "") < (b.name ?? "")
-                ? -1
-                : 1,
-      );
+   const same = onSameCatalog(
+      managed,
+      destinations.filter((d) => !!d.name),
+   ).sort((a, b) =>
+      a.name === name
+         ? -1
+         : b.name === name
+           ? 1
+           : (a.name ?? "") < (b.name ?? "")
+             ? -1
+             : 1,
+   );
    const chosen = same[0];
    return chosen?.name
       ? {
@@ -785,8 +787,8 @@ export async function recordingExtractReads<T>(
 
 /**
  * The one column a refused extract's readers compile against when its query
- * cannot be described: they compile, and fail `SOURCE_REFUSED` (legacy reason
- * `EXTRACT_REFUSED`) when run.
+ * cannot be described: they compile, and fail `SOURCE_REFUSED` (their extract's own
+ * `extract-*` finding) when run.
  */
 export const REFUSED_STAND_IN_COLUMN = "extract_refused";
 
@@ -1158,229 +1160,10 @@ function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
 }
 
-/** What the catalog says of an extract table now. */
-interface ExtractTableFacts {
-   exists: boolean;
-   baseTable: boolean;
-}
-
-/**
- * A bound manifest entry that names an extract's generation, as the host
- * echoes it (`ManifestEntry` with `extract`, docs/extracts.md "Manifest
- * entries"): the fields a binding reads.
- */
-export interface ExtractManifestEntry {
-   physicalTableName?: string;
-   destination?: string;
-   dataAsOf?: string;
-   extract?: {
-      target?: string;
-      address?: string;
-      generation?: number;
-      /** The DuckLake snapshot the generation is read at. */
-      snapshot?: number;
-      /** The high-water mark an incremental extract reached. */
-      watermark?: string;
-      /** Each upstream it read: another extract's generation, or a stored table. */
-      upstreams?: {
-         kind?: string;
-         target?: string;
-         generation?: number;
-         sourceEntityId?: string;
-         physicalTableName?: string;
-         builtAt?: string;
-      }[];
-      /** For an incremental generation, the generation it extends. */
-      base?: { generation?: number };
-   };
-}
-
-/**
- * The generation `entries` bind for `target` (address `address`, built in
- * destination `destination`), or why none is: no entry names it, or the
- * one that does is not accepted (docs/extracts.md: an address that is not
- * this version's, a name that is not `<address>__g<generation>`, a
- * destination not over the target's catalog, two entries for one target,
- * an entry with no `dataAsOf`). An entry is never read past what it says:
- * no table comment, catalog snapshot or other source stands in for a
- * missing `dataAsOf`.
- */
-function generationOf(
-   entries: readonly ExtractManifestEntry[],
-   target: { declared: string; address: string },
-   destination: string,
-   now: number = Date.now(),
-): ServedGeneration | { problem?: string } {
-   const named = entries.filter(
-      (e) =>
-         typeof e.extract?.target === "string" &&
-         e.extract.target.toLowerCase() === target.declared.toLowerCase(),
-   );
-   if (named.length === 0) return {};
-   if (named.length > 1) {
-      return {
-         problem: `the manifest names ${named.length} entries for ${target.declared}; it names at most one generation per target`,
-      };
-   }
-   const entry = named[0];
-   const read = namedGeneration(entry);
-   if ("problem" in read) return { problem: read.problem };
-   const generation = read.generation;
-   if (entry.extract?.address !== target.address) {
-      return {
-         problem: `its entry's address ${String(entry.extract?.address)} is not this version's, ${target.address}`,
-      };
-   }
-   if (
-      typeof generation !== "number" ||
-      !Number.isSafeInteger(generation) ||
-      generation < 1
-   ) {
-      return {
-         problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
-      };
-   }
-   // Every generation names the snapshot it is read at (required): a full
-   // one the snapshot that created its table, an incremental one the
-   // snapshot that holds its delta, beside the generation it extends.
-   const snapshot = entry.extract?.snapshot;
-   const base = entry.extract?.base?.generation;
-   if (snapshot === undefined) {
-      return { problem: "its entry has no snapshot" };
-   }
-   if (
-      typeof snapshot !== "number" ||
-      !Number.isSafeInteger(snapshot) ||
-      snapshot < 0
-   ) {
-      return {
-         problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
-      };
-   }
-   let table = generationTable(target.address, generation);
-   if (entry.extract?.base === undefined) {
-      if (entry.physicalTableName !== table) {
-         return {
-            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
-         };
-      }
-   } else {
-      // Its base is the generation it extends; its table is that of the
-      // full generation its chain of bases began at, no later than the base.
-      if (
-         typeof base !== "number" ||
-         !Number.isSafeInteger(base) ||
-         base < 1 ||
-         base >= generation
-      ) {
-         return {
-            problem: `its entry's base generation ${String(base)} is not an earlier generation than ${generation}`,
-         };
-      }
-      const k = tableGeneration(entry.physicalTableName, target.address);
-      if (k === undefined || k > base) {
-         return {
-            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<n> for a generation no later than its base ${base}, as an incremental generation's snapshot needs`,
-         };
-      }
-      table = entry.physicalTableName!;
-   }
-   // `destination` only: the retired `storageDestinationName` is not read.
-   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
-      return {
-         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
-      };
-   }
-   if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
-   const asOf = ISO_TIMESTAMP.test(entry.dataAsOf)
-      ? dateOf(entry.dataAsOf)
-      : undefined;
-   if (asOf === undefined) {
-      return {
-         problem: `its entry's dataAsOf ${JSON.stringify(entry.dataAsOf)} is not an ISO 8601 timestamp`,
-      };
-   }
-   // A dataAsOf ahead of now would hold freshness.max off for as long.
-   if (asOf.getTime() - now > DATA_AS_OF_SKEW_MS) {
-      return {
-         problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
-      };
-   }
-   return {
-      generation,
-      table,
-      dataAsOf: entry.dataAsOf,
-      snapshot,
-      ...(base !== undefined ? { incremental: true as const } : {}),
-   };
-}
-
-/**
- * Whether `entries` bind a generation of `planned` that its readers accept
- * now ({@link generationOf}, and not past its bound by the rule its readers
- * apply, {@link extractFreshnessFacts}: its declared max, else twice its
- * declared window; past it they
- * answer `SOURCE_REFUSED` with `load-table-expired`): what a package's
- * materialization summary and serve verdicts read as bound and serving.
- * Read from the manifest alone; the catalog's snapshot is checked only when
- * a reader runs.
- */
-export function plannedExtractGenerationBound(
-   entries: readonly ExtractManifestEntry[],
-   planned: {
-      target: string;
-      address: string;
-      destination?: { name: string };
-      freshnessWindow?: string;
-      freshnessWindowSeconds?: number;
-      freshnessMaxSeconds?: number;
-   },
-   now: number = Date.now(),
-): boolean {
-   if (!planned.destination) return false;
-   const found = generationOf(
-      entries,
-      { declared: planned.target, address: planned.address },
-      planned.destination.name,
-      now,
-   );
-   if (!("table" in found)) return false;
-   const window =
-      planned.freshnessWindowSeconds ??
-      (planned.freshnessWindow !== undefined
-         ? freshnessWindowSeconds(planned.freshnessWindow)
-         : undefined);
-   const facts = extractFreshnessFactsOf(
-      window,
-      planned.freshnessMaxSeconds,
-      found.dataAsOf,
-   );
-   return freshnessOf(facts, new Date(now)) !== "expired";
-}
-
-/** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
-const ISO_TIMESTAMP =
-   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
-
-/**
- * How far ahead of this server's clock an entry's `dataAsOf` may be: the
- * clock skew between the host that wrote it and this replica. Five minutes,
- * as for a signed request's timestamp; past that the entry is refused, not
- * read as young.
- */
-export const DATA_AS_OF_SKEW_MS = 5 * 60 * 1000;
-
 /** What a statement was admitted on: the snapshot it was checked at, and what it reads. */
 interface Admission {
    snapshot: string;
    reads: BoundReads;
-}
-
-/** `text` as a date, or undefined. */
-function dateOf(text: string | undefined): Date | undefined {
-   if (!text) return undefined;
-   const at = new Date(text);
-   return Number.isNaN(at.getTime()) ? undefined : at;
 }
 
 /**
@@ -1392,10 +1175,11 @@ export class ExtractBoundConnection implements Connection {
    /** Extracts refused at load, by address: the refusing finding. */
    private readonly refusals = new Map<string, ExtractRefusal>();
    /**
-    * The generation each address last served here: a manifest that names a
-    * newer one this replica has not found yet keeps it serving.
+    * The generation each address last served here (the binding store's
+    * memory, `ServedGenerations`): a manifest that names a newer one this
+    * replica has not found yet keeps it serving.
     */
-   private readonly lastServed = new Map<string, ServedGeneration>();
+   private readonly lastServed = new ServedGenerations();
    /** The catalog-unreadable problem last logged, until a read succeeds. */
    private catalogUnreadableLogged: string | undefined;
    /** The last problem logged for each address, so a problem logs once. */
@@ -1474,6 +1258,33 @@ export class ExtractBoundConnection implements Connection {
       return new Set([...this.args.targets.values()].map((t) => t.address));
    }
 
+   /**
+    * The paths this binding answers its targets' readers at
+    * (`<destination>.<schema>.<address>`, lower case): a schema it answers
+    * carries one as its `tablePath`.
+    */
+   get qualifiedAddresses(): ReadonlySet<string> {
+      return new Set(
+         [...this.args.targets.values()].map((t) => t.qualified.toLowerCase()),
+      );
+   }
+
+   /**
+    * How this binding moves an ordinary table to its storage destination
+    * ({@link destinationTablePath}), when it has one: the path a table it
+    * is asked for is read at.
+    */
+   get moves(): DestinationMove | undefined {
+      const destination = this.args.destination;
+      return destination
+         ? {
+              connection: this.args.name,
+              destination: destination.name,
+              schemas: this.readable(),
+           }
+         : undefined;
+   }
+
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
@@ -1504,7 +1315,12 @@ export class ExtractBoundConnection implements Connection {
             generationBound:
                !!this.args.destination &&
                "table" in
-                  generationOf(entries, target, this.args.destination.name),
+                  generationOf(
+                     entries,
+                     target,
+                     this.args.destination.name,
+                     Date.now(),
+                  ),
          };
       });
    }
@@ -1557,6 +1373,7 @@ export class ExtractBoundConnection implements Connection {
          ? await this.targetStates(
               targets.map((t) => t.target),
               destination,
+              now,
            ).catch((error: unknown) => {
               logger.warn("Extract statuses could not be read", {
                  destination: d?.name,
@@ -1631,7 +1448,13 @@ export class ExtractBoundConnection implements Connection {
          // One no bound generation outlasts is refused, as its readers are.
          const held = refusal ?? target.originState;
          const outlasted = held && state?.state === "bound" ? held : undefined;
-         if (held && !outlasted) {
+         // A describe the session broker turned away refuses nothing: the
+         // extract awaits its build, or keeps serving what is bound.
+         const turnedAway =
+            held !== undefined &&
+            held === target.originState &&
+            describeTurnedAwayByBroker(held);
+         if (held && !outlasted && !turnedAway) {
             return {
                ...base,
                state: "refused" as const,
@@ -1670,7 +1493,7 @@ export class ExtractBoundConnection implements Connection {
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
          const facts = extractFreshnessFacts(declaration, served.dataAsOf);
-         const expired = freshnessOf(facts, new Date(now)) === "expired";
+         const expired = state.expired === true;
          const bound = freshnessBoundSeconds(facts);
          const lagging =
             manifestGeneration !== undefined &&
@@ -1869,8 +1692,12 @@ export class ExtractBoundConnection implements Connection {
             { connection: this.args.name, tables: [[catalog, schema, table]] },
          ).catch(() => false);
          if (!readable) {
-            errors[key] =
-               `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
+            // A table that is not there says so as DuckDB does, so the
+            // binding check reads it as missing (load-table-missing), never
+            // as a read that could not finish.
+            errors[key] = (await this.tableExists(destination, moved))
+               ? `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`
+               : `Catalog Error: Table with name ${table} does not exist!`;
             continue;
          }
          const fetched = await readTablesOn(
@@ -1891,6 +1718,29 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * Whether the destination's catalog holds table `moved`
+    * (`<catalog>.<schema>.<table>`), a view included. True when the catalog
+    * cannot be read: only a table known to be gone is said to be.
+    */
+   private async tableExists(
+      destination: Connection,
+      moved: string,
+   ): Promise<boolean> {
+      const [catalog, schema, table] = moved.split(".");
+      try {
+         const [row] = (
+            await this.internalSQL(
+               destination,
+               `SELECT count(*) AS n FROM information_schema.tables WHERE lower(table_catalog) = ${literal(catalog.toLowerCase())} AND lower(table_schema) = ${literal(schema.toLowerCase())} AND lower(table_name) = ${literal(table.toLowerCase())}`,
+            )
+         ).rows as { n?: unknown }[];
+         return Number(row?.n) > 0;
+      } catch {
+         return true;
+      }
    }
 
    /**
@@ -1938,7 +1788,7 @@ export class ExtractBoundConnection implements Connection {
     * A target's schema: its bound generation's, else a prediction's. Either
     * way its readers compile to its address, which each statement renames
     * to the generation bound then. A refused extract's readers compile too,
-    * and fail `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`) when
+    * and fail `SOURCE_REFUSED` (its own `extract-*` finding) when
     * they run.
     */
    private async targetSchema(
@@ -2032,7 +1882,7 @@ export class ExtractBoundConnection implements Connection {
          // With no contract yet (a first load), a refused extract whose query
          // cannot even be described has no columns to predict. Its readers
          // compile against one stand-in column, so its file compiles and the
-         // file's other extracts serve; each reader fails SOURCE_REFUSED (legacy reason EXTRACT_REFUSED)
+         // file's other extracts serve; each reader fails SOURCE_REFUSED (its own extract-* finding)
          // with the refusal when it runs. A reader that names one of its
          // columns still fails its own statement's compile until the version
          // has a contract.
@@ -2251,21 +2101,24 @@ export class ExtractBoundConnection implements Connection {
       // Decided once per query, at its pin: the generation each extract
       // reads, the last-served fallback and the expiry, so every statement
       // of one query reads the same generation, and an extract only has to
-      // be fresh enough when the query began (extract_pin.ts).
-      const decided = pinnedExtractDecisions();
+      // be fresh enough when the query began (extract_pin.ts). Each
+      // decision is the relation map's `table:` entry for the extract.
+      const relations = pinnedRelations();
       const at = pinnedExtractInstant() ?? new Date();
-      const keyOf = (t: BoundTarget) => `${this.args.name}\u0000${t.address}`;
-      const undecided = named.filter((t) => !decided?.has(keyOf(t)));
+      const keyOf = (t: BoundTarget) =>
+         `table:${this.args.name}:${t.address}` as const;
+      const undecided = named.filter(
+         (t) => relations?.decided<TargetState>(keyOf(t)) === undefined,
+      );
       const fresh =
          undecided.length > 0
-            ? await this.targetStates(undecided, destination)
+            ? await this.targetStates(undecided, destination, at.getTime())
             : new Map<string, TargetState>();
       const states = new Map<string, TargetState>();
       for (const t of named) {
          const state =
-            (decided?.get(keyOf(t)) as TargetState | undefined) ??
-            fresh.get(t.address)!;
-         decided?.set(keyOf(t), state);
+            relations?.decided<TargetState>(keyOf(t)) ?? fresh.get(t.address)!;
+         relations?.decide(keyOf(t), state, relationEntryOf(state));
          states.set(t.address, state);
       }
       const renames = new Map<string, { table: string; snapshot?: number }>();
@@ -2296,14 +2149,11 @@ export class ExtractBoundConnection implements Connection {
          // Past its bound, the one rule every stored table follows
          // (domain/freshness.ts): an extract has no warehouse to fall back
          // to, so its readers are refused (docs/inputs.md, §5).
-         if (
-            freshnessOf(
-               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
-               at,
-            ) === "expired"
-         ) {
-            throw new SourceRefusedError(
+         if (state.expired) {
+            throw extractUnavailable(
+               "EXTRACT_EXPIRED",
                target.declared,
+               extractTargetForm(target.declaration),
                tableExpiredFinding(
                   target.declared,
                   {
@@ -2312,7 +2162,6 @@ export class ExtractBoundConnection implements Connection {
                   },
                   at,
                ),
-               "EXTRACT_EXPIRED",
             );
          }
          renames.set(target.address, {
@@ -2382,180 +2231,92 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * What each of `targets` may be read as now: refused at load; else the
-    * generation its manifest entry names, when the destination holds it as
-    * a base table; else the one it last served here, while the destination
-    * still holds it (a replica that has not yet found a newer generation
-    * keeps serving the one it has); else not built.
+    * What each of `targets` may be read as now: the binding store's
+    * resolution of each (`resolveExtracts`), over the manifest entries the
+    * query pinned, read against the destination's catalog.
     */
    private async targetStates(
       targets: readonly BoundTarget[],
       destination: Connection,
+      /** The instant a bound generation's expiry is judged at: the pin's. */
+      expiresAt?: number,
    ): Promise<Map<string, TargetState>> {
-      const states = new Map<string, TargetState>();
       const d = this.args.destination;
-      const entries = d ? this.args.manifestEntries() : [];
-      const wanted: {
-         target: BoundTarget;
-         named?: ServedGeneration;
-         last?: ServedGeneration;
-         /** An origin-state finding a bound generation outlasts. */
-         outlasted?: ExtractRefusal;
-      }[] = [];
-      for (const target of targets) {
-         const upstream = this.args.upstreamRefusal(target.address);
-         if (upstream) {
-            states.set(target.address, { state: "refused", refusal: upstream });
-            continue;
-         }
-         const refusal =
-            target.unaddressable ??
-            target.originState ??
-            this.refusals.get(target.address);
-         // A finding from the origin's state, on an extract with a
-         // generation bound, leaves it serving that generation; any other
-         // refuses whatever is bound.
-         const outlasted =
-            refusal &&
-            !target.unaddressable &&
-            originStateVerdict(
-               refusal,
-               !!d && "table" in generationOf(entries, target, d.name),
-            ).state === "bound"
-               ? refusal
-               : undefined;
-         if (refusal && !outlasted) {
-            this.args.outlasted(target.declaration, undefined);
-            states.set(target.address, { state: "refused", refusal });
-            continue;
-         }
-         if (!d) {
-            states.set(target.address, { state: "awaiting_build" });
-            continue;
-         }
-         const found = generationOf(entries, target, d.name);
-         if (!("table" in found)) {
-            if (found.problem) this.logProblem(target, found.problem);
-            states.set(target.address, {
-               state: "awaiting_build",
-               ...(found.problem ? { problem: found.problem } : {}),
-            });
-            continue;
-         }
-         wanted.push({
-            target,
-            named: found,
-            last: this.lastServed.get(target.address),
-            ...(outlasted ? { outlasted } : {}),
-         });
-      }
-      if (wanted.length === 0) return states;
-      let read: Awaited<ReturnType<typeof this.generationFacts>>;
-      try {
-         read = await this.generationFacts(wanted, destination);
-      } catch (error) {
-         // A catalog that cannot be read says nothing of what it holds:
-         // never "not found". A generation served here before keeps
-         // serving; with none, readers are told to retry.
-         const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
-         // Once per failure, not per statement: logged again only after a
-         // read succeeds, or with another error.
-         if (this.catalogUnreadableLogged !== problem) {
-            this.catalogUnreadableLogged = problem;
-            logger.warn(
-               "Extract binding could not read its destination's catalog",
-               {
-                  destination: d?.name,
-                  code: errorCodeOf(error),
-                  error: redactSecrets(this.asWritten(errMessage(error))),
-                  targets: wanted.length,
-               },
-            );
-         }
-         for (const { target, last } of wanted) {
-            states.set(
-               target.address,
-               last
-                  ? {
-                       state: "bound",
-                       served: last,
-                       problem: `${problem}; generation ${last.generation} serves until it can`,
-                    }
-                  : { state: "catalog_unreadable", problem },
-            );
-         }
-         return states;
-      }
-      this.catalogUnreadableLogged = undefined;
-      const { facts, tags, changing } = read;
-      // Its table is one base table, and its snapshot exists, changed that
-      // table, and is tagged with its address and generation (docs/
-      // extracts.md, "Binding checks the echoed snapshot"): a tag alone
-      // could be another table's commit.
-      const holds = (g: ServedGeneration | undefined, address?: string) =>
-         g !== undefined &&
-         facts.get(g.table)?.baseTable === true &&
-         changing.get(g.table)?.has(g.snapshot) === true &&
-         tags.get(g.snapshot)?.address === address &&
-         tags.get(g.snapshot)?.generation === g.generation;
-      for (const { target, named, last, outlasted } of wanted) {
-         if (outlasted && !holds(named, target.address)) {
-            // Only the generation the manifest binds outlasts the finding.
-            states.set(target.address, {
-               state: "refused",
-               refusal: outlasted,
-            });
-            continue;
-         }
-         // A generated extract held while its origin's state stops a load
-         // from deciding it again: only while its text, notes included, is
-         // what its generation was decided from. A generation that records
-         // no decision never matches.
-         const generated = target.declaration.generatedFrom;
-         // Nor while a notebook in the package imports a model: its cells'
-         // gates are not read, so no generated extract's hold could be
-         // decided again.
-         const unheld =
-            !outlasted || !generated
-               ? undefined
-               : target.declaration.gateReadersUnreadable
-                 ? "a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation"
-                 : tags.get(named!.snapshot)?.decision !==
-                     target.declaration.decisionDigest
-                   ? "its text, its notes included, changed since its bound generation was decided"
-                   : undefined;
-         if (outlasted && unheld) {
-            states.set(target.address, {
-               state: "refused",
-               refusal: {
-                  code: outlasted.code,
-                  message: `${target.declaration.queryName} is not held: ${unheld}, and ${outlasted.message}: it is refused until it can be decided again`,
-               },
-            });
-            continue;
-         }
-         this.args.outlasted(target.declaration, outlasted);
-         if (holds(named, target.address)) {
-            this.lastServed.set(target.address, named!);
-            states.set(target.address, { state: "bound", served: named! });
-         } else if (holds(last, target.address)) {
-            this.logProblem(
-               target,
-               `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
-            );
-            states.set(target.address, { state: "bound", served: last! });
-         } else {
-            this.logProblem(
-               target,
-               `the generation its manifest entry names, ${named!.generation}, is not in the destination as a base table`,
-            );
-            states.set(target.address, {
-               state: "awaiting_build",
-               problem: "not found",
-            });
-         }
-      }
-      return states;
+      const byAddress = new Map(targets.map((t) => [t.address, t]));
+      return resolveExtracts<ExtractRefusal>(
+         targets.map((target) => {
+            const upstream = this.args.upstreamRefusal(target.address);
+            const finding =
+               target.originState ?? this.refusals.get(target.address);
+            return {
+               address: target.address,
+               declared: target.declared,
+               ...(upstream ? { upstream } : {}),
+               ...(target.unaddressable
+                  ? { unaddressable: target.unaddressable }
+                  : {}),
+               ...(finding ? { finding } : {}),
+               // A describe this server's session broker turned away says
+               // nothing of the origin (a check that did not finish).
+               ...(target.originState !== undefined &&
+               describeTurnedAwayByBroker(target.originState)
+                  ? { turnedAway: true }
+                  : {}),
+               queryName: target.declaration.queryName,
+               generated: !!target.declaration.generatedFrom,
+               ...(target.declaration.gateReadersUnreadable
+                  ? { gateReadersUnreadable: true }
+                  : {}),
+               ...(target.declaration.decisionDigest !== undefined
+                  ? { decisionDigest: target.declaration.decisionDigest }
+                  : {}),
+               freshness: freshnessSecondsOf(target.declaration),
+            };
+         }),
+         {
+            now: Date.now(),
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
+            entries: d ? this.args.manifestEntries() : [],
+            destination: d?.name,
+            served: this.lastServed,
+            outlasts: (finding, generationBound) =>
+               originStateVerdict(finding, generationBound).state === "bound",
+            readCatalog: (wanted) => this.generationFacts(wanted, destination),
+            unreadable: (error, handles) => {
+               // A DuckDB INTERNAL or FATAL error's text can quote a value
+               // or a server path: fixed words in its place.
+               const text =
+                  withheldFatalMessage(error) ??
+                  redactSecrets(this.asWritten(errMessage(error)));
+               const problem = `the destination's catalog could not be read: ${text}`;
+               // Once per failure, not per statement: logged again only
+               // after a read succeeds, or with another error.
+               if (this.catalogUnreadableLogged !== problem) {
+                  this.catalogUnreadableLogged = problem;
+                  logger.warn(
+                     "Extract binding could not read its destination's catalog",
+                     {
+                        destination: d?.name,
+                        code: errorCodeOf(error),
+                        error: text,
+                        targets: handles,
+                     },
+                  );
+               }
+               return problem;
+            },
+            readable: () => {
+               this.catalogUnreadableLogged = undefined;
+            },
+            problem: (address, problem) =>
+               this.logProblem(byAddress.get(address)!, problem),
+            outlasted: (address, finding) =>
+               this.args.outlasted(
+                  byAddress.get(address)!.declaration,
+                  finding,
+               ),
+         },
+      );
    }
 
    /**
@@ -2679,7 +2440,9 @@ export class ExtractBoundConnection implements Connection {
    }
 
    private unavailable(
-      reason: ExtractUnavailableReason,
+      // An expired extract's finding is the stored tables' own
+      // (tableExpiredFinding), built where it is thrown.
+      reason: Exclude<ExtractUnavailableReason, "EXTRACT_EXPIRED">,
       target: BoundTarget,
       detail?: string,
       facts?: { findingCode?: string },
@@ -3288,6 +3051,31 @@ function readsRecorded(
    });
 }
 
+/**
+ * How `connection` moves an ordinary table to its storage destination, when
+ * it is a package's extract-bound connection with one
+ * ({@link ExtractBoundConnection.moves}).
+ */
+export function destinationMoveOf(
+   connection: unknown,
+): DestinationMove | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.moves
+      : undefined;
+}
+
+/**
+ * The paths `connection` answers extract targets at, when it is a package's
+ * extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
+ */
+export function extractAddressesOf(
+   connection: unknown,
+): ReadonlySet<string> | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.qualifiedAddresses
+      : undefined;
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
@@ -3561,6 +3349,7 @@ export class ExtractBinder {
          });
       }
       out.push(...(this.adopted?.storageWarnings ?? []));
+      out.push(...(this.adopted?.freshnessWarnings ?? []));
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {
@@ -4153,17 +3942,34 @@ export class ExtractBinder {
          managedOver: (name) => {
             const destination = destinations.find((d) => d.name === name);
             if (!destination) return undefined;
-            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const over = onSameCatalog(destination, managed);
             const named = over.find((c) => c.name === name);
             if (named) return named.name;
-            const shared = destinations.filter(
-               (d) => d.name && isSameCatalog(destination, d),
-            );
-            if (over.length === 1 && shared.length === 1) return over[0].name;
+            const namedDestinations = destinations.filter((d) => !!d.name);
+            const shared = onSameCatalog(destination, namedDestinations);
+            // The destination the plan builds the connection's extracts in
+            // (destinationFor) must be this one: an implicit match can pair
+            // it with another destination that names its schema alike.
+            const builtIn =
+               over.length === 1
+                  ? destinationFor(over[0].name, over[0], namedDestinations)
+                  : undefined;
+            if (
+               over.length === 1 &&
+               shared.length === 1 &&
+               builtIn?.name === name
+            ) {
+               return over[0].name;
+            }
             if (over.length === 0) return undefined;
             return {
                candidates: over.map((c) => c.name).sort(),
-               destinations: shared.map((d) => d.name!).sort(),
+               destinations: [
+                  ...new Set([
+                     ...shared.map((d) => d.name!),
+                     ...(builtIn ? [builtIn.name] : []),
+                  ]),
+               ].sort(),
             };
          },
          // Each file compiled as written, over the package's own connections.
@@ -4458,20 +4264,29 @@ export class ExtractBinder {
             found.find(
                (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
             ) ?? found[0];
-         const full = (f: (typeof found)[number]) => ({
-            code: f.code,
-            message: f.message,
-            ...(f.why ? { why: f.why } : {}),
-            ...(f.detail !== undefined ? { detail: f.detail } : {}),
-            ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
-         });
+         const full = (f: (typeof found)[number]) =>
+            markTurnedAwayAs(
+               {
+                  code: f.code,
+                  message: f.message,
+                  ...(f.why ? { why: f.why } : {}),
+                  ...(f.detail !== undefined ? { detail: f.detail } : {}),
+                  ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
+               },
+               f,
+            );
          described.set(d, {
             ...d,
-            originFinding: {
-               code: first.code,
-               message: first.message,
-               ...(first.detail !== undefined ? { detail: first.detail } : {}),
-            },
+            originFinding: markTurnedAwayAs(
+               {
+                  code: first.code,
+                  message: first.message,
+                  ...(first.detail !== undefined
+                     ? { detail: first.detail }
+                     : {}),
+               },
+               first,
+            ),
             originFindings: [first, ...found.filter((f) => f !== first)].map(
                full,
             ),
@@ -5300,8 +5115,8 @@ export class ExtractBinder {
             continue;
          }
          // A refused extract has no address; its readers compile to a name
-         // no build writes, and fail SOURCE_REFUSED (legacy reason
-         // EXTRACT_REFUSED).
+         // no build writes, and fail SOURCE_REFUSED (its own
+         // extract-* finding).
          const address =
             refusals.length > 0
                ? `${d.target.toLowerCase()}__xrefused`

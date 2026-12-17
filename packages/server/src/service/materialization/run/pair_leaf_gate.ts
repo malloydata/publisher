@@ -14,6 +14,7 @@
  */
 
 import type { ManifestEntry } from "../domain/types";
+import type { TablePlan } from "../domain/table_plans";
 import { SchemaIncompatibleError } from "../../../errors";
 import { pairLeafCheckFailure, parseContract } from "../domain/column_contract";
 
@@ -49,4 +50,58 @@ export function assertPairLeafKeysPassed(
 ): void {
    const why = pairLeafRefusal(...args);
    if (why !== undefined) throw new SchemaIncompatibleError(why);
+}
+
+/** One pair table a build reads with its join put back. */
+export interface PairLeafReliance {
+   /** The pair table's source, when the plan names it. */
+   sourceID: string | undefined;
+   /** Its name, as a refusal gives it. */
+   name: string;
+   /** The leaf key checks the build relies on. */
+   leafKeys: readonly string[];
+   /** An extension's parent (`buildsOver`), rather than an upstream re-rooted. */
+   parent: boolean;
+}
+
+/**
+ * The pair tables the build of the table planned at `sourceID` reads with
+ * the join put back, each with the leaf key checks it relies on: a view or
+ * query compiled over one (`OverStoredBase.pairLeafKeys`), and an extension
+ * table over a pair parent (`buildsOver.mode.pair`). The run refuses the
+ * build unless each one's entry records its checks passed
+ * ({@link pairLeafRefusal}), and a simulated build leaves the table out on
+ * the same answer.
+ */
+export function pairLeafReliance(
+   tables: Readonly<Record<string, TablePlan>>,
+   sourceID: string,
+): PairLeafReliance[] {
+   const table = tables[sourceID];
+   const out: PairLeafReliance[] = [];
+   const over = table?.kind === "view" ? table.overStoredBase : undefined;
+   if (over?.pairLeafKeys) {
+      const upstream = over.rerootedSourceID;
+      out.push({
+         sourceID: upstream,
+         name:
+            (upstream === undefined
+               ? undefined
+               : tables[upstream]?.source.name) ??
+            upstream ??
+            "its upstream",
+         leafKeys: over.pairLeafKeys,
+         parent: false,
+      });
+   }
+   const parent = table?.materialize?.buildsOver;
+   if (parent?.mode.pair) {
+      out.push({
+         sourceID: parent.sourceID,
+         name: parent.sourceName,
+         leafKeys: parent.mode.pair.leafKeys,
+         parent: true,
+      });
+   }
+   return out;
 }

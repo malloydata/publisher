@@ -15,6 +15,16 @@
  */
 
 import { compileFacts } from "../../compile_facts";
+import {
+   surfaceOf,
+   callerModelDef,
+   currentSurfaceRule,
+} from "../../surface_view";
+import {
+   activeName,
+   fieldNameOf,
+   fieldNames,
+} from "../../governance/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
@@ -758,7 +768,12 @@ export class ServedCopyServe {
             ...(asWritten ? { tableIds: asWritten.tableIds } : {}),
          });
       }
-      const declined = compiled.declined?.get(queryString);
+      // A decline is remembered per text and per namespace the text compiled
+      // in: the published surface, or the whole model (surface_view.ts).
+      const memoKey = currentSurfaceRule()
+         ? queryString
+         : `\u0000whole\u0000${queryString}`;
+      const declined = compiled.declined?.get(memoKey);
       if (declined !== undefined) throw declined;
       const decline = (
          reason: string,
@@ -772,7 +787,7 @@ export class ServedCopyServe {
             message: reason,
             ...(tableIds ? { tableIds } : {}),
          });
-         memo.set(queryString, error);
+         memo.set(memoKey, error);
          throw error;
       };
       const compiling = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -807,7 +822,7 @@ export class ServedCopyServe {
             throw error;
          }
       };
-      const materializer = compiled.materializer;
+      const materializer = await surfaceOf(compiled.materializer);
       const virtualMap = buildVirtualMap(compiled.rerooted);
       await this.host.ensureSharedQueryModel?.(materializer);
       const runnable = materializer.loadRestrictedQuery(queryString);
@@ -816,7 +831,9 @@ export class ServedCopyServe {
       let preparedRead: ReturnType<typeof readPreparedQuery> | undefined;
       const prepared = () => (preparedRead ??= readPreparedQuery(runnable));
       return {
-         compiled,
+         // Its models as the caller's text sees them, so a check that looks a
+         // name up finds what the text's own compile found.
+         compiled: callerCompiled(compiled),
          queryString,
          givens,
          runnable,
@@ -1225,7 +1242,7 @@ export class ServedCopyServe {
                as?: unknown;
                timeframe?: unknown;
             }[]
-         ).map((f) => [String(f.as ?? f.name), f] as const),
+         ).map((f) => [activeName(f), f] as const),
       );
       const timeframeOf = (name: string) => {
          const tf = fieldsByName.get(name)?.timeframe;
@@ -1272,7 +1289,7 @@ export class ServedCopyServe {
       );
       if (zoned.leftOut.length > 0) {
          // Left out like any column no read gives exactly, with its own
-         // reason when a query reads it (`readsZonedTruncation`).
+         // reason when a query reads it (`ZONED_TRUNCATION_REASON`).
          columns = zoned.columns;
          columnsLeftOut = [...columnsLeftOut, ...zoned.leftOut];
          if (columns.length === 0) {
@@ -2578,7 +2595,7 @@ export function sourceIDsReadThrough(
          name?: string;
       }[]) {
          if (f?.join === undefined) continue;
-         const name = f.as ?? f.name;
+         const name = fieldNameOf(f);
          if (!name) continue;
          walk(f, path ? `${path}.${name}` : name, depth + 1);
       }
@@ -2707,17 +2724,6 @@ function modelFieldNames(map: SourceMap): string[] {
       for (const n of fieldNames(node.def)) names.add(n);
    }
    return [...names];
-}
-
-/** The names of a compiled source's fields. */
-function fieldNames(def: unknown): Set<string> {
-   const fields = (def as { fields?: { name?: unknown; as?: unknown }[] })
-      ?.fields;
-   return new Set(
-      (fields ?? [])
-         .map((f) => (typeof f.as === "string" ? f.as : f.name))
-         .filter((n): n is string => typeof n === "string"),
-   );
 }
 
 /**
@@ -2946,4 +2952,46 @@ function zonedTruncations(
       leftOut: truncated,
       restated: [],
    };
+}
+
+/** Per compile, as caller text sees it under the rule in force. */
+const callerCompiles = new WeakMap<Compiled, Compiled>();
+
+/**
+ * `compiled` with its models as caller text sees them (surface_view.ts), and
+ * the declines it recorded by source name kept only for names that text can
+ * name: a name it declares itself is never read as the model's.
+ */
+function callerCompiled(compiled: Compiled): Compiled {
+   if (!currentSurfaceRule()) return compiled;
+   const known = callerCompiles.get(compiled);
+   if (known) return known;
+   const modelDef = callerModelDef(compiled.modelDef as ModelDef | undefined);
+   const authorModelDef = callerModelDef(
+      compiled.authorModelDef as ModelDef | undefined,
+   );
+   let viewed = compiled;
+   if (
+      modelDef !== compiled.modelDef ||
+      authorModelDef !== compiled.authorModelDef
+   ) {
+      const named = (name: string) =>
+         modelDef === undefined || Object.hasOwn(modelDef.contents, name);
+      viewed = {
+         ...compiled,
+         modelDef,
+         authorModelDef,
+         ...(compiled.sourceDeclines
+            ? {
+                 sourceDeclines: new Map(
+                    [...compiled.sourceDeclines].filter(([name]) =>
+                       named(name),
+                    ),
+                 ),
+              }
+            : {}),
+      };
+   }
+   callerCompiles.set(compiled, viewed);
+   return viewed;
 }

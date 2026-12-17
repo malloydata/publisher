@@ -524,6 +524,9 @@ export function withoutUniquenessPasses(
  * the parent's build reads as a persisted table runs over that table, and is
  * skipped when the ledger holds a pass that still describes it. Every other
  * check runs as compiled.
+ *
+ * `findsRow` answers whether a check's SQL finds a row: a build reads one
+ * row; a simulated build counts them, so no key value comes back.
  */
 export async function assertInlinedJoinsUnique(
    plan: MaterializePlan | undefined,
@@ -538,6 +541,9 @@ export async function assertInlinedJoinsUnique(
     * without it such a check fails closed.
     */
    readCollations?: CollationReader,
+   findsRow: (sql: string) => Promise<boolean> = async (sql) =>
+      // One row answers: any row is a repeated key.
+      (await connection.runSQL(sql, { rowLimit: 1 })).rows.length > 0,
 ): Promise<void> {
    await assertKeyTypes(plan?.sourceName ?? "", plan?.keyTypeProbe, connection);
    for (const check of plan?.uniquenessChecks ?? []) {
@@ -586,15 +592,14 @@ export async function assertInlinedJoinsUnique(
          });
          continue;
       }
-      let result;
+      let found: boolean;
       try {
-         // One row answers: any row is a repeated key.
-         result = await connection.runSQL(sql, { rowLimit: 1 });
+         found = await findsRow(sql);
       } catch (err) {
          recordKeyCheck("inline_join", "not_run");
          throw err;
       }
-      if (result.rows.length > 0) {
+      if (found) {
          recordKeyCheck("inline_join", "not_unique");
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",

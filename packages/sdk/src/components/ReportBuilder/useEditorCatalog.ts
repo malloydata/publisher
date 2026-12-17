@@ -89,6 +89,9 @@ export function useEditorCatalog({
                   packageName,
                   path,
                   versionId,
+                  undefined,
+                  undefined,
+                  ["modelInfo", "sourceInfos"],
                )
             ).data,
          retry: false,

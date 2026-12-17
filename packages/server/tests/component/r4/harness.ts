@@ -1125,7 +1125,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       model,
       viewRefusals,
       rollupRefusals: (rollups?.refused ?? []).map((r) => ({
-         reason: r.outcome === "unservable" ? r.refused.reason : r.code,
+         reason:
+            "refused" in r.outcome
+               ? r.outcome.refused.reason
+               : r.outcome.malformed,
          sourceName: r.sourceName,
       })),
       materializePlans: Object.fromEntries(

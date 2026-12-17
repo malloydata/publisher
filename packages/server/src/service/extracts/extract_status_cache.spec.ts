@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ManifestEntry } from "../materialization/domain/types";
 import { pinnedExtractEntries, withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
 import {
    agedStatuses,
    ExtractStatusCache,
@@ -229,9 +230,17 @@ describe("a background status read a query starts", () => {
          },
          { staleMs: 5, timeoutMs: 20, abandonMs: 40 },
       );
-      await withPinnedExtracts([{} as ManifestEntry], async () => {
-         cache.now();
-      });
+      await withPinnedExtracts(
+         pin(
+            makeSnapshot([], {}, undefined, undefined, undefined, [
+               {} as ManifestEntry,
+            ]),
+            new Date(),
+         ),
+         async () => {
+            cache.now();
+         },
+      );
       expect(pinnedAtRead).toEqual([undefined]);
    });
 });

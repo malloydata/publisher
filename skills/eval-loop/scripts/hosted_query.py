@@ -38,7 +38,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from agent_harness import run_cli  # noqa: E402
-from run_baseline import resource_json, result_text  # noqa: E402
+from boxes.measure_answer import resource_json, result_text  # noqa: E402
 
 # One call, nothing else. Only `execute_query` is pre-approved, so a headless
 # run refuses any other call the agent tries with the credential.

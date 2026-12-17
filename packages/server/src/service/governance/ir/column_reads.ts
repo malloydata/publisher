@@ -145,8 +145,8 @@ export function inputKey(connectionName: string, handle: string): string {
 /**
  * The key of one read in {@link ColumnReads.inputs}: per connection, kind
  * and handle, so a `conn.table('t')` and a `conn.virtual('t')::T` of the same
- * handle are two inputs, each held to its own contract (inputs.md, decided
- * 2026-12-12). They still name one relation, so a refusal is per handle
+ * handle are two inputs, each held to its own contract (docs/inputs.md).
+ * They still name one relation, so a refusal is per handle
  * ({@link inputKey}).
  */
 export function readKey(

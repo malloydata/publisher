@@ -162,6 +162,11 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       service/extracts, which would read index.ts before it initializes).
 //       Materialization imports only the extract modules a build or a served
 //       copy reads (MZ_MAY_IMPORT_EXTRACTS).
+//   R13 controller/** and routes/** never import storage/** but its mappers
+//       (storage/mappers/**), where a record becomes its wire shape
+//       (docs/publisher-v1.md, step 3).
+//   R14 storage/** never imports api.ts but in storage/mappers/**: a record
+//       is the storage's own shape, never the API's.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -195,7 +200,6 @@ const EXTRACTS_DECLARATION_NAMES = new Set([
    "readRoute",
    "declares",
    "storageOf",
-   "placedNameOf",
 ]);
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
@@ -360,7 +364,7 @@ const IMPORT_DIRECTION_RULES = [
          ),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares, storageOf and placedNameOf from the declaration reader plan/declaration.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts)",
    },
    {
       id: "R12",
@@ -398,6 +402,22 @@ const IMPORT_DIRECTION_RULES = [
       allowTypeImports: true,
       message:
          "plan/, serve/, domain/ and text/ read no setting: the shell reads each setting once and passes it down",
+   },
+   {
+      id: "R13",
+      from: (f) => /^(controller|routes)\//.test(f),
+      to: (m) => /^storage(\/|$)/.test(m) && !/^storage\/mappers(\/|$)/.test(m),
+      allowTypeImports: false,
+      message:
+         "a controller or route reads the storage through the domain, and a record's wire shape through storage/mappers/**",
+   },
+   {
+      id: "R14",
+      from: (f) => /^storage\//.test(f) && !/^storage\/mappers\//.test(f),
+      to: (m) => m === "api",
+      allowTypeImports: false,
+      message:
+         "a record is the storage's own shape: only storage/mappers/** turns one into the API's",
    },
 ];
 export const IMPORT_DIRECTION_ALLOWLIST = {
@@ -545,11 +565,13 @@ const moduleHeaderRule = {
    },
 };
 /**
- * A ticket number, a `phase N`, `step N` or `pull request N` label, or a
- * date, in a comment.
+ * A ticket number, a `phase N`, `step N` or `pull request N` label, a
+ * numbered decision, divergence, fact, table or limitation of a plan or
+ * design doc (`Decision 6`, `known limitation 29`, also across a line
+ * break), or a date, in a comment.
  */
 export const HISTORY_IN_COMMENT =
-   /#\d{3,}\b|\bphase \d|\bstep \d+[a-z]?\b|\bpull request \d|\b20\d\d-\d\d-\d\d\b|\bknown limitation \d|\bquestion \d|\bg-mixed\b|\bPR \d|\b\w+\/\w+#\d/gi;
+   /#\d{3,}\b|\bphase \d|\bstep \d+[a-z]?\b|\bpull request \d|\b20\d\d-\d\d-\d\d\b|\blimitation\s+\d|\bdecision\s+\d|\bdivergence\s+\d|\bfact\s+\d|\btable\s+\d+\b|\bquestion \d|\bg-mixed\b|\bPR \d|\b\w+\/\w+#\d/gi;
 /**
  * A plan or review label standing for a concept, from the plan's own
  * series: the plan audit's P1–P14, the gate findings G1–G8, the architecture
@@ -559,14 +581,13 @@ export const HISTORY_IN_COMMENT =
  * a percentile (`P95`), a quarter (`Q1`) or a cache level (`L2`) do not.
  * Also a numbered entry of a plan's or review's list: an option letter
  * (`option A`, `option (b)`), `Evidence N`, `row N` or `rows N and M`,
- * `rule RN`, `case N`, and a lower-case `decision N`. Not a module's own
- * numbered list (incremental_policy.ts's `Rule 6`, which its spec's test
- * names cite), nor docs/freshness.md's `Decision N`, which a comment cites
- * with that doc.
+ * `rule RN` and `case N` (a `decision N` is HISTORY_IN_COMMENT's). Not a
+ * module's own numbered list (incremental_policy.ts's `Rule 6`, which its
+ * spec's test names cite).
  * Case-sensitive, so a duration (`2d`) or a directory (`r4`) is not one.
  */
 export const LABEL_IN_COMMENT =
-   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b|\boption (?:[A-Z]\b|\([a-z]\))|\bEvidence \d+\b|\b[Rr]ows? \d+\b|\b[Rr]ules? R\d+\b|\b[Cc]ases? \d+\b|\bdecision \d+\b/g;
+   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b|\boption (?:[A-Z]\b|\([a-z]\))|\bEvidence \d+\b|\b[Rr]ows? \d+\b|\b[Rr]ules? R\d+\b|\b[Cc]ases? \d+\b/g;
 const noHistoryCommentsRule = {
    meta: {
       type: "suggestion",

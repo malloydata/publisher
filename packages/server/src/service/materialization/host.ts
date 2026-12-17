@@ -183,7 +183,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Hold the tables a standalone run may carry to their contracts as they
     * are now, handing each that moved since the bind to the drift handler,
     * so {@link incompatibleTables} names it (see
-    * PackageMaterialization.holdCarriedToContracts).
+    * BindingLifecycle.holdCarriedToContracts).
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,
@@ -221,11 +221,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
    setUnprovenGenerations?(list: readonly UnprovenGeneration[]): void;
    /**
     * A run's outcome, for the materialization summary: the addresses it
-    * built, and the failures it reports, by sourceEntityId.
+    * built, the failures it reports, and the refreshes it skipped, by
+    * sourceEntityId.
     */
    noteRunOutcome?(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      /** Tables that came due and were skipped, with why, by sourceEntityId. */
+      skipped?: Readonly<Record<string, string>>,
    ): void;
    /**
     * Re-derive the package's plan when a run's own plan (`planned`, its
@@ -264,6 +267,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
+   /**
+    * The host manifest the copy binds (`publisher.json`'s
+    * `manifestLocation`, or a version's), if any: a registered manifest a
+    * superseded-generation reclaim keeps every table of.
+    */
+   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -318,6 +327,8 @@ export interface MaterializationEnvironment {
     * last reload did not compile (a `stale: true` load error).
     */
    getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /** The packages a build refuses up front (see Environment.getBuildRefusingReloads). */
+   getBuildRefusingReloads(): ReadonlySet<string>;
    /**
     * Re-derive the package's plan when a container it refused sources for
     * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
@@ -348,6 +359,8 @@ export interface MaterializationEnvironment {
    getLoadedVersionIds(packageName: string): string[];
    /** Hold a version's build open until the returned release is called. */
    registerVersionBuild(packageName: string, versionId: string): () => void;
+   /** As registerVersionBuild, for an unversioned package's build. */
+   registerUnversionedBuild?(packageName: string): () => void;
    versionBuildsSettled(packageName: string, versionId: string): Promise<void>;
 
    /**
@@ -385,6 +398,45 @@ export interface MaterializationEnvironment {
       read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
       options?: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean },
    ): Promise<boolean>;
+   /**
+    * Every build manifest a registered copy of a package in the environment
+    * binds when it loads, loaded now or not (Environment.registeredManifests):
+    * each registered version's `manifestLocation` (archived ones included,
+    * flagged), and each unversioned package's, from its publisher.json and
+    * its loaded copy. A caller's drop refuses a table one of them names
+    * (Reclaimer.dropRecordedTable), and a superseded-generation reclaim keeps
+    * one an unarchived one names (Reclaimer.reclaimSupersededGenerations).
+    * Required: an environment without it refuses every drop.
+    */
+   registeredManifests(): Promise<RegisteredManifest[]>;
+   /**
+    * The entries of the manifest at `manifestLocation` as its bytes read
+    * now, rejecting after the manifest fetch timeout.
+    */
+   readRegisteredManifest(manifestLocation: string): Promise<{
+      tableNameManifest: FreshnessManifest;
+      extractEntries: Record<string, ManifestEntry>;
+   }>;
+}
+
+/**
+ * A build manifest a registered copy of a package binds when it loads
+ * ({@link MaterializationEnvironment.registeredManifests}).
+ */
+export interface RegisteredManifest {
+   packageName: string;
+   /** The version; absent for the package's unversioned slot. */
+   versionId?: string;
+   manifestLocation: string;
+   /** An archived version's (never served, kept with its row). */
+   archived: boolean;
+   /** A copy of this version (or slot) is in memory now. */
+   loaded: boolean;
+   /**
+    * A location the drop cannot know is complete, such as an unversioned
+    * package's publisher.json that could not be read: refuses every drop.
+    */
+   unreadable?: string;
 }
 
 /**

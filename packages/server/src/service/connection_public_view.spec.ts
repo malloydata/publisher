@@ -48,6 +48,7 @@ const KNOWN_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
    S3Connection: ["secretAccessKey", "sessionToken"],
    GCSConnection: ["secret"],
    AzureConnection: ["sasUrl", "clientSecret"],
+   AzureStorageConnection: ["clientSecret"],
    SshProxyConfig: ["privateKey", "privateKeyPass"],
    AttachedDatabase: [],
    ConnectionProxy: [],

@@ -321,6 +321,26 @@
             "url": "<hammer>/pvj/pvj.malloy"
           }
         ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 20
+                },
+                "start": {
+                  "character": 8,
+                  "line": 18
+                }
+              },
+              "url": "<hammer>/pvj/pvj.malloy"
+            },
+            "sourceID": "grants@<hammer>/pvj/pvj.malloy",
+            "sourceName": "grants"
+          }
+        ],
         "leftOut": [
           {
             "dimension": "visible",

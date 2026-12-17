@@ -135,7 +135,9 @@ describe("a manifest bind whose extracts fail after its recompile", () => {
       expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
          "bind_failed",
       );
-      expect(pkg.materialization().hasBoundTableNameManifest()).toBe(false);
+      expect(pkg.materialization().binding.hasBoundTableNameManifest()).toBe(
+         false,
+      );
       expect(await total(pkg)).toBe(1);
    });
 

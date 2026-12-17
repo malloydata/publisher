@@ -5,28 +5,48 @@
  * A version's `contractLocation` (docs/inputs.md, §2): where a host keeps the
  * contract the version's capture returned, which a placement, bind or reload
  * names, so every replica checks against the same capture. It is read as a
- * build manifest's location is: a gs:// or s3:// URI, a file:// URL or an
- * absolute path, holding the `contract` a publish answered (both forms).
+ * build manifest's location is: a gs:// or s3:// URI, an Azure Blob Storage
+ * URL, a file:// URL or an absolute path, holding the `contract` a publish answered (both forms).
  */
 
-import { BadRequestError, ContractLocationUnreadableError } from "../../errors";
+import {
+   BadRequestError,
+   ContractLocationNotAllowedError,
+   ContractLocationUnreadableError,
+} from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { LocationTooLargeError, readLocationBounded } from "../materialization";
 import {
+   isAzureBlobObject,
+   isAzureBlobURL,
+   isAzureNotFound,
+   parseAzureBlobLocation,
+} from "../azure_blob";
+import {
+   LocationNotAFileError,
+   LocationTooLargeError,
+   readLocationBounded,
+} from "../materialization";
+import { errorCodeOf } from "../../error_code";
+import { logger } from "../../logger";
+import { assertTestSeam } from "../../test_seam";
+import {
+   ContractFormatNewerError,
    ContractUnreadableError,
    decodeContractForms,
-   type VersionContract,
+   type DecodedContract,
+   type PackageLoadInputs,
 } from "./contract";
 
 /** What a `contractLocation` that is refused is told it may be. */
 const CONTRACT_LOCATION_FORMS =
-   "a gs:// or s3:// URI, a file:// URL or an absolute path to a contract a publish returned";
+   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path>), a file:// URL or an absolute path to a contract a publish returned";
 
 /** Whether `value` names a location this server reads, as a manifest's is. */
 function isReadableLocation(value: string): boolean {
    if (/^(gs|s3):\/\/[^/]+\/./.test(value)) return true;
+   if (isAzureBlobObject(value)) return true;
    if (value.startsWith("file://")) {
       try {
          return path.isAbsolute(fileURLToPath(value));
@@ -56,10 +76,13 @@ export function requestContractLocation(value: unknown): string | undefined {
    );
 }
 
-/** The bucket a gs:// or s3:// location names, with its scheme. */
+/**
+ * The bucket an object-store location names, with its scheme: a gs:// or
+ * s3:// bucket, or an Azure account's container.
+ */
 function bucketOf(location: string): string | undefined {
-   const m = /^(gs|s3):\/\/([^/]+)\//.exec(location);
-   return m ? `${m[1]}://${m[2]}` : undefined;
+   const parts = objectParts(location);
+   return parts ? `${parts.scheme}://${parts.bucket}` : undefined;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -165,13 +188,33 @@ export function within(
    return rel === "" || (!up && !path.isAbsolute(rel));
 }
 
-/** An object-store location's parts: scheme, bucket and raw key. */
+/**
+ * An object-store location's parts: scheme, bucket and raw key. An Azure
+ * location's bucket is `<account>/<container>`; its key is the path as
+ * written, empty segments kept.
+ */
 function objectParts(
    location: string,
 ): { scheme: string; bucket: string; key: string } | undefined {
    const m = /^(gs|s3):\/\/([^/]+)\/(.*)$/.exec(location);
-   if (!m) return undefined;
-   return { scheme: m[1], bucket: m[2], key: m[3] };
+   if (m) return { scheme: m[1], bucket: m[2], key: m[3] };
+   if (!isAzureBlobURL(location)) return undefined;
+   let parsed;
+   try {
+      parsed = parseAzureBlobLocation(location);
+   } catch {
+      return undefined;
+   }
+   const { account, container } = parsed;
+   // The key starts after the container's `/`, which follows the host's.
+   const hostEnd = location.indexOf("/", location.indexOf("://") + 3);
+   const containerEnd = hostEnd < 0 ? -1 : location.indexOf("/", hostEnd + 1);
+   const keyStart = containerEnd < 0 ? -1 : containerEnd + 1;
+   return {
+      scheme: "azure",
+      bucket: `${account}/${container}`,
+      key: keyStart < 0 ? "" : location.slice(keyStart),
+   };
 }
 
 /**
@@ -190,10 +233,10 @@ function inObjectRoot(location: string, root: string): boolean {
 }
 
 /**
- * Refuse (400) a `contractLocation` outside a root this server owns or was
+ * Refuse (400 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
  * configured with: its environment's package storage, and the
- * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
- * paths). A location a request names (a build manifest's included) is never
+ * `contractLocationRoots` setting (gs://, s3:// and Azure prefixes and
+ * absolute paths). A location a request names (a build manifest's included) is never
  * a root. A `..` or `.` segment is refused outright, as are percent-encoding
  * and a backslash in an object-store location, and a symlink that leads out
  * of a local root. A local path is the platform's own: on Windows
@@ -206,7 +249,7 @@ export async function assertContractLocationAllowed(
    allowed: { storageRoot: string; roots?: readonly string[] },
 ): Promise<string> {
    const refuse = (why: string): never => {
-      throw new BadRequestError(
+      throw new ContractLocationNotAllowedError(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };
@@ -251,20 +294,47 @@ export async function assertContractLocationAllowed(
    return refuse("is outside where this server keeps versions' files");
 }
 
-/** The machine form of the contract at `location`; throws when it cannot be read or is not one. */
+/**
+ * What a host's contract location held: the contract decoded input by input
+ * (`skipped` names each input this release could not read, which compiles
+ * live), or, for a contract in a later format than this release reads, why,
+ * and the version compiles live, unchecked, with a warning (docs/inputs.md,
+ * §2).
+ */
+export type LocationContract =
+   | (DecodedContract & { undecodable?: undefined })
+   | { undecodable: string; contract?: undefined };
+
+/**
+ * The contract at `location`. Throws {@link ContractLocationUnreadableError}
+ * (400) when nothing usable is there: no object, one over the size limit,
+ * bytes that are not UTF-8 JSON, JSON that is not a contract, or a contract
+ * whose declared type the check cannot declare; and a plain error (500) for
+ * a read that failed otherwise. A contract in a later format is answered,
+ * never thrown (see {@link LocationContract}).
+ */
 export async function readContractLocation(
    location: string,
-): Promise<VersionContract> {
+): Promise<LocationContract> {
    let bytes: Uint8Array;
    try {
-      bytes = await readLocationBounded(location, {
-         maxBytes: CONTRACT_MAX_BYTES,
-         timeoutMs: CONTRACT_READ_TIMEOUT_MS,
-      });
+      bytes = await readRetryingTransient(location);
    } catch (error) {
       if (error instanceof LocationTooLargeError) {
          throw new ContractLocationUnreadableError(
             `The contract at ${location} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
+         );
+      }
+      // A directory (refused at its open on Windows, at its stat elsewhere)
+      // or another non-file holds no contract: the caller's to fix.
+      if (
+         error instanceof LocationNotAFileError ||
+         (error as { code?: unknown } | null)?.code === "EISDIR"
+      ) {
+         const directory =
+            !(error instanceof LocationNotAFileError) || error.directory;
+         throw new ContractLocationUnreadableError(
+            `No contract at ${location}: it is ${directory ? "a directory" : "not a regular file"}.`,
          );
       }
       // Nothing at the location is the caller's to fix; anything else (a
@@ -279,23 +349,35 @@ export async function readContractLocation(
          { cause: error },
       );
    }
-   let text: string;
+   let parsed: unknown;
    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      parsed = JSON.parse(
+         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
    } catch {
       throw new ContractLocationUnreadableError(
-         `The contract at ${location} is unusable: it is not UTF-8 text`,
+         `The contract at ${location} is unusable: it is not UTF-8 JSON`,
       );
    }
    try {
-      return decodeContractForms(JSON.parse(text));
+      return decodeContractForms(parsed);
    } catch (error) {
+      // A contract in a later format (a format change, a rollback across
+      // one): the version compiles live and says so, on every worker alike,
+      // never refused.
+      if (error instanceof ContractFormatNewerError) {
+         return {
+            undecodable: `The contract at ${location} is unusable: ${error.message}`,
+         };
+      }
+      // Anything else is no contract this server can use: JSON that is not
+      // one, or one whose declared type the check cannot declare. The
+      // decode's error rides along, so a later load can tell an unchecked
+      // declared type from another unreadable contract.
       const why =
          error instanceof ContractUnreadableError
             ? error.message
-            : "it is not JSON";
-      // The decode's error rides along, so a later load can tell an
-      // unchecked declared type from another unreadable contract.
+            : "it is not a contract";
       throw Object.assign(
          new ContractLocationUnreadableError(
             `The contract at ${location} is unusable: ${why}`,
@@ -303,6 +385,126 @@ export async function readContractLocation(
          { cause: error },
       );
    }
+}
+
+/**
+ * What a load is told of a host's contract: the inputs that decoded, each
+ * one left out named (it compiles live, with `load-contract-unreadable`),
+ * or, for a contract in a later format, nothing to load with, and the
+ * version compiles live, unchecked, with the same warning. Never a capture:
+ * a worker never infers a host's contract.
+ */
+export function contractLoadInputs(read: LocationContract): PackageLoadInputs {
+   if (read.contract !== undefined) {
+      return {
+         contract: read.contract,
+         ...(read.skipped.length > 0 ? { skippedInputs: read.skipped } : {}),
+      };
+   }
+   return { capture: false, unreadable: read.undecodable };
+}
+
+/**
+ * The waits before a transient contract read is tried again: one per retry,
+ * each jittered over its upper half so replicas placed together do not
+ * retry in step.
+ */
+let retryDelaysMs: readonly number[] = [250, 1000];
+
+/** Replace {@link retryDelaysMs}; undefined restores the default. */
+export function setContractReadRetryDelaysForTests(
+   delays: readonly number[] | undefined,
+): void {
+   assertTestSeam("setContractReadRetryDelaysForTests");
+   retryDelaysMs = delays ?? [250, 1000];
+}
+
+/**
+ * `location`'s bytes, a read that failed for now (a timeout, a network
+ * error, an object store's 408, 429 or 5xx) tried again with backoff
+ * (docs/inputs.md, §2). Every attempt shares one deadline,
+ * {@link CONTRACT_READ_TIMEOUT_MS}, so a placement waits no longer than one
+ * read could. Anything else (nothing there, over the size limit, a
+ * permission denial) is thrown at once.
+ */
+async function readRetryingTransient(location: string): Promise<Uint8Array> {
+   const deadline = Date.now() + CONTRACT_READ_TIMEOUT_MS;
+   for (let attempt = 0; ; attempt++) {
+      try {
+         return await readLocationBounded(location, {
+            maxBytes: CONTRACT_MAX_BYTES,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+         });
+      } catch (error) {
+         const base = retryDelaysMs[attempt];
+         const wait =
+            base === undefined ? 0 : base / 2 + Math.random() * (base / 2);
+         if (
+            base === undefined ||
+            !isTransientRead(error) ||
+            Date.now() + wait >= deadline
+         ) {
+            throw error;
+         }
+         logger.warn("A contract read failed for now; it is read again", {
+            attempt: attempt + 1,
+            code: errorCodeOf(error),
+         });
+         await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+   }
+}
+
+/** Network failures a read may clear by trying again. */
+const TRANSIENT_NETWORK_CODES = new Set([
+   "ECONNRESET",
+   "ECONNREFUSED",
+   "ETIMEDOUT",
+   "EPIPE",
+   "EAI_AGAIN",
+   "ENETUNREACH",
+   "EHOSTUNREACH",
+   "UND_ERR_SOCKET",
+   "UND_ERR_CONNECT_TIMEOUT",
+   // @azure/core-rest-pipeline, when the request never got an answer
+   "REQUEST_SEND_ERROR",
+]);
+
+/**
+ * Whether a failed read may succeed if tried again: a timeout (the bounded
+ * read's own, or the network's), a dropped or refused connection, or an
+ * object store's 408, 429 or 5xx (GCS's numeric `code`, S3's
+ * `$metadata.httpStatusCode` or `$retryable`, Azure's `statusCode`).
+ */
+export function isTransientRead(error: unknown): boolean {
+   if (error instanceof LocationTooLargeError || isNotFound(error)) {
+      return false;
+   }
+   const e = error as {
+      code?: unknown;
+      name?: unknown;
+      message?: unknown;
+      statusCode?: unknown;
+      $retryable?: unknown;
+      $metadata?: { httpStatusCode?: unknown };
+   } | null;
+   if (!e) return false;
+   const status =
+      typeof e.code === "number"
+         ? e.code
+         : (e.$metadata?.httpStatusCode ?? e.statusCode);
+   if (typeof status === "number") {
+      return status === 408 || status === 429 || status >= 500;
+   }
+   if (e.$retryable !== undefined) return true;
+   if (typeof e.code === "string" && TRANSIENT_NETWORK_CODES.has(e.code)) {
+      return true;
+   }
+   return (
+      e.name === "TimeoutError" ||
+      (typeof e.message === "string" &&
+         /^Timed out after \d+ms reading /.test(e.message))
+   );
 }
 
 /** How long a contract read may take: as long as a build manifest's. */
@@ -324,6 +526,7 @@ function isNotFound(error: unknown): boolean {
       e?.code === 404 ||
       e?.name === "NoSuchKey" ||
       e?.name === "NoSuchBucket" ||
-      e?.$metadata?.httpStatusCode === 404
+      e?.$metadata?.httpStatusCode === 404 ||
+      isAzureNotFound(error)
    );
 }

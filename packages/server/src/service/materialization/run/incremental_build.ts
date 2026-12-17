@@ -72,10 +72,10 @@ import {
    probeServerVersion,
    lineageMatchColumns,
    seedCoveredThrough,
+   throwIfCancelled,
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type IncrementalStep,
    type RecordedBoundary,
    type SqlRunner,
@@ -86,8 +86,8 @@ import {
    coordinateWithParent,
    ledgerParentOf,
    type ParentStep,
-   type UnprovenGeneration,
 } from "./incremental_upstream";
+import type { LedgerParent, UnprovenGeneration } from "../domain/incremental";
 import {
    INCREMENTAL_LATE_ROWS_CODE,
    INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE,
@@ -129,7 +129,12 @@ export interface IncrementalRunContext {
    environmentId: string;
    packageName: string;
    materializationId: string;
-   forceRefresh: boolean;
+   /**
+    * The run's `reseed`: every incremental source rebuilds in full. Not the
+    * run's `forceRefresh`, which every scheduled fire sets and which only
+    * defeats skip-if-unchanged: an incremental source still takes a delta.
+    */
+   reseed: boolean;
    now: Date;
    /** sourceID -> the source's resolved declaration. */
    declarations: Record<string, IncrementalDeclaration>;
@@ -146,12 +151,17 @@ export interface IncrementalRunContext {
     */
    callerLedger?: ReadonlyMap<string, RecordedBoundary>;
    /**
-    * The defect of each entry the controller dropped from {@link callerLedger}
-    * as malformed, by the `physicalTableName` it named. Its source seeds as
-    * any source with no entry does, under `ledger_entry_malformed` rather than
-    * `no_boundary`, so a corrupted entry is told apart from a missing one.
+    * Each entry dropped from {@link callerLedger} at create, by the
+    * `physicalTableName` it named: what was wrong with it, and, for a stale
+    * one, its reason. Its source seeds as any source with no entry does,
+    * under `ledger_entry_malformed` (or the stale entry's `lineage_changed`)
+    * rather than `no_boundary`, so a dropped entry is told apart from a
+    * missing one.
     */
-   malformedCallerLedger?: ReadonlyMap<string, string>;
+   malformedCallerLedger?: ReadonlyMap<
+      string,
+      { defect: string; reasonCode?: "lineage_changed" | "table_renamed" }
+   >;
    /**
     * The `lateRows` the package's bound manifest reports, by content address:
     * what earlier deltas' late-row checks found and no rebuild has cleared.
@@ -443,14 +453,14 @@ export async function planSourceRefresh(params: {
    columns: string[];
    /**
     * This source's `BuildInstruction.reseed`, OR-ed with the run-level
-    * `forceRefresh`, so one source can rebuild while the rest advance by delta.
+    * `reseed`, so one source can rebuild while the rest advance by delta.
     */
    reseed?: boolean;
    /** The source's name, for what the run reports about it. */
    sourceName?: string;
 }): Promise<IncrementalStep> {
    const { context, lineage, target } = params;
-   const forceRefresh = context.forceRefresh || params.reseed === true;
+   const reseed = context.reseed || params.reseed === true;
 
    let ledgerEntry: RecordedBoundary | null = null;
    if (context.callerLedger) {
@@ -459,15 +469,31 @@ export async function planSourceRefresh(params: {
       // exists. No entry means the ordinary `no_boundary` seed, unless the
       // caller sent one the controller dropped as malformed.
       ledgerEntry = context.callerLedger.get(recordedTableKey(lineage)) ?? null;
-      const defect = context.malformedCallerLedger?.get(
-         lineage.physicalTableName,
-      );
-      if (ledgerEntry === null && defect !== undefined && !forceRefresh) {
-         return {
-            mode: "seed",
-            reasonCode: "ledger_entry_malformed",
-            reason: `the supplied ledger entry for this table was malformed (${defect}) and was dropped`,
-         };
+      // A stale entry's reason holds for its own connection's table; a
+      // malformed entry's, whose connection may be unreadable, for the
+      // table on any.
+      const dropped =
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(
+               lineage.connectionName ?? "",
+               lineage.physicalTableName,
+            ),
+         ) ??
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(undefined, lineage.physicalTableName),
+         );
+      if (ledgerEntry === null && dropped !== undefined && !reseed) {
+         return dropped.reasonCode
+            ? {
+                 mode: "seed",
+                 reasonCode: dropped.reasonCode,
+                 reason: `the supplied ledger entry for this table was stale (${dropped.defect}) and was dropped`,
+              }
+            : {
+                 mode: "seed",
+                 reasonCode: "ledger_entry_malformed",
+                 reason: `the supplied ledger entry for this table was malformed (${dropped.defect}) and was dropped`,
+              };
       }
    } else {
       try {
@@ -485,7 +511,7 @@ export async function planSourceRefresh(params: {
    }
    const unheld =
       ledgerEntry !== null &&
-      !forceRefresh &&
+      !reseed &&
       !context.callerLedger &&
       !heldForDelta(context, lineage);
    // Keyed on the TARGET dialect, because the version floor is about where the
@@ -535,7 +561,7 @@ export async function planSourceRefresh(params: {
             target,
             lineage,
             ledgerEntry,
-            forceRefresh,
+            forceRefresh: reseed,
             now: context.now,
             columns: params.columns,
             postgresVersionNum,
@@ -660,7 +686,7 @@ function recordedAdvancedBy(
  * for a delta or a rebuild; the recorded one, for a refresh that applied
  * nothing. Reported on the ledger entry (`advancedBy`).
  */
-export function advancedByOf(
+function advancedByOf(
    context: IncrementalRunContext,
    lineage: IncrementalLineage,
    did: "delta" | "full" | "none" | undefined,
@@ -1129,6 +1155,11 @@ export async function applyIncrementalStep(params: {
    ) {
       throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
    }
+   // Last check before the table changes, as a full build checks before its
+   // swap (database_build_strategy.ts): an abort that arrived while the delta
+   // was planned or probed stops the run here, with the table and its boundary
+   // as they were. One that arrives while the script runs can still commit.
+   throwIfCancelled(target.runSignal ?? target.abortSignal);
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
@@ -1298,7 +1329,7 @@ async function reportLateRows(params: {
  * The manifest entry's `lateRows` field: what the late-row check found below
  * this run's delta, or nothing when it found nothing or did not run.
  */
-export function lateRowsFields(
+function lateRowsFields(
    lateRows: LateRows | undefined,
 ): { lateRows: LateRows } | Record<never, never> {
    return lateRows ? { lateRows } : {};
@@ -1312,7 +1343,7 @@ export function lateRowsFields(
  * a planned delta that fails is not counted and the delta:seed ratio does not
  * read high exactly when the feature is failing.
  */
-export function reportIncrementalStep(params: {
+function reportIncrementalStep(params: {
    step: Extract<IncrementalStep, { mode: "seed" | "skip" }>;
    sourceName: string;
    packageName: string;
@@ -1511,7 +1542,7 @@ function carriedLedgerExtensions(
       | undefined,
    reseed: boolean | undefined,
 ): Record<string, unknown> | undefined {
-   if (!refresh || reseed || refresh.context.forceRefresh) return undefined;
+   if (!refresh || reseed || refresh.context.reseed) return undefined;
    const carried = refresh.context.callerLedger?.get(
       recordedTableKey(refresh.lineage),
    )?.extensions;
@@ -1532,7 +1563,7 @@ export function incrementalRunContext(
       environmentId: string;
       packageName: string;
       materializationId: string;
-      forceRefresh: boolean;
+      reseed: boolean;
       now: Date;
       /**
        * The caller-supplied ledger. Undefined means the local store; present
@@ -1563,11 +1594,7 @@ export function incrementalRunContext(
          ? { callerLedger: indexCallerLedger(ledger) }
          : {}),
       ...(ledger !== undefined && malformedLedger?.length
-         ? {
-              malformedCallerLedger: new Map(
-                 malformedLedger.map((m) => [m.physicalTableName, m.defect]),
-              ),
-           }
+         ? { malformedCallerLedger: indexDroppedLedger(malformedLedger) }
          : {}),
    };
 }
@@ -1697,4 +1724,34 @@ export async function refreshOneSourceIncrementally(params: {
       schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
+}
+
+/**
+ * The ledger entries a create dropped, as a run reads them
+ * ({@link IncrementalRunContext.malformedCallerLedger}).
+ */
+export function indexDroppedLedger(
+   dropped: readonly MalformedLedgerEntry[],
+): NonNullable<IncrementalRunContext["malformedCallerLedger"]> {
+   return new Map(
+      dropped.map((m) => [
+         droppedEntryKey(m.connectionName, m.physicalTableName),
+         {
+            defect: m.defect,
+            ...(m.reasonCode ? { reasonCode: m.reasonCode } : {}),
+         },
+      ]),
+   );
+}
+
+/**
+ * A dropped ledger entry's key: its connection and table, or the table
+ * alone (`connectionName` undefined) for an entry whose connection is not
+ * known.
+ */
+function droppedEntryKey(
+   connectionName: string | undefined,
+   physicalTableName: string,
+): string {
+   return JSON.stringify([connectionName ?? null, physicalTableName]);
 }

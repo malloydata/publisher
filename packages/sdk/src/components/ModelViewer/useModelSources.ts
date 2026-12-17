@@ -9,6 +9,7 @@ import { blockNoteCloser } from "../../utils/annotationRoute";
 import { closesBlock } from "../../utils/malloyText";
 import { getModelDocString } from "./docAnnotations";
 import { useServer } from "../ServerProvider";
+import { compiledModelHasImports } from "../../utils/compiledModelImports";
 
 /** A model's named queries, as the publisher lists them on `CompiledModel.queries`. */
 export interface ModelNamedQuery {
@@ -45,25 +46,6 @@ export interface CompiledModelData {
    /** The model imports other files: an import-only model's page says why it
     *  is empty rather than reading as broken. */
    hasImports: boolean;
-}
-
-/**
- * Whether the compiled model imports other files: its `imports` list, or, from
- * a server older than that field, the `imports` of its `modelDef` (the
- * compiler's own structure, read by shape because the typed `CompiledModel`
- * does not carry it).
- */
-export function importsOf(data: unknown): boolean {
-   const imports = (data as { imports?: unknown } | undefined)?.imports;
-   if (Array.isArray(imports)) return imports.length > 0;
-   const modelDef = (data as { modelDef?: unknown } | undefined)?.modelDef;
-   if (typeof modelDef !== "string") return false;
-   try {
-      const def = JSON.parse(modelDef) as { imports?: unknown[] };
-      return Array.isArray(def.imports) && def.imports.length > 0;
-   } catch {
-      return false;
-   }
 }
 
 /**
@@ -133,6 +115,7 @@ export async function fetchCompiledModel(
       versionId,
       includeHiddenFilesAndSources,
       undefined,
+      ["content", "modelInfo", "sourceInfos"],
       { signal },
    );
    const sourceText = readSourceText(response.data);
@@ -145,7 +128,7 @@ export async function fetchCompiledModel(
       givens: extractCompiledModelGivens(modelPath, response.data),
       access: extractSourceAccess(response.data),
       modelDoc: modelDocOf(response.data.modelInfo, sourceText),
-      hasImports: importsOf(response.data),
+      hasImports: compiledModelHasImports(response.data),
    };
 }
 

@@ -279,6 +279,29 @@ class StoredSources(unittest.TestCase):
         self.assertEqual((opt["covered"], opt["p95_after_ms"]), (2, 10.0))
         self.assertEqual({p["method"] for p in preds}, {"small table (400,000 rows)"})
 
+    def test_a_read_speed_says_where_it_comes_from(self):
+        # FeederWatch run 3 labelled the built-in default "measured on a hosted deployment", as if this
+        # target's copy had been read there. The words come from one place, for each source of the speed.
+        import tempfile
+        plain = row("sum", ["category"], ["total_sales"], 3000)
+        copy = copy_of("order_items", 64_000_000)
+        toml = {**LATENCY, "stored_scan_rows_per_second": 32_000_000}
+        self.assertTrue(sim.costmodel.read_forecast(copy, plain, toml)["method"].endswith(
+            "32,000,000 rows a second, stored_scan_rows_per_second in eval.toml"))
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, ignore_errors=True)
+        check = d / "check-l-3.json"
+        check.write_text(json.dumps({"against": "l-3", "calibration": {
+            "stored_scan_rows_per_second": 16_000_000, "read_speeds_from": {"replay": "l-3", "threads": 4}}}))
+        cal = sim.calibrate(LATENCY, check)
+        self.assertTrue(sim.costmodel.read_forecast(copy, plain, cal)["method"].endswith(
+            "16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json)"))
+        # The report's assumptions say the same for each speed.
+        said = " ".join(sim.assumptions(cal, "warehouse"))
+        self.assertIn("rows a second: measured in replay l-3 (the calibration check-l-3.json); for a distinct "
+                      "count: the built-in default (measured once on a hosted deployment, not on this target)", said)
+        self.assertNotIn("speeds measured on a hosted deployment", said)
+
     def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
         copy = copy_of("order_items", 64_000_000)
@@ -286,7 +309,8 @@ class StoredSources(unittest.TestCase):
         # 64 million rows at 64 million rows a second, plus a table read.
         self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
         self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
-                                      "second, measured on a hosted deployment")
+                                      "second, the built-in default (measured once on a hosted deployment, "
+                                      "not on this target)")
         self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [copy])
         # A distinct count reads far slower: forecast slower than live, so not chosen.
         d = self.distinct("d", 3000)
@@ -506,13 +530,13 @@ class HandTables(unittest.TestCase):
                                       "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, elsewhere, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "no table in this option reads order_items"
+                         {q: "NO_TABLE_ON_SOURCE: no table in this option reads order_items"
                           for q in ("by_category", "by_cat_region", "returned")})
         here = sim.hand_tables([{"kind": "materialized", "source": "order_items", "rows": 2000,
                                  "answers": ["by_brand"]}])
         _, preds = sim.score(ROWS, here, OBJ, "x")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "not among the queries its tables answer"
+                         {q: "NOT_LISTED: not among the queries its tables answer"
                           for q in ("by_category", "by_cat_region", "returned")})
         _, preds = sim.score(ROWS, [], OBJ, "baseline")
         self.assertEqual({p["why_not"] for p in preds}, {None})
@@ -694,8 +718,8 @@ class Simulation(unittest.TestCase):
         sim.served_coverage([t], [self.served("by_category", "rollup"), self.served("returned", "rollup")])
         _, preds = sim.score(ROWS, [t], OBJ, "candidate")
         self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {"by_cat_region": "not among the queries its tables answer",
-                          "by_brand": "not among the queries its tables answer"})
+                         {"by_cat_region": "NOT_LISTED: not among the queries its tables answer",
+                          "by_brand": "NOT_LISTED: not among the queries its tables answer"})
 
     def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
         ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -768,6 +792,21 @@ class Main(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_it_says_not_calibrated_until_the_speeds_are_measured(self):
+        def run(label):
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--label", label]), 0)
+            got = json.loads((self.root / "w" / "simulations" / label / "options.json").read_text())
+            return got["calibrated"], [a for a in got["assumptions"] if a.startswith("NOT CALIBRATED")], out.getvalue()
+        calibrated, said, printed = run("before")
+        self.assertEqual((calibrated, said), (False, [sim.NOT_CALIBRATED]))
+        self.assertIn("NOT CALIBRATED", printed)
+        # A speed eval.toml sets from a measurement of this target calibrates it.
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "table_read_ms = 25\n")
+        calibrated, said, printed = run("after")
+        self.assertEqual((calibrated, said), (True, []))
+        self.assertNotIn("NOT CALIBRATED", printed)
 
     def test_a_simulation_writes_its_options_predictions_and_assumptions(self):
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -897,6 +936,29 @@ class Main(unittest.TestCase):
 
 
 class Calibrate(unittest.TestCase):
+    def test_a_forecast_is_held_to_the_keep_rule_s_floor_and_a_reused_build_says_so(self):
+        # FeederWatch run 2: "0 of 9 table reads warm inside their forecast
+        # band" for 5 to 40 ms forecasts against 3 to 31 ms measured, and
+        # "the build took None ms" for tables an earlier build made.
+        t = {"kind": "materialized", "source": "order_items", "tier": "dry-run", "name": "copy of order_items"}
+        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
+        s = {"objective": OBJ, "options": opts, "predictions": preds}
+        # The copy's forecast band starts at 3.3 ms; each read took 1 ms.
+        replay = [{**r, "median_ms": 1, "served_by": {"kind": "materialized"}} for r in ROWS]
+        builds = [{"source": "order_items", "buildMs": 50, "builtAt": "2026-12-13T04:21:24Z"}]
+        meta = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:32:01Z"}}}
+        got = sim.check(s, replay, builds, meta=meta, min_delta_ms=30)
+        self.assertEqual((got["table_reads_in_band"], got["table_reads"]), (4, 4))
+        self.assertEqual(sim.check(s, replay, builds, meta=meta, min_delta_ms=0)["table_reads_in_band"], 0)
+        self.assertEqual((got["measured_build_ms"], got["build_reused"]), (50, True))
+        said = "\n".join(sim.check_lines(got, "perf-02"))
+        self.assertIn("the tables were reused from an earlier build, which took 50 ms", said)
+        self.assertIn("inside their forecast band, give or take 30 ms", said)
+        self.assertNotIn("None", said)
+        # Written within the materialization that finished: its own build.
+        fresh = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:21:24.040Z"}}}
+        self.assertFalse(sim.check(s, replay, builds, meta=fresh)["build_reused"])
+
     def test_the_check_ranks_each_guess_and_a_calibration_replaces_them(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category", "region"],
              "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}
@@ -950,7 +1012,8 @@ class Calibrate(unittest.TestCase):
         self.assertEqual((obj["stored_scan_rows_per_second"], obj["stored_distinct_rows_per_second"]),
                          (100_000_000, 5_000_000))
         self.assertEqual(err.getvalue(), "")
-        self.assertIn("100,000,000 rows a second, stored_scan_rows_per_second in eval.toml",
+        # Said as the calibration's measurement, not as eval.toml's (FeederWatch run 3).
+        self.assertIn("100,000,000 rows a second, measured in replay perf-02 (the calibration check.json)",
                       sim.costmodel.stored_read_ms(copy, rows[0], obj)[1])
         # A thread count the run records is kept.
         got = sim.check(s, replay, replay="perf-02",
@@ -1045,6 +1108,33 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-sim"])
         self.assertIn("simulated materialization", str(e.exception))
+
+    def test_a_check_says_a_later_simulation_reads_it_and_names_no_next_step(self):
+        # FeederWatch run 3: after a keep it printed "next: simulate --from <replay> --calibrate", while the
+        # workflow goes on to propose the kept candidate (improve-latency.md, step 4; R prints that step).
+        import contextlib
+        import io
+        import shutil
+        import tempfile
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "set").mkdir()
+        (root / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{root / "w"}"\n')
+        (root / "w" / "simulations" / "s1").mkdir(parents=True)
+        (root / "w" / "simulations" / "s1" / "options.json").write_text(json.dumps(self.sim()))
+        d = root / "w" / "runs" / "perf-1"
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({"phase": "query-replay"}))
+        (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+            {"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
+            {"qid": "q2", "source": "fw", "median_ms": 45, "min_ms": 45, "served_by": {"kind": "materialized"}})))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-1", "--option", "A"])
+        said = out.getvalue()
+        self.assertNotIn("next:", said)
+        self.assertIn(f"a later simulation reads this calibration: simulate --from <replay> --calibrate "
+                      f"{root / 'w' / 'simulations' / 's1' / 'check-perf-1.json'}", said)
 
     def test_a_table_the_replay_never_built_is_left_out_not_wrong(self):
         rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
@@ -1157,14 +1247,11 @@ class DistinctCountRollups(unittest.TestCase):
         self.assertIn(["SUB_ID", "state"], [t["grain"] for t in tables if t["kind"] == "rollup"])
 
 
-
-
 class SimulationFolder(unittest.TestCase):
     def test_the_folder_is_named_by_the_replay_not_its_path(self):
         self.assertEqual(sim.sim_label("/abs/w/runs/perf-01"), "sim-perf-01")
         self.assertEqual(sim.sim_label("perf-01/"), "sim-perf-01")
         self.assertEqual(sim.sim_label("perf-01"), "sim-perf-01")
-
 
 
 class OwnReplaysOnly(unittest.TestCase):
@@ -1206,7 +1293,6 @@ class OwnReplaysOnly(unittest.TestCase):
         self.assertEqual(sim.calibrate({}, f2, runs)["table_read_ms"], 1)
 
 
-
 class MeasureNames(unittest.TestCase):
     """`call_count` and `total_cost_usd`, declared on llm_usage under #(doc)
     tags, were reported as "aggregated in the query, not a measure the model
@@ -1228,7 +1314,6 @@ class MeasureNames(unittest.TestCase):
         self.assertIsNone(kinds["total_cost_usd"])
         self.assertIn("distinct count", kinds["users"])
         self.assertEqual(sim.unmergeable({"measures": ["call_count", "total_cost_usd"]}, kinds), [])
-
 
 
 class RollupMeasures(unittest.TestCase):
@@ -1262,7 +1347,6 @@ class RollupMeasures(unittest.TestCase):
         self.assertTrue(sim.objective(cfg)["rollup_distinct_counts"])
         cfg.get = lambda section, key: {**base, "rollup_distinct_counts": False}.get(key)
         self.assertFalse(sim.objective(cfg)["rollup_distinct_counts"])
-
 
 
 class DeclaredTables(unittest.TestCase):
@@ -1310,10 +1394,12 @@ class DeclaredTables(unittest.TestCase):
                            "packageErrors": [], "declared": {
                                "materialized": obj["declared"]["materialized"],
                                "rollups": [list(r) for r in obj["declared"]["rollups"]]}})
-        self.assertIn("declared: a stored copy of usage (storage=lake); its effect is measured only on a host",
-                      text)
+        # Run 1 said "measured only on a host" on a local direct connection,
+        # where a confirm replay measures it.
+        self.assertIn("declared: a stored copy of usage (storage=lake); already in the model, so it is not "
+                      "proposed again; a confirm replay over its built table measures its effect", text)
+        self.assertNotIn("only on a host", text)
         self.assertIn("declared: a rollup of usage at [event_date]", text)
-
 
 
 class PredictedRefusals(unittest.TestCase):
@@ -1376,6 +1462,8 @@ class PredictedRefusals(unittest.TestCase):
                              ("inherited_filter_unverified", 'import "observations_base.malloy"',
                               "index.malloy"))
             self.assertIn('Add `import "observations_base.malloy"` in index.malloy', p["why"])
+            # No fixed release named: the refusal is Publisher's today, whichever release runs.
+            self.assertNotRegex(p["why"], r"Publisher \d")
             self.assertNotIn("verdict", t)                      # a prediction, not refused
         self.assertNotIn("predicted_refusals", sp)
         # With the import, nothing is predicted.
@@ -1420,7 +1508,6 @@ class UnsizedSources(unittest.TestCase):
         self.assertIn("build of a stored copy of events: its bytes and time are a guess", text)
         self.assertIn("search_database_schema tool with tableName", text)
         self.assertIn("source_bytes = { events = <bytes> }", text)
-
 
 
 class ExtractLine(unittest.TestCase):
@@ -1544,7 +1631,6 @@ class ExtractDryRun(unittest.TestCase):
         self.assertEqual(t["verdict"], "refused")
         self.assertIn("(extract-caller-dependent)", t["verdict_message"])
         self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
-
 
 
 MODEL = """
@@ -2280,7 +2366,6 @@ class RouterOrderTest(unittest.TestCase):
         self.assertEqual(by["by_brand"], "c")
 
 
-
 SLOWOBJ = {**OBJ, "objective": "latency", "max_staleness_hours": 24.0, "max_build_ms_per_day": 3_600_000.0,
            "slow_query_ms": 1000.0, "latency_band": 0.2, "usd_per_compute_hour": None}
 
@@ -2329,11 +2414,13 @@ class StoredResults(unittest.TestCase):
         [t] = sim.stored_results(rows, [], self.obj)
         self.assertEqual((t["form"], t["kind"], t["answers"], t["annotation"], t["file"], t["line"]),
                          ("view", "answer", ["a", "b"], "#(materialize)", "m.malloy", 3))
-        self.assertEqual((t["build_ms"], t["rows"], t["tier"], t["model_change"]), (3000, 10, "model change", True))
+        # An annotation on a view the model already has is the edit itself,
+        # not a change of the model's shape for a person (run 1).
+        self.assertEqual((t["build_ms"], t["rows"], t["tier"], t["model_change"]), (3000, 10, "annotation", False))
         self.assertIn("on the line above `view: by_season is` in m.malloy:3", t["change"])
         opt, preds = sim.score(rows, [t], self.obj, "x")
         self.assertEqual([p["predicted_ms"] for p in preds], [10.0, 10.0])
-        self.assertTrue(opt["changes_shape"])
+        self.assertFalse(opt["changes_shape"])
 
     def test_an_ad_hoc_query_is_not_stored_by_default(self):
         # The answer form serves only the new `run: stored_x`; a confirm
@@ -2431,7 +2518,9 @@ class StoredResults(unittest.TestCase):
         opts, preds = sim.options(rows, tables, self.obj, candidate=False)
         said = sim.report({"objective": self.obj, "options": opts, "predictions": preds,
                            "assumptions": [], "label": "s"})
-        self.assertIn("fastest: model changes (changes_shape: true), for each stored result:", said)
+        self.assertIn("fastest: write, for each stored view or named query (an annotation, part of this edit):",
+                      said)
+        self.assertNotIn("model changes", said)
         self.assertIn("    + #(materialize)", said)
 
 
@@ -2545,6 +2634,15 @@ class MinimumGain(unittest.TestCase):
         # Another table needs it.
         self.assertTrue(sim.earns(base, {**base, "feasible": False}, SLOWOBJ))
 
+    def test_widening_the_keep_rule_s_band_for_noise_does_not_change_which_tables_earn(self):
+        # Run 1: latency_band 0.99, set for noise, took `fastest` from 6 tables to 3.
+        # The table's own gain bar is min_table_gain, whose default is its own.
+        base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
+        wide = {**SLOWOBJ, "latency_band": 0.99}
+        self.assertTrue(sim.earns(base, {**base, "objective_after": 121.0}, wide))
+        self.assertEqual(sim.gain_band(wide), 0.2)
+        self.assertEqual(sim.gain_band({**wide, "min_table_gain": 0.5}), 0.5)
+
 
 class Pareto(unittest.TestCase):
     def test_the_fastest_search_keeps_the_sets_no_other_beats_on_all_three(self):
@@ -2587,19 +2685,6 @@ class Pareto(unittest.TestCase):
         [lead] = [o for o in opts if o["option"] == "cheapest"]
         self.assertIn("fastest", lead["also"])
         self.assertEqual((lead["pareto"], lead["sets_scored"]), ([{"tables": ["rollup of order_items by x"]}], 4))
-
-    def test_pareto_front_drops_a_point_another_beats_on_all_three(self):
-        pts = [{"key": (1,), "tables": 1, "build": 10}, {"key": (2,), "tables": 1, "build": 20},
-               {"key": (0,), "tables": 3, "build": 5}]
-        self.assertEqual([p["key"] for p in sim.pareto_front(pts)], [(0,), (1,)])
-
-    def test_pareto_front_compares_each_dimension_not_the_whole_key(self):
-        # Same share over 1 s and p95, more build: dominated, whatever the
-        # p50 or mean. Better share but worse p95: a trade-off, so kept.
-        pts = [{"key": (0.39, 11600.0), "tables": 1, "build": 1130},
-               {"key": (0.39, 11600.0), "tables": 1, "build": 2030},
-               {"key": (0.31, 12000.0), "tables": 1, "build": 3600}]
-        self.assertEqual([p["build"] for p in sim.pareto_front(pts)], [3600, 1130])
 
 
 if __name__ == "__main__":

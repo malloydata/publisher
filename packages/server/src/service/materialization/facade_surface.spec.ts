@@ -13,6 +13,10 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
+import {
+   BINDING_VIEW_MEMBERS,
+   PLAN_VIEW_MEMBERS,
+} from "./package_materialization";
 
 /** Every public member name of `className` in `file`, sorted. */
 function publicMembersOf(file: string, className: string): string[] {
@@ -55,48 +59,28 @@ function publicMembersOf(file: string, className: string): string[] {
 
 const FACADE_SURFACE = [
    "annotationFindingWarnings",
-   "applyLoadBuildPlan",
    "applySimulation",
    "bindCompiled",
+   "binding",
    "boundDataReachesIndex",
    "indexedDataIdentity",
    "onBoundDataChanged",
-   "incompatibleTables",
-   "holdCarriedToContracts",
-   "bindingState",
-   "holdBindingState",
-   "releaseBindingState",
    "boundTables",
-   "databaseTableUnreadWarnings",
-   "dispose",
    "findingRefusalWarnings",
-   "forgetKeyUniqueness",
    "formatInvalidAnnotations",
    "formatInvalidPersistencePolicy",
-   "getBuildManifestEntries",
+   "freshnessCheckFindings",
+   "freshnessCheckWarnings",
    "getBuildPlan",
-   "getExtractPlan",
-   "getFreshCompilerManifest",
    "hasBoundExtractEntries",
-   "hasBoundTableNameManifest",
-   "hasUnreadDatabaseTables",
    "incrementalPolicyAdvisories",
-   "isBuildPlanStale",
-   "isBuildPlanUnavailable",
    "recordIndexUpstreams",
    "isHostOwned",
-   "lastBuildPlanRefreshFailedTransiently",
    "loadGateText",
-   "markBuildPlanStale",
    "markHostOwned",
-   "markManifestBindFailed",
    "markManifestBound",
    "markManifestSkippedUnderSimulation",
-   "markServingLive",
    "markSimulated",
-   "manifestRebindUnchanged",
-   "servedTableIds",
-   "boundManifestKey",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
@@ -107,18 +91,10 @@ const FACADE_SURFACE = [
    "persistenceCollisionWarnings",
    "persistencePolicyWarnings",
    "plan",
-   "planConnectionNames",
    "previewServeVerdicts",
-   "pushServedCopyContextToModels",
-   "readDatabaseColumns",
-   "recordManifestBound",
-   "recordStringCapabilitiesAtLoad",
-   "refreshBuildPlan",
-   "refreshExtractPlan",
    "refusalsPlannedBy",
    "missingContainers",
    "repeatedJoinOneKeyWarnings",
-   "reportIncompatible",
    "serveVerdicts",
    "servingSummary",
    "servedCopyWarnings",
@@ -127,13 +103,11 @@ const FACADE_SURFACE = [
    "setUnprovenGenerations",
    "simulatedBuild",
    "simulationManifestWarnings",
-   "snapshot",
    "snapshotOver",
    "unprovenGenerationWarnings",
    "verdictWarnings",
    "verdicts",
    "warnings",
-   "whenBuildPlanCurrent",
    "wireServingResolvers",
    "withIndexUpstreams",
 ];
@@ -146,6 +120,39 @@ describe("the package facade's public surface", () => {
             "PackageMaterialization",
          ),
       ).toEqual([...FACADE_SURFACE].sort());
+   });
+
+   // `Package.materialization()` hands out the plan and binding lifecycles
+   // narrowed to these members. A bind outside `Package` goes through the
+   // facade's `bindCompiled`, which tells its bound-data listeners (index
+   // invalidation); the lifecycle's own `bindCompiled`, `publish`,
+   // `dispose` and the setters a load writes stay out of reach.
+   it("hands out only the listed plan and binding members", () => {
+      expect([...PLAN_VIEW_MEMBERS]).toEqual([
+         "connectionNames",
+         "isStale",
+         "lastRefreshFailedTransiently",
+         "refresh",
+         "whenCurrent",
+      ]);
+      expect([...BINDING_VIEW_MEMBERS]).toEqual([
+         "bindingState",
+         "boundManifestKey",
+         "forgetKeyUniqueness",
+         "getBuildManifestEntries",
+         "getFreshCompilerManifest",
+         "hasBoundTableNameManifest",
+         "hasUnreadDatabaseTables",
+         "holdBindingState",
+         "markManifestBindFailed",
+         "markServingLive",
+         "readDatabaseColumns",
+         "recordManifestBound",
+         "releaseBindingState",
+         "servedTableIds",
+         "snapshot",
+         "widenedTables",
+      ]);
    });
 });
 
@@ -209,6 +216,7 @@ function entryExportsOf(code: string): string[] {
  * module, so it is a reviewed change, as for the facade's surface.
  */
 const ENTRY_EXPORTS = [
+   "./domain/binding:addressMoved",
    "./domain/collation:unfinalizedPostgresSQL",
    "./host:*",
    "./host:OriginDescribe",
@@ -218,6 +226,7 @@ const ENTRY_EXPORTS = [
    "./package_warnings:loadVerdictOfPlan",
    "./plan/addressing:withheldKeysOf",
    "./plan/addressing:withoutWithheldKeys",
+   "./plan/freshness_checks:resolveIndexFreshness",
    "./plan/load_gate_text:withNameProblems",
    "./domain/one_plan:plansAnyTable",
    "./text/source_map:sourceChain",
@@ -225,9 +234,11 @@ const ENTRY_EXPORTS = [
    "./plan_lifecycle:reportRefusedLoadPlan",
    "./reads/gate_reads:gateReadsOfSource",
    "./reads/gate_reads:queryFilterReadsOfQuery",
+   "./run/cron_evaluator:CronEvaluator",
    "./run/ducklake_table_stats:readDuckLakeTableStats",
    "./run/extract_catalog:snapshotsChangingTables",
    "./run/manifest_loader:isUsableTableName",
+   "./run/manifest_loader:LocationNotAFileError",
    "./run/manifest_loader:LocationTooLargeError",
    "./run/manifest_loader:readLocationBounded",
    "./run/manifest_loader:readManifestBytes",

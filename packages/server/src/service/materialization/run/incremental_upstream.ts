@@ -26,6 +26,7 @@
 import {
    LEDGER_ADVANCES_CAP,
    type LedgerAdvanceChain,
+   type LedgerParent,
    readAdvanceChain,
 } from "../domain/incremental";
 import type { ManifestEntry } from "../domain/types";
@@ -34,7 +35,6 @@ import {
    compareBounds,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type RecordedBoundary,
    type UpstreamBounds,
    type WatermarkBound,
@@ -65,8 +65,6 @@ export interface ParentStep {
     */
    priorBuiltAt?: string;
 }
-
-export type { UnprovenGeneration } from "../domain/incremental";
 
 /**
  * The bounds the parent allows an extension's step, or undefined for a

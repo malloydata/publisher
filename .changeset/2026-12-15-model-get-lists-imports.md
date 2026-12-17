@@ -1,11 +1,11 @@
 ---
 "@malloy-publisher/server": patch
-"@malloy-publisher/sdk": patch
 ---
 
-The model GET lists the files a model imports
+The model GET fills in `imports`, the files a model imports
 
-`GET …/models/{path}` gains `imports`: the package-relative paths of the files the model imports
-directly, in import order. Read it instead of parsing `modelDef`, the compiler's internal structure,
-whose `imports` hold the server's own file paths. The SDK reads `imports` now, and falls back to
-`modelDef` for an older server. A later release removes `modelDef` from this response.
+`GET …/models/{path}` now returns `imports`: the package-relative paths of the files the model
+imports directly, in import order, each once. The spec already declared the field and the SDK already
+reads it, falling back to `modelDef`, but the server did not send it. A package that curates discovery
+still lists a hidden file here, by its path; reading that file is still refused. A later release
+removes `modelDef` from this response.

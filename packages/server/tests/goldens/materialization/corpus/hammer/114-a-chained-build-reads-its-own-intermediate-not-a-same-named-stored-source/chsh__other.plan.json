@@ -46,7 +46,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/chsh/report.malloy": [],
-          "rollup@<hammer>/chsh/report.malloy": []
+          "rollup@<hammer>/chsh/report.malloy": [
+            "daily@<hammer>/chsh/report.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/chsh/report.malloy",
@@ -126,6 +128,39 @@
       },
       "rollup@<hammer>/chsh/report.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/chsh/report.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 13
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/chsh/report.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/chsh/report.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -192,7 +227,9 @@
               "sourceID": "daily@<hammer>/chsh/report.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/chsh/report.malloy"
+              ],
               "sourceID": "rollup@<hammer>/chsh/report.malloy"
             }
           ]

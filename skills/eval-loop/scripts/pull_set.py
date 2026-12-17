@@ -5,18 +5,25 @@
   # EVAL_PUBLISHER_TOKEN set, or a local one):
   python3 pull_set.py --target feederwatch --out /tmp/set \
     --publisher <url> --environment <env>
-  # offline, from stored CSVs (local storage's folders, record.py's output, or a migration):
+  # offline, from stored rows (a local store's Parquet files, record.py's CSVs, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
-  # a workflow run's stored answer rows, for `R begin --resume ... --rows`:
+  # a workflow run's stored answers (its Scorecards), for `R begin --resume ... --rows`:
   python3 pull_set.py --target feederwatch --publisher <url> --environment <env> \
     --answers <W> --rows-out /tmp/rows
 
 The questions and goldens live in storage (record.py's `case`, `golden`,
 `review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
 is the only way in: this reads them through the history package's model
-(`optimization` by default, one per environment; `history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
-`set_meta`), over REST, with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN`
-when it is set. Every query is filtered to the target: the model holds every
+(`optimization` by default, one per environment; `history.malloy`), over REST,
+with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
+each table's own source, rows as stored (`stored_case`, `stored_golden`,
+`stored_review`, `stored_set_meta`: record.stored_source), and makes the set
+from them with the same code the offline `--csv` path uses
+(set_store.write_set). It never reads a derived source of the model: the
+model's `questions` is the set the latest run MEASURED (the members of the
+newest set version), and a pull is the set the NEXT run starts from, the
+newest stored rows. The two differ after a repair, or a question stored
+since, until the next measurement. Every query is filtered to the target: the model holds every
 target's rows. The history package is never served to an answerer; only
 modelers can read it.
 
@@ -28,7 +35,7 @@ win a tie.
 
 It writes the set in the shape every eval script reads: `cases.jsonl`,
 `gold/<qid>.json`, `set.json` and, when the set has none, `slices.json` (set_store.write_set: the
-highest revision per qid, the first split, only `selected` cases, a key that
+highest revision per qid, the first split, only `selected` cases, a golden that
 needs review not scored). `eval.toml` in `--out` is kept. It prints counts
 only; no golden value is printed.
 """
@@ -49,12 +56,13 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import set_store  # noqa: E402
+import record  # noqa: E402
 from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
-# The stored table each source of the history model reads, and the column a page
-# of rows is ordered and cut by.
-SOURCES = {"case": ("questions", "qid"), "golden": ("goldens", "qid"), "review": ("golden_reviews", "key"),
-           "set_meta": ("set_meta", "key")}
+# Each stored table the set is made from, with its own source in the history model (rows as stored) and the
+# column a page of rows is ordered and cut by.
+SOURCES = {t: (record.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
+                                                          ("set_meta", "key"))}
 PAGE = 500  # under the server's default row limit (1000)
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
@@ -129,9 +137,10 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            # record.py's CSVs, or local storage's folder per table (files in load order).
-            files = sorted(d.glob(f"{PREFIX}{t}__*.csv")) + sorted((d / t).glob("*__*.csv"))
-            for f in files:
+            # A local store's table, one Parquet file, then record.py's CSV batches.
+            if (d / f"{t}.parquet").is_file():
+                out[t] += record.parquet_rows(d / f"{t}.parquet")
+            for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
                 with f.open(newline="") as fh:
                     out[t] += list(csv.DictReader(fh))
     return out
@@ -150,20 +159,24 @@ def cell(v: Any) -> Any:
 
 
 def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
-    """A workflow run's stored answer rows, as record.py's CSVs, one per run."""
-    rows = paged(run, "answers", f"target = {literal(target)} and workflow_run_id = {literal(workflow)}", "key")
-    by_run: dict[str, list[dict]] = {}
-    for r in rows:
-        by_run.setdefault(str(r.get("run_id")), []).append(r)
+    """A workflow run's stored answers, as record.py's CSVs: its answer runs'
+    measurement rows, the Scorecards it made of them and their verdicts,
+    which is what record.stored_answers reads. Returns the verdicts read."""
+    where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
+    # Each table's own source, rows as stored (record.stored_source), never a derived one.
+    got = {"measurement": paged(run, record.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
+           "scorecard": paged(run, record.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
+           "verdict": paged(run, record.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
     rows_out.mkdir(parents=True, exist_ok=True)
-    for run_id, rs in by_run.items():
-        name = f"{PREFIX}answer__{slug(run_id)}.csv"  # the name record.stored_summary looks for
-        with (rows_out / name).open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=columns("answer"), extrasaction="ignore")
+    for table, rows in got.items():
+        if not rows:
+            continue
+        with (rows_out / f"{PREFIX}{table}__{slug(workflow)}.csv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=columns(table), extrasaction="ignore")
             w.writeheader()
-            for r in rs:
+            for r in rows:
                 w.writerow({k: cell(v) for k, v in r.items()})
-    return len(rows)
+    return len(got["verdict"])
 
 
 def eval_toml_version(set_dir: pathlib.Path) -> str | None:
@@ -185,7 +198,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--publisher", default=None,
                     help="the Publisher serving the history package (a host's address, or a local one)")
     ap.add_argument("--environment", default=None, help="the environment the history package is in")
-    ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE} (an older per-target one: <target>-opt)")
+    ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE}")
     ap.add_argument("--model", default="history.malloy")
     # A version whose search index failed to build is served but never made
     # latest, so the newest history model can sit behind an older latest. Name it.
@@ -193,7 +206,7 @@ def main(argv: list[str]) -> int:
                     help="the history package version to read (default: [truth] version in "
                          "<out>/eval.toml, else its latest)")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
-                    help="offline: a folder of stored CSVs, or local storage's folder (repeatable)")
+                    help="offline: a folder of record.py's CSVs, or a local store (repeatable)")
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
                     help="this run's CSVs, read last; skipped when the folder is not there")
     ap.add_argument("--answers", default=None, metavar="WORKFLOW",

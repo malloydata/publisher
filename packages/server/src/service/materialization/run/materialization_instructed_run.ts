@@ -41,6 +41,7 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import { redactSecrets } from "../../../redaction";
 import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
@@ -587,17 +588,22 @@ export function recordInstructedBuildFailure(
    // than leak.
    // A managed connection's build writes with a storage destination's
    // credentials (managed_build.ts), so those are redacted too.
-   let reason: string;
-   try {
-      reason = redactConnectionSecrets(
-         errMessage(buildErr),
-         ...managedWriteConfigs(
-            run.environment.getApiConnection(persistSource.connectionName),
-            run.environment.listStorageDestinations?.() ?? [],
-         ),
-      );
-   } catch {
-      reason = redactSecrets(errMessage(buildErr));
+   // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
+   // records it: the build session keeps its instance alive past one, so the
+   // hard close never rewrites it, and its text can quote a value or a path.
+   let reason = withheldFatalMessage(buildErr) ?? redactedReason();
+   function redactedReason(): string {
+      try {
+         return redactConnectionSecrets(
+            errMessage(buildErr),
+            ...managedWriteConfigs(
+               run.environment.getApiConnection(persistSource.connectionName),
+               run.environment.listStorageDestinations?.() ?? [],
+            ),
+         );
+      } catch {
+         return redactSecrets(errMessage(buildErr));
+      }
    }
    // Classified against the upstreams that already failed in this run: a
    // dependent refused because its upstream failed fails for the upstream's

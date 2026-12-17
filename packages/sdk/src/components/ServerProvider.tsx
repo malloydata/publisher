@@ -103,6 +103,14 @@ export interface ServerContextValue {
     * anything the Explorer would replace.
     */
    modelPage: ModelPage;
+   /**
+    * Whether the server accepts `includeHiddenFilesAndSources=true` (its
+    * `rest.includeHiddenFilesAndSources` setting, reported on `/status`):
+    * `undefined` until `/status` answers, and `false` when it cannot say (an
+    * older server, a failed request), so a caller never asks for what it
+    * would be refused.
+    */
+   hiddenFilesAccepted: boolean | undefined;
 }
 
 const ServerContext = createContext<ServerContextValue | undefined>(undefined);
@@ -253,6 +261,7 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
             frozenConfig?: boolean;
             theme?: Theme;
             modelPage?: ModelPage;
+            includeHiddenFilesAndSources?: boolean;
          };
       },
    });
@@ -264,6 +273,11 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
    const frozenConfig = statusQuery.data?.frozenConfig;
    const instanceTheme = statusQuery.data?.theme;
    const { modelPage, isLoadingStatus } = modelPageState(statusQuery);
+   const hiddenFilesAccepted = statusQuery.isError
+      ? false
+      : statusQuery.isPending
+        ? undefined
+        : statusQuery.data?.includeHiddenFilesAndSources === true;
 
    // Preserve original semantics: while loading or on error, mirror the
    // mutableProp the caller passed in (which itself may be undefined).
@@ -334,6 +348,7 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
       isLoadingStatus,
       instanceTheme,
       modelPage,
+      hiddenFilesAccepted,
    };
 
    return (

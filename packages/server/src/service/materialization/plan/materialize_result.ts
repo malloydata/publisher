@@ -57,7 +57,11 @@ const RESULT_STORAGE_RETIRED =
 /** `#@ persist` keys that make a build incremental: a result rebuilds whole. */
 export const INCREMENTAL_KEYS = ["watermark", "merge_key", "lookback"] as const;
 
-export function materializeNotes(
+/**
+ * The notes on the `materialize` route, a view's or a query's: no `#@ persist`
+ * synonym (that is declaration.ts's `materializeNotes`, for a source).
+ */
+export function materializeRouteNotes(
    notes: readonly AnnotationNote[],
 ): AnnotationNote[] {
    return notes.filter((n) => routeOfNote(n.text) === "materialize");

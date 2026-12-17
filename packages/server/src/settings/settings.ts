@@ -82,10 +82,10 @@ let installed: Settings | undefined;
  * config file, through the registry (registry/). Code asks for a value by key
  * (`settings.get("mcp.port")`), never from `process.env`.
  *
- * From step 2 of the configuration design the names read are the derived
- * ones (`PUBLISHER_MCP_PORT`, `--mcp-port`, the key in the file), with one
- * precedence: flag, variable, file. Today's names, kept on each entry's
- * `aliases`, still work, each with a deprecation warning.
+ * The names read are the derived ones (`PUBLISHER_MCP_PORT`, `--mcp-port`,
+ * the key in the file), with one precedence: flag, variable, file. The
+ * deprecated names, kept on each entry's `aliases`, still work, each with a
+ * deprecation warning.
  */
 export class Settings {
    private constructor(
@@ -213,9 +213,9 @@ class UnsetReference extends Error {}
 
 /**
  * A raw value from one source, before it is read as the setting's type.
- * `old` marks a deprecated name, one of today's that the design renamed;
- * `today` marks a name read as it was before step 1, which every old name is,
- * and so is a name the design left unchanged.
+ * `old` marks a deprecated name; `today` marks a name read the way it was
+ * read before the derived names: every deprecated name, and a name whose
+ * spelling did not change.
  */
 interface Candidate {
    kind: "flag" | "env" | "file";
@@ -246,8 +246,7 @@ export interface SettingName {
 /**
  * Every name a setting is read under, current first: the derived variable,
  * flag (with `--no-` for a boolean) and file key; the short flags the design
- * keeps; and today's names where the design renamed them, which are
- * deprecated. A secret has no flag, nor has a setting the design gives none
+ * keeps; and the deprecated names. A secret has no flag, nor has a setting the design gives none
  * (`noFlag`); a structured setting is file-only, and neither a launch
  * setting nor one the file must not carry (`fileForbidden`) has a file key.
  */
@@ -808,7 +807,7 @@ class Loader {
             path: key,
             raw,
             old,
-            // Only a key the file held before step 1 keeps today's reading.
+            // Only a deprecated file key keeps its old reading.
             today: (entry.aliases.file ?? []).includes(key),
          });
       }
@@ -874,10 +873,10 @@ class Loader {
    }
 
    /**
-    * Step 1's rule for a boolean today reads its own way, still in force for
-    * today's names: a value the common reader does not accept fails; one
-    * today's reader refuses is still refused; and where the two read it
-    * differently, today's meaning stays, with a warning.
+    * The rule for a boolean whose old names read it their own way, still in
+    * force for those names: a value the common reader does not accept fails;
+    * one the old reader refuses is still refused; and where the two read it
+    * differently, the old meaning stays, with a warning.
     */
    private readBoolean(entry: RegisteredSetting, candidate: Candidate): Parsed {
       const source = sourceOf(candidate);

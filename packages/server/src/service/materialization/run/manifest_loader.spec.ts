@@ -3,6 +3,7 @@
 
 /// <reference types="bun-types" />
 
+import { BlobClient, RestError } from "@azure/storage-blob";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
@@ -14,6 +15,9 @@ import { ManifestEntry } from "../domain/types";
 import {
    fetchManifestEntries,
    isManifestNotFound,
+   isTransientManifestFetchError,
+   LocationNotAFileError,
+   ManifestFetchTimeoutError,
    ManifestUnusableError,
    readLocationBounded,
    splitManifestEntries,
@@ -282,6 +286,12 @@ describe("fetchManifestEntries", () => {
       expect(isManifestNotFound({ $metadata: { httpStatusCode: 404 } })).toBe(
          true,
       );
+      expect(
+         isManifestNotFound(new RestError("missing", { statusCode: 404 })),
+      ).toBe(true);
+      expect(
+         isManifestNotFound(new RestError("denied", { statusCode: 403 })),
+      ).toBe(false);
       expect(isManifestNotFound({ code: 403 })).toBe(false);
       expect(isManifestNotFound({ name: "AccessDenied" })).toBe(false);
       expect(isManifestNotFound({ code: "EACCES" })).toBe(false);
@@ -477,6 +487,42 @@ describe("readLocationBounded on a local location", () => {
       },
    );
 
+   // Windows has no UNIX socket file a path open reaches.
+   it.skipIf(process.platform === "win32")(
+      "refuses a UNIX socket, whose open itself fails, as not a regular file",
+      async () => {
+         const net = await import("net");
+         const socket = path.join(dir, "s.sock");
+         const server = net.createServer();
+         await new Promise<void>((resolve) => server.listen(socket, resolve));
+         try {
+            await expect(
+               readLocationBounded(socket, {
+                  maxBytes: 1024,
+                  timeoutMs: 5_000,
+               }),
+            ).rejects.toBeInstanceOf(LocationNotAFileError);
+         } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+         }
+      },
+   );
+
+   // A caller resolves every symlink before it checks the path it reads, so
+   // a link at the path now was put there after that check.
+   it.skipIf(process.platform === "win32")(
+      "refuses a symlink at the path, never reading the file it points to",
+      async () => {
+         const target = path.join(dir, "elsewhere.json");
+         await fs.writeFile(target, "{}");
+         const link = path.join(dir, "linked.json");
+         await fs.symlink(target, link);
+         await expect(
+            readLocationBounded(link, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toBeInstanceOf(LocationNotAFileError);
+      },
+   );
+
    it("refuses a directory, and reads a regular file", async () => {
       await expect(
          readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
@@ -541,5 +587,247 @@ describe("readLocationBounded on a gs:// location", () => {
       } finally {
          request.mockRestore();
       }
+   });
+});
+
+describe("an Azure Blob Storage manifest", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation((async (
+         _o?: number,
+         _c?: number,
+         opts?: { abortSignal?: AbortSignal },
+      ) => {
+         seen = opts?.abortSignal;
+         const body = new PassThrough();
+         body.write("{");
+         return { readableStreamBody: body };
+      }) as never);
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded(
+               "https://acct.blob.core.windows.net/packages/contract.json",
+               { maxBytes: 1024, timeoutMs: 100 },
+            ),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         download.mockRestore();
+      }
+   });
+
+   it("reads a manifest, its digest the bytes', and a missing blob as not found", async () => {
+      const { PassThrough } = await import("stream");
+      const body = JSON.stringify({ entries: {} });
+      const names: string[] = [];
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation(async function (this: {
+         name: string;
+         containerName: string;
+         accountName: string;
+      }) {
+         names.push(`${this.accountName}/${this.containerName}/${this.name}`);
+         if (this.name.includes("missing")) {
+            throw new RestError("The specified blob does not exist.", {
+               statusCode: 404,
+               code: "BlobNotFound",
+            });
+         }
+         const stream = new PassThrough();
+         stream.end(body);
+         return { readableStreamBody: stream };
+      } as never);
+      try {
+         for (const uri of [
+            "https://acct.blob.core.windows.net/packages/pkg/m.json",
+         ]) {
+            const fetched = await fetchManifestEntries(uri, {
+               timeoutMs: 5_000,
+            });
+            expect(fetched.tableNameManifest).toEqual({});
+            expect(fetched.digest).toBe(
+               createHash("sha256").update(body).digest("hex"),
+            );
+         }
+         expect(names).toEqual(["acct/packages/pkg/m.json"]);
+         const missing = await fetchManifestEntries(
+            "https://acct.blob.core.windows.net/packages/missing.json",
+            { timeoutMs: 5_000 },
+         ).catch((e: unknown) => e);
+         expect(missing).toBeInstanceOf(ManifestUnusableError);
+         expect((missing as ManifestUnusableError).problem).toBe("not_found");
+      } finally {
+         download.mockRestore();
+      }
+   });
+});
+
+describe("fetchManifestEntries with a deadline", () => {
+   it("gives up a gs:// fetch at its deadline and aborts the download, not only the wait", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { signal?: AbortSignal }) => {
+            seen = opts.signal;
+            const body = new PassThrough();
+            body.write("{");
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const started = Date.now();
+         const error = await fetchManifestEntries("gs://bucket/manifest.json", {
+            timeoutMs: 100,
+         }).catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(ManifestFetchTimeoutError);
+         expect((error as Error).message).toContain("Timed out after 100ms");
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("reads a gs:// manifest through the same request, and a missing one as not found", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { url: string }) => {
+            if (opts.url.includes("missing")) {
+               throw Object.assign(new Error("No such object"), {
+                  response: { status: 404 },
+               });
+            }
+            const body = new PassThrough();
+            body.end(JSON.stringify({ entries: {} }));
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const fetched = await fetchManifestEntries("gs://bucket/m.json", {
+            timeoutMs: 5_000,
+         });
+         expect(fetched.tableNameManifest).toEqual({});
+         expect(fetched.digest).toBe(
+            createHash("sha256")
+               .update(JSON.stringify({ entries: {} }))
+               .digest("hex"),
+         );
+         const missing = await fetchManifestEntries(
+            "gs://bucket/missing.json",
+            { timeoutMs: 5_000 },
+         ).catch((e: unknown) => e);
+         expect(missing).toBeInstanceOf(ManifestUnusableError);
+         expect((missing as ManifestUnusableError).problem).toBe("not_found");
+      } finally {
+         request.mockRestore();
+      }
+   });
+});
+
+describe("isTransientManifestFetchError", () => {
+   it.each([
+      [
+         "a fetch past its deadline",
+         new ManifestFetchTimeoutError("gs://b/m", 1),
+      ],
+      [
+         "a GCS ApiError 503",
+         Object.assign(new Error("Service Unavailable"), { code: 503 }),
+      ],
+      [
+         "a GCS ApiError 429",
+         Object.assign(new Error("Too Many Requests"), { code: 429 }),
+      ],
+      [
+         "a gaxios 502",
+         Object.assign(new Error("Bad Gateway"), {
+            response: { status: 502 },
+         }),
+      ],
+      [
+         "an S3 ServiceUnavailable",
+         Object.assign(new Error("Service Unavailable"), {
+            name: "ServiceUnavailable",
+            $metadata: { httpStatusCode: 503 },
+         }),
+      ],
+      [
+         "an S3 SlowDown",
+         Object.assign(new Error("Slow Down"), { name: "SlowDown" }),
+      ],
+      [
+         "an Azure ServerBusy",
+         Object.assign(new Error("Server Busy"), {
+            code: "ServerBusy",
+            statusCode: 503,
+         }),
+      ],
+      [
+         "an Azure request that got no answer",
+         Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "REQUEST_SEND_ERROR",
+         }),
+      ],
+      [
+         "a reset connection",
+         Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      ],
+      [
+         "a DNS failure that passes",
+         Object.assign(new Error("getaddrinfo EAI_AGAIN"), {
+            code: "EAI_AGAIN",
+         }),
+      ],
+      [
+         "a transient error as the cause",
+         new Error("wrapped", {
+            cause: Object.assign(new Error("x"), { code: 500 }),
+         }),
+      ],
+   ])("reads %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(true);
+   });
+
+   it.each([
+      [
+         "nothing at the location",
+         new ManifestUnusableError("not_found", "No build manifest at x"),
+      ],
+      ["not a manifest", new ManifestUnusableError("invalid", "not JSON")],
+      ["a refusal (403)", Object.assign(new Error("Forbidden"), { code: 403 })],
+      [
+         "an S3 AccessDenied",
+         Object.assign(new Error("Access Denied"), {
+            name: "AccessDenied",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+      [
+         "a database error",
+         Object.assign(new Error("too many clients"), { code: "53300" }),
+      ],
+      ["a plain error", new Error("boom")],
+      ["not an error", "boom"],
+      [
+         "a clock skew (S3 RequestTimeTooSkewed), which a retry meets again",
+         Object.assign(new Error("skewed"), {
+            name: "RequestTimeTooSkewed",
+            $metadata: { httpStatusCode: 403 },
+         }),
+      ],
+   ])("does not read %s as transient", (_label, error) => {
+      expect(isTransientManifestFetchError(error)).toBe(false);
    });
 });

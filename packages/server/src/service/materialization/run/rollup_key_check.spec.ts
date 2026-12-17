@@ -718,7 +718,7 @@ describe("a key check, bound for serving", () => {
       expect(
          materialization.verdicts.tableCatalog().bound.a?.keyUniqueness,
       ).toEqual({ keyColumn: "k", unique: true });
-      materialization.forgetKeyUniqueness(["a", "b"]);
+      materialization.binding.forgetKeyUniqueness(["a", "b"]);
       const forgotten = () => {
          const bound = materialization.verdicts.tableCatalog().bound;
          // The passed check leaves the contract too, so no bind reads it back.
@@ -774,7 +774,7 @@ describe("a key check, bound for serving", () => {
       expect(warnings[0].message).toContain("`flight_id` more than once");
       // A run about to rewrite the table keeps the repeat, and the warning:
       // only a passed check is forgotten.
-      materialization.forgetKeyUniqueness(["a"]);
+      materialization.binding.forgetKeyUniqueness(["a"]);
       expect(
          materialization.repeatedJoinOneKeyWarnings().map((w) => w.subject),
       ).toEqual(["crew"]);

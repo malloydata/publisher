@@ -9,7 +9,7 @@
  * or when the client of a publish or reload goes away, the load's signal
  * aborts, and everything the load is doing stops:
  *
- * - its fetch (git, GCS, S3), which takes the signal;
+ * - its fetch (git, GCS, S3, Azure), which takes the signal;
  * - its wait for the package lock ({@link waitUnlessAborted});
  * - its package-load job, removed from the queue or its worker terminated
  *   (`PackageLoadPool.loadPackage`);
@@ -105,6 +105,16 @@ function activeLoad(): LoadDeadline | undefined {
 /** The signal of the load the current call runs in, if any. */
 export function packageLoadSignal(): AbortSignal | undefined {
    return activeLoad()?.signal;
+}
+
+/**
+ * When the load the current call runs in must end, as epoch ms (`Date.now()`
+ * time), or undefined outside a load or before its deadline is armed: how
+ * long a catalog read the session broker turned away may keep retrying.
+ */
+export function packageLoadDeadlineEpochMs(): number | undefined {
+   const at = activeLoad()?.deadlineAt;
+   return at === undefined ? undefined : Date.now() + (at - performance.now());
 }
 
 /**
@@ -220,7 +230,8 @@ export async function withPackageLoadDeadline<T>(
       if (
          controller.signal.aborted &&
          !load.committed &&
-         load.failure !== error
+         load.failure !== error &&
+         !namesWhatStays(error, controller.signal.reason)
       ) {
          throw controller.signal.reason;
       }
@@ -229,6 +240,20 @@ export async function withPackageLoadDeadline<T>(
       load.settled = true;
       load.disarm();
    }
+}
+
+/**
+ * Whether `error` is the load's own timeout with what it leaves behind named
+ * (a stored contract, say), which the bare timeout the abort carried would
+ * lose.
+ */
+function namesWhatStays(error: unknown, reason: unknown): boolean {
+   return (
+      error instanceof PackageLoadTimeoutError &&
+      reason instanceof PackageLoadTimeoutError &&
+      error.retained !== undefined &&
+      reason.retained === undefined
+   );
 }
 
 /**

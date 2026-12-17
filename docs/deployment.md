@@ -203,7 +203,9 @@ of the package's location and the waits for the package's lock and for a package
 against it. A load nobody waits on (a boot load, a watch-mode recompile, a background retry, a
 manifest bind's recompile) counts from when a package-load worker takes its job, so a boot whose
 packages queue behind one worker loads every one of them however deep the queue. Until a worker takes
-its job, such a load's fetch and lock wait are not bounded. The first load of a published version is the exception: every request and query
+its job, such a load's fetch and lock wait are not bounded. A rebind that compiles nothing (a manifest
+naming the tables the models already compile over, with other schemas or freshness) takes no worker,
+so it counts from its own start. The first load of a published version is the exception: every request and query
 needing that version shares it, and it counts from its own start, so restoring its files and its waits
 for the files lock and for a worker count against it. A request that runs out of time waiting on it
 answers 504 and stops waiting; the shared load keeps its own deadline and, if it finishes, serves later
@@ -218,10 +220,12 @@ At either bound the load is cancelled: the git clone is killed and an S3 request
 job is taken off the queue or its worker terminated, and a cancel is sent to the database for each
 Postgres statement it sent. The cancel is an attempt: one that does not reach the database (its
 connection fails first) leaves that statement running on its session until it finishes. Nothing is
-committed, so a package that was serving keeps serving what it served before, with one exception: a
-publish of a version this server already holds with a new `manifestLocation` records the location
-before the version loads, and a load that then runs out of time leaves it recorded (the 504's message
-says so).
+committed, so a package that was serving keeps serving what it served before, with two exceptions,
+each of which the 504's message names. A publish of a version this server already holds with a new
+`manifestLocation` records the location before the version loads, and a load that then runs out of
+time leaves it recorded. And a published version's first load, with no stored contract, stores the
+input contract it captured before it returns, so a deadline that refuses it after that leaves the
+contract stored (it is the one the next load would capture).
 
 Some work is not cancelled, and is only no longer waited on, or still waited on:
 
@@ -236,10 +240,21 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
   read the worker sent ends with the worker, which is terminated, and a main-thread phase stops being
   waited on at its next phase check, so the answer can overshoot the deadline by that one step.
 
-None of these commits anything (the recorded `manifestLocation` above is the one exception). A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
+None of these commits anything (the recorded `manifestLocation` and the stored input contract above
+are the two exceptions). Every
+load commits just before its copy serves, after its manifest bind: a reload from the location an
+unversioned package was installed from whose bind is cancelled, or runs past the deadline, puts the
+previous tree back and the previous copy serves on. If putting the tree back fails, which is logged,
+the package stops serving until the next start finishes putting it back (from `.restoring/`, see
+[local-state.md](local-state.md)). A published version's same-version publish with a new manifest
+location is the exception named above: it records the location before it binds. A bind that simply fails (a manifest that cannot be fetched or read) is not
+a cancel: the new copy installs and serves live. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
-`loadErrors`, with `codes: ["package-load-timeout"]`. A publish, a reload or an MCP `reload_package`
+`loadErrors`, with `codes: ["package-load-timeout"]`. That entry refuses nothing: a reload that only
+ran out of time found nothing wrong with the files, so a standalone build of the package still runs
+(a build answers 409 only after a reload that refused the files, and a timeout after one keeps that
+refusal). A publish, a reload or an MCP `reload_package`
 whose client disconnects is cancelled the same way, logged as cancelled and answered nothing. A reload
 of a package not loaded yet loads it first as a load of its own: a disconnect during that first load
 only stops the request's wait, and the first load runs on. A report write whose reload runs out of

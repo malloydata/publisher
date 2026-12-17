@@ -15,9 +15,7 @@ import {
 } from "../duckdb_session_setup";
 import { quoteIdentifier } from "../quoting";
 import { BigQuery } from "@google-cloud/bigquery";
-import { Impersonated } from "google-auth-library";
 import type { Connection, TableSourceDef } from "@malloydata/malloy";
-import { externalEnv } from "../../settings";
 import { getImpersonatedAuthClient } from "../gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
@@ -26,24 +24,23 @@ import {
    type SchemaField,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type NamedConnection,
 } from "./types";
 
-export const BIGQUERY: ConnectionDialect = Object.freeze({
+export const BIGQUERY: ConnectionDialect<"bigquery"> = Object.freeze({
    type: "bigquery",
-   attributes: Object.freeze({
-      dialectName: "standardsql",
+   attributes: attributesOf("bigquery", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateBigQueryShape,
@@ -118,12 +115,50 @@ function validateBigQueryShape(connection: ApiConnection): void {
    }
 }
 
-function buildBigQueryEntry(connection: NamedConnection): CoreConnectionEntry {
+/**
+ * The credential and project a BigQuery connection runs as. Query execution
+ * ({@link buildBigQueryEntry}, which hands them to Malloy's connection) and
+ * schema discovery ({@link createBigQueryClient}) both read them here, so a
+ * connection that answers queries also lists its schemas (#1164).
+ *
+ * - `impersonateServiceAccount` set: every call runs as that service account.
+ *   It never falls back to ambient credentials: a failure to mint its token
+ *   fails the call.
+ * - `serviceAccountKey` set: the key.
+ * - neither: Application Default Credentials, found the way the Google SDK
+ *   finds them (GOOGLE_APPLICATION_CREDENTIALS, gcloud's file, the metadata
+ *   server), whatever other settings (project, location, billing) the
+ *   connection carries.
+ *
+ * `projectId` is the project unqualified tables resolve against:
+ * `defaultProjectId`, else the key's. Unset, Malloy's connection takes the
+ * billing project, else the one the credential names.
+ */
+export interface BigQueryCredentials {
+   impersonateServiceAccount?: string;
+   serviceAccountKey?: ServiceAccountKey;
+   projectId?: string;
+   billingProjectId?: string;
+}
+
+export function bigQueryCredentials(
+   connection: ApiConnection,
+): BigQueryCredentials {
+   const bigquery = connection.bigqueryConnection;
    const serviceAccountKey = parseServiceAccountKey(
-      connection.bigqueryConnection?.serviceAccountKeyJson as
-         | string
-         | undefined,
+      bigquery?.serviceAccountKeyJson as string | undefined,
    );
+   return {
+      impersonateServiceAccount: bigquery?.impersonateServiceAccount,
+      serviceAccountKey,
+      projectId: bigquery?.defaultProjectId || serviceAccountKey?.project_id,
+      billingProjectId: bigquery?.billingProjectId,
+   };
+}
+
+function buildBigQueryEntry(connection: NamedConnection): CoreConnectionEntry {
+   const { serviceAccountKey, impersonateServiceAccount, projectId } =
+      bigQueryCredentials(connection);
    // Impersonation rides the config-overlay mechanism: the pojo carries a
    // plain-JSON reference, which the `gcpImpersonation` overlay registered by
    // buildEnvironmentMalloyConfig resolves to a live auth client. The property
@@ -131,13 +166,9 @@ function buildBigQueryEntry(connection: NamedConnection): CoreConnectionEntry {
    // satisfy it and an unresolved reference errors instead of falling back to
    // ambient ADC. The reference embeds the SA email, so core's connection
    // digest (and so the BuildID) is per identity.
-   const impersonateServiceAccount =
-      connection.bigqueryConnection?.impersonateServiceAccount;
    return {
       is: "bigquery",
-      projectId:
-         connection.bigqueryConnection?.defaultProjectId ||
-         serviceAccountKey?.project_id,
+      projectId,
       serviceAccountKey,
       // Spread rather than `authClient: x ?? undefined`: the property is
       // mustHaveValue and core checks whether it is SET, so an undefined
@@ -331,78 +362,49 @@ function wrapBigQuery(handle: string, innerSQL: string): string {
    return `SELECT * FROM bigquery_query(${h}, ${sql})`;
 }
 
-async function createBigQueryClient(
+/**
+ * The client schema discovery lists datasets and tables with. It
+ * authenticates exactly as the connection's queries do
+ * ({@link bigQueryCredentials}), and lists the project its queries resolve
+ * unqualified tables against: the connection's project, else the billing
+ * project, else the one the credential names.
+ */
+export async function createBigQueryClient(
    connection: ApiConnection,
 ): Promise<BigQuery> {
-   if (!connection.bigqueryConnection) {
-      throw new Error("BigQuery connection is required");
+   // The load-time checks the query path ran: a key beside impersonation,
+   // or impersonation with no billing project, never reaches a client.
+   validateBigQueryShape(connection);
+   const credentials = bigQueryCredentials(connection);
+   const projectId =
+      credentials.projectId || credentials.billingProjectId || undefined;
+
+   if (credentials.impersonateServiceAccount) {
+      // Discovery runs as the same identity as the queries: falling through
+      // to ambient ADC would read schemas as the publisher's own broad
+      // credential, the identity impersonation exists to avoid.
+      return new BigQuery({
+         projectId,
+         authClient: await getImpersonatedAuthClient(
+            credentials.impersonateServiceAccount,
+         ),
+      });
    }
-
-   const config: {
-      projectId: string;
-      credentials?: object;
-      keyFilename?: string;
-      authClient?: Impersonated;
-   } = {
-      projectId: connection.bigqueryConnection.defaultProjectId || "",
-   };
-
-   // Discovery must run as the same identity as query execution: falling
-   // through to ambient ADC would read schemas as the publisher's own broad
-   // credential, the identity impersonation exists to avoid.
-   if (connection.bigqueryConnection.impersonateServiceAccount) {
-      config.authClient = await getImpersonatedAuthClient(
-         connection.bigqueryConnection.impersonateServiceAccount,
-      );
-      if (!config.projectId) {
-         throw new Error(
-            "BigQuery project ID is required. Set defaultProjectId on the connection when using impersonateServiceAccount.",
-         );
-      }
-   } else if (connection.bigqueryConnection.serviceAccountKeyJson) {
-      let credentials: Record<string, unknown>;
-      try {
-         credentials = JSON.parse(
-            connection.bigqueryConnection.serviceAccountKeyJson,
-         );
-      } catch (parseError) {
-         throw new Error(
-            `Failed to parse BigQuery service account key JSON: ${(parseError as Error).message}`,
-         );
-      }
-      config.credentials = credentials;
-
-      if (!config.projectId && credentials.project_id) {
-         config.projectId = credentials.project_id as string;
-      }
-
-      if (!config.projectId) {
-         throw new Error(
-            "BigQuery project ID is required. Either set the defaultProjectId in the connection configuration or the project_id in the service account key JSON.",
-         );
-      }
-   } else if (
-      Object.keys(connection.bigqueryConnection).length === 0 &&
-      externalEnv("GOOGLE_APPLICATION_CREDENTIALS")
-   ) {
-      // Note: The BigQuery client will infer the project ID from the ADC file.
-      assertGoogleCredentialsIsNotADirectory();
-      config.keyFilename = externalEnv("GOOGLE_APPLICATION_CREDENTIALS") || "";
-   } else {
-      throw new Error(
-         "BigQuery connection is required, either set the bigqueryConnection in the connection configuration or set the GOOGLE_APPLICATION_CREDENTIALS environment variable.",
-      );
+   if (credentials.serviceAccountKey) {
+      return new BigQuery({
+         projectId,
+         credentials: credentials.serviceAccountKey,
+      });
    }
-
-   return new BigQuery(config);
+   // Ambient credentials. google-auth reports a directory as a file that does
+   // not exist, so name that case first, as the connection test does.
+   assertGoogleCredentialsIsNotADirectory();
+   return new BigQuery({ projectId });
 }
 
 async function getSchemasForBigQuery(
    connection: ApiConnection,
 ): Promise<ApiSchema[]> {
-   if (!connection.bigqueryConnection) {
-      throw new Error("BigQuery connection is required");
-   }
    return withIntrospectionFailure(
       `schemas for BigQuery connection ${connection.name}`,
       async () => {

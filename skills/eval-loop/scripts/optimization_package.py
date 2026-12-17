@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 import rules  # noqa: E402
 TEMPLATE = HERE.parent / "templates" / "optimization-package"
 
-# The one definition of every table: its key, its timestamp column, and its
+# The one definition of every table: its golden, its timestamp column, and its
 # columns with their DuckDB types, in order. The CSV headers, ingest, and the
 # two models' column lists (rendered by install() into each `{{read:<table>}}`)
 # all come from here.

@@ -23,7 +23,7 @@ import type { ModelProps } from "./Model";
 import { ModelExplorerDialog } from "./ModelExplorerDialog";
 import { QueryExplorerResult } from "./SourcesExplorer";
 import { useModelData } from "./useModelData";
-import { importsOf } from "../ModelViewer/useModelSources";
+import { compiledModelHasImports } from "../../utils/compiledModelImports";
 
 // Note: For this to properly render outside of publisher,
 // you must explicitly import the styles from the package:
@@ -74,7 +74,10 @@ export function ExplorerPage({
    // Whether the model imports other files — drives the empty-state hint for
    // import-only models, whose discovery surface is legitimately empty (no
    // local sources, no export{}) but whose page would otherwise render blank.
-   const hasImports = React.useMemo(() => importsOf(data), [data]);
+   const hasImports = React.useMemo(
+      () => compiledModelHasImports(data),
+      [data],
+   );
 
    const namedSourceIndex = (data?.sourceInfos ?? []).findIndex((info) => {
       try {

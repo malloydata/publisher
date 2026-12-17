@@ -4,8 +4,8 @@
 /**
  * A run's freshness facts. The declared `freshness.window`,
  * `freshness.fallback` and `freshness.max` of each table's sources, every
- * kind's (an extract's included: materialization architecture, divergence
- * 5), are indexed here ({@link declaredFreshnessIndex}) for the bind, which
+ * kind's (an extract's included, whose fallback is always `refuse`, never
+ * live), are indexed here ({@link declaredFreshnessIndex}) for the bind, which
  * holds every table to them alone (binding_lifecycle.ts), and for a
  * standalone run deciding what to rebuild.
  *
@@ -38,52 +38,48 @@ interface DeclaredFreshnessIndex {
 }
 
 /**
- * The declared freshness of every planned table, by content address: the
- * plan sources sharing one table combine as {@link declaredFreshnessFacts}
- * says. A plan that cannot be read declares nothing.
+ * The declared freshness of every planned table, by content address: one
+ * declaration per table ({@link declaredFreshnessFacts}). A plan that
+ * cannot be read declares nothing.
  */
 export function declaredFreshnessIndex(
    plan: Pick<BuildPlan, "sources" | "graphs"> | null | undefined,
    /**
     * The package's extracts: each stamped by the same rule, its fallback
-    * `refuse`, fixed (divergence 5).
+    * `refuse`, fixed: an extract never answers live.
     */
    extracts?: readonly Pick<
       PlannedExtract,
       "sourceEntityId" | "freshnessWindow" | "freshnessMaxSeconds"
    >[],
 ): DeclaredFreshnessIndex {
-   const declared = new Map<string, (DeclaredFreshness | null)[]>();
-   const maxOf = new Map<string, number>();
+   // One table, one declaration: the plan entry with the first sourceID at
+   // the address. Sources that share a table must declare the same
+   // freshness (`freshness-shared-table-mismatch` says when they do not),
+   // so which one stamps matters only to a package that breaks that rule.
+   const declared = new Map<string, DeclaredFreshness | null>();
+   const maxOf = new Map<string, number | undefined>();
    const addressOf = new Map<string, string>();
-   for (const [sourceID, source] of Object.entries(plan?.sources ?? {})) {
+   const entries = Object.entries(plan?.sources ?? {}).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+   );
+   for (const [sourceID, source] of entries) {
       addressOf.set(sourceID, source.sourceEntityId);
-      const list = declared.get(source.sourceEntityId) ?? [];
-      // Every source votes, one with no declaration as no fallback means.
-      list.push((source.freshness ?? null) as DeclaredFreshness | null);
-      declared.set(source.sourceEntityId, list);
-      // The bound, the declaration's own: the narrowest of the table's.
-      const max = source.freshnessMaxSeconds;
-      if (max !== undefined) {
-         const at = maxOf.get(source.sourceEntityId);
-         maxOf.set(
-            source.sourceEntityId,
-            at === undefined ? max : Math.min(at, max),
-         );
-      }
+      if (declared.has(source.sourceEntityId)) continue;
+      declared.set(
+         source.sourceEntityId,
+         (source.freshness ?? null) as DeclaredFreshness | null,
+      );
+      maxOf.set(source.sourceEntityId, source.freshnessMaxSeconds);
    }
    for (const x of extracts ?? []) {
-      declared.set(x.sourceEntityId, [
-         {
-            ...(x.freshnessWindow !== undefined
-               ? { window: x.freshnessWindow }
-               : {}),
-            fallback: EXTRACT_FALLBACK,
-         },
-      ]);
-      if (x.freshnessMaxSeconds !== undefined) {
-         maxOf.set(x.sourceEntityId, x.freshnessMaxSeconds);
-      }
+      declared.set(x.sourceEntityId, {
+         ...(x.freshnessWindow !== undefined
+            ? { window: x.freshnessWindow }
+            : {}),
+         fallback: EXTRACT_FALLBACK,
+      });
+      maxOf.set(x.sourceEntityId, x.freshnessMaxSeconds);
    }
    const upstreams = new Map<string, Set<string>>();
    for (const graph of plan?.graphs ?? []) {
@@ -107,7 +103,7 @@ export function declaredFreshnessIndex(
       factsAt(sourceEntityId) {
          if (!facts.has(sourceEntityId)) {
             const fromDeclared = declaredFreshnessFacts(
-               declared.get(sourceEntityId) ?? [],
+               declared.get(sourceEntityId),
             );
             const max = maxOf.get(sourceEntityId);
             facts.set(
