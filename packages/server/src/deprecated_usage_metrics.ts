@@ -10,10 +10,7 @@
  * inside the seam that keeps it alive, so deleting the seam deletes its
  * counting. Among them:
  *
- * - A request: a Console page load on a `dashboards/<name>` or
- *   `notebooks/<name>` alias of a report, counted by the server's app
- *   fallback (`service/legacy_report_views.ts`; not under a development
- *   server, where Vite serves the app); a query carrying `filterParams` or
+ * - A request: a query carrying `filterParams` or
  *   `bypassFilters` (`filter_deprecation.ts`), on REST and MCP alike; and a
  *   `PATCH …/packages/{pkg}`, counted in its controller
  *   (`PackageController.updatePackage`) so the environment and project paths

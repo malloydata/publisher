@@ -98,11 +98,6 @@ tags:
     description:
       Published, immutable versions of a package, the package's `latest`
       pointer, and each version's lifecycle (archive, manifest binding)
-  - name: storage-destinations
-    description: |
-      Table lifecycle inside an environment's storage destinations, for an
-      orchestrator that assigns its own physical table names and so owns their
-      garbage collection
 
 paths:
   /status:
@@ -231,7 +226,7 @@ paths:
 
         This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
         than ignored, because answering 200 here reads as a reload that worked. Reload is
-        per-environment: use `GET /environments/{environmentName}?reload=true`.
+        per-package: use `GET /environments/{environmentName}/packages/{packageName}?reload=true`.
       responses:
         "200":
           description: A list of all available environments
@@ -303,19 +298,12 @@ paths:
           in: query
           deprecated: true
           description: |
-            **Deprecated.** Re-reads the environment's block of `publisher.config.json` and reloads
-            the environment from it. Nothing first-party calls it, and the v1 API has no environment
-            reload. A response to `reload=true` carries `Deprecation: true`, and each use is counted in
-            `publisher_deprecated_usage_total{feature="environment_reload"}`; it is removed once that
-            reads zero (#1540). Under `frozenConfig` it is refused with 403, like any change to an
-            environment. To pick up a package's changed files, reload the package.
-
-            Load / reload the environment before returning result.
-
-            Only the two spellings OpenAPI serializes a boolean as are accepted:
-            `true` and `false`. Any other value (`1`, `yes`, `TRUE`, or the
-            parameter repeated) is refused with 400 rather than read as `false`,
-            which would answer 200 without recompiling.
+            **Removed in 0.27.0.** The environment reload, which re-read the environment's block of
+            `publisher.config.json`, is gone: any value but `false` is refused with 400, before the
+            environment is looked up. `false` asks for nothing and is accepted. To pick up a
+            package's changed files, reload the package
+            (`GET /environments/{environmentName}/packages/{packageName}?reload=true`); a changed
+            `publisher.config.json` is read when the server starts.
           required: false
           schema:
             type: boolean
@@ -5333,99 +5321,6 @@ paths:
         "410":
           $ref: "#/components/responses/Gone"
 
-  /environments/{environmentName}/storageDestinations/{destinationName}/schemas/{schemaName}/tables:
-    get:
-      tags:
-        - storage-destinations
-      operationId: list-storage-destination-tables
-      deprecated: true
-      summary: List tables in a storage destination
-      description: |
-        **DEPRECATED**: use the admin API's `GET
-        /catalogs/{catalogName}/schemas/{schemaName}/tables`
-        (`admin-api-doc.yaml`); this route is removed in a later release.
-
-        Lists the tables in one schema of a storage destination, in name order.
-        Storage destinations are never reachable through the connection routes, so
-        this is how an orchestrator finds tables it has lost track of. A DuckLake
-        destination is attached read-only for the listing.
-      parameters:
-        - $ref: "#/components/parameters/environmentName"
-        - $ref: "#/components/parameters/destinationName"
-        - $ref: "#/components/parameters/storageSchemaName"
-      responses:
-        "200":
-          description: The tables in the schema
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/StorageTable"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-
-  /environments/{environmentName}/storageDestinations/{destinationName}/fileCleanups:
-    post:
-      tags:
-        - storage-destinations
-      operationId: create-storage-destination-file-cleanup
-      deprecated: true
-      summary: Reclaim storage behind dropped tables in a DuckLake destination
-      description: |
-        **DEPRECATED**: use the admin API's `DELETE
-        /catalogs/{catalogName}/snapshots?olderThan=…` (`admin-api-doc.yaml`),
-        whose file-deletion grace is the catalog's own setting; this route is
-        removed in a later release.
-
-        Reclaims the object-storage bytes that dropped and rewritten tables leave
-        behind in a DuckLake destination. Runs, in order:
-
-        1. `ducklake_expire_snapshots(older_than => snapshotsOlderThan)` — forgets
-           snapshots older than the cutoff (never the latest) and schedules for
-           deletion the files only they referenced. Snapshots that remain are what
-           time travel can still read, so this cutoff is the recovery window for a
-           dropped table.
-        2. `ducklake_cleanup_old_files(older_than => filesOlderThan)` — deletes the
-           files scheduled for deletion before the cutoff. The age counts from when
-           step 1 scheduled the file, so this protects readers still scanning a
-           file from a snapshot that was just expired.
-
-        Only files the catalog itself recorded and then retired are deleted. It
-        does not run `CHECKPOINT` or `ducklake_delete_orphaned_files`, which also
-        delete untracked files — another catalog's, when two share a data path, or
-        a concurrent build's not-yet-committed output.
-
-        Synchronous. Refused with 400 for a destination that is not DuckLake.
-      parameters:
-        - $ref: "#/components/parameters/environmentName"
-        - $ref: "#/components/parameters/destinationName"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StorageFileCleanupRequest"
-      responses:
-        "201":
-          description: The cleanup ran; what it reclaimed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/StorageFileCleanup"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/SimulationActive"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-
 components:
   responses:
     BadRequest:
@@ -5756,59 +5651,6 @@ components:
       type: string
       pattern: "^[a-zA-Z0-9_-]+$"
       description: Standard identifier pattern for resource names
-
-    StorageTable:
-      type: object
-      description: A table in a storage destination
-      required:
-        - name
-      properties:
-        name:
-          type: string
-          description: Table name, unqualified
-
-    StorageFileCleanupRequest:
-      type: object
-      required:
-        - snapshotsOlderThan
-        - filesOlderThan
-      properties:
-        snapshotsOlderThan:
-          type: string
-          format: date-time
-          description: |
-            Expire snapshots older than this. Sets how long a dropped table stays
-            recoverable.
-        filesOlderThan:
-          type: string
-          format: date-time
-          description: |
-            Delete files scheduled for deletion before this. Must outlast the
-            longest query reading the destination.
-
-    StorageFileCleanup:
-      type: object
-      description: What one file cleanup reclaimed
-      required:
-        - snapshotsOlderThan
-        - filesOlderThan
-        - expiredSnapshots
-        - deletedFiles
-      properties:
-        snapshotsOlderThan:
-          type: string
-          format: date-time
-        filesOlderThan:
-          type: string
-          format: date-time
-        expiredSnapshots:
-          type: integer
-          format: int64
-          description: Snapshots this cleanup expired
-        deletedFiles:
-          type: integer
-          format: int64
-          description: Data and delete files this cleanup removed from storage
 
     VersionIdPattern:
       type: string
@@ -8557,7 +8399,7 @@ components:
             Rejected are a `#(rollup)` anywhere but on a measure;
             a `#(rollup)` with no `grain=`; `#@ preaggregate` and
             `#(preaggregate)`, its retired spellings (`preaggregate-retired`,
-            naming the exact `#(rollup)` line to write);
+            saying to write `#(rollup)` with the same keys);
             a grain naming anything but a dimension the base source itself
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
@@ -9165,7 +9007,8 @@ components:
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
-            its message naming the exact `#(rollup)` line to write.
+            its message quoting the note and saying to write `#(rollup)`
+            with the same keys (0.27.0 removed the exact rewrite).
             A VALID annotation Publisher cannot build here is refused
             alone, answered live, while the package loads, and is
             severity `warn`, never `error`. Every one is a
@@ -18865,17 +18708,6 @@ components:
       in: path
       required: true
       description: Name of a storage destination configured on the environment
-      schema:
-        $ref: "#/components/schemas/IdentifierPattern"
-    storageSchemaName:
-      name: schemaName
-      in: path
-      required: true
-      description: |
-        Schema within the storage destination: the path's table is `{schemaName}.{tableName}`.
-        A build writes a bare physical name into the destination's `destinationSchema`
-        (`main` when it declares none), so a drop in `main` on a destination that sets
-        another `destinationSchema` answers `400` naming it.
       schema:
         $ref: "#/components/schemas/IdentifierPattern"
     materializationId:
