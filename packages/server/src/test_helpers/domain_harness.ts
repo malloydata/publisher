@@ -20,7 +20,7 @@ import { pendingDuckDBReleases } from "../service/duckdb_hard_close";
 import type { Environment } from "../service/environment";
 import { EnvironmentStore } from "../service/environment_store";
 import { parseEnvironmentName } from "../service/identity";
-import { KeyedLock } from "../service/materialization/run/keyed_lock";
+import { KeyedLock } from "../service/locks";
 import type { Package } from "../service/package";
 import type { EnvironmentKey } from "../service/registry_keys";
 import type { VersionService } from "../service/versions/version_service";
@@ -319,9 +319,9 @@ export class LockRecorder {
       proto.acquire = async function (this: KeyedLock, key: string) {
          const release = await original.call(this, key);
          const bar = key.indexOf("|");
-         const lock: LockName = bar === -1 ? "L5" : "L4";
+         const lock: LockName = this.kind === "tableSet" ? "L4" : "L5";
          const shown =
-            bar === -1
+            lock === "L5" || bar === -1
                ? key
                : `${envIds.get(key.slice(0, bar)) ?? "?"}|${key.slice(bar + 1)}`;
          record(lock, shown, "+");

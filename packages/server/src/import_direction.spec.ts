@@ -592,7 +592,7 @@ describe("import-direction rule: fixtures", () => {
          `import type { E } from "../environment_store";`,
          `import { s } from "../../storage/StorageManager";`,
          `import { m } from "../../main_server";`,
-         `import { r } from "../materialization/run/keyed_lock";`,
+         `import { r } from "../materialization/run/table_claims";`,
       ]) {
          expect({ code, ids: ruleIds(lint(at, code)) }).toEqual({
             code,
@@ -869,7 +869,7 @@ function listTs(dir: string): string[] {
  * pass it; this pin makes that a deliberate, reviewed change. Lower a count
  * when an entry goes; never raise it.
  */
-const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 28 };
+const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 19 };
 
 describe("import-direction allowlist", () => {
    it("only shrinks", () => {

@@ -9,17 +9,12 @@ import {
 } from "./telemetry";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import {
-   E_TIMEOUT,
-   Semaphore,
-   type SemaphoreInterface,
-   withTimeout,
-} from "async-mutex";
 
 import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
 import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
 import { AdmissionRefusedError } from "./errors";
 import { logger } from "./logger";
+import { BoundedSemaphore } from "./service/locks";
 import { assertTestSeam } from "./test_seam";
 
 /**
@@ -475,31 +470,24 @@ const LOAD_SLOT_WAIT_MILLIS = 60_000;
  * its caller answers 503 `LOAD_BUSY`, so a retry can land on another replica.
  */
 export class LoadSlots {
-   readonly #semaphore: Semaphore;
-   readonly #bounded: SemaphoreInterface;
+   readonly #slots: BoundedSemaphore;
 
    constructor(
       readonly capacity: number,
       readonly waitMillis = LOAD_SLOT_WAIT_MILLIS,
    ) {
-      this.#semaphore = new Semaphore(capacity);
-      this.#bounded = withTimeout(this.#semaphore, waitMillis);
+      this.#slots = new BoundedSemaphore(capacity, waitMillis);
    }
 
    /** Slots currently held. */
    get active(): number {
-      return this.capacity - this.#semaphore.getValue();
+      return this.capacity - this.#slots.free;
    }
 
    /** A handle to release when the write is done, or undefined when no slot freed within the wait. */
    async acquire(): Promise<QuerySlotHandle | undefined> {
-      let release: () => void;
-      try {
-         [, release] = await this.#bounded.acquire();
-      } catch (error) {
-         if (error === E_TIMEOUT) return undefined;
-         throw error;
-      }
+      const release = await this.#slots.acquire();
+      if (release === undefined) return undefined;
       let released = false;
       return {
          release: () => {

@@ -576,28 +576,6 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    // versions/ or the comparison is passed in.
    "service/materialization/run/schedule_eligibility.ts -> service/versions/semver":
       "SD-P1b",
-   // R19 (SD-R17): today's locks (section 2.1), each a mutex of its own.
-   // SD-P2a makes every lock a field taken through service/locks/, with the
-   // mutex-import lint. SD-L0 on the store; SD-L2 and SD-L1 on the
-   // environment; SD-L3 and SD-L3' on the version service; SD-L4 and SD-L5
-   // in the run's KeyedLock; SD-L8 (themeStore, rank 85) on the theme store.
-   // Section 5.2 names no phase for the theme store's own lock; SD-P2a's
-   // "every lock a field (section 2.1)" covers it, since 2.1 ranks it.
-   "service/environment.ts -> async-mutex": "SD-P2a",
-   "service/environment_store.ts -> async-mutex": "SD-P2a",
-   "service/materialization/run/keyed_lock.ts -> async-mutex": "SD-P2a",
-   "service/theme_store.ts -> async-mutex": "SD-P2a",
-   "service/versions/version_service.ts -> async-mutex": "SD-P2a",
-   // R19 (SD-R17): the process-resource locks below the domain, which
-   // section 2.1 ranks too: SD-L7 (statementGate, the DuckDB statement gate)
-   // and SD-L6 (storeConn, the store's own connection, DuckDB's and
-   // Postgres'). They move into service/locks/ with the rest.
-   "service/duckdb_statement_gate.ts -> async-mutex": "SD-P2a",
-   "storage/duckdb/DuckDBConnection.ts -> async-mutex": "SD-P2a",
-   "storage/postgres/PostgresCatalogDriver.ts -> async-mutex": "SD-P2a",
-   // R19 (SD-R17): the admission slots' semaphore, which section 2.1 leaves
-   // unranked; it moves into service/locks/ with the rest.
-   "query_concurrency.ts -> async-mutex": "SD-P2a",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,

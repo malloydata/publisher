@@ -20,7 +20,7 @@ import {
    settlesWithin,
 } from "../test_helpers/domain_harness";
 import { parseEnvironmentName } from "./identity";
-import { KeyedLock } from "./materialization/run/keyed_lock";
+import { KeyedLock } from "./locks";
 import { TableClaims } from "./materialization/run/table_claims";
 import { withOwnedNameLock } from "./materialization/run/table_ownership";
 import { versionSpellingKey } from "./versions/semver";
@@ -346,7 +346,7 @@ describe("the lock maps' lifetimes", () => {
    });
 
    it("SD-L4 and SD-L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {
-      const keyed = new KeyedLock();
+      const keyed = new KeyedLock("tableSet");
       await keyed.withLock("k", async () => {
          expect(keyed.size).toBe(1);
       });

@@ -7,7 +7,7 @@ import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
 } from "../package_load_deadline";
-import { Mutex } from "async-mutex";
+import { Lock, type LockKind } from "../locks";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -419,8 +419,8 @@ const NO_RESIDENT = Symbol("no resident");
  */
 export class VersionService<P = unknown> {
    readonly cache: VersionCache<P>;
-   private readonly versionLocks = new Map<string, Mutex>();
-   private readonly filesLocks = new Map<string, Mutex>();
+   private readonly versionLocks = new Map<string, Lock>();
+   private readonly filesLocks = new Map<string, Lock>();
    /**
     * Each version a manifest bind is rebinding, by `package@version`, with
     * its row as it was before the bind wrote the new `manifestPath`. Until
@@ -2329,6 +2329,7 @@ export class VersionService<P = unknown> {
       return runExclusiveUnlessAborted(
          lockFor(
             this.versionLocks,
+            "versionSlot",
             `${lockKeyOf(packageName)}@${versionSpellingKey(versionId)}`,
          ),
          "waiting for the version's lock",
@@ -2370,6 +2371,7 @@ export class VersionService<P = unknown> {
       return runExclusiveUnlessAborted(
          lockFor(
             this.filesLocks,
+            "versionSlotFiles",
             `${lockKeyOf(packageName)}@${dirName.toLowerCase()}`,
          ),
          "waiting for the version's files",
@@ -2648,10 +2650,10 @@ export function promoteOnPublish(
 /** How long a failed restore of a version's folder is not tried again. */
 const RESTORE_RETRY_AFTER_MS = 60_000;
 
-function lockFor(locks: Map<string, Mutex>, key: string): Mutex {
+function lockFor(locks: Map<string, Lock>, kind: LockKind, key: string): Lock {
    let lock = locks.get(key);
    if (!lock) {
-      lock = new Mutex();
+      lock = new Lock(kind, key);
       locks.set(key, lock);
    }
    return lock;

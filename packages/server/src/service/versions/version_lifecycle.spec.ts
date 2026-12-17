@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
+import { Lock } from "../locks";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -60,7 +60,7 @@ let throwOnArchive: boolean;
 let rowsAtCleanup: Promise<unknown>[];
 
 function host(): VersionHost<Loaded> {
-   const lock = new Mutex();
+   const lock = new Lock("package", PKG);
    return {
       loadVersion: async (_pkg, _path, version) => {
          loadStarted.get(version.versionId)?.();
@@ -85,7 +85,7 @@ function host(): VersionHost<Loaded> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
       admit: () => {},
-      withPackageLock: (_pkg, fn) => lock.runExclusive(fn),
+      withPackageLock: (_pkg, fn) => lock.run(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
@@ -1261,7 +1261,7 @@ describe("a publish of a new version that rolls back", () => {
 
 describe("deleting the last version while a publish that is then cancelled", () => {
    it("deletes the package once the cancelled publish settles, though its lock wait would be cancelled with it", async () => {
-      const lock = new Mutex();
+      const lock = new Lock("package", PKG);
       // The package lock as the environment takes it: a cancelled load's
       // wait for it ends at once.
       const svc = new VersionService<Loaded>(

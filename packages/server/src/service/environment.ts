@@ -53,7 +53,6 @@ import {
    withSpan,
 } from "../telemetry";
 import { measurePackageOperation } from "../package_load_metrics";
-import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "async_hooks";
 import crypto from "crypto";
 import * as fs from "fs";
@@ -243,6 +242,7 @@ import {
    waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
+import { Lock, locks } from "./locks";
 import {
    ownedVersionOf,
    ServingReader,
@@ -927,7 +927,7 @@ export class Environment {
    // deadlock). No connection edit takes a packageMutex today (the plan
    // refresh an edit starts runs under neither); the order is what any path
    // that holds both must follow.
-   private packageMutexes = new Map<string, Mutex>();
+   private packageMutexes = new Map<string, Lock>();
    /**
     * Each package's phase and the problems it carries (load and mount
     * failures, staleness), changed only through {@link transition}.
@@ -980,7 +980,7 @@ export class Environment {
    private static readonly openEnvironments = new Set<WeakRef<Environment>>();
    private readonly openEnvironmentRef = new WeakRef<Environment>(this);
    private malloyConfig: EnvironmentMalloyConfig;
-   private connectionMutex = new Mutex();
+   private readonly connectionMutex: Lock;
    private retiredConnectionGenerations =
       new Set<RetiredConnectionGeneration>();
    private apiConnections: ApiConnection[];
@@ -1132,6 +1132,7 @@ export class Environment {
       assertSafeEnvironmentPath(environmentPath);
       this.environmentName = environmentName;
       this.environmentPath = environmentPath;
+      this.connectionMutex = new Lock("connections", environmentName);
       this.lifecycle = new PackageLifecycle(environmentName);
       this.statusSnapshot = new StatusSnapshot(environmentName);
       Environment.openEnvironments.add(this.openEnvironmentRef);
@@ -1144,7 +1145,7 @@ export class Environment {
          name: this.environmentName,
          location: this.environmentPath,
       };
-      void this.reloadEnvironmentMetadata();
+      locks.detach(() => this.reloadEnvironmentMetadata());
    }
 
    /**
@@ -2047,7 +2048,7 @@ export class Environment {
    public async runConnectionUpdateExclusive<T>(
       fn: () => Promise<T>,
    ): Promise<T> {
-      return this.connectionMutex.runExclusive(fn);
+      return this.connectionMutex.run(fn);
    }
 
    private retireConnectionGeneration(
@@ -2059,7 +2060,9 @@ export class Environment {
          releaseConnections,
       };
       generation.timer = setTimeout(() => {
-         void this.releaseRetiredConnectionGeneration(generation);
+         locks.detach(() =>
+            this.releaseRetiredConnectionGeneration(generation),
+         );
       }, RETIRED_CONNECTION_DRAIN_MS);
       (
          generation.timer as ReturnType<typeof setTimeout> & {
@@ -2537,14 +2540,14 @@ export class Environment {
     * with distinct names ever served; there is no sweep for unbounded
     * create/delete of unique names.
     */
-   private getOrCreatePackageMutex(packageName: string): Mutex {
+   private getOrCreatePackageMutex(packageName: string): Lock {
       // Keyed by the folded name: `Sales` and `sales` are one folder on a
       // case-insensitive file system, so an install of one and a delete of
       // the other must not run side by side.
       const key = lockKeyOf(packageName);
       let packageMutex = this.packageMutexes.get(key);
       if (packageMutex === undefined) {
-         packageMutex = new Mutex();
+         packageMutex = new Lock("package", key);
          this.packageMutexes.set(key, packageMutex);
       }
       return packageMutex;
@@ -4164,7 +4167,7 @@ export class Environment {
       this.statusVersionsRetry = setTimeout(
          () => {
             this.statusVersionsRetry = undefined;
-            void this.retryStatusVersions();
+            locks.detach(() => this.retryStatusVersions());
          },
          Math.min(
             STATUS_VERSIONS_RETRY_FIRST_MS *
@@ -4561,7 +4564,15 @@ export class Environment {
                this.forgetVersionTransientFailures(
                   this.versionTransientFailures(packageName, versionId),
                );
-               this.versionArchivedHook?.(packageName, versionId);
+               // After-release work: its reclaim takes the version's lock
+               // again, so it holds nothing this archive holds.
+               const archived = this.versionArchivedHook;
+               if (archived) {
+                  locks.detach(() => {
+                     archived(packageName, versionId);
+                     return Promise.resolve();
+                  });
+               }
             },
             recheckUnarchived: async (packageName, versionId) => {
                await this.versionUnarchivedHook?.(packageName, versionId);
@@ -4587,7 +4598,13 @@ export class Environment {
                this.queryRecheckInterval.delete(
                   versionInputsKey(packageName, versionId),
                );
-               this.versionDeletedHook?.(packageName, versionId);
+               const deleted = this.versionDeletedHook;
+               if (deleted) {
+                  locks.detach(() => {
+                     deleted(packageName, versionId);
+                     return Promise.resolve();
+                  });
+               }
             },
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
@@ -4698,7 +4715,9 @@ export class Environment {
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
                this.reconcileRefusedRecheck(packageName, loaded);
-               void this.settleSharedBindings(packageName, loaded);
+               locks.detach(() =>
+                  this.settleSharedBindings(packageName, loaded),
+               );
                // The package's load failure, and the retrieval index (keyed
                // by package name), both belong to the version a request
                // without a version reaches: only `latest` clears or feeds them.
@@ -5011,12 +5030,14 @@ export class Environment {
          this.queryRecheckInterval.get(key) ?? QUERY_RECHECK_INTERVAL_MS;
       if (last !== undefined && now - last < interval) return;
       this.queryRecheckAt.set(key, now);
-      void this.recheckVersion(packageName, versionId, "query").catch((error) =>
-         logger.warn("A query's re-check of a version's inputs failed", {
-            packageName,
-            versionId,
-            code: errorCodeOf(error),
-         }),
+      locks.detach(() =>
+         this.recheckVersion(packageName, versionId, "query").catch((error) =>
+            logger.warn("A query's re-check of a version's inputs failed", {
+               packageName,
+               versionId,
+               code: errorCodeOf(error),
+            }),
+         ),
       );
    }
 
@@ -5112,12 +5133,14 @@ export class Environment {
             if (this.planRefreshesClosed || !this.isLoadedCopy(pkg)) return;
             pkg.markBuildPlanStale();
             const again = () => this.scheduleIncompleteUpstreamRefresh(pkg);
-            void trackBackgroundWork(() =>
-               pkg.refreshBuildPlan({
-                  keepOnFailure: true,
-                  isStale: () => this.servesOlderModel(pkg),
-               }),
-            ).then(again, again);
+            locks.detach(() =>
+               trackBackgroundWork(() =>
+                  pkg.refreshBuildPlan({
+                     keepOnFailure: true,
+                     isStale: () => this.servesOlderModel(pkg),
+                  }),
+               ).then(again, again),
+            );
          },
          refusedRecheckDelay(
             attempt,
@@ -6912,16 +6935,12 @@ export class Environment {
          }
       } catch (error) {
          if (keptServing) {
-            const failure = this.transientRetries.failed(
-               retryKey,
-               error,
-               () =>
-                  void this.rebindVersionFromStore(
-                     packageName,
-                     versionId,
-                     read,
-                     { keepServingOnTransient: true },
-                  ),
+            const failure = this.transientRetries.failed(retryKey, error, () =>
+               locks.detach(() =>
+                  this.rebindVersionFromStore(packageName, versionId, read, {
+                     keepServingOnTransient: true,
+                  }),
+               ),
             );
             logger.warn(
                failure.exhausted
@@ -11145,7 +11164,7 @@ export class Environment {
       // starts on a version this delete is removing.
       await this.withPackageLock(packageName, () =>
          this.withEveryVersionLock(packageName, async () => {
-            void this.abortPackageRuns(packageName, false);
+            locks.detach(() => this.abortPackageRuns(packageName, false));
             // Before the early return: a failed package is never in `packages`,
             // and a stale entry would report a loadError for an unconfigured one.
             this.clearPackageLoadFailure(packageName);
@@ -11365,7 +11384,7 @@ export class Environment {
          if (!_package) {
             return;
          }
-         void this.abortPackageRuns(packageName, false);
+         locks.detach(() => this.abortPackageRuns(packageName, false));
          this.transition(packageName, { type: "beginUnload" });
          this.retireConnectionGeneration(`package ${packageName}`, () =>
             _package.releaseConnections(),
@@ -11405,8 +11424,8 @@ export class Environment {
                await afterPreviousRelease?.();
             },
          );
-      } else {
-         void afterPreviousRelease?.();
+      } else if (afterPreviousRelease) {
+         locks.detach(afterPreviousRelease);
       }
    }
 

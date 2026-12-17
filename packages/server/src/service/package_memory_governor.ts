@@ -8,6 +8,7 @@ import { lazyCounter, lazyInstrument, publisherMeter } from "../telemetry";
 import type { MemoryGovernorConfig } from "../config";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
+import { locks } from "./locks";
 
 /** Snapshot returned by {@link PackageMemoryGovernor.getStatus}. */
 export interface MemoryGovernorStatus {
@@ -388,7 +389,7 @@ export class PackageMemoryGovernor {
       // synchronously (its own tick) must not start a pass inside this one.
       let settle!: () => void;
       this.releasing = new Promise<void>((resolve) => (settle = resolve));
-      void (async () => {
+      locks.detach(async () => {
          try {
             await releaser({ unload });
          } catch (err) {
@@ -400,7 +401,7 @@ export class PackageMemoryGovernor {
          // What the pass freed counts now, not at the next interval.
          if (this.timer !== null) this.tick();
          settle();
-      })();
+      });
    }
 
    /**

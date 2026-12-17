@@ -21,7 +21,6 @@ import {
 import { codesOfLines, joinLoadMessages } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
-import { Mutex } from "async-mutex";
 import crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -126,6 +125,7 @@ import {
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
+import { Lock } from "./locks";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
@@ -720,7 +720,7 @@ export class EnvironmentStore
     * reload, create, update and delete of the environment takes it (see
     * {@link withEnvironmentLock}), so none of them interleaves with another.
     */
-   private environmentMutexes = new Map<string, Mutex>();
+   private environmentMutexes = new Map<string, Lock>();
    /** The reload of each name in flight, which a concurrent reload shares. */
    private environmentReloads = new Map<string, Promise<Environment>>();
    /**
@@ -2977,11 +2977,11 @@ export class EnvironmentStore
       const key = lockKeyOf(environmentName);
       let environmentMutex = this.environmentMutexes.get(key);
       if (!environmentMutex) {
-         environmentMutex = new Mutex();
+         environmentMutex = new Lock("environment", key);
          this.environmentMutexes.set(key, environmentMutex);
       }
       const mutex = environmentMutex;
-      const run = mutex.runExclusive(fn);
+      const run = mutex.run(fn);
       const settled = () => {
          if (!mutex.isLocked() && this.environmentMutexes.get(key) === mutex) {
             this.environmentMutexes.delete(key);

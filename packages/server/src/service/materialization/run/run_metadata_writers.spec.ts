@@ -19,7 +19,7 @@ import { makeMaterialization } from "../../../test_helpers/materialization_test_
 import { SUPERSEDED_TABLES_KEY } from "../../versions/materialization_scope";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import type { TableClaims } from "./table_claims";
 
 /** A run store over a map, whose next listing can be held at a gate. */
@@ -151,8 +151,8 @@ describe("a run record's delete", () => {
       ctx: ReturnType<typeof createMocks>,
       versioned: boolean,
    ) {
-      const packageLock = new KeyedLock();
-      const versionLock = new KeyedLock();
+      const packageLock = new KeyedLock("package");
+      const versionLock = new KeyedLock("versionSlot");
       const environment = {
          ...UNVERSIONED_ENVIRONMENT,
          getPackage: async () => ({ getVersionId: () => undefined }),
