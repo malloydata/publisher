@@ -1159,6 +1159,33 @@ source: a is one extend {
       expect(tile("x").getAttribute("aria-current")).toBe("false");
    });
 
+   it("leaves a tile the grid places itself alone on a placed report", async () => {
+      // x is placed and y fills the first free cell: reordering the two would
+      // be an edit that moves nothing on the page.
+      await mountPlaced(
+         PLACED.replace(
+            '"a -> y" { row=9 col=1 colspan=6 rowspan=3 }',
+            '"a -> y" { colspan=6 rowspan=3 }',
+         ),
+      );
+      fireEvent.click(tile("y"));
+      const event = new KeyboardEvent("keydown", {
+         key: "ArrowLeft",
+         altKey: true,
+         cancelable: true,
+      });
+      act(() => {
+         window.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(button("Undo")).toHaveProperty("disabled", true);
+      expect(
+         screen
+            .getAllByLabelText(/^Tile /)
+            .map((each) => each.getAttribute("aria-label")),
+      ).toEqual(["Tile x", "Tile y"]);
+   });
+
    it("leaves Option and an arrow to the browser when no placed tile is selected", async () => {
       await mountPlaced();
       const event = new KeyboardEvent("keydown", {

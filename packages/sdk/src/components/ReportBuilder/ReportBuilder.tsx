@@ -442,12 +442,13 @@ export function ReportBuilder({
                return false;
             const tile = editor.document.tiles[selected];
             if (!tile) return false;
+            const tiles = editor.document.tiles;
             // A report whose tiles flow has no cells to step through: the
             // keys move the tile one place in reading order, as the grip's
             // drag reorders it, so the tiles can be reordered without a
-            // pointer (#1458).
-            if (tile.row === undefined || tile.col === undefined) {
-               const tiles = editor.document.tiles;
+            // pointer (#1458). On a placed report a tile the grid places
+            // itself stays where the grid puts it, whatever its order.
+            if (!isPlaced(tiles)) {
                const to = selected + ((cols || rows) as 1 | -1);
                if (to < 0 || to >= tiles.length) return true;
                editor.update((draft) => {
@@ -456,6 +457,7 @@ export function ReportBuilder({
                selectTile(to);
                return true;
             }
+            if (tile.row === undefined || tile.col === undefined) return false;
             const next = stepPlaced(
                editor.document.tiles,
                selected,
