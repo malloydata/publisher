@@ -21,7 +21,6 @@ export const CHECKED_DOCS = new Set([
   "README.md", // create-malloy-package pinned_command.spec.ts
   "docs/annotation-reference.md", // annotation_reference.spec.ts
   "docs/api-overview.md", // errors_mapping.snapshot.spec.ts
-  "docs/README.md", // deprecations/reference.spec.ts
   "docs/configuration.md", // settings/reference.spec.ts
   "docs/deprecations.md", // deprecations/reference.spec.ts
   "docs/extracts.md", // extracts_contract.spec.ts

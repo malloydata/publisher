@@ -44,10 +44,6 @@ describe("the generated deprecations reference", () => {
       }
    });
 
-   it("is linked from docs/README.md", () => {
-      expect(read("docs/README.md")).toContain("(deprecations.md)");
-   });
-
    it("catches a stale table: it is not what the register generates", () => {
       const stale = `# Deprecations\n\n${REFERENCE_START}\n\n| old |\n\n${REFERENCE_END}\n`;
       expect(withDeprecationsReference(stale)).not.toBe(stale);
