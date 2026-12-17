@@ -1,0 +1,48 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+name: Docker Hub description
+
+# Copies README.md to the ms2data/malloy-publisher page on Docker Hub, and sets
+# the page's one-line description, so the page says what the README says,
+# including that Credible maintains Publisher. Without it the page kept a copy
+# pasted by hand that never named Credible, and readers took the ms2data image
+# for a third party's.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - ".github/workflows/dockerhub-description.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  description:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # DOCKERHUB_TOKEN is a secret of the release environment, which admits only
+    # main. Docker Hub lets a token change a repository's description only with
+    # the Read, Write, Delete scope; a push-only token fails this step and
+    # nothing else.
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ms2data/malloy-publisher
+          short-description: "Open-source semantic model server for Malloy, created and maintained by Credible."
+          readme-filepath: ./README.md
+          # The README links its docs and images by relative path; this makes
+          # them absolute, pointing at the repository on GitHub.
+          enable-url-completion: true

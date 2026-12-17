@@ -289,11 +289,15 @@ RUN mkdir -p /publisher/publisher_data /publisher/ducklake_data && \
 # (Docker Hub / GHCR), and Docker Desktop. The description is kept short
 # (some tools truncate at 80–120 chars); the `documentation` URL points
 # at the root README's Docker section for build/run/mount-path details.
+# `vendor` names Credible, which maintains Publisher, since the image's ms2data
+# namespace does not. docker-image.yml's metadata step sets title, description,
+# source, url and licenses over these at release, but no vendor, so it stays.
 LABEL org.opencontainers.image.title="Malloy Publisher" \
     org.opencontainers.image.description="Open-source semantic model server for Malloy (REST :4000, MCP :4040)." \
     org.opencontainers.image.source="https://github.com/malloydata/publisher" \
     org.opencontainers.image.documentation="https://github.com/malloydata/publisher#docker" \
-    org.opencontainers.image.licenses="MIT"
+    org.opencontainers.image.licenses="MIT" \
+    org.opencontainers.image.vendor="Credible"
 
 # Copy built artifacts from builder
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/

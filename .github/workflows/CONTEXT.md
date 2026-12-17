@@ -327,6 +327,9 @@ it is the merge base and not the tag.
 
 ### The workflows
 
+- **`dockerhub-description.yml`** copies `README.md` to the `ms2data/malloy-publisher` page on Docker
+  Hub, with a one-line description naming Credible, on a push to `main` that changes the README, or
+  by hand. It runs in the `release` environment for `DOCKERHUB_TOKEN`.
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
   `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
@@ -474,7 +477,8 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
-  (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
+  (`docker-image.yml`'s jobs and `dockerhub-description.yml` run in it; the description
+  step needs the token's Read, Write, Delete scope); **`ci-evidence`** holds the CI evidence App's key. Both
   admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
   post a mark that counts.
 - The "Next release" issue is written with `GITHUB_TOKEN`, which reads the gate runs (`actions: read`) and
