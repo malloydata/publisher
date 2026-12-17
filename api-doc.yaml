@@ -2245,10 +2245,13 @@ paths:
         what is not content: a `manifestLocation` URI is bound to the package's `latest` version
         (as `PUT .../packages/{packageName}/versions/{versionId}/manifest` does for any version),
         while a null or empty one leaves the binding as it is (clear it with that route), and
-        `description` is the package's. `name` and the `location` the version was published from
-        may be sent back unchanged. Any other change is refused with 409 (`reason`
-        `PACKAGE_IS_VERSIONED`), as is a package with no `latest` yet: publish a new version to
-        change content.
+        `description` is the package's. The `location` the version was published from may be sent
+        back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
+        is a package with no `latest` yet: publish a new version to change content.
+
+        A PATCH never renames a package, versioned or not: `name`, when sent, must equal
+        `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
+        rename a package, publish it under the new name and delete the old one.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
         route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
@@ -3368,6 +3371,17 @@ paths:
         EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
         an output that is not a plain projection of a same-named source field, or a nest of a
         view target or the view called on an extension of its source.
+
+        The per-pod query concurrency cap (`PUBLISHER_QUERY_MAX_CONCURRENT`) is checked once the
+        model resolves, as the MCP `execute_query` tool checks it: a malformed request answers its
+        400, and an unknown environment, package or model its 404, even at the cap, and only a
+        request whose model resolves is refused 503 `ADMISSION_REFUSED` there. Memory back-pressure
+        is checked first, before anything is looked up. The slot is held while the query runs, a
+        query cancelled by its client's disconnect included, until it settles or twice the query's
+        own timeout passes (a driver call that never settles; no bound with timeouts off);
+        resolving the model
+        (a package load included) holds none. Before 0.27.0 the cap was checked before anything else,
+        so a request at the cap answered 503 whatever it named.
       parameters:
         - name: environmentName
           in: path
@@ -5385,6 +5399,9 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
+          * PACKAGE_NAME_CASE_CONFLICT: a publish named a package whose name
+            differs only in letter case from one the environment holds. Publish
+            under that spelling, or choose a name that differs in more than case.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
@@ -5510,7 +5527,10 @@ components:
             rejected until RSS drops below the low-water mark
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
-            in-flight queries are already running on this pod.
+            in-flight queries are already running on this pod. On a model query
+            route this is checked once the model resolves, so a request whose
+            environment, package or model does not resolve answers its 404 (and
+            a malformed one its 400), never this.
           * A DuckDB instance invalidated by a fatal error. With
             `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this
@@ -5747,7 +5767,13 @@ components:
         gitRef:
           type: ["string", "null"]
           readOnly: true
-          description: Git ref the version was published from. Reserved, like `gitCommitSha`.
+          description: >-
+            The branch or tag a GitHub `/tree/<ref>` location was cloned at
+            when the version was published: the ref the location names, or
+            the repository's default branch when that ref is no branch or tag
+            of it, which the package then reports as a
+            `location-ref-not-found` warning. Null for any other location, and
+            for a version published before 0.27.0.
         createdAt:
           type: string
           format: date-time
@@ -6170,11 +6196,7 @@ components:
             the only place either difference is reported, so check it before
             treating a serving server as complete or current. At most one
             stale entry per package, and one per version of it (with
-            `versionId`), with its causes' messages joined. An entry with
-            the code `store-rows-missing` is a package whose files are under
-            publisher_data/ but whose rows publisher.db lost (its write-ahead
-            log missing or torn); the package is not served, its files are
-            kept, and the boot was not refused. Present
+            `versionId`), with its causes' messages joined. Present
             only when something failed, so a healthy server omits the field.
           items:
             type: object
@@ -8920,6 +8942,11 @@ components:
             package has a root `skills/` directory that no declared skill
             set reads, so it is no longer read (one per load; the message
             names the one-line fix, a `default` set whose `path` is `skills`).
+            `location-ref-not-found`: the version was published from a GitHub
+            location whose `/tree/<ref>` names no branch or tag of the
+            repository, so its files are the repository's default branch
+            (the version's `gitRef`); reported on every load of the version
+            (no `subject`; `warn`).
             `classification-coverage`: a
             published source with a dimension or measure that carries no
             `#(classification)` while some field in the package does (one
@@ -14064,8 +14091,7 @@ components:
             materialization create, stop or delete, a materialized table
             drop, a storage destination's table drop and file cleanup, a
             version delete or archive, the delete of an environment or of a
-            package that has versions, run records or incremental-ledger
-            rows, a publish of a version whose id a deleted version left run
+            package that has versions or run records, a publish of a version whose id a deleted version left run
             records under, a watch-mode change, and a manifest binding
             (`update-package` or `create-package` with a `manifestLocation`,
             `set-package-version-manifest`). It fails the same way until the
@@ -14088,6 +14114,12 @@ components:
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
+              * PACKAGE_NAME_CASE_CONFLICT (409): a publish (or an environment
+                create's package list) names a package whose name differs only
+                in letter case from one the environment holds, its folder
+                included; the two would share a folder on a case-insensitive
+                file system. Publish under the existing spelling, or choose a
+                name that differs in more than case.
               * PACKAGE_NOT_VERSIONED (409): a package update named a new
                 `location` for a package with no versions; new content from a
                 location is published as a version, not installed in place.
@@ -14159,6 +14191,7 @@ components:
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
+            PACKAGE_NAME_CASE_CONFLICT,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
@@ -16103,11 +16136,13 @@ components:
             entry is a `ManifestEntry.ledger` an earlier run reported, returned
             unmodified.
 
-            Absent, the publisher uses its own ledger store — today's behavior,
-            every existing caller. Present (even empty), it IS the ledger for
-            this run: boundaries are read from here, the local store is neither
-            read nor written, and an incremental source with no entry here
-            seeds. Two entries for one table, or an entry naming a
+            Absent (or null), each boundary is read from the `ledger` on the
+            package's bound manifest entry for its source, so a host that
+            stores and binds the manifests it is sent needs no echo. Present
+            (even empty), it IS the ledger for this run: boundaries are read
+            only from here, never from the bound manifest, and an incremental
+            source with no entry here seeds. Omitting an entry is how a caller
+            forces its source to reseed. Two entries for one table, or an entry naming a
             `storageDestinationName` (retired: a stored table builds only in
             its source's own connection), are a 400. Any other entry that does
             not fit this run is dropped with a logged warning: one whose own
@@ -16115,11 +16150,9 @@ components:
             must (see `LedgerEntry`); an entry for a source being `reseed`-ed
             is ignored.
 
-            For an orchestrator that dispatches one package's refreshes across
-            interchangeable workers: the local store is per-process, so a
-            refresh landing on a worker that has never built the table would
-            otherwise re-seed a source whose whole purpose is not being
-            rebuilt.
+            Publisher keeps no ledger of its own (from 0.27.0; before, an
+            absent ledger read a per-process store). The boundary reached
+            travels back only on each manifest entry's `ledger`.
 
     ManifestReference:
       type: object

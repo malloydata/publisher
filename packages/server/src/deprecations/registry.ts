@@ -461,7 +461,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "setting",
       oldForm:
-         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the 11 `today:` readings",
+         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the `today:` readings of 9 settings",
       replacement:
          "the derived `PUBLISHER_*` variable, `--kebab` flag and file key",
       stage: "warns",
@@ -495,7 +495,7 @@ export const DEPRECATIONS = [
       removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
-         "read by nothing: startup warns about each one set, and a retired flag fails startup",
+         "read by nothing: startup warns about each one set, a flag with or without its value, and never fails on one, but for `servingApiEnabled` set to neither true nor false",
       docs: "docs/configuration.md",
    },
    {
@@ -678,6 +678,22 @@ export const DEPRECATIONS = [
          },
       ],
       docs: "docs/materialization-migration.md",
+   },
+   {
+      id: "incremental-step-ledger-reasons",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm:
+         "the `reason` label values `ledger_unreadable`, `ledger_unheld`, `plan_error` and `merge_key_not_unique` on `publisher_materialization_incremental_step_total`",
+      replacement:
+         "none: retired with the per-process ledger, they are never counted, and stay known for one release so a query on them reads zero",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "never emitted: no step is counted under them since the ledger was retired",
+      docs: "docs/configuration.md",
    },
    {
       id: "freshness-check-warnings",

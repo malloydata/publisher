@@ -19,7 +19,7 @@ import {
    markDeprecated,
    noteDeprecated,
    recordDeprecatedFindings,
-} from "./deprecations/notes";
+} from "./deprecation_notes";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "./errors";
 import { recoverVersionFromName } from "./legacy_package_name";
 import { assertNoDropTables } from "./route_params";

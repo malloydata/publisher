@@ -23,7 +23,7 @@ import {
    type IncrementalLineage,
    type RecordedBoundary,
 } from "./incremental_apply";
-import { advanceLedgerAfterSeed } from "./incremental_build";
+import { boundaryAfterSeed } from "./incremental_build";
 import type { DatabaseBuildRequest } from "./tier";
 
 type Call = { sql: string; signal: AbortSignal | undefined };
@@ -234,7 +234,7 @@ describe("the reads after a seed finish, so the boundary is kept", () => {
    it("records it when the run is stopped during them, under no signal", async () => {
       const run = new AbortController();
       const { calls, runner } = recording(PLANNER_ROWS, () => run.abort());
-      const bound = await advanceLedgerAfterSeed({
+      const bound = await boundaryAfterSeed({
          context: {
             callerLedger: new Map(),
             now: new Date("2026-03-01T00:00:00Z"),

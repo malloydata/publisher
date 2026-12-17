@@ -21,7 +21,7 @@ Pass `--config <path>` to point the server at a specific `publisher.config.json`
 hold, at its key, with its default, or `null` where it has none, so a copy of it changes nothing; keep
 the keys you change. It leaves out the launch settings, which decide which file is read, and
 `materialize.simulate`, which a file must not carry: a config file travels between servers, so that
-setting is a variable or a flag only, and startup ignores it in the file and says so. The
+setting is a variable or a flag only, and startup fails when the file carries it. The
 `retrieval` block's keys are all `null` there: the block is checked as one object and supplies its own
 defaults (see [Providers and the retrieval settings](#providers-and-the-retrieval-settings)). It is generated from
 the settings registry by `bun run generate-settings-reference`, and CI fails when it falls behind.
@@ -82,7 +82,12 @@ downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree
 cloned at that branch or tag (one path segment, so a ref with a `/` in its name cannot be named this
 way); one without `/tree/<ref>` is cloned at the repository's default branch. A `<ref>` that is not
 a branch or a tag of the repository (a commit SHA, a deleted branch) is cloned at the default branch,
-with a warning in the log. Only local directories are eligible for `--watch-env`.
+with a warning in the log. From 0.27.0 the version also records the branch it was cloned at (its
+`gitRef`), and the package reports a `location-ref-not-found` warning on every load, so its owner sees
+that it is served from somewhere other than the ref they named. A version published before 0.27.0
+has no `gitRef` and never reports the warning, and publishing the same content again does not add
+one: publish a new version to have it checked. Only local directories are eligible
+for `--watch-env`.
 
 A `location` in Azure Blob Storage is written
 `https://<account>.blob.core.windows.net/<container>/<path>`, where `<path>` names one `.zip`
@@ -111,6 +116,28 @@ and this table is generated from it. Each dot in a key is one level of nesting i
 key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
 a name that shipped before that is listed under "Deprecated names", still read, with a startup
 warning.
+
+Startup fails, with a message saying what to change, on any of these:
+
+- a value that does not parse;
+- an unknown flag, an unknown key in the file, a dotted key in the file (nest it instead), or a
+  section of the file that is not an object;
+- a flag with no value after it or an empty one (`--watch-env "$UNSET"`), a value flag followed by
+  another flag where its value belongs, a switch followed by a word that is not a flag (write
+  `--no-x` to turn `x` off), or any other argument that is neither a flag nor a flag's value;
+- a launch setting (`root`, `config`, `useBundledDefault`, `initializeStorage`, `watchEnvironments`)
+  in the file, or a setting that is never read from it (`materialize.simulate`,
+  `snowflake.applicationName`);
+- an old name and a new one given different values;
+- a deprecated boolean name given a value it has always read differently from every other boolean,
+  such as `INITIALIZE_STORAGE=1`, which it read as off. Write the value it was read as
+  (`INITIALIZE_STORAGE=false`), not the same text under the derived name, where it reads the other
+  way.
+
+A removed setting's name is not one of them: it is ignored with a warning, so a deployment can keep
+it set while it may still roll back (`servingApiEnabled`, whose `false` is read as `role: admin`,
+still refuses a value neither true nor false). A key in the file that starts with `$`, such as `$schema`, is
+left to editors and never read.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->
 
@@ -165,7 +192,7 @@ warning.
 | `query.defaultRowLimit` | `PUBLISHER_QUERY_DEFAULT_ROW_LIMIT` | `--query-default-row-limit <n>` | `PUBLISHER_DEFAULT_QUERY_ROW_LIMIT` | `1000` | Default `LIMIT` applied to model queries that don't include their own. Always ≤ `PUBLISHER_QUERY_MAX_ROWS`. `0` is rejected. |
 | `query.timeoutMs` | `PUBLISHER_QUERY_TIMEOUT_MS` | `--query-timeout-ms <n>` |  | `300000` (5 min) | Wall-clock timeout per query (all surfaces). Wired to the underlying SDK via `AbortSignal`; queries that exceed the budget are aborted and return HTTP 504. Set to `0` to disable. |
 | `query.maxTimeoutMs` | `PUBLISHER_QUERY_MAX_TIMEOUT_MS` | `--query-max-timeout-ms <n>` |  | `query.timeoutMs` | The most a query request's own `timeoutMs` may ask for (the REST query route and MCP `execute_query`); a request over it is refused with HTTP 400 (MCP `InvalidParams`) naming the cap. Defaults to `query.timeoutMs`, so nothing changes until an operator raises it, for long scans a caller asks for by name. The REST and MCP listeners keep a request's socket open for this long plus 30 s, never less than 10 minutes, so a query that asked for more than 10 minutes is not cut off; headers and keep-alive keep their 10 minutes. `0` sets no cap, and the sockets then set no timeout. |
-| `query.maxConcurrent` | `PUBLISHER_QUERY_MAX_CONCURRENT` | `--query-max-concurrent <n>` | `PUBLISHER_MAX_CONCURRENT_QUERIES` | `32` | Per-pod cap on simultaneous in-flight work (HTTP + MCP share the same slot pool). Covers queries and the two authoring surfaces that also reach the database: `compile`, which resolves source schemas against the connection, and `sqlSource`, which runs a live introspection. When the cap is reached, new requests fail fast with HTTP 503 (or the MCP-error equivalent). Size it for authoring traffic as well as query traffic; set to `0` to disable. |
+| `query.maxConcurrent` | `PUBLISHER_QUERY_MAX_CONCURRENT` | `--query-max-concurrent <n>` | `PUBLISHER_MAX_CONCURRENT_QUERIES` | `32` | Per-pod cap on simultaneous in-flight work (HTTP + MCP share the same slot pool). Covers queries and the two authoring surfaces that also reach the database: `compile`, which resolves source schemas against the connection, and `sqlSource`, which runs a live introspection. When the cap is reached, new requests fail fast with HTTP 503 (or the MCP-error equivalent). A model query, REST or MCP, takes its slot once its model resolves, so a request whose model does not resolve answers its 404 even at the cap, and a package load holds no slot. A query whose driver call never settles (MySQL and Trino ignore the cancel; a dead connection answers nothing) gives its slot back after twice the query's own timeout (the request's `timeoutMs`, else `query.timeoutMs`: 10 minutes at the default), with a warning; with timeouts off (`0`) there is no such bound. Size it for authoring traffic as well as query traffic; set to `0` to disable. |
 | `query.metadataEnabled` | `PUBLISHER_QUERY_METADATA_ENABLED` | `--query-metadata-enabled`, `--no-query-metadata-enabled` | `PUBLISHER_QUERY_METADATA` | `false` | `on` attaches per-query metadata to every statement, as a leading SQL comment where the connection has no native tag; `off` attaches none. Any boolean spelling is read; the deprecated `PUBLISHER_QUERY_METADATA` reads only `on` and `off`. See [query-metadata.md](query-metadata.md). |
 | `snowflake.applicationName` | `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` |  |  | _unset_ | The name every Snowflake session Publisher opens reports to Snowflake as its client application (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, so Snowflake can attribute the sessions to it. Unset, Publisher sets none and each driver reports its own default. Applied on both Snowflake paths: the snowflake-sdk connection behind live queries and connection tests (`application`), and, in the Docker image, the ADBC driver behind DuckDB-attached Snowflake and an extract's build passthrough (`adbc.snowflake.sql.client_option.app_name`, set by the driver shim in `packages/server/adbc-shim/`). The ADBC driver puts its own `[ADBC][Go-<version>]` prefix in front of the name, so those sessions report `[ADBC][Go-<driver version>]<name>`. Must start with a letter, followed by 1 to 50 letters, digits, `.`, `-` or `_`, which is snowflake-sdk's rule; anything else fails startup, and the value is not trimmed, so a trailing newline from a secret file fails it too (the shim reads the variable as it is). An environment variable only, with no flag or config-file key: the ADBC driver sees only the process environment, so any other source would tag one path and not the other. |
 | `memory.maxBytes` | `PUBLISHER_MEMORY_MAX_BYTES` | `--memory-max-bytes <n>` | `PUBLISHER_MAX_MEMORY_BYTES` | `0` (the governor is off) | Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION × PUBLISHER_MEMORY_MAX_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION ×`. While it refuses, it also gives memory back: when it activates and at most every 30 s after, it flushes DuckDB's allocator (on Linux, memory every instance freed goes back to the system; on macOS and Windows DuckDB uses the system allocator and the flush does nothing) and lowers then restores the `memory_limit` of up to eight DuckDB instances a pass with no statement in flight, whose configuration is not locked and that carry no DuckLake or MotherDuck catalog, resuming after the last one on the next pass; once the pressure has lasted 60 s, each pass also unloads the least recently used loaded package version that is not its package's `latest`, has gone unserved for 5 minutes, has no DuckDB statement in flight on its sandbox, no build of it registered, and serves no stored table from its own in-memory sandbox. An unloaded version loads again on its next request, once loads are admitted. Each release is logged and counted in `publisher_memory_releases_total{action}`. When set, it is also the memory ceiling `duckdb.memoryLimit` is derived from. Unset or `0` disables. |
@@ -1295,7 +1322,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_build_total{kind,tier,outcome,failure_class}` | Counter | One per source per run. `kind`: `materialize`, `persist`, `rollup`, `view`, `query` (a persisted named query), `pair`, `extract` (an extract's generation); `tier`: `database` (the source's own connection's database) or `extract` (an extract's generation, in its storage destination); `outcome`: `built`, `reused`, `refused`, `failed`, `cancelled`; `failure_class`: `none` unless failed, else `deterministic`, `transient`, `unclassified` or `billed_read_lost` (the read was charged and its rows were not captured). |
 | `publisher_materialization_build_duration_ms{kind,tier,method}` | Histogram | How long each source build ran (`method` `full` or `delta`), failed ones included; a skipped incremental refresh is not timed. |
 | `publisher_materialization_build_read_bytes{tier}` | Histogram | Warehouse bytes a build scanned, when the warehouse reported a count. `tier` as on `build_total`. |
-| `publisher_materialization_incremental_step_total{step,reason}` | Counter | Refreshes of a `refresh="incremental"` source: `delta` (`reason` `none`, from 0.19; absent before), `seed` (a full rebuild, with why) or `skip` (with why). A seed's `reason` is `forced`, `no_boundary`, `lineage_changed`, `table_renamed`, `merge_unsupported`, `table_unreadable`, `table_emptied`, `shape_mismatch`, `ledger_unreadable`, `ledger_entry_malformed` (the host's echoed `buildInstructions.ledger` entry for the table was malformed and dropped, as against `no_boundary`, where it sent none), `ledger_unheld` (a standalone run found a recorded boundary on a table its pre-run read did not hold to its contract: a seed whose run never committed, or a destination the source left and came back to), `plan_error`, `merge_key_not_unique` (a merge's delta read one `merge_key=` value on two rows of the source), `upstream_generation_skipped` (an incremental extension that cannot prove which build of its parent's table it last read, or that the parent reached that build by deltas alone since) or `upstream_watermark_differs` (an incremental extension on another watermark than its incremental parent's, whose parent's table changed); a skip's is `frontier_unreadable` or `not_advanced`. |
+| `publisher_materialization_incremental_step_total{mechanism,step,reason}` | Counter | Refreshes of a `refresh="incremental"` stored table (`mechanism` `stored`) or extract (`mechanism` `extract`, from 0.27; before, only stored tables were counted, with no `mechanism` label): `delta` (`reason` `none`, from 0.19; absent before), `seed` (a full rebuild or full generation, with why) or `skip` (with why). One `reason` vocabulary covers both mechanisms. A seed's `reason` is `forced` (a reseed asked for, or a host's full order of an extract), `no_boundary`, `lineage_changed`, `table_renamed`, `merge_unsupported`, `table_unreadable`, `table_emptied`, `shape_mismatch`, `ledger_entry_malformed` (the host's echoed `buildInstructions.ledger` entry for the table was malformed and dropped, as against `no_boundary`, where it sent none), `plan_error`, `merge_key_not_unique` (a merge's delta read one `merge_key=` value on two rows of the source), `upstream_generation_skipped` (an incremental extension that cannot prove which build of its parent's table it last read, or that the parent reached that build by deltas alone since) or `upstream_watermark_differs` (an incremental extension on another watermark than its incremental parent's, whose parent's table changed), and for an extract also `head_mismatch` (its prior generation is no longer its table's head) or `base_snapshot_missing` (its prior generation's snapshot or table is gone); an extract that reads another extract or a stored table is `upstream_generation_skipped`, and one whose merge key is null or repeats is `merge_key_not_unique`. A skip's is `frontier_unreadable` or `not_advanced`. `ledger_unreadable` and `ledger_unheld` are retired in 0.27 with the per-process ledger and never counted; they are removed in 0.28. |
 | `publisher_materialization_key_check_total{kind,outcome}` | Counter | Key checks a run made. `kind`: `inline_join` (an inlined join_one's key; `not_unique` fails the build), `rollup`, `parent` (a query source's primary key beside a rollup), `grain_join` (the key of a join_one a rollup's grain reads, over the joined source), `pair_leaf` (a pair table's leaf key); `outcome`: `unique`, `not_unique`, `not_run`, `reused` (a pass the run held still described the table). Outside `inline_join`, `not_unique` and `not_run` leave the key repeated or unknown, so queries that need it unique are answered live. |
 | `publisher_materialization_eligibility_refused_total{reason}` | Counter | Valid declarations not built, every mechanism (`#@ persist`, `#(materialize)`, a persisted view or query, a rollup): once per declaration each time a plan is adopted (a load, a re-derivation after a connection edit, a run's check of its own plan), and the refusals only a run finds, by its `RefusedSource.reason`. |
 | `publisher_materialization_build_plan_compute_duration_ms{computed_in}` | Histogram | Deriving a package's build plan at load, in the package-load `worker` or on the `main_thread`. |
@@ -1463,10 +1490,9 @@ variable or a flag can also set it. The one with more to say is `includeHiddenFi
   the parameter from the tool's schema, so an agent is never offered it. The REST parameter of the
   same name does not depend on this setting.
 - The value is read once, at startup. Restart the server after changing it.
-- Write `true` or `false`. A string another boolean setting reads as on, such as `"yes"`, is read as off
-  here, as it always has been, with a warning; a later release refuses it. A value no boolean reader
-  accepts fails startup.
-- An `mcp` that is not an object is warned about and ignored.
+- Write `true` or `false`. Any other value fails startup, a string included: `"yes"`, which another
+  boolean setting reads as on, was read as off here.
+- An `mcp` that is not an object fails startup.
 
 ## Theming
 
@@ -1489,9 +1515,26 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
 - `mcp=` is left out on a `role: build` process, which binds no MCP server.
 - If initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A startup failure outside
   initialization — a port already in use, say — crashes without either token.
+- A failed initialization either exits or stays up. **It exits non-zero** for the failures listed
+  below: a setting or config file that cannot be read, a `publisher.db` that lost rows, and simulated
+  materialization that cannot start watching (and a Node below the floor exits with its own line,
+  below). **It stays up, not
+  ready** for every other one: readiness answers `503`, liveness `200`, and `/api/v0/status` carries
+  `initError`. That covers a `publisher.db` the migration runner refuses or DuckDB cannot read
+  (`PUBLISHER_STORE_*`, under `store.onUnusable=refuse`), an invalid `retrieval` block, and any other
+  error while loading the environments. A supervisor that restarts on exit should alert on
+  `PUBLISHER_INIT_FAILED` either way.
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,
   also prints `PUBLISHER_INIT_FAILED` (after one line per bad setting) and exits non-zero before
   binding anything.
+- A `publisher.db` that lost rows its package folders under `publisher_data/` still name (its `.wal`
+  missing or torn, as a copy or restore that took `publisher.db` alone after a crash leaves it) prints
+  `PUBLISHER_INIT_FAILED` naming the folders and the fix, logs `store_rows_missing` at error level, and
+  exits with code 1 without serving, keeping every package folder: it refuses before the crash cleanup
+  that removes a folder with no row, and before anything an interrupted write left aside is settled.
+  A leftover the boot cannot prove uncommitted is refused the same way, logging `recovery_unsettled`
+  with each path and its recovery step. See
+  [local-state.md](local-state.md#the-recovery-contract) for how to recover.
 - On a Node older than 24 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>`
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
   instead of hanging. Every `@malloydata/*` dependency shares that floor; older runtimes are untested
