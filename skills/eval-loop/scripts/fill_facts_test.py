@@ -117,6 +117,21 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
         self.assertEqual((c["recent_n"], c["recent_passed"]), (1, 1))  # q1, held out, right on every try
         self.assertEqual((c["recent_low"], c["recent_high"]), facts.score_rules.wilson(1, 1))
 
+    def test_a_check_with_no_check_row_still_has_its_questions(self):
+        """A run can stop after a check's tries and before the check is written (FeederWatch paid run 10,
+        check 2). The model groups a check from its tries (check_question_tries), not from the check row, and
+        shows it, so its items are stored too. Its counts have no row to go on."""
+        stored = rows()
+        stored["measurement"] += [{**stored["measurement"][0], "run_id": f"c{s}", "measurement_id": f"ms-c{s}",
+                                   "check_n": 3, "side": s, "role": "candidate"} for s in "ab"]
+        stored["scorecard"] += [{"scorecard_id": f"sc-c{s}", "measurement_id": f"ms-c{s}", "instrument": "answer",
+                                 "at": "2026-03-09T11:00:00+00:00", "workflow_run_id": WF} for s in "ab"]
+        stored["verdict"] += [{"scorecard_id": f"sc-c{s}", "qid": "q3", "instrument": "answer", "outcome": "pass",
+                               "split": "dev"} for s in "ab"]
+        got = derive(stored)
+        self.assertEqual({k[2]: v["reading"] for k, v in got["check_item"].items() if k[1] == "3"}, {"q3": "every"})
+        self.assertNotIn((WF, "3"), got["check"])
+
     def test_a_measurement_stored_after_the_run_ended_is_not_the_runs(self):
         stored = rows()
         stored["measurement"].append({**stored["measurement"][0], "run_id": "late", "measurement_id": "ms-late",
