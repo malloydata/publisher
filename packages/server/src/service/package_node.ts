@@ -20,13 +20,19 @@ export type PackageScope = "package" | "version";
  * compiled copy of it.
  *
  * SD-P1 gives it its identity and its attributes; state moves onto it in later
- * phases. `scope` stays unset until SD-K-D5, which sets it at publish and
- * refuses a publish that changes it: until then each copy reads its own
- * publisher.json (materialization/domain/serving_line.ts, ownedVersionOf).
+ * phases. `scope` is its `latest` version's materialization scope (SD-K-D5),
+ * set at publish and when `latest` moves; a version declaring another scope
+ * is refused while the package has a `latest`. Each copy still reads its own
+ * publisher.json to serve (materialization/domain/serving_line.ts,
+ * ownedVersionOf), which the refusal keeps in agreement with this.
  */
 export class PackageNode {
    private lifeNow: Life = "live";
-   /** The package's materialization scope; unset until SD-K-D5. */
+   /**
+    * The package's materialization scope: its `latest` version's (SD-K-D5).
+    * Unset for an unversioned package, and until a publish or a move of
+    * `latest` sets it.
+    */
    scope: PackageScope | undefined = undefined;
 
    constructor(
