@@ -150,11 +150,21 @@ export const DEPRECATIONS = [
       oldForm: "`origin`/`kind` `persist` on plans, entries and bindings",
       replacement: "`materialize`",
       stage: "accepted",
-      deprecatedIn: "0.26.3",
-      removeIn: "0.27.0",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
       waitsOn: {
          party: SERVICE,
          note: 'the app\'s `"persist"` kind checks (17 files, RerunScopeDialog.tsx among them)',
+         slips: [
+            {
+               from: "0.27.0",
+               to: "0.28.0",
+               date: "2026-12-17",
+               reason:
+                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
       },
       uses: [],
       uncountedBecause:
@@ -635,7 +645,7 @@ export const DEPRECATIONS = [
          "`# artifact` on a query, `dashboard_columns`, a note below the tag, `#(description)` on a given",
       replacement: "a model-level `## artifact` report with `layout=`",
       stage: "warns",
-      deprecatedIn: "0.18.0",
+      deprecatedIn: "0.23.0",
       removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
