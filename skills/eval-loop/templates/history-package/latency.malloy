@@ -72,7 +72,7 @@ source: timings is timing extend {
   view: by_query is {
     select: query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
       weighted_ms, share, `bytes`, weighted_bytes, query_text
-    order_by: weighted_ms desc
+    order_by: weighted_ms desc, query_id
     limit: 5000
   }
   #(doc) The latest replay of the model people use, the same columns as by_query: what the Latency page opens on, with no replay to look up first.
@@ -80,7 +80,7 @@ source: timings is timing extend {
     where: in_latest_replay
     select: run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable, error, times_run,
       weighted_ms, share, `bytes`, weighted_bytes, query_text
-    order_by: weighted_ms desc
+    order_by: weighted_ms desc, query_id, run_id
     limit: 5000
   }
   #(doc) What people run, from the latest replay's workload (the queries the logs held, each with how often it ran): one row per source.
@@ -98,7 +98,7 @@ source: timings is timing extend {
   view: traffic_by_query is {
     where: in_latest_replay
     select: query_id, source_name, view_name, times_run, median_ms, stored_table, query_text
-    order_by: times_run desc, median_ms desc
+    order_by: times_run desc, median_ms desc, query_id
     limit: 500
   }
   #(doc) The workload before and after, one row per query: its typical time at the first replay of the model people use (first_ms) and at the latest (latest_ms), and the same times how often it runs a day (first_day_ms, latest_day_ms). A query only one of the two replays ran has the other side null.
@@ -245,7 +245,7 @@ source: query_pairs is confirm_items extend {
       weighted_saved_ms, compared, move, base_status, candidate_status, same_rows, base_served_from, candidate_served_from,
       candidate_tier, candidate_measured_on, candidate_served_by_stable, candidate_table_id, base_table_id,
       candidate_skipped, base_error, candidate_error, query_text
-    order_by: weighted_saved_ms asc
+    order_by: weighted_saved_ms asc, query_id, candidate_run_id
     limit: 5000
   }
 }
@@ -292,7 +292,7 @@ source: options is option extend {
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
       candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
-    order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after
+    order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after, `option`, simulation_id
     limit: 2000
   }
 }
@@ -325,14 +325,14 @@ source: option_rows is option_query extend {
       option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, missed_because, missed_code, `bytes`,
       chosen, candidate_id, candidate_status_label, feasible, option_infeasible_because, build_ms, build_ms_per_day,
       max_build_ms_per_day, refreshes_per_day, build_bytes, stored_bytes
-    order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms
+    order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms, `option`
     limit: 2000
   }
   #(doc) One option's forecast for every replayed row, filtered by option_key.
   view: for_option is {
     select: query_id, source_name, times_run, before_ms, predicted_ms, saves_ms, covered, stored_table,
       missed_because, missed_code, `bytes`
-    order_by: saves_ms desc, before_ms desc
+    order_by: saves_ms desc, before_ms desc, query_id
     limit: 5000
   }
 }
@@ -380,7 +380,7 @@ source: forecast_measured is chosen_option_rows extend {
       forecast_before_ms, forecast_ms, forecast_saves_ms, base_ms, candidate_ms, measured_saves_ms, miss_ms,
       forecast_covered, answered_by_table, forecast_table, forecast_missed_because, candidate_tier, candidate_skipped,
       same_rows, move, query_text
-    order_by: miss_ms desc
+    order_by: miss_ms desc, simulation_id, `option`, query_id, candidate_run_id
     limit: 5000
   }
   view: totals is {

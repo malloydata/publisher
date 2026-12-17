@@ -478,7 +478,7 @@ source: issues is issue extend {
   #(doc) The issues that name one question, filtered by qid.
   view: by_question is {
     select: run_id, issue_id, code, owner, component
-    order_by: run_id
+    order_by: run_id, issue_id
     limit: 500
   }
 }

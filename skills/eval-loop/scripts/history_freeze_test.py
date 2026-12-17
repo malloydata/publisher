@@ -453,6 +453,10 @@ class Served(unittest.TestCase):
         refused = sorted(q["text"] for q in a["queries"] if q["status"] != "ok")
         self.assertEqual(refused, sorted(q["text"] for q in b["queries"] if q["status"] != "ok"))
         self.assertFalse([q for q in a["queries"] if "app" in q["readers"] and q["status"] != "ok"], "the server refused a query the app sends")
+        # Every view the app reads orders its rows fully: no two different rows tie on its order_by, so the order a
+        # page shows is the model's, never the database's (latency run 3 held such a tie in options -> by_option).
+        self.assertEqual(hf.order_ties(self.tmp / "a"), [], "a view the app reads leaves rows tied. Fix: end its "
+                                                           "order_by with the columns that name a row")
 
     def test_the_compiled_definition_stays_within_its_budget(self):
         if not shutil.which("node") or not (hf.REPO / "node_modules" / "@malloydata" / "malloy").is_dir():

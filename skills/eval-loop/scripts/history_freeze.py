@@ -863,6 +863,50 @@ def compare(a: pathlib.Path, b: pathlib.Path) -> dict[str, dict[str, list]]:
     return {"differs": out, "order_only": order}
 
 
+def view_orders(package: pathlib.Path = TEMPLATE) -> dict[tuple[str, str], list[str]]:
+    """(source, view) -> the columns its `order_by` names, in order, for every view of the package's .malloy
+    files that orders its rows."""
+    out: dict[tuple[str, str], list[str]] = {}
+    for f in sorted(package.glob("*.malloy")):
+        text = _bare(f.read_text())
+        starts = list(re.finditer(r"^source:\s*`?(\w+)`?\s+is\s+", text, re.M))
+        for i, st in enumerate(starts):
+            body = text[st.end():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+            for v in re.finditer(r"\bview:\s*`?(\w+)`?\s+is\s*\{", body):
+                depth, j = 1, v.end()
+                while depth and j < len(body):
+                    depth += {"{": 1, "}": -1}.get(body[j], 0)
+                    j += 1
+                own = re.sub(r"\bnest:\s*\w+\s+is\s*\{[^{}]*\}", "", body[v.end():j - 1])
+                m = re.search(r"\border_by:\s*([^\n]*)", own)
+                if m:
+                    out[(st.group(1), v.group(1))] = [re.sub(r"\s+(asc|desc)$", "", c.strip()).strip("`")
+                                                      for c in m.group(1).split(",") if c.strip()]
+    return out
+
+
+def order_ties(out: pathlib.Path) -> list[dict]:
+    """Each query of the app in a freeze whose view's order_by leaves two different rows tied: the order of
+    those rows is the database's, and can change between two freezes of the same record."""
+    frozen = json.loads((out / "freeze.json").read_text())
+    shapes = {s.name: s for s in app_queries()}
+    orders = view_orders()
+    found = []
+    for q in frozen["queries"]:
+        if q.get("status") != "ok" or not q.get("q"):
+            continue
+        s = shapes.get(q["q"][0]["q"])
+        cols = orders.get((s.source, s.view)) if s else None
+        if not cols:
+            continue
+        rows = json.loads((out / q["file"]).read_text())["rows"] or []
+        for x, y in zip(rows, rows[1:]):
+            if all(c in x for c in cols) and all(x[c] == y.get(c) for c in cols) and x != y:
+                found.append({"query": q["text"], "order_by": cols, "row": {c: x[c] for c in cols}})
+                break
+    return found
+
+
 def differs(diff: dict[str, dict[str, list]], strict: bool = False) -> bool:
     """Whether a comparison found a difference: any at all with `strict`, else any that is not order alone."""
     return any(diff["differs"].values()) or (strict and any(diff["order_only"].values()))
