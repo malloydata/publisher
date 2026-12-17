@@ -417,36 +417,44 @@ describe("syncs on an environment push", () => {
          expect(await syncNames(current)).toEqual(["twilio"]);
       });
 
-      it("allows a short plain value under a key that contains a secret's name as a word, which a secret could not hold either", async () => {
+      it("allows the harmless compounds that contain a secret's name, listed one by one", async () => {
          const current = await openStore();
          await add(current, [
             {
                ...twilio(),
                settings: {
                   auth: { token_type: "bearer" },
-                  sasl_mechanism: "PLAIN",
                   max_tokens: "100",
-                  cookie_domain: "a.io",
-                  compass_mode: "north-east",
-                  bypass: "yes",
-                  passthrough: "yes",
+                  sasl_mechanism: "PLAIN",
+                  cookie_domain: "x.com",
                   tokenizer: "bpe",
-                  keypass_db: "x",
+                  compass_mode: "north-east",
+                  bypass_cache: true,
+                  bypass: "yes",
                },
             },
          ]);
          expect(await syncNames(current)).toEqual(["twilio"]);
       });
 
-      it("matches a secret's name on a word of the key, in snake, kebab, dotted and camel case", async () => {
-         await refused({ "stripe-api-key": SECRET }, "stripe-api-key", "kebab");
-         await refused({ "stripe.token": SECRET }, "stripe.token", "dotted");
-         await refused({ stripeApiKey: SECRET }, "stripeApiKey", "camel");
+      it("refuses a string of any length under a key that contains a secret's name, with or without a separator, and says how to allow a harmless key", async () => {
+         await refused({ dbpassword: "hunter2" }, "dbpassword", "joined");
+         await refused({ db_password: "x" }, "db_password", "short");
+         await refused({ apitoken: "abc" }, "apitoken", "joined token");
          await refused(
-            { stripe_api_key: "sk_live_long_enough" },
+            { stripe_api_key: "sk_live_long" },
             "stripe_api_key",
             "long",
          );
+         await refused({ "stripe-api-key": SECRET }, "stripe-api-key", "kebab");
+         await refused({ stripeApiKey: SECRET }, "stripeApiKey", "camel");
+         const current = await openStore();
+         const error = await add(current, [
+            { ...twilio(), settings: { db_password: "x" } },
+         ]).catch((e: Error) => e);
+         expect(String(error)).toContain("is treated as a credential");
+         expect(String(error)).toContain("HARMLESS_KEYS in");
+         expect(String(error)).toContain("sync_service.ts");
       });
 
       it("refuses a string that redaction would change, under any key", async () => {

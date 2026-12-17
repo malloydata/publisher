@@ -5,7 +5,11 @@ import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import { assertSafePackageName } from "../path_safety";
 import { logger } from "../logger";
-import { isSecretFieldName, redactSecrets } from "../redaction";
+import {
+   isSecretFieldName,
+   namesSecretConfigValue,
+   redactSecrets,
+} from "../redaction";
 import { settings } from "../settings";
 import type {
    ResourceRepository,
@@ -141,27 +145,50 @@ function isUrlWithCredential(value: string): boolean {
    }
 }
 
-/** Whether a run of the key's words (split on `_`, `-`, `.` and a camelCase hump) is a secret's name: `stripe_api_key` is, `compass_mode` and `max_tokens` are not. */
-function keyHasSecretWord(key: string): boolean {
-   const words = key
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .split(/[\s_.-]+/)
-      .filter((word) => word !== "");
-   for (let from = 0; from < words.length; from++) {
-      for (let to = from + 1; to <= words.length; to++) {
-         if (isSecretFieldName(words.slice(from, to).join(""))) return true;
-      }
-   }
-   return false;
-}
+/**
+ * Keys that contain a secret's name and are known to hold something harmless, as
+ * {@link normalizeKey} writes them. Narrow on purpose: a key not listed here that
+ * contains a secret's name is refused, whatever it holds, since a missed
+ * credential is read back by anyone who can read the environment.
+ */
+const HARMLESS_KEY_PREFIXES: readonly string[] = [
+   // `bypass_cache`, `bypass_auth_check`: flags and modes, which "pass" in "bypass" names.
+   "bypass",
+];
+const HARMLESS_KEYS: ReadonlySet<string> = new Set([
+   // The scheme of a token, `bearer`, not the token.
+   "tokentype",
+   // A count of tokens, as a string.
+   "maxtokens",
+   // The name of a tokenizer, `bpe`.
+   "tokenizer",
+   // SASL's mechanism name, `PLAIN`.
+   "saslmechanism",
+   // Where a cookie applies, not its value.
+   "cookiedomain",
+   "cookiepath",
+   // A direction, which holds "pass" in "compass".
+   "compassmode",
+]);
 
-// A secret is at least MIN_SECRET_CHARS, so a shorter string under a key that has a secret's name as a word (`token_type: "bearer"`) is no credential and `secrets` would refuse it; a number or a flag under one is not either.
+/** A key as {@link HARMLESS_KEYS} lists it: lower case, with no `_`, `-` or `.`. */
+const normalizeKey = (key: string) => key.toLowerCase().replace(/[-_.]/g, "");
+
+const isHarmlessKey = (key: string) => {
+   const k = normalizeKey(key);
+   return (
+      HARMLESS_KEYS.has(k) ||
+      HARMLESS_KEY_PREFIXES.some((prefix) => k.startsWith(prefix))
+   );
+};
+
+// Any value under a secret's name is refused, and so is any string, of any length, under a key that merely contains one (`stripe_api_key`, `dbpassword`) unless the key is listed as harmless; a number or a flag under a containing key (`bypass_cache: true`) is not a credential.
 const namesCredential = (key: string | undefined, inner: unknown) =>
    key !== undefined &&
    (isSecretFieldName(key) ||
       (typeof inner === "string" &&
-         inner.length >= MIN_SECRET_CHARS &&
-         keyHasSecretWord(key)));
+         namesSecretConfigValue(key) &&
+         !isHarmlessKey(key)));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // The operator audience, which leaves a storage location alone.
@@ -225,7 +252,7 @@ export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
       const credential = findInSettings(syncSettings, namesCredential);
       if (credential !== undefined) {
          throw new BadRequestError(
-            `Sync "${name}": \`settings\` is returned on a read, and its key "${credential}" names a credential. Put it in \`secrets\`.`,
+            `Sync "${name}": \`settings\` is returned on a read, and its key "${credential}" is treated as a credential. Put it in \`secrets\`; a key that is harmless can be added to HARMLESS_KEYS in packages/server/src/service/sync_service.ts.`,
          );
       }
       const credentialUrl = findInSettings(syncSettings, isCredentialUrl);
