@@ -180,6 +180,10 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         other = built()
         other["totalEntities"] = 76
         self.assertNotEqual(P.index_identity(P.index_counts(other)), P.index_identity(a))
+        # The chat model split the long docs otherwise: the same docs, so the same index.
+        split = P.index_counts(built(docParts={"byModel": 9, "byRules": 3}))
+        self.assertEqual(P.index_identity(split), P.index_identity(a))
+        self.assertNotEqual(P.index_identity(P.index_counts(built(docParts={"longDocs": 11}))), P.index_identity(a))
         skipped = P.index_counts(built(questions={"skipped": "the per-sync LLM call limit ran out"}))
         self.assertNotEqual(P.index_identity(skipped), P.index_identity(a))
 

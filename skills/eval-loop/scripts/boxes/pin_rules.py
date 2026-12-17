@@ -243,15 +243,17 @@ def index_line(counts: dict[str, Any]) -> str:
 
 
 # What an index holds once built, for index_identity: a rebuild of the same content gives the same values.
-IDENTITY_PARTS = {"questions": ("nodes", "missing"), "docParts": ("longDocs", "byModel", "byRules"),
-                  "vectors": ("rows", "dims")}
+IDENTITY_PARTS = {"questions": ("nodes", "missing"), "docParts": ("longDocs",), "vectors": ("rows", "dims")}
 
 
 def index_identity(counts: dict[str, Any]) -> dict[str, Any]:
     """What an index holds, from index_counts, leaving out what differs between two builds of the same
-    content: how long the build took (`ms`), and how its work split between new and reused (questions
-    written or reused; vectors embedded, reused, deleted, characters embedded). Two builds of one model on
-    one server, R's own serve between them, compare equal here while their lines differ."""
+    content: how long the build took (`ms`), how its work split between new and reused (questions written
+    or reused; vectors embedded, reused, deleted, characters embedded), and how a chat model split long docs
+    (byModel, byRules; how many long docs there are, longDocs, is the content's and is kept). Two builds of
+    one model on one server, R's own serve between them, compare equal here while their lines differ.
+    Questions `missing` is kept although it can differ between two builds of the same content (a chat call
+    that failed in one build and not the other): then the two indexes do hold different questions."""
     out: dict[str, Any] = {k: counts[k] for k in ("status", *INDEX_ROWS) if k in counts}
     for part, got in counts.items():
         if not isinstance(got, dict):
