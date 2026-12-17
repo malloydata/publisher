@@ -5420,7 +5420,7 @@ class SelectionTest(SelectionBase):
         check, and the kept edits are served again after the refusal."""
         wf = self.confirm_measured()
         served = self.serving()
-        with mock.patch.object(record, "moved_during", lambda a, st: f"the server loaded {TARGET} again while it ran"):
+        with mock.patch.object(record, "moved_during", lambda a, st, mark=None: f"the server loaded {TARGET} again while it ran"):
             msg = self.refused("decide")
         self.assertIn(f"q-{wf}-k3r1b1 is not recorded: the server loaded {TARGET} again while it ran", msg)
         self.assertEqual(served, ["baseline", "candidate"])
@@ -7957,6 +7957,30 @@ class ServedGuardTest(Base):
         self.fake.after_run = None
         self.assertEqual(self.R("measure")[0], 0)
         self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
+    def test_a_run_r_stopped_before_checking_is_checked_before_it_is_taken(self):
+        """The runner wrote a whole run.json and R stopped before it checked that the server held one load
+        through the run. The next R measure found the run.json and recorded it unchecked, though the server
+        had loaded again under it. Now R checks it then, against the load read before the run."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        with mock.patch.object(record, "moved_during", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.assertTrue((self.work / "runs" / f"q-{wf}-1a" / "run.json").is_file())
+        self.fake.after_run = None
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran", msg)
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        # Run again on one load, it is taken.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        self.assertFalse(self.state().get("unchecked_runs"))
 
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before

@@ -6048,13 +6048,15 @@ def index_whole(a, st: State) -> bool:
     return True
 
 
-def moved_during(a, st: State) -> str | None:
+def moved_during(a, st: State, mark: dict | None = None) -> str | None:
     """After a measurement ran: why the model it was recorded with is not the one it ran on, or None. The
     index R read before it (index_whole) is tied to the load it was read on; a server that loaded again
     since, or whose index now reads otherwise, served some of the answers from another model or index.
-    None as well when nothing was kept to compare, or the server cannot be read now (said)."""
+    None as well when nothing was kept to compare, or the server cannot be read now (said). `mark` is the
+    load and index line kept for one run before it started (answer_run); without it, the state's."""
     from boxes import pin_rules
-    was, then = st.get("index_load"), (st.get("index") or {}).get("line")
+    was, then = ((mark.get("load"), mark.get("line")) if mark is not None
+                 else (st.get("index_load"), (st.get("index") or {}).get("line")))
     if not was:
         return None
     try:
@@ -6098,15 +6100,33 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     no run.json."""
     share, hold = "--share" in words, "--no-share" in words
     words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
+    # Kept before the runner starts, with the load and index read before it: a run.json R finds later
+    # without this check passed is checked then (moved_run_guard), not taken as it is.
+    st.setdefault("unchecked_runs", {})[run.name] = {
+        "load": st.get("index_load"), "line": (st.get("index") or {}).get("line"),
+        "seq": seq, "task": task, "label": words_, "share": None if hold else share}
+    st.save()
     rc, _ = call(words, a.env_file)
     if not (run / "run.json").is_file():
         return rc
-    moved = moved_during(a, st)
-    if moved:
-        set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
-    if rc == 0 and not hold:
-        share_run(a, run, share)
+    take_checked(a, st, run, label, again, share_it=rc == 0)
     return rc
+
+
+def take_checked(a, st: State, run: pathlib.Path, label: str, again: str, share_it: bool = True) -> None:
+    """The movement check of a run the runner finished (answer_run): a run the server moved under is set
+    aside and R refuses (set_aside_moved); otherwise its mark is cleared and it is shared as asked."""
+    mark = (st.get("unchecked_runs") or {}).get(run.name)
+    if mark is None:
+        return
+    moved = moved_during(a, st, mark)
+    st["unchecked_runs"].pop(run.name, None)
+    if moved:
+        set_aside_moved(a, st, run, mark.get("seq"), mark.get("task"), label, mark.get("label") or "", moved,
+                        again)
+    st.save()
+    if share_it and mark.get("share") is not None:
+        share_run(a, run, mark["share"])
 
 
 def share_run(a, run: pathlib.Path, share: bool) -> None:
@@ -6160,7 +6180,14 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
 
 def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> None:
     """Before a measurement reads or runs `run`: a run the server moved under whose folder R could not move
-    aside is moved now, and R refuses as it did; it is never recorded. One moved out by hand is forgotten."""
+    aside is moved now, and R refuses as it did; it is never recorded. One moved out by hand is forgotten.
+    A run.json R stopped before checking (answer_run's mark is still there) is checked now, against the
+    load read before it ran."""
+    if (run / "run.json").is_file() and run.name in (st.get("unchecked_runs") or {}):
+        take_checked(a, st, run, label, again)
+    elif run.name in (st.get("unchecked_runs") or {}):
+        st["unchecked_runs"].pop(run.name)
+        st.save()
     why = (st.get("moved_runs") or {}).get(run.name)
     if why is None:
         return
