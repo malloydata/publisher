@@ -71,7 +71,7 @@ export const query = [
       type: integer({ min: 0 }),
       default: DEFAULT_MAX_CONCURRENT_QUERIES,
       description: "Queries this process runs at once; 0 turns the cap off.",
-      notes: "Per-pod cap on simultaneous in-flight work (HTTP + MCP share the same slot pool). Covers queries and the two authoring surfaces that also reach the database: `compile`, which resolves source schemas against the connection, and `sqlSource`, which runs a live introspection. When the cap is reached, new requests fail fast with HTTP 503 (or the MCP-error equivalent). Size it for authoring traffic as well as query traffic; set to `0` to disable.",
+      notes: "Per-pod cap on simultaneous in-flight work (HTTP + MCP share the same slot pool). Covers queries and the two authoring surfaces that also reach the database: `compile`, which resolves source schemas against the connection, and `sqlSource`, which runs a live introspection. When the cap is reached, new requests fail fast with HTTP 503 (or the MCP-error equivalent). A model query, REST or MCP, takes its slot once its model resolves, so a request whose model does not resolve answers its 404 even at the cap, and a package load holds no slot. A query whose driver call never settles (MySQL and Trino ignore the cancel; a dead connection answers nothing) gives its slot back after twice the query's own timeout (the request's `timeoutMs`, else `query.timeoutMs`: 10 minutes at the default), with a warning; with timeouts off (`0`) there is no such bound. Size it for authoring traffic as well as query traffic; set to `0` to disable.",
       aliases: { env: ["PUBLISHER_MAX_CONCURRENT_QUERIES"] },
    }),
    setting({

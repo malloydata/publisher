@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { syncDirectory, writeFileDurably } from "../durable_file";
+import type { PackageFetched } from "../package_sources";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -99,6 +100,8 @@ export interface StagedVersion {
    contentHash: string;
    /** The `description` of the version's own publisher.json. */
    description: string | null;
+   /** The ref a GitHub clone came from (PackageFetched.gitRef). */
+   gitRef?: string;
 }
 
 /** An unversioned tree held in `.legacy/` while a first versioned publish runs. */
@@ -142,7 +145,7 @@ export class VersionStore {
     */
    async stage(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<StagedVersion> {
       assertSafePackageName(packageName);
       const stagingPath = safeJoinUnderRoot(
@@ -152,7 +155,7 @@ export class VersionStore {
       );
       await fs.promises.mkdir(path.dirname(stagingPath), { recursive: true });
       try {
-         await downloader(stagingPath);
+         const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
          return {
             packageName,
@@ -161,6 +164,9 @@ export class VersionStore {
             dirName: versionDirName(manifest.versionId),
             contentHash: await hashPackageTree(stagingPath),
             description: manifest.description,
+            ...(fetched?.gitRef !== undefined
+               ? { gitRef: fetched.gitRef }
+               : {}),
          };
       } catch (err) {
          // Before the cleanup's awaits: a cancel during them must not
@@ -316,7 +322,7 @@ export class VersionStore {
    async restore(
       packageName: string,
       expected: { versionId: string; dirName: string; contentHash: string },
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
       let staged: StagedVersion;
