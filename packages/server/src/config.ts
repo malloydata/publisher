@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "./deprecations/notes";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -1284,9 +1285,11 @@ export function expandedConfig(rawConfig: unknown, warn = false): unknown {
       "projects" in processedConfig
    ) {
       if (warn) {
-         logger.warn(
-            `${PUBLISHER_CONFIG_NAME} uses deprecated "projects" key; rename to "environments".`,
-         );
+         // Counted at startup as `config:projects` (server.ts).
+         noteDeprecated("config:projects", {
+            count: 0,
+            vars: { file: PUBLISHER_CONFIG_NAME },
+         });
       }
       (processedConfig as Record<string, unknown>).environments = (
          processedConfig as Record<string, unknown>
