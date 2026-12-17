@@ -22,7 +22,7 @@ export type PackageScope = "package" | "version";
  * SD-P1 gives it its identity and its attributes; state moves onto it in later
  * phases. `scope` stays unset until SD-K-D5, which sets it at publish and
  * refuses a publish that changes it: until then each copy reads its own
- * publisher.json (materialization_scope.ts, ownedVersionOf).
+ * publisher.json (materialization/domain/serving_line.ts, ownedVersionOf).
  */
 export class PackageNode {
    private lifeNow: Life = "live";

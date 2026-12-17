@@ -14,7 +14,7 @@ import {
 } from "../../path_safety";
 import { noteLoadFailure } from "../package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
-import { isSemver, versionDirName } from "./semver";
+import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
    readPackageManifest,
