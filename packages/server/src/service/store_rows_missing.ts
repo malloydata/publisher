@@ -200,8 +200,8 @@ export class StoreRowsMissingError extends Error {
             `${environments} under ${PUBLISHER_DATA_DIR}/: ${named}${more}. ` +
             `The store lost commits its write-ahead log held (publisher.db.wal missing or torn, ` +
             `as a copy or restore that took publisher.db alone after a crash leaves it), ` +
-            `so startup is refused rather than serving an emptied store. Nothing under ` +
-            `${PUBLISHER_DATA_DIR}/ was changed. To recover, either restore publisher.db ` +
+            `so startup is refused rather than serving an emptied store. Those folders ` +
+            `were kept. To recover, either restore publisher.db ` +
             `together with its publisher.db.wal from the same backup and start again; or move ` +
             `those folders out of ${PUBLISHER_DATA_DIR}/, start again, create each missing ` +
             `environment, and publish each package again from the moved copy; or, to discard ` +

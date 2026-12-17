@@ -148,7 +148,8 @@ crashed first publish (an environment folder with no row, more than one versione
 folder with more than one version, or any versioned one after an open with no `.wal`), it logs
 `store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders (the first ten,
 and how many more) and the ways to recover, and exits with code 1, without serving. It refuses before
-the crash cleanup runs, so nothing under `publisher_data/` is changed. `publisher.db` itself is opened,
+the crash cleanup runs, so no package folder is removed (an environment create or delete a crash cut
+part way is still settled first, under `.creating/` and `.deleting/`). `publisher.db` itself is opened,
 migrated and closed as on any boot, so the next boot is refused again until one of the fixes below is
 made, and a backup to restore is the one taken with its `.wal`, not what the refused boot left. A
 package folder in the layout before versions (a `publisher.json` at its top) is not counted unless its
