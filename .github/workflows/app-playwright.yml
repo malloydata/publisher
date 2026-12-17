@@ -172,10 +172,8 @@ jobs:
       # global-setup timeout in CI. The connection-row tests only need the
       # connection metadata to be present; they don't query BigQuery. To
       # enable real bigquery-hackernews query tests later, follow the
-      # decode-and-expose pattern already used in
-      # `connection-integration-tests.yml` (decode the BQ secret to
-      # `/tmp/bq-credentials.json`, then export
-      # `GOOGLE_APPLICATION_CREDENTIALS`).
+      # credential setup already used in `connection-integration-tests.yml`
+      # (the `BIGQUERY_PUBLIC_DATA_*` service account).
       - name: Inject BigQuery connection (CI fixture for connection-row tests)
         run: |
           jq '.environments[0].connections = [{"name":"bigquery","type":"bigquery","bigqueryConnection":{}}]' \

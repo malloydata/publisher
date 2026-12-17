@@ -25,6 +25,10 @@ import { incrementalLedgerMarkRule } from "./0021_incremental_ledger_mark_rule";
 import { versionContracts } from "./0022_version_contracts";
 import { revisions } from "./0023_revisions";
 import { rowsWithoutApiJson } from "./0024_rows_without_api_json";
+import { versionLineage } from "./0025_version_lineage";
+import { versionSeqUnique } from "./0026_version_seq_unique";
+import { runControlColumns } from "./0027_run_control_columns";
+import { settingsAndSecrets } from "./0028_settings_and_secrets";
 import type { Migration } from "./migration";
 
 /**
@@ -59,4 +63,8 @@ export const MIGRATIONS: readonly Migration[] = [
    versionContracts,
    revisions,
    rowsWithoutApiJson,
+   versionLineage,
+   versionSeqUnique,
+   runControlColumns,
+   settingsAndSecrets,
 ];

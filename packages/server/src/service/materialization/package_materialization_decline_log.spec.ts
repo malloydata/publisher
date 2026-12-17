@@ -46,9 +46,7 @@ function facade(): PackageMaterialization {
 }
 
 const loadPlan = (m: PackageMaterialization) =>
-   m.applyLoadBuildPlan(
-      okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })),
-   );
+   m.plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
 
 describe("a refused serve binding's log", () => {
    let warn: sinon.SinonStub;

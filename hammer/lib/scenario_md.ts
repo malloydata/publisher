@@ -96,6 +96,7 @@ import { log, sleep } from "./util";
 const PRIMARY_ENV = "default";
 import {
    Assert,
+   KNOWN_RED_TAG,
    type ConnectionDecl,
    type PackageSpec,
    type Scenario,
@@ -326,6 +327,8 @@ type Step =
      }
    | { kind: "stop" }
    | { kind: "store"; label: string; sql: string }
+   /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
+   | { kind: "rows"; label: string; sql: string; expect: Table }
    | { kind: "ledger"; expect?: Table; count?: number | "all" }
    | { kind: "move" }
    | {
@@ -372,6 +375,8 @@ interface ParsedMd {
    note?: { since?: string; text: string };
    defaultPackage: string;
    steps: Step[];
+   /** Steps marked `(known-red)`, with the check-name filter (`true`: all). */
+   knownRedSteps: Map<Step, string | true>;
    dataSeeds: { conn: string; table: string; data: Table }[];
    connectionDecls: ConnectionDecl[];
 }
@@ -391,7 +396,10 @@ interface ParsedMd {
  * Adding a handler means adding its keys here — the parse error names the section
  * and lists what is legal, so the next author is told rather than left guessing.
  */
-const UNIVERSAL_ATTRS = ["pub", "env"] as const;
+// `known-red` (or `known-red=<substring>`) marks the checks a step records as
+// known-red: all of them, or those whose name contains the substring. Only a
+// scenario tagged `known-red` may mark steps, and it must mark at least one.
+const UNIVERSAL_ATTRS = ["pub", "env", "known-red"] as const;
 const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    note: { attrs: ["since"] },
    attention: { attrs: ["since"] },
@@ -441,6 +449,7 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    restart: { attrs: ["init", "refused"], keys: ["cites"] },
    stop: {},
    store: {},
+   rows: {},
    ledger: { keys: ["count"] },
    move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
@@ -474,6 +483,34 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
  */
 export function stepMustAssert(kind: string): boolean {
    return !SIDE_EFFECT_ONLY_STEPS.has(kind);
+}
+
+/**
+ * Close a step that ran to completion: apply its `(known-red)` mark to the
+ * checks it recorded since `checksBefore`, THEN record "asserted nothing" if it
+ * recorded none. The order is the point: a mark covers only what the step
+ * verified, never the harness's own guard, so a marked step that verifies
+ * nothing still fails the run. (A step that throws, such as a query that
+ * errors, never reaches here: the scenario records `scenario threw`, which no
+ * mark reaches, and reports FAIL.)
+ */
+export function closeStep(
+   assert: Assert,
+   kind: string,
+   checksBefore: number,
+   knownRedFilter: string | true | undefined,
+): void {
+   if (knownRedFilter !== undefined)
+      assert.markKnownRed(checksBefore, knownRedFilter);
+   // A step that verified nothing is a false green in the making: it looks
+   // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
+   if (stepMustAssert(kind) && assert.checks.length === checksBefore) {
+      assert.fail(
+         `step "${kind}" asserted nothing`,
+         `this step ran but contributed no check — it needs an Expect: table, ` +
+            `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
+      );
+   }
 }
 
 const SIDE_EFFECT_ONLY_STEPS = new Set([
@@ -605,8 +642,46 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
 
    let note: { since?: string; text: string } | undefined;
 
+   // A `(known-red)` section marks the step(s) it adds; resolved when the next
+   // section starts, so a section that adds no step is refused.
+   const knownRedSteps = new Map<Step, string | true>();
+   let pendingKnownRed: {
+      from: number;
+      filter: string | true;
+      header: string;
+   } | null = null;
+   const flushKnownRed = (): void => {
+      if (!pendingKnownRed) return;
+      const added = steps.slice(pendingKnownRed.from);
+      if (!added.length) {
+         throw new Error(
+            `## ${pendingKnownRed.header}: (known-red) on a section that runs no step`,
+         );
+      }
+      for (const st of added) knownRedSteps.set(st, pendingKnownRed.filter);
+      pendingKnownRed = null;
+   };
+
    for (const sec of sections) {
+      flushKnownRed();
       const { kind, arg, attrs } = parseHeader(sec.header);
+      const krAttr = attrs["known-red"];
+      // `known-red=` with nothing after it would be the substring "", which every
+      // check name contains: a whole-step mark spelled as a filter. Refused, so
+      // a filter that lost its text cannot silently widen to the whole step.
+      if (krAttr === "") {
+         throw new Error(
+            `## ${sec.header}: known-red= needs a check-name substring; ` +
+               `write (known-red) to mark every check the step records`,
+         );
+      }
+      if (krAttr !== undefined) {
+         pendingKnownRed = {
+            from: steps.length,
+            filter: krAttr === true ? true : String(krAttr),
+            header: sec.header,
+         };
+      }
       validateSection(kind, sec.header, attrs, sec.body);
       validateSubstitutions(sec.header, sec.body);
       if (kind === "note" || kind === "attention") {
@@ -1160,6 +1235,27 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             steps.push({ kind: "store", label: arg.trim(), sql });
             break;
          }
+         case "rows": {
+            // A read of the stopped store, for what no route answers yet (a
+            // column the API does not carry). Read-only: a write belongs in
+            // `## Store`.
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            if (!/^\s*(select|with)\b/i.test(sql)) {
+               throw new Error(
+                  `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
+               );
+            }
+            steps.push({
+               kind: "rows",
+               label: arg.trim(),
+               sql,
+               expect: requireExpectTable(sec.body, sec.header),
+            });
+            break;
+         }
          case "ledger": {
             const expect = parseExpectTable(sec.body);
             const countKey = firstKey(sec.body, "count");
@@ -1307,6 +1403,22 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       }
    }
 
+   flushKnownRed();
+   // A known-red scenario names exactly which checks it expects to fail, so
+   // every other check in it still fails the run (hammer/README.md).
+   const taggedKnownRed = tags.includes(KNOWN_RED_TAG);
+   if (taggedKnownRed && knownRedSteps.size === 0) {
+      throw new Error(
+         `scenario "${id}" is tagged ${KNOWN_RED_TAG} but marks no step (known-red): ` +
+            `mark the steps whose checks are expected to fail`,
+      );
+   }
+   if (!taggedKnownRed && knownRedSteps.size > 0) {
+      throw new Error(
+         `scenario "${id}" marks a step (known-red) but is not tagged ${KNOWN_RED_TAG}`,
+      );
+   }
+
    // A package is either configured (`## Model`) or published (`## Version`),
    // never both: their files would compete for which model a query reads.
    const configured = new Set<string>();
@@ -1334,6 +1446,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       note,
       defaultPackage,
       steps,
+      knownRedSteps,
       dataSeeds,
       connectionDecls,
    };
@@ -3208,6 +3321,25 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                break;
             }
+            case "rows": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               // Read-only, so a statement that writes after its SELECT is
+               // refused by DuckDB rather than changing the fixture.
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(step.sql)
+                     ).getRowObjectsJS() as Record<string, unknown>[],
+                  { readOnly: true },
+               );
+               compareRows(assert, `rows ${step.label}`, step.expect, rows);
+               break;
+            }
             case "ledger": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
@@ -3435,18 +3567,12 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
          }
-         // A step that verified nothing is a false green in the making: it looks
-         // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
-         if (
-            stepMustAssert(step.kind) &&
-            assert.checks.length === checksBefore
-         ) {
-            assert.fail(
-               `step "${step.kind}" asserted nothing`,
-               `this step ran but contributed no check — it needs an Expect: table, ` +
-                  `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
-            );
-         }
+         closeStep(
+            assert,
+            step.kind,
+            checksBefore,
+            parsed.knownRedSteps.get(step),
+         );
          if (stepTiming) {
             const took = performance.now() - stepStart;
             if (took >= 500) {
@@ -3481,9 +3607,13 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
 async function withStore<T>(
    dbPath: string,
    fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+   { readOnly = false }: { readOnly?: boolean } = {},
 ): Promise<T> {
    const { DuckDBInstance } = await import("@duckdb/node-api");
-   const instance = await DuckDBInstance.create(dbPath);
+   const instance = await DuckDBInstance.create(
+      dbPath,
+      readOnly ? { access_mode: "READ_ONLY" } : undefined,
+   );
    const connection = await instance.connect();
    try {
       return await fn(connection);

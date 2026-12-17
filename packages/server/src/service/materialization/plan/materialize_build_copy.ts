@@ -106,6 +106,19 @@ interface CopyOptions {
    /** Lift the plan's access modifiers (see {@link buildCopyText}). */
    liftAccess?: boolean;
    joined?: readonly JoinedCopySide[];
+   /**
+    * The joined stored sides declared in files this one imports
+    * (`joinedStored` with `crossFile`): each such file's `import` is pointed
+    * at its copy, which re-roots the side ({@link storedSourcesCopyText}).
+    * `importOf` answers, for an import's path as written, the path to write
+    * in its place, or undefined to keep it; `files` is how many distinct
+    * files must be rewritten, so a side whose file this one does not import
+    * directly fails the copy rather than reading its origin unsaid.
+    */
+   crossFileJoined?: {
+      importOf: (written: string) => string | undefined;
+      files: number;
+   };
 }
 
 /**
@@ -126,12 +139,15 @@ function buildCopyParts(
      }
    | { reason: string } {
    const joined = options.joined ?? [];
+   const rewritten = crossFileJoinedImports(text, options.crossFileJoined);
+   if ("reason" in rewritten) return rewritten;
    const found = copyEdits(
       text,
       plan,
       chain?.parent,
       options.liftAccess,
       joined,
+      rewritten.edits,
    );
    if ("reason" in found) return found;
    const edits = [...found.edits];
@@ -280,12 +296,49 @@ function copyEdits(
    parent?: MaterializePlan,
    liftAccess = false,
    joined: readonly JoinedCopySide[] = [],
+   /** Import rewrites, which no other edit may overlap. */
+   imports: readonly TextEdit[] = [],
 ): { edits: TextEdit[] } | { reason: string } {
    const found = ownAndParentEdits(text, plan, parent, liftAccess, joined);
    if ("reason" in found) return found;
-   if (found.edits.length === 0) return { reason: NOT_FOUND };
-   return found;
+   if (
+      imports.some((i) =>
+         found.edits.some((e) => e.start < i.end && i.start < e.end),
+      )
+   ) {
+      return { reason: JOINED_IMPORT_NOT_REWRITTEN };
+   }
+   const edits = [...found.edits, ...imports];
+   if (edits.length === 0) return { reason: NOT_FOUND };
+   return { edits };
 }
+
+/**
+ * The edits pointing `text`'s imports of the files that declare its
+ * cross-file joined sides at their copies ({@link CopyOptions}), or why
+ * they cannot be: an import the lexer cannot read, one written with an
+ * escape, or a file `text` does not import itself.
+ */
+function crossFileJoinedImports(
+   text: string,
+   joined: CopyOptions["crossFileJoined"],
+): { edits: TextEdit[] } | { reason: string } {
+   if (!joined || joined.files === 0) return { edits: [] };
+   const to = new Set<string>();
+   const edits = importRewrites(text, (written) => {
+      const copy = joined.importOf(written);
+      if (copy !== undefined) to.add(copy);
+      return copy;
+   });
+   if (edits === undefined || to.size < joined.files) {
+      return { reason: JOINED_IMPORT_NOT_REWRITTEN };
+   }
+   return { edits };
+}
+
+const JOINED_IMPORT_NOT_REWRITTEN =
+   "a joined stored source is declared in a file this one does not import " +
+   "in a way its build copy can point at that file's re-rooted copy";
 
 /** {@link copyEdits}, which may be none. */
 function ownAndParentEdits(

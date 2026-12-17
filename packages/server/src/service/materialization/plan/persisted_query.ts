@@ -28,26 +28,22 @@ import {
    sigilLineOpens,
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
-   MATERIALIZE_QUERY_NOT_BUILT_CODE,
    persistAnnotationFindings,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
-   type RefusalKey,
 } from "../../annotation_reader";
 import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import { declares, readNotes, readNotesIfAny } from "./declaration";
+import { spellingText } from "./refusal";
 import { persistDeclarationProblems } from "./persist_annotation_validation";
 import {
    bothSpellingsProblem,
    INCREMENTAL_KEYS,
-   materializeNotes,
+   materializeRouteNotes,
    readMaterializeResult,
    type ResultProblem,
 } from "./materialize_result";
-
-/** The package warning for a persisted query that is not built, or not served. */
-export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
 
 /** A named query a model file declares with `#@ persist` on its own statement. */
 export interface DeclaredPersistQuery {
@@ -67,11 +63,6 @@ export interface DeclaredPersistQuery {
    spelling?: "materialize";
    /** Why a `#(materialize)` declaration is invalid. */
    materializeProblems?: ResultProblem[];
-}
-
-/** How a declaration is spelled in a message. */
-export function spellingText(spelling: "materialize" | undefined): string {
-   return spelling === "materialize" ? "#(materialize)" : "#@ persist";
 }
 
 /**
@@ -133,7 +124,7 @@ export function declaredPersistQueries(
       const name = typeof def.name === "string" ? def.name : key;
       const own = ownLevelNotes(def.annotations);
       const notes = own.filter((n) => routeOfNote(n.text) === "@");
-      const materialize = materializeNotes(own);
+      const materialize = materializeRouteNotes(own);
       if (notes.length === 0 && materialize.length === 0) continue;
       // A `#@ persist` line that does not parse is an invalid declaration,
       // reported by the planner, never dropped silently.
@@ -283,44 +274,4 @@ export function persistQueryInvalidFindings(
       subject: query.name,
       model,
    }));
-}
-
-/** The workaround a not-built persisted query's warning names. */
-function workaround(name: string, spelling?: "materialize"): string {
-   return (
-      `To store its result, persist a source over it instead ` +
-      `(\`${spellingText(spelling)}\` on \`source: ${name}_result is ${name}\`) and query ` +
-      `that source.`
-   );
-}
-
-/**
- * A persisted query that is not built, as a package finding (unservable: the
- * query is answered live) carrying its refusal record. `reason` says why;
- * absent, the feature is off.
- */
-export function persistQueryNotBuiltFinding(
-   name: string,
-   model: string,
-   refused: RefusalKey,
-   reason?: string,
-   spelling?: "materialize",
-   /** What answers it, in place of "live" (`so the query is answered live`). */
-   answered = "so the query is answered live",
-): PackageAnnotationFinding {
-   const on = `${spellingText(spelling)} on query "${name}"`;
-   return {
-      route: spelling ?? "@",
-      outcome: "unservable",
-      code: spelling
-         ? MATERIALIZE_QUERY_NOT_BUILT_CODE
-         : PERSIST_QUERY_NOT_BUILT,
-      message:
-         reason === undefined
-            ? `${on} is not built, ${answered}. ${workaround(name, spelling)}`
-            : `${on} is not built, ${answered}: ${reason}. ${workaround(name, spelling)}`,
-      subject: name,
-      model,
-      refused,
-   };
 }

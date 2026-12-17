@@ -145,6 +145,16 @@ body is retried once on another replica, which may hold a newer generation
   Rebuild the table instead.
 - **Do not answer `bind_failed` by re-placing the version elsewhere.** The other worker reads the
   same bucket. Re-send the manifest instead (below).
+- **Do not let two workers write one stored table at once.** Each worker excludes its own runs (one
+  active run per version or package, a 409 `MATERIALIZATION_CONFLICT` otherwise), but no worker sees
+  another's. When you move a package to another worker, a run create you sent to the old one can time
+  out at your end yet have been accepted there, and then two workers build the same physical name.
+  - For work that is not a delta, give each placement a fresh generation, so the new worker writes
+    names the old one does not.
+  - After a create whose outcome you do not know, adopt or stop the run the 409 names
+    (`details.activeMaterializationId`, from 0.26.1) rather than starting another.
+  - When you give up on a worker you cannot reach, defer dropping the tables it was building until
+    you know its runs have stopped.
 - **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
   `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
 
@@ -188,7 +198,11 @@ worker serves what it has bound until a time-based expiry, and then several thin
   answer from the warehouse. Always send the `manifestLocation` you mean to bind.
 - **After a worker restarts, check for `bind_failed` and re-send the manifest.**
   - A restart, a lazy load or a reload fetches each version's manifest again, with a 15 s
-    deadline.
+    deadline. The same deadline bounds every manifest read: a bind, a drop's or a reclaim's read of
+    the registered manifests, a build's seed. An object-store read (`gs://`, `s3://`) is cancelled
+    at the deadline. A local-file read on a hung mount cannot be cancelled: it is abandoned at the
+    deadline and its caller (and a drop's or reclaim's read slot) moves on, but one thread of the
+    server's I/O pool stays held until the operating system returns the read.
   - On 0.25, a fetch that fails or times out leaves the version on `manifestBindingStatus:
 bind_failed`, serving live. It is retried in the background only for a transient database
     error, so an object-store blip at restart time sticks until the host acts.

@@ -67,7 +67,7 @@ async function facade(fallback: "live" | "refuse") {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan,
@@ -126,7 +126,7 @@ async function boundSnapshot(
       databaseAsGiven: true,
       observed: observed(),
    });
-   return m.snapshot();
+   return m.binding.snapshot();
 }
 
 interface Stage {
@@ -304,7 +304,7 @@ describe("a host-bound table with a window and no dataAsOf", () => {
          databaseAsGiven: true,
          observed: observed(),
       });
-      return m.snapshot();
+      return m.binding.snapshot();
    };
 
    for (const dataAsOf of [undefined, "not a date"]) {
@@ -365,7 +365,7 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
       expect(refusingAt(snapshot, ADDRESS)).toMatchObject({
          built: true,
@@ -402,7 +402,7 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
       expect(refusingAt(snapshot, ADDRESS) !== undefined).toBe(false);
       // The same with a host's live: the declaration alone decides.
@@ -414,7 +414,9 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      expect(refusingAt(live.snapshot(), ADDRESS) !== undefined).toBe(false);
+      expect(refusingAt(live.binding.snapshot(), ADDRESS) !== undefined).toBe(
+         false,
+      );
    });
 });
 
@@ -439,7 +441,7 @@ describe("a declared window's bound under a host's overrides", () => {
          databaseAsGiven: true,
          observed: observed(),
       });
-      return m.snapshot();
+      return m.binding.snapshot();
    };
 
    for (const [label, overrides] of cases) {

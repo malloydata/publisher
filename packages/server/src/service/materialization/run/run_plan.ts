@@ -158,7 +158,6 @@ export {
    withoutWithheldKeys,
 } from "../plan/addressing";
 export {
-   buildReadsTable,
    collectIncrementalDeclarations,
    deriveAnnotationFields,
    deriveColumns,

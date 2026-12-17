@@ -47,6 +47,7 @@ import {
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { redactSecrets } from "../redaction";
+import { withheldFatalText } from "./duckdb_fatal";
 import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
@@ -282,7 +283,7 @@ interface CompileContext extends CompileRequest {
    gateModel: Model | undefined;
    hasExactGateModel: boolean;
    boundManifestEntries: ReturnType<
-      PackageMaterialization["getBuildManifestEntries"]
+      PackageMaterialization["binding"]["getBuildManifestEntries"]
    >;
    runtime: Runtime;
    /** The text the compile reads at `url`, or undefined when it cannot. */
@@ -416,7 +417,10 @@ async function withWhatIfExtracts<T>(
  * `problem` as a caller may read it: its message naming the package's files
  * package-relative, and its `at.url` a package file's path relative to the
  * package root, decoded (`sub dir/a b.malloy`, not `sub%20dir/…`), or
- * {@link OUTSIDE_PACKAGE} for a file outside the package.
+ * {@link OUTSIDE_PACKAGE} for a file outside the package. A DuckDB INTERNAL
+ * or FATAL error's text, which Malloy wraps in its own (`Invalid SQL, …`, a
+ * schema read failure) and which can quote a value or a server path, is
+ * fixed words, as a load records it (#2379).
  */
 function packageRelativeProblem(
    problem: TaggedLogMessage,
@@ -425,7 +429,10 @@ function packageRelativeProblem(
    const at = (problem as { at?: { url?: string } }).at;
    return {
       ...problem,
-      message: callerVisibleText(problem.message, packagePath),
+      message: callerVisibleText(
+         withheldFatalText(problem.message) ?? problem.message,
+         packagePath,
+      ),
       ...(at?.url !== undefined && {
          at: { ...at, url: callerVisibleUrl(at.url, packagePath) },
       }),
@@ -691,11 +698,13 @@ async function openCompileContext(
    // would show base-table SQL that diverges from what runs, or name a table
    // past its window that execution no longer reads. The package dry-run
    // keeps the bound entries, as the reload it mirrors does.
-   const boundManifestEntries = pkg.materialization().getBuildManifestEntries();
+   const boundManifestEntries = pkg
+      .materialization()
+      .binding.getBuildManifestEntries();
    // As Malloy reads them: each also under its compiler key.
    const freshManifestEntries = pkg
       .materialization()
-      .getFreshCompilerManifest();
+      .binding.getFreshCompilerManifest();
    const runtime = new Runtime({
       urlReader: interceptingReader,
       config: pkg.getMalloyConfig(),
@@ -853,7 +862,9 @@ async function resolveGateModel(
             modelName,
             pkg.getMalloyConfig(),
             {
-               buildManifest: pkg.materialization().getBuildManifestEntries(),
+               buildManifest: pkg
+                  .materialization()
+                  .binding.getBuildManifestEntries(),
                overlay: withTarget,
                // Built outside the Package to decide the text's gates; it
                // runs no query, and carries no Package curation.
@@ -886,7 +897,7 @@ async function resolveGateModel(
                {
                   buildManifest: pkg
                      .materialization()
-                     .getBuildManifestEntries(),
+                     .binding.getBuildManifestEntries(),
                   // Gates only, as for the overlay model above.
                   policy: ModelPolicy.standalone(),
                },
@@ -1211,7 +1222,11 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. Problems: ` +
-               error.problems.map((p) => p.message).join("; "),
+               // A DuckDB INTERNAL or FATAL error's text is fixed words here
+               // too, as in every scope's diagnostics (#2379).
+               error.problems
+                  .map((p) => withheldFatalText(p.message) ?? p.message)
+                  .join("; "),
          );
       }
       if (error instanceof ModelCompilationError) {
@@ -2064,8 +2079,10 @@ async function loadPackageInWorker(ctx: CompileContext) {
          defaultConnectionName: "duckdb",
          buildManifest: ctx.boundManifestEntries,
          collectProblems: true,
-         // The load's materialization verdict is read off this plan.
+         // The load's materialization verdict is read off this plan, with
+         // its `#(index)` freshness checks.
          computeBuildPlan: true,
+         withIndexFreshness: true,
          ...(ctx.pkg.getVersionId() !== undefined
             ? { publishedVersion: true }
             : {}),

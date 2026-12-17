@@ -31,12 +31,15 @@ import { DUCKDB_COLLATION } from "../../src/service/materialization/serve/collat
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
 import {
    ownedTableProbeSql,
-   relationProbeSql,
    tableCommentSql,
    transactionalSwapSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+import { sqlOf } from "../../src/service/dialects/sql";
 
 import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const CAN = CAPABILITIES.duckdb;
 

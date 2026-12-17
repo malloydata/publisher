@@ -1947,7 +1947,7 @@ describe("the extracts contract", () => {
          "Drop the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`.",
          "* 404, with no `reason`: the environment, package, destination or `materializationId` does not exist.",
          "* 404 `TABLE_NOT_FOUND`: no run record of this package records the table in this destination",
-         "* 409 `MATERIALIZATION_CONFLICT`: a run of the package is active.",
+         "* 409 `MATERIALIZATION_CONFLICT`: a run of the package is active, or (from 0.26.0) a `name=` build of a table with this name, of any package, is running; the drop is refused at once rather than waiting for that build.",
          "* 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop",
          "or a loaded copy on this server of any package in the environment is bound to it",
       ]) {

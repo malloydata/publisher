@@ -14,7 +14,7 @@ import { AuthClient, GoogleAuth, Impersonated } from "google-auth-library";
  * data-access roles.
  *
  * Query execution (the `gcpImpersonation` overlay) and schema discovery
- * (`db_utils.ts` `createBigQueryClient`) deliberately share these clients: a
+ * (`dialects/bigquery.ts` `createBigQueryClient`) deliberately share these clients: a
  * discovery client built from ADC would silently read as the publisher's
  * broad identity, which is what impersonation exists to prevent.
  */

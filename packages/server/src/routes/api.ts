@@ -307,7 +307,7 @@ function registerEnvironmentRoutes(
          if (reload) {
             // Deprecated: re-reads the config file's environment block. No
             // client calls it, v1 has no environment reload, and removal waits
-            // on this count reading zero (#1540).
+            // on this count reading zero.
             res.set("Deprecation", "true");
             recordDeprecatedUsage("environment_reload");
          }

@@ -45,6 +45,7 @@ import {
    buildCopyText,
    chainCopyName,
    crossFileCopyTexts,
+   storedSourcesCopyText,
 } from "./materialize_build_copy";
 import {
    chainLevels,
@@ -64,15 +65,21 @@ import {
    chainThroughFile,
    chainWithinFile,
    crossFileEntries,
+   crossFileJoinedCandidates,
+   withCrossFileJoinedStored,
    type ModelContext,
    planModelMaterialize,
    materializedUnbuiltReason,
    incoherentIncrementalReason,
-   type MaterializeRefusal,
+   materializeRefusal,
 } from "./materialize_plan";
+import type { MaterializeRefusal } from "./refusal";
 import { MATERIALIZE_INVALID_CODE } from "../../annotation_reader";
 import { tableOwnerOf } from "./declaration";
-import { type MaterializePlan } from "../domain/table_plans";
+import {
+   type JoinedStoredSide,
+   type MaterializePlan,
+} from "../domain/table_plans";
 import {
    UPSTREAM_TABLE_UNUSABLE_REASON,
    optsOutOwn,
@@ -218,7 +225,7 @@ export async function tryCompileMaterializeCompanion(args: {
       const exported = await exportedOnly(planned.plans, modelFile, args);
       refused.push(...exported.refused);
       plannedIDs = planned.plans.map((p) => p.sourceID);
-      const foreign = await crossFileParents(
+      let foreign = await crossFileParents(
          exported.plans,
          args,
          modelFile,
@@ -264,6 +271,25 @@ export async function tryCompileMaterializeCompanion(args: {
          };
       });
       refused.push(...foreign.refused);
+      // A stored source in another file that a plan's build reaches through
+      // a join is re-rooted on its build source there, as an in-file one is;
+      // when it cannot be, it is read from its origin, never refused.
+      const joined = await crossFileJoined(
+         foreign.plans,
+         args,
+         modelFile,
+      ).catch((error: unknown) => {
+         reportPlanDiagnostic(
+            "warn",
+            "joined_side_not_rerooted",
+            "A #(materialize) model's joins to stored sources in other files could not be planned; they are read from their origins",
+            { modelPath: args.modelPath, code: errorCodeOf(error) },
+         );
+         return undefined;
+      });
+      if (joined) {
+         foreign = { ...foreign, plans: joined.plans, joined: joined.sides };
+      }
       const compile = companionCompiler(args, modelFile, refused, foreign);
       let round = await compile(foreign.plans);
       // Three checks of a round that compiled, each run once, in this order,
@@ -382,25 +408,22 @@ async function exportedOnly(
          args.contents,
       );
       if (incoherent !== undefined) {
-         refused.push({
-            sourceName: plan.sourceName,
-            sourceID: plan.sourceID,
-            outcome: { malformed: MATERIALIZE_INVALID_CODE },
-            reason: incoherent,
-         });
+         refused.push(
+            materializeRefusal(plan, incoherent, {
+               malformed: MATERIALIZE_INVALID_CODE,
+            }),
+         );
          continue;
       }
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: { reason: "generated_build_failed", tier: "database" },
-         },
-         reason:
+      refused.push(
+         materializeRefusal(
+            plan,
             `its file's \`export { … }\` list leaves it out, so its build ` +
-            `cannot import it: a stored source must be exported by its file; ` +
-            `add '${plan.sourceName}' to the list`,
-      });
+               `cannot import it: a stored source must be exported by its file; ` +
+               `add '${plan.sourceName}' to the list`,
+            { refused: "generated_build_failed" },
+         ),
+      );
    }
    return { plans: kept, refused };
 }
@@ -507,6 +530,7 @@ function companionCompiler(
          compileCopy,
          args.contents,
          foreign.parents,
+         foreign.joined,
       );
       for (const r of out.refused) {
          if (r.sourceID !== undefined && refusedIDs.has(r.sourceID)) continue;
@@ -613,32 +637,29 @@ async function withoutLeakedBuilds(
             continue;
          }
       }
-      refused.push({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: {
-               reason:
+      refused.push(
+         materializeRefusal(
+            plan,
+            givenReadTerms(plan).length > 0 ||
+               leftOutWindowTerms(plan.readTimeTerms).length > 0
+               ? "a `where:` reading a given or keeping rows older than a " +
+                    "moving cut-off cannot yet be left out of the " +
+                    "build of a source that reads a #@ persist source " +
+                    `(${names.join(", ")}): its build would declare that source ` +
+                    "a second time"
+               : "the source stores only hidden fields, which its build " +
+                    "cannot read while it reads a #@ persist source " +
+                    `(${names.join(", ")})`,
+            {
+               refused:
                   givenReadTerms(plan).length > 0
                      ? "reads_given"
                      : leftOutWindowTerms(plan.readTimeTerms).length > 0
                        ? "current_time"
                        : "no_stored_columns",
-               tier: "database",
             },
-         },
-         reason:
-            givenReadTerms(plan).length > 0 ||
-            leftOutWindowTerms(plan.readTimeTerms).length > 0
-               ? "a `where:` reading a given or keeping rows older than a " +
-                 "moving cut-off cannot yet be left out of the " +
-                 "build of a source that reads a #@ persist source " +
-                 `(${names.join(", ")}): its build would declare that source ` +
-                 "a second time"
-               : "the source stores only hidden fields, which its build " +
-                 "cannot read while it reads a #@ persist source " +
-                 `(${names.join(", ")})`,
-      });
+         ),
+      );
    }
    return compile(plans.filter((p) => !leaked.has(p.sourceID)));
 }
@@ -837,17 +858,8 @@ async function compileCompanion(
       new Map<string, string>();
    const overlay = new Map([...authorFiles, [url.href, text]]);
    const dir = path.dirname(modelFile);
-   // The companions of the files a cross-file parent is declared in, which
-   // a build copy's re-rooted parent imports its build source from, at
-   // their own URLs: the same build sources there as in that file's own
-   // companion, so the parent's build source is the same build.
    const renames = new Map<string, string>();
-   for (const plan of plans) {
-      const parent = args.foreign?.parents.get(plan.sourceID);
-      if (!plan.buildsOver?.crossFile || !parent) continue;
-      for (const [u, t] of parent.overlay) overlay.set(u, t);
-      for (const [from, to] of parent.renames) renames.set(from, to);
-   }
+   mergeForeignCompanions(plans, args.foreign, overlay, renames);
    for (const copy of used.values()) {
       overlay.set(pathToFileURL(path.join(dir, copy.fileName)).href, copy.text);
       for (const c of copy.chainCopies ?? []) overlay.set(c.url, c.text);
@@ -940,6 +952,38 @@ async function compileCompanion(
            }
          : {}),
    };
+}
+
+/**
+ * Into `overlay` and `renames`, the companions of the files a cross-file
+ * parent or a cross-file joined side of `plans` is declared in, which a
+ * build copy's re-rooted parent or side imports its build source from, at
+ * their own URLs: the same build sources there as in that file's own
+ * companion, so the parent's or side's build source is the same build.
+ */
+function mergeForeignCompanions(
+   plans: readonly MaterializePlan[],
+   foreign: CrossFileParents | undefined,
+   overlay: Map<string, string>,
+   renames: Map<string, string>,
+): void {
+   const merge = (from: {
+      overlay: ReadonlyMap<string, string>;
+      renames: ReadonlyMap<string, string>;
+   }) => {
+      for (const [u, t] of from.overlay) overlay.set(u, t);
+      for (const [a, b] of from.renames) renames.set(a, b);
+   };
+   for (const plan of plans) {
+      const parent = foreign?.parents.get(plan.sourceID);
+      if (plan.buildsOver?.crossFile && parent) merge(parent);
+      for (const side of plan.joinedStored ?? []) {
+         const joined = side.crossFile
+            ? foreign?.joined?.get(side.sourceID)
+            : undefined;
+         if (joined) merge(joined);
+      }
+   }
 }
 
 /** The plan of `sourceID` among `plans`. */
@@ -1063,6 +1107,8 @@ async function withBuildCopies(
    contents: Record<string, unknown> = {},
    /** Each cross-file extension's parent, by the extension's sourceID. */
    foreign: ReadonlyMap<string, CrossFileParent> = new Map(),
+   /** Each joined stored side in another file, by the side's sourceID. */
+   joinedForeign: ReadonlyMap<string, CrossFileJoined> = new Map(),
 ): Promise<{
    plans: MaterializePlan[];
    copies: Map<string, BuildCopy>;
@@ -1101,6 +1147,7 @@ async function withBuildCopies(
       contents,
       copies,
       foreign,
+      joinedForeign,
    };
    // Parents and joined stored sides first: a stable sort by level.
    const depth = chainLevels(plans);
@@ -1116,17 +1163,11 @@ async function withBuildCopies(
    for (const { plan: original } of visitOrder) {
       const copied = await copiedPlan(original, ctx, kept, levels);
       if ("reason" in copied) {
-         refused.push({
-            sourceName: copied.plan.sourceName,
-            sourceID: copied.plan.sourceID,
-            reason: copied.reason,
-            outcome: {
-               refused: {
-                  reason: copied.refusal,
-                  tier: "database",
-               },
-            },
-         });
+         refused.push(
+            materializeRefusal(copied.plan, copied.reason, {
+               refused: copied.refusal,
+            }),
+         );
          continue;
       }
       kept.set(copied.plan.sourceID, copied.plan);
@@ -1160,6 +1201,8 @@ interface CopyContext {
    copies: Map<string, BuildCopy>;
    /** Each cross-file extension's parent, by the extension's sourceID. */
    foreign: ReadonlyMap<string, CrossFileParent>;
+   /** Each joined stored side in another file, by the side's sourceID. */
+   joinedForeign: ReadonlyMap<string, CrossFileJoined>;
 }
 
 function hiddenColumnsOf(plan: MaterializePlan): MaterializePlan["columns"] {
@@ -1203,9 +1246,12 @@ async function copiedPlan(
    // Each joined stored side kept before this plan (lower in the level
    // order), re-rooted on its build source; any other is read from its
    // origin, as a side that is not stored is.
+   // A side in another file is kept when that file's companion plans it.
    const joinedKept = (withColumns.joinedStored ?? []).filter(
       (j) =>
-         kept.has(j.sourceID) &&
+         (j.crossFile
+            ? ctx.joinedForeign.has(j.sourceID)
+            : kept.has(j.sourceID)) &&
          text !== undefined &&
          !withColumns.buildsOver?.crossFile,
    );
@@ -1272,19 +1318,26 @@ async function copiedPlan(
       );
    }
    const joinedSides = (p: MaterializePlan): JoinedCopySide[] =>
-      (p.joinedStored ?? []).map((j) => ({
-         plan: kept.get(j.sourceID) as MaterializePlan,
-         declaration: j.declaration,
-         importFrom: levelFileName(modelFileName, levels.get(j.sourceID) ?? 0),
-      }));
+      (p.joinedStored ?? [])
+         .filter((j) => !j.crossFile)
+         .map((j) => ({
+            plan: kept.get(j.sourceID) as MaterializePlan,
+            declaration: j.declaration,
+            importFrom: levelFileName(
+               modelFileName,
+               levels.get(j.sourceID) ?? 0,
+            ),
+         }));
    if (
       !leftOut &&
       !plan.buildsOver &&
       !liftAccess &&
-      joinedSides(plan).length === 0
+      (plan.joinedStored?.length ?? 0) === 0
    ) {
       return { plan, level: 0 };
    }
+   // The copies of the other files its joined sides are declared in.
+   const crossFileJoins = crossFileJoinedCopies(plan, ctx);
    const parentLevel = parent ? (levels.get(parent.sourceID) ?? 0) : 0;
    const chainOf = (p: MaterializePlan) =>
       p.buildsOver && parent
@@ -1295,11 +1348,15 @@ async function copiedPlan(
          : undefined;
    // One copy per source: its terms taken out, its parent and joined stored
    // sides re-rooted, and its access modifiers lifted, as it needs.
-   let copy = buildCopyText(text as string, plan, chainOf(plan), {
-      liftAccess,
-      joined: joinedSides(plan),
-   });
-   if ("reason" in copy && joinedSides(plan).length > 0) {
+   let copy =
+      crossFileJoins === undefined
+         ? { reason: JOINED_FILE_NOT_COPIED }
+         : buildCopyText(text as string, plan, chainOf(plan), {
+              liftAccess,
+              joined: joinedSides(plan),
+              crossFileJoined: crossFileJoins.options,
+           });
+   if ("reason" in copy && (plan.joinedStored?.length ?? 0) > 0) {
       // A joined side that does not re-root is read from its origin.
       plan = withJoinedStored(plan, []);
       if (!leftOut && !plan.buildsOver && !liftAccess) {
@@ -1320,9 +1377,14 @@ async function copiedPlan(
    const chain = chainOf(plan);
    const located = plan;
    const joined = joinedSides(plan);
+   const chainCopies =
+      (plan.joinedStored ?? []).some((j) => j.crossFile) && crossFileJoins
+         ? crossFileJoins.chainCopies
+         : [];
    ctx.copies.set(plan.sourceID, {
       fileName: buildCopyName(modelFileName, ctx.copies.size),
       text: copy.copy,
+      ...(chainCopies.length > 0 ? { chainCopies } : {}),
       ...(chain || joined.length > 0
          ? {
               declarationAt: (at: { line: number; character: number }) =>
@@ -1330,23 +1392,107 @@ async function copiedPlan(
                     text as string,
                     located,
                     chain,
-                    { liftAccess, joined },
+                    {
+                       liftAccess,
+                       joined,
+                       ...(chainCopies.length > 0 && crossFileJoins
+                          ? { crossFileJoined: crossFileJoins.options }
+                          : {}),
+                    },
                     ctx.contents,
                     at,
                  ),
            }
          : {}),
    });
-   // Above its parent and every joined side it re-roots, as chainLevels
-   // levels it.
+   // Above its parent and every joined side it re-roots in this file, as
+   // chainLevels levels it; a side in another file is built by that file's
+   // companion, on no level here.
    const below = [
       ...(plan.buildsOver ? [parentLevel] : []),
-      ...(plan.joinedStored ?? []).map((j) => levels.get(j.sourceID) ?? 0),
+      ...(plan.joinedStored ?? []).flatMap((j) =>
+         j.crossFile ? [] : [levels.get(j.sourceID) ?? 0],
+      ),
    ];
    return {
       plan: given ? withGivenImports(plan, givens, modelFile) : plan,
       level: below.length > 0 ? Math.max(...below) + 1 : 0,
    };
+}
+
+const JOINED_FILE_NOT_COPIED =
+   "a joined stored source's file could not be copied with the source " +
+   "re-rooted on its build source";
+
+/**
+ * The copies of the files `plan`'s cross-file joined sides are declared in,
+ * each beside its file with its sides re-rooted on their build sources
+ * ({@link storedSourcesCopyText}), and the import rewrite that points the
+ * plan's file at them; none when it has no such side, undefined when a copy
+ * cannot be written (its sides are then read from their origins).
+ */
+function crossFileJoinedCopies(
+   plan: MaterializePlan,
+   ctx: CopyContext,
+):
+   | {
+        options: {
+           importOf: (written: string) => string | undefined;
+           files: number;
+        };
+        chainCopies: { url: string; text: string }[];
+     }
+   | undefined {
+   const byFile = new Map<string, JoinedStoredSide[]>();
+   for (const side of plan.joinedStored ?? []) {
+      if (!side.crossFile) continue;
+      byFile.set(side.crossFile.modelFile, [
+         ...(byFile.get(side.crossFile.modelFile) ?? []),
+         side,
+      ]);
+   }
+   const posix = (from: string, to: string) => {
+      const relative = path.relative(from, to).split(path.sep).join("/");
+      return relative.startsWith(".") ? relative : `./${relative}`;
+   };
+   const copyOf = new Map<string, string>();
+   const chainCopies: { url: string; text: string }[] = [];
+   for (const [file, sides] of byFile) {
+      const found = sides.map((s) => ctx.joinedForeign.get(s.sourceID));
+      if (found.some((f) => f === undefined)) return undefined;
+      const dir = path.dirname(file);
+      const text = storedSourcesCopyText(
+         (found[0] as CrossFileJoined).text,
+         sides.map((s, k) => ({
+            plan: (found[k] as CrossFileJoined).plan,
+            declaration: s.declaration,
+            importFrom: posix(
+               dir,
+               (found[k] as CrossFileJoined).buildSourceFile,
+            ),
+         })),
+      );
+      if (text === undefined) return undefined;
+      const copy = path.join(
+         dir,
+         chainCopyName(path.basename(file), ctx.modelFileName, ctx.copies.size),
+      );
+      copyOf.set(pathToFileURL(file).href, copy);
+      chainCopies.push({ url: pathToFileURL(copy).href, text });
+   }
+   const importOf = (written: string) => {
+      let href: string;
+      try {
+         href = new URL(written, pathToFileURL(ctx.modelFile)).href;
+      } catch {
+         return undefined;
+      }
+      const copy = copyOf.get(href);
+      return copy === undefined
+         ? undefined
+         : posix(path.dirname(ctx.modelFile), copy);
+   };
+   return { options: { importOf, files: byFile.size }, chainCopies };
 }
 
 /** `plan` with `sides` as its joined stored sides; none removes the field. */
@@ -1867,19 +2013,14 @@ function nextRound(
             ...compileProblemFields(error),
          },
       );
-      ctx.refuse({
-         sourceName: plan.sourceName,
-         sourceID: plan.sourceID,
-         outcome: {
-            refused: {
-               reason: "generated_build_failed",
-               tier: "database",
-            },
-         },
-         reason:
+      ctx.refuse(
+         materializeRefusal(
+            plan,
             "its generated build did not compile, so it is not built " +
-            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
-      });
+               `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
+            { refused: "generated_build_failed" },
+         ),
+      );
       return plans.filter((p) => p !== plan);
    }
    if (plans.some((p) => p.buildsOver)) {
@@ -1995,6 +2136,31 @@ interface CrossFileParents {
     * refused (`upstream_table_unusable`) and left out of `plans`.
     */
    refused: MaterializeRefusal[];
+   /**
+    * Each joined stored side declared in another file (`joinedStored` with
+    * `crossFile`), by the side's sourceID.
+    */
+   joined?: ReadonlyMap<string, CrossFileJoined>;
+}
+
+/**
+ * A stored source declared in another model file that a plan here reaches
+ * through a join, as that file's own companion plans it: the build copy
+ * imports a copy of that file with the side re-rooted on its build source.
+ */
+interface CrossFileJoined {
+   /** The side's plan, as its own file's companion finally has it. */
+   plan: MaterializePlan;
+   /** Its model file, as an absolute path. */
+   modelFile: string;
+   /** That file's text as the compile reads it. */
+   text: string;
+   /** The file its build source is declared in, as an absolute path. */
+   buildSourceFile: string;
+   /** Every file that companion compiled over, by URL. */
+   overlay: ReadonlyMap<string, string>;
+   /** That companion's {@link GeneratedMaterialize.renames}. */
+   renames: ReadonlyMap<string, string>;
 }
 
 const NO_CROSS_FILE_PARENTS: CrossFileParents = {
@@ -2251,32 +2417,18 @@ async function crossFileParents(
    );
    if (candidates.length === 0)
       return { plans, parents: new Map(), refused: [] };
-   const stack = new Set([...(args.crossFileStack ?? []), modelFile]);
-   const companions = args.crossFileCompanions ?? new Map();
-   const companionOf = (file: string) => {
-      let found = companions.get(file);
-      if (!found) {
-         found = compileCrossFileCompanion(args, file, stack, companions).catch(
-            (error: unknown) => {
-               reportPlanDiagnostic(
-                  "warn",
-                  "cross_file_parent_unplanned",
-                  "An extension table's parent in another file could not be planned here; the extension is refused",
-                  {
-                     modelPath: args.modelPath,
-                     parentFile: path.relative(args.packagePath, file),
-                     code: errorCodeOf(error),
-                  },
-               );
-               return {
-                  unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
-               };
-            },
-         );
-         companions.set(file, found);
-      }
-      return found;
-   };
+   const companionOf = cachedCompanions(args, modelFile, (file, error) =>
+      reportPlanDiagnostic(
+         "warn",
+         "cross_file_parent_unplanned",
+         "An extension table's parent in another file could not be planned here; the extension is refused",
+         {
+            modelPath: args.modelPath,
+            parentFile: path.relative(args.packagePath, file),
+            code: errorCodeOf(error),
+         },
+      ),
+   );
    // Each extension's own compiled source, which a computed watermark is
    // compared on (chainVerdict).
    const ownMap = SourceMap.of({
@@ -2345,6 +2497,7 @@ async function crossFileParents(
             entryID,
             pathBelow,
             via,
+            synonym,
          );
          if (found && "refuse" in found) {
             if (!synonym) refused.push(found.refuse);
@@ -2423,6 +2576,111 @@ async function crossFileParents(
 }
 
 /**
+ * Each model file's companion as `modelFile`'s cross-file walk reads it:
+ * from the package plan's {@link CrossFileCompanions}, compiled there once
+ * when it is not yet ({@link compileCrossFileCompanion}). A file whose
+ * companion fails is told to `failed` once and answered as unplanned.
+ */
+function cachedCompanions(
+   args: CompanionArgs,
+   modelFile: string,
+   failed: (file: string, error: unknown) => void,
+): (file: string) => Promise<CrossFileCompanion | CrossFileCompanionFailure> {
+   const stack = new Set([...(args.crossFileStack ?? []), modelFile]);
+   const companions = args.crossFileCompanions ?? new Map();
+   return (file) => {
+      let found = companions.get(file);
+      if (!found) {
+         found = compileCrossFileCompanion(args, file, stack, companions).catch(
+            (error: unknown) => {
+               failed(file, error);
+               return {
+                  unplanned: `its model did not compile here (${errorCodeOf(error) ?? "error"})`,
+               };
+            },
+         );
+         companions.set(file, found);
+      }
+      return found;
+   };
+}
+
+/**
+ * `plans` with each stored source another model file declares, which a
+ * plan's build reaches through a join (or, for a plan that stores its own
+ * output, carries to the builds that read its table), recorded as a joined
+ * stored side (`crossFile`, {@link withCrossFileJoinedStored}), when that
+ * file's own companion plans it; with each such side. A side that file does
+ * not plan, or whose build source cannot be found, is not recorded: the
+ * build reads it from its origin, and nothing is refused.
+ */
+async function crossFileJoined(
+   plans: MaterializePlan[],
+   args: CompanionArgs,
+   modelFile: string,
+): Promise<{
+   plans: MaterializePlan[];
+   sides: ReadonlyMap<string, CrossFileJoined>;
+}> {
+   const sides = new Map<string, CrossFileJoined>();
+   const map = SourceMap.of({ contents: args.contents });
+   const candidates = crossFileJoinedCandidates(plans, map);
+   if (candidates.size === 0) return { plans, sides };
+   const companionOf = cachedCompanions(args, modelFile, (file, error) =>
+      reportPlanDiagnostic(
+         "warn",
+         "joined_side_not_rerooted",
+         "A stored source's model file could not be planned for a build that joins it; the build reads it from its origin",
+         {
+            modelPath: args.modelPath,
+            parentFile: path.relative(args.packagePath, file),
+            code: errorCodeOf(error),
+         },
+      ),
+   );
+   for (const sourceID of candidates) {
+      const url = parseSourceID(sourceID)?.url;
+      const file = url === undefined ? undefined : localPath(url);
+      if (file === undefined || file === modelFile) continue;
+      const companion = await companionOf(file);
+      if ("unplanned" in companion || !companion.generated) continue;
+      const plan = companion.generated.plans.find(
+         (p: MaterializePlan) => p.sourceID === sourceID,
+      );
+      if (!plan) continue;
+      const buildSourceID = (
+         modelDefOf(companion.generated.model).contents?.[
+            plan.buildSourceName
+         ] as { sourceID?: unknown } | undefined
+      )?.sourceID;
+      const buildSourceURL =
+         typeof buildSourceID === "string"
+            ? parseSourceID(buildSourceID)?.url
+            : undefined;
+      const buildSourceFile =
+         buildSourceURL === undefined ? undefined : localPath(buildSourceURL);
+      if (buildSourceFile === undefined) continue;
+      sides.set(sourceID, {
+         plan,
+         modelFile: file,
+         text: companion.text,
+         buildSourceFile,
+         overlay: companion.generated.files,
+         renames: companion.generated.renames,
+      });
+   }
+   if (sides.size === 0) return { plans, sides };
+   return {
+      plans: withCrossFileJoinedStored(
+         plans,
+         map,
+         new Map([...sides].map(([id, s]) => [id, s] as const)),
+      ),
+      sides,
+   };
+}
+
+/**
  * The parent the chain entering `companion`'s file at `entryID` builds over
  * there: the nearest source on the chain that file's own companion plans
  * ({@link chainWithinFile}; that file's compile, not this one's, tells its
@@ -2440,6 +2698,11 @@ function chainOver(
    entryID: string,
    below: TermUse[],
    via: CrossFileParent["via"],
+   /**
+    * A query over a `#@ persist` source: the walk goes on through that
+    * file's unstored query-shaped sources ({@link chainWithinFile}).
+    */
+   throughQueries = false,
 ):
    | { plan: MaterializePlan; parent: CrossFileParent }
    | { refuse: MaterializeRefusal }
@@ -2450,7 +2713,9 @@ function chainOver(
       sourceRegistry?: unknown;
    };
    const parentMap = SourceMap.of(parentDef);
-   for (const candidate of chainWithinFile(parentDef, entryID)) {
+   for (const candidate of chainWithinFile(parentDef, entryID, {
+      throughQueries,
+   })) {
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );

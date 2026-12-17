@@ -25,6 +25,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { DatabricksConnection } from "@malloydata/db-databricks";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import type { Connection } from "@malloydata/malloy";
@@ -36,7 +37,6 @@ import {
    expect,
    it,
    setDefaultTimeout,
-   spyOn,
 } from "bun:test";
 import type { components } from "../../../src/api";
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
@@ -902,10 +902,7 @@ describe.skipIf(!url)("extract builds", () => {
       // The losing COMMIT fails as DuckLake's snapshot-id retries end: a
       // duplicate key, not "Transaction conflict".
       const original = DuckDBConnection.prototype.runSQL;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -958,10 +955,7 @@ describe.skipIf(!url)("extract builds", () => {
       // same number).
       let armed = false;
       const original = DuckDBConnection.prototype.runSQL;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]

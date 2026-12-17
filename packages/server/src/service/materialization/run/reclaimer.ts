@@ -99,7 +99,7 @@ import {
    markedFor,
    tableExistsAt,
    type TableHolder,
-   withOwnedNameLock,
+   withOwnedNameLockOrRefuse,
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
@@ -323,6 +323,51 @@ export function supersededGraceFrom(timeouts: {
 /** The least a superseded generation stays (see {@link supersededGraceFrom}). */
 export const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
 
+/**
+ * Every unarchived registered manifest's location, by its holder's label.
+ * Throws for a holder whose location cannot be told (a publisher.json that
+ * could not be read).
+ */
+function unarchivedLocations(
+   listed: readonly RegisteredManifest[],
+): Map<string, string> {
+   const locations = new Map<string, string>();
+   for (const m of listed) {
+      const label = manifestLabel(m);
+      if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
+      if (m.archived) continue;
+      locations.set(m.manifestLocation, label);
+   }
+   return locations;
+}
+
+/**
+ * The extract generations `line`'s runs name that are not among `expired`:
+ * the ones the line keeps, whose snapshots stay. Indexed once by table, so
+ * the history is scanned in one pass.
+ */
+function lineEntriesKept(
+   line: readonly Materialization[],
+   expired: readonly ManifestEntry[],
+): ManifestEntry[] {
+   const expiredGenerations = new Map<string, Set<number | undefined>>();
+   for (const d of expired) {
+      const key = recordedTableKey(d);
+      const gens = expiredGenerations.get(key) ?? new Set();
+      gens.add(entryGeneration(d));
+      expiredGenerations.set(key, gens);
+   }
+   return line.flatMap((m) =>
+      Object.values(m.manifest?.entries ?? {}).filter(
+         (e) =>
+            isExtractGeneration(e) &&
+            !expiredGenerations
+               .get(recordedTableKey(e))
+               ?.has(entryGeneration(e)),
+      ),
+   );
+}
+
 /** Whether two maps hold the same keys. */
 function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
    return a.size === b.size && [...a.keys()].every((k) => b.has(k));
@@ -332,14 +377,16 @@ function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
  * The generation tables among `tables` (each a list of the generations on
  * one table) still in their destinations, by {@link recordedTableKey} of
  * each list's first entry: one read-only listing per destination, so a
- * reclaim never drops, or logs as reclaimed, a table already gone. A
+ * reclaim never drops, or logs as reclaimed, a table already gone, with the
+ * destinations that were listed (`listed`). A
  * destination that cannot be listed, or is no longer configured, holds none.
  */
 async function presentGenerationTables(
    environment: BuildEnvironment,
    tables: readonly (readonly ManifestEntry[])[],
-): Promise<Set<string>> {
+): Promise<{ present: Set<string>; listed: Set<string> }> {
    const present = new Set<string>();
+   const listed = new Set<string>();
    const byDestination = new Map<string, ManifestEntry[]>();
    for (const [first] of tables) {
       const destination = entryDestination(first);
@@ -355,7 +402,7 @@ async function presentGenerationTables(
       );
       if (!destinationConnection) continue;
       try {
-         const listed = new Set(
+         const tablesThere = new Set(
             (
                await listStorageTables({
                   destinationName,
@@ -365,8 +412,9 @@ async function presentGenerationTables(
                })
             ).map((t) => t.toLowerCase()),
          );
+         listed.add(destinationName);
          for (const e of entries) {
-            if (listed.has(leafKey(e.physicalTableName))) {
+            if (tablesThere.has(leafKey(e.physicalTableName))) {
                present.add(recordedTableKey(e));
             }
          }
@@ -377,7 +425,7 @@ async function presentGenerationTables(
          );
       }
    }
-   return present;
+   return { present, listed };
 }
 
 /**
@@ -587,6 +635,16 @@ async function dropStorageTable(
       });
       return false;
    }
+}
+
+/** The tables every active run among `listed` but `writer` records it writes. */
+function activeWrites(listed: Materialization[], writer?: string): string[] {
+   return listed
+      .filter((m) => m.id !== writer && isActiveRun(m.status))
+      .flatMap((m) => [
+         ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+         ...writeTargetsIn(m.metadata ?? null).map((t) => t.physicalTableName),
+      ]);
 }
 
 /**
@@ -1081,6 +1139,18 @@ export class Reclaimer {
             fn: () => Promise<T>,
          ) => Promise<T>;
          /**
+          * A version reclaim's decision and drops (TableClaims.withDropClaims):
+          * `decide` under the package's table lock, its tables then claimed
+          * for the drop so no run claims them, and `drop` with no lock held.
+          * Absent (a spec's): `decide` under {@link withTableLock}, no claims.
+          */
+         withDropClaims?: <D, T>(
+            environmentId: string,
+            packageName: string,
+            decide: () => Promise<{ tables: readonly string[]; decided: D }>,
+            drop: (decided: D) => Promise<T>,
+         ) => Promise<T>;
+         /**
           * How long a reclaim of swept runs may go on starting drops
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
@@ -1101,6 +1171,53 @@ export class Reclaimer {
 
    private get repository(): RunStore {
       return this.deps.repository();
+   }
+
+   /**
+    * `fn` under the run lock (`deps.withRunLock`), or bare with none (a
+    * spec's).
+    */
+   private underRunLock<T>(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      packageName: string,
+      versionId: string | undefined,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const lock = this.deps.withRunLock;
+      return lock
+         ? lock(environment, environmentId, packageName, versionId, fn)
+         : fn();
+   }
+
+   /**
+    * `fn` under the package's run lock, then its table lock
+    * (`deps.withTableLock`): no run of any version starts meanwhile. Either
+    * lock absent (a spec's) is skipped.
+    */
+   private underPackageLocks<T>(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      return this.underRunLock(
+         environment,
+         environmentId,
+         packageName,
+         undefined,
+         () => this.underTableLock(environmentId, packageName, fn),
+      );
+   }
+
+   /** `fn` under the package's table lock (`deps.withTableLock`), or bare with none (a spec's). */
+   private underTableLock<T>(
+      environmentId: string,
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const lock = this.deps.withTableLock;
+      return lock ? lock(environmentId, packageName, fn) : fn();
    }
 
    private resolveEnvironmentId(environmentName: string): Promise<string> {
@@ -1309,27 +1426,18 @@ export class Reclaimer {
                      ),
                   );
                }
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
-               const withTableLock =
-                  this.deps.withTableLock ??
-                  ((_i, _p, fn: () => Promise<void>) => fn());
-               await withRunLock(
+               await this.underPackageLocks(
                   environment,
                   environmentId,
                   packageName,
-                  undefined,
                   () =>
-                     withTableLock(environmentId, packageName, () =>
-                        this.dropSweptRunTables(
-                           environment,
-                           environmentName,
-                           environmentId,
-                           packageName,
-                           resolvers,
-                           request,
-                        ),
+                     this.dropSweptRunTables(
+                        environment,
+                        environmentName,
+                        environmentId,
+                        packageName,
+                        resolvers,
+                        request,
                      ),
                );
             } catch (err) {
@@ -1666,6 +1774,9 @@ export class Reclaimer {
     * and the table dropped under the package's run lock and its table lock
     * (so no run of any version starts) and then the name's owned-name lock
     * (so no `name=` build claims it), in the run lock order (run/README.md),
+    * the last taken only when free: while a build (of any package) holds it,
+    * the drop is refused at once (`MaterializationConflictError`), so it
+    * never holds the package's locks for the length of that build,
     * from a fresh read of the package's runs. It refuses rather than skips,
     * and says why: unlike a reclaim, nothing in Publisher's records asked
     * for this drop.
@@ -1713,26 +1824,20 @@ export class Reclaimer {
       // Read over the network, so before the locks: checked under them
       // against the registry as it then stands.
       const manifests = await this.readRegisteredManifests(environment, site);
-      const withRunLock =
-         this.deps.withRunLock ??
-         (<T>(
-            _e: MaterializationEnvironment,
-            _i: string,
-            _p: string,
-            _v: string | undefined,
-            fn: () => Promise<T>,
-         ) => fn());
-      const withTableLock =
-         this.deps.withTableLock ??
-         (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
-      return withRunLock(
+      return this.underPackageLocks(
          environment,
          environmentId,
          packageName,
-         undefined,
          () =>
-            withTableLock(environmentId, packageName, () =>
-               withOwnedNameLock(physicalTableName, async () => {
+            // Refused, never waited for, while a build holds the name:
+            // a wait here would hold the package's locks for that build.
+            withOwnedNameLockOrRefuse(
+               physicalTableName,
+               () =>
+                  new MaterializationConflictError(
+                     `A build of a table named ${leafKey(physicalTableName)} is running; drop the table once it settles.`,
+                  ),
+               async () => {
                   const runs =
                      (await readRunHistory(
                         this.repository,
@@ -1753,7 +1858,7 @@ export class Reclaimer {
                      manifests,
                   );
                   return site.drop(evidence);
-               }),
+               },
             ),
       );
    }
@@ -2115,6 +2220,12 @@ export class Reclaimer {
          before.read
             .map((r) => r.holder)
             .find((m) => !listed.has(manifestKey(m)));
+      // Whether a holder is loaded is taken from this listing, made under
+      // the locks, not from the read before them: a load or an unload in
+      // between would otherwise report it wrongly in `heldBy.loaded`.
+      const listedNow = new Map(now.map((m) => [manifestKey(m), m]));
+      const current = (m: RegisteredManifest) =>
+         listedNow.get(manifestKey(m)) ?? m;
       if (moved) {
          throw refuse(
             `the manifest of ${manifestLabel(moved)} changed while the drop ` +
@@ -2123,8 +2234,9 @@ export class Reclaimer {
             moved,
          );
       }
-      for (const { holder, entries } of before.read) {
+      for (const { holder: read, entries } of before.read) {
          if (!entries?.some((e) => namesAtSite(site, e))) continue;
+         const holder = current(read);
          // An archived version's manifest still holds a connection's table
          // (archivedRunsHold), so archiving clears only a destination's.
          const fix =
@@ -2140,7 +2252,11 @@ export class Reclaimer {
             holder,
          );
       }
-      const unread = before.read.find((r) => r.error !== undefined);
+      const unreadRead = before.read.find((r) => r.error !== undefined);
+      const unread = unreadRead && {
+         ...unreadRead,
+         holder: current(unreadRead.holder),
+      };
       if (unread?.permanent) {
          // Not there, or not a manifest: a retry fails the same way.
          const fix =
@@ -2188,6 +2304,12 @@ export class Reclaimer {
          references?: (other: Materialization) => boolean;
          writer?: string;
          inFlight?: readonly string[];
+         /**
+          * The tables the registered manifests name, as the occasion already
+          * read them: not read again (see
+          * {@link reclaimSupersededGenerations}).
+          */
+         registered?: { names: readonly string[] };
       },
    ): Promise<
       { keep: Set<string>; boundOnly: Set<string> } | { unknownCopy: string }
@@ -2196,14 +2318,7 @@ export class Reclaimer {
          ? tablesStillReferenced(listed, options.references)
          : new Set<string>();
       for (const table of [
-         ...listed
-            .filter((m) => m.id !== options.writer && isActiveRun(m.status))
-            .flatMap((m) => [
-               ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
-               ...writeTargetsIn(m.metadata ?? null).map(
-                  (t) => t.physicalTableName,
-               ),
-            ]),
+         ...activeWrites(listed, options.writer),
          ...(options.inFlight ?? []),
       ]) {
          keep.add(leafReferenceKey(table));
@@ -2222,7 +2337,9 @@ export class Reclaimer {
       // not: what its next load or rebind binds (a caller drop's guard 4,
       // here for every reclaim). One that cannot be listed or read drops
       // nothing.
-      const registered = await this.registeredManifestTables(environment);
+      const registered =
+         options.registered ??
+         (await this.registeredManifestTables(environment));
       if ("unreadable" in registered) {
          return { unknownCopy: registered.unreadable };
       }
@@ -2747,16 +2864,7 @@ export class Reclaimer {
                      connectionFor,
                   ).siteContext,
                );
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  ((
-                     _e,
-                     _i,
-                     _p,
-                     _v,
-                     fn: () => Promise<KeptTable[] | undefined>,
-                  ) => fn());
-               return await withRunLock(
+               return await this.underRunLock(
                   environment,
                   environmentId,
                   packageName,
@@ -2889,10 +2997,7 @@ export class Reclaimer {
             );
             return;
          }
-         const withRunLock =
-            this.deps.withRunLock ??
-            ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
-         await withRunLock(
+         await this.underRunLock(
             environment,
             environmentId,
             packageName,
@@ -2941,7 +3046,7 @@ export class Reclaimer {
                   runId,
                   reader,
                   now,
-                  named.entries,
+                  named,
                );
             },
          );
@@ -2991,6 +3096,10 @@ export class Reclaimer {
          line.map((m) => ({
             id: m.id,
             committedAt: committedAt(m),
+            // The run being reclaimed for is bound (the caller checked);
+            // any other started an older generation's grace only if its
+            // package bound it.
+            bound: m.id === runId || m.metadata?.autoLoad === "loaded",
             entries: Object.values(m.manifest?.entries ?? {}),
          })),
          runId,
@@ -3012,12 +3121,13 @@ export class Reclaimer {
          line: Materialization[];
          superseded: ManifestEntry[][];
       },
-      named: readonly ManifestEntry[],
+      named: { entries: readonly ManifestEntry[]; names: readonly string[] },
    ): Promise<void> {
       const { runs, line, superseded } = decided;
       const lineIds = new Set(line.map((m) => m.id));
       const kept = await this.keepSet(environment, environmentId, runs, {
          references: (other) => !lineIds.has(other.id),
+         registered: { names: named.names },
       });
       if ("unknownCopy" in kept) {
          logger.warn(
@@ -3027,15 +3137,42 @@ export class Reclaimer {
          return;
       }
       const stillReferenced = kept.keep;
-      for (const e of named) {
+      for (const e of named.entries) {
          stillReferenced.add(referencedTableKey(e));
          stillReferenced.add(leafReferenceKey(e.physicalTableName));
       }
-      const present = await presentGenerationTables(environment, superseded);
+      const { present, listed } = await presentGenerationTables(
+         environment,
+         superseded,
+      );
       const candidates = superseded.filter((t) =>
          present.has(recordedTableKey(t[0])),
       );
-      if (candidates.length === 0) return;
+      // Superseded tables a listed destination no longer holds: dropped by
+      // an earlier reclaim whose snapshot expiry may have failed after the
+      // drop. Their snapshots are expired again (expiry skips any already
+      // gone), so a failed expiry is retried by the next reclaim rather
+      // than left until someone expires them in the catalog.
+      const gone = superseded
+         .filter(
+            (t) =>
+               !present.has(recordedTableKey(t[0])) &&
+               listed.has(entryDestination(t[0]) ?? "") &&
+               !stillReferenced.has(referencedTableKey(t[0])) &&
+               !stillReferenced.has(leafReferenceKey(t[0].physicalTableName)),
+         )
+         .flat();
+      if (candidates.length === 0) {
+         if (gone.length > 0) {
+            await expireDroppedGenerations(
+               environment,
+               gone,
+               runs.filter((other) => !lineIds.has(other.id)),
+               [...named.entries, ...lineEntriesKept(line, gone)],
+            );
+         }
+         return;
+      }
       const connectionFor = await this.connectionResolverFor(
          environment,
          packageName,
@@ -3073,28 +3210,12 @@ export class Reclaimer {
       }
       // Every snapshot something still names stays: a run off the line's, a
       // registered manifest's, and each generation the line keeps.
-      // Indexed once by table, so the history is scanned in one pass.
-      const droppedGenerations = new Map<string, Set<number | undefined>>();
-      for (const d of dropped) {
-         const key = recordedTableKey(d);
-         const gens = droppedGenerations.get(key) ?? new Set();
-         gens.add(entryGeneration(d));
-         droppedGenerations.set(key, gens);
-      }
-      const lineKept = line.flatMap((m) =>
-         Object.values(m.manifest?.entries ?? {}).filter(
-            (e) =>
-               isExtractGeneration(e) &&
-               !droppedGenerations
-                  .get(recordedTableKey(e))
-                  ?.has(entryGeneration(e)),
-         ),
-      );
+      const expired = [...dropped, ...gone];
       await expireDroppedGenerations(
          environment,
-         dropped,
+         expired,
          runs.filter((other) => !lineIds.has(other.id)),
-         [...named, ...lineKept],
+         [...named.entries, ...lineEntriesKept(line, expired)],
       );
    }
 
@@ -3126,54 +3247,73 @@ export class Reclaimer {
    private async registeredManifestLocations(
       environment: MaterializationEnvironment,
    ): Promise<Map<string, string>> {
-      const locations = new Map<string, string>();
-      for (const m of await environment.registeredManifests()) {
-         const label =
-            m.versionId !== undefined
-               ? `version ${m.versionId} of package '${m.packageName}'`
-               : `package '${m.packageName}'`;
-         if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
-         if (m.archived) continue;
-         locations.set(m.manifestLocation, label);
-      }
-      return locations;
+      return unarchivedLocations(await environment.registeredManifests());
    }
 
    /**
-    * The storage-destination entries (extract generations) of every
-    * unarchived registered manifest ({@link registeredManifestLocations}),
-    * with the locations read. `unreadable` names the first that could not
-    * be read, or the registry that could not be listed.
+    * What every registered manifest of the environment names, read once for
+    * a superseded-generation reclaim, before its run lock: the
+    * storage-destination entries (extract generations, for the snapshots
+    * they keep), every table name (for {@link keepSet}, which then reads
+    * none again under the lock), and the unarchived locations
+    * ({@link registeredManifestLocations}), which the lock compares against
+    * a fresh listing. Archived versions' manifests are read too, as the
+    * keep-set reads them. A location that holds no usable manifest
+    * ({@link ManifestUnusableError}: none there, or not a manifest) names
+    * nothing, as the keep-set has it; any other failed read, or a registry
+    * that cannot be listed, is `unreadable`, and the reclaim drops nothing.
     */
    private async registeredManifestEntries(
       environment: MaterializationEnvironment,
    ): Promise<
-      | { entries: ManifestEntry[]; locations: Map<string, string> }
+      | {
+           entries: ManifestEntry[];
+           names: string[];
+           locations: Map<string, string>;
+        }
       | { unreadable: string; error?: unknown }
    > {
+      let listed: RegisteredManifest[];
       let locations: Map<string, string>;
       try {
-         locations = await this.registeredManifestLocations(environment);
+         listed = await environment.registeredManifests();
+         locations = unarchivedLocations(listed);
       } catch (error) {
          return { unreadable: "the registered manifests", error };
       }
-      if (locations.size === 0) return { entries: [], locations };
+      const all = new Map<string, string>();
+      for (const m of listed) {
+         if (!all.has(m.manifestLocation)) {
+            all.set(m.manifestLocation, manifestLabel(m));
+         }
+      }
       const entries: ManifestEntry[] = [];
+      const names: string[] = [];
+      if (all.size === 0) return { entries, names, locations };
       const results = await Promise.allSettled(
-         [...locations.keys()].map((location) =>
+         [...all.keys()].map((location) =>
             environment.readRegisteredManifest(location),
          ),
       );
       for (const [index, result] of results.entries()) {
          if (result.status === "rejected") {
+            // Nothing usable is there, so it binds nothing.
+            if (result.reason instanceof ManifestUnusableError) continue;
             return {
-               unreadable: [...locations.values()][index],
+               unreadable: [...all.values()][index],
                error: result.reason,
             };
          }
-         entries.push(...Object.values(result.value.extractEntries));
+         const { tableNameManifest, extractEntries } = result.value;
+         for (const e of Object.values(tableNameManifest)) {
+            names.push(e.tableName);
+         }
+         for (const e of Object.values(extractEntries)) {
+            entries.push(e);
+            names.push(e.physicalTableName);
+         }
       }
-      return { entries, locations };
+      return { entries, names, locations };
    }
 
    /**
@@ -3524,7 +3664,7 @@ export class Reclaimer {
    /**
     * Reclaim what an archived or deleted version alone owns: the tables its
     * auto-runs built under `scope: version` (named for it, see
-    * versionTableSuffix). Started by the archive or the delete, off the
+    * readableTableName). Started by the archive or the delete, off the
     * request path, after it committed; best-effort throughout, and tried
     * once.
     *
@@ -3565,9 +3705,8 @@ export class Reclaimer {
    /**
     * {@link reclaimVersionTables}; with `retry` (retryVetoedReclaims, a
     * retry of tables a binding kept), decided and dropped under the
-    * package's lock as well, then the version's and the table lock, as a
-    * caller's drop holds them, so the bindings it reads are the ones at the
-    * drop.
+    * package's lock as well, then the version's, so the bindings it reads
+    * are the ones at the drop.
     */
    private async reclaimVersion(
       environmentName: string,
@@ -3615,30 +3754,16 @@ export class Reclaimer {
                   );
                   return;
                }
-               // The package's lock, then the version's and the table lock,
-               // in the run lock order (run/README.md).
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  (<T>(
-                     _e: MaterializationEnvironment,
-                     _i: string,
-                     _p: string,
-                     _v: string | undefined,
-                     fn: () => Promise<T>,
-                  ) => fn());
-               await withRunLock(
+               // The package's lock, then the version's, in the run lock
+               // order (run/README.md); the reclaim takes the table lock to
+               // decide only, never across its DROPs (reclaimOwnedRuns).
+               await this.underRunLock(
                   environment,
                   environmentId,
                   packageName,
                   undefined,
                   () =>
-                     withRunLock(
-                        environment,
-                        environmentId,
-                        packageName,
-                        versionId,
-                        reclaim,
-                     ),
+                     versions.withVersionLock(packageName, versionId, reclaim),
                );
             } catch (err) {
                logger.warn("Failed to reclaim a version's tables", {
@@ -3843,10 +3968,7 @@ export class Reclaimer {
             );
          }
          if (gone.size === 0) return;
-         const withTableLock =
-            this.deps.withTableLock ??
-            (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
-         await withTableLock(environmentId, packageName, async () => {
+         await this.underTableLock(environmentId, packageName, async () => {
             for (const m of await kept()) {
                const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
                const missing = Object.values(m.manifest?.entries ?? {})
@@ -3963,26 +4085,29 @@ export class Reclaimer {
        */
       keepVetoed: boolean,
    ): Promise<void> {
-      // Read once, the references with the runs they exclude: the version is
-      // out of service, so it starts no run, and its tables carry its name,
-      // so no other version's run writes them.
-      const listed =
+      // A first read, outside the table lock, for what the bindings and the
+      // registered manifests keep (keepSet reads them over the network). The
+      // version is out of service, so it starts no run; another version's
+      // host run may name its tables, which the decision under the lock
+      // reads again.
+      const firstRead =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
-      const runs = listed.filter(
-         (m) =>
-            m.version === versionId &&
-            isVersionOwnedRun(m) &&
-            m.metadata?.mode === "auto" &&
-            !isActiveRun(m.status),
-      );
-      if (runs.length === 0) return;
-      const reclaimed = new Set(runs.map((m) => m.id));
+      const ownedRuns = (listed: Materialization[]) =>
+         listed.filter(
+            (m) =>
+               m.version === versionId &&
+               isVersionOwnedRun(m) &&
+               m.metadata?.mode === "auto" &&
+               !isActiveRun(m.status),
+         );
+      if (ownedRuns(firstRead).length === 0) return;
+      const firstReclaimed = new Set(ownedRuns(firstRead).map((m) => m.id));
       // A table another run references or writes, or a loaded copy is
       // bound to (a host's manifest, an extract generation it serves), is
       // kept.
-      const kept = await this.keepSet(environment, environmentId, listed, {
-         references: (other) => !reclaimed.has(other.id),
+      const kept = await this.keepSet(environment, environmentId, firstRead, {
+         references: (other) => !firstReclaimed.has(other.id),
       });
       if ("unknownCopy" in kept) {
          // Which tables it serves cannot be told: nothing is reclaimed.
@@ -3992,7 +4117,6 @@ export class Reclaimer {
          );
          return;
       }
-      const stillReferenced = kept.keep;
       // Never through getPackage: the version is out of service, and its
       // package-local duckdb went with its unload.
       const connectionFor = await this.connectionResolverFor(
@@ -4000,6 +4124,99 @@ export class Reclaimer {
          packageName,
          versionId,
       );
+      const withDropClaims =
+         this.deps.withDropClaims ??
+         (async <D, T>(
+            environmentId: string,
+            packageName: string,
+            decide: () => Promise<{ tables: readonly string[]; decided: D }>,
+            drop: (decided: D) => Promise<T>,
+         ): Promise<T> => {
+            const withTableLock =
+               this.deps.withTableLock ??
+               (<U>(_i: string, _p: string, fn: () => Promise<U>) => fn());
+            const { decided } = await withTableLock(
+               environmentId,
+               packageName,
+               decide,
+            );
+            return drop(decided);
+         });
+      // Decided under the package's table lock, from the runs as they stand
+      // then: what another run claims is kept, and each table it will drop
+      // is claimed for the drop, so no run's claim takes it from here until
+      // the drops settle. No lock is held across the DROPs (F5).
+      return withDropClaims(
+         environmentId,
+         packageName,
+         async () => {
+            const listed =
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [];
+            const runs = ownedRuns(listed);
+            const reclaimed = new Set(runs.map((m) => m.id));
+            const stillReferenced = new Set([
+               ...kept.keep,
+               ...tablesStillReferenced(listed, (o) => !reclaimed.has(o.id)),
+               ...activeWrites(listed).map(leafReferenceKey),
+            ]);
+            const tables = runs
+               .flatMap((m) => reclaimableEntries(m))
+               .map((e) => e.physicalTableName)
+               .filter((t) => t && !stillReferenced.has(leafReferenceKey(t)));
+            return {
+               tables,
+               decided: { listed, runs, reclaimed, stillReferenced },
+            };
+         },
+         ({ listed, runs, reclaimed, stillReferenced }) =>
+            this.dropOwnedRuns(
+               environment,
+               environmentName,
+               packageName,
+               versionId,
+               ended,
+               keepVetoed,
+               {
+                  listed,
+                  runs,
+                  reclaimed,
+                  stillReferenced,
+                  kept,
+                  connectionFor,
+               },
+            ),
+      );
+   }
+
+   /** The drops and run deletions of {@link reclaimOwnedRuns}, as it decided them; no lock held. */
+   private async dropOwnedRuns(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      packageName: string,
+      versionId: string,
+      ended: "archived" | "deleted",
+      keepVetoed: boolean,
+      {
+         listed,
+         runs,
+         reclaimed,
+         stillReferenced,
+         kept,
+         connectionFor,
+      }: {
+         listed: Materialization[];
+         runs: Materialization[];
+         reclaimed: Set<string>;
+         stillReferenced: Set<string>;
+         kept: { keep: Set<string>; boundOnly: Set<string> };
+         connectionFor: Awaited<ReturnType<Reclaimer["connectionResolverFor"]>>;
+      },
+   ): Promise<void> {
+      if (runs.length === 0) return;
       const droppedGenerations: ManifestEntry[] = [];
       for (const m of runs) {
          const skipped: ManifestEntry[] = [];

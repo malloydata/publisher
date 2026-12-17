@@ -128,6 +128,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connection_type";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,
@@ -139,7 +140,10 @@ import {
    moveTableReferences,
    type TableMove,
 } from "../managed_catalog_scope";
-import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import {
+   type DestinationMove,
+   destinationTablePath,
+} from "../materialization/domain/destination_table_path";
 import {
    entryGeneration,
    generationPrefix,
@@ -147,7 +151,6 @@ import {
 } from "../materialization/domain/extract_generation";
 import {
    freshnessBoundSeconds,
-   freshnessOf,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import type { RelationEntry } from "../materialization/domain/binding";
@@ -174,7 +177,7 @@ import {
    watermarkType,
 } from "../materialization/domain/watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
-import { isSameCatalog } from "../materialization/domain/same_catalog_build";
+import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
 import {
@@ -270,6 +273,21 @@ import { runSQLBounded } from "../bounded_sql";
 import { quoteIdentifier, sqlString, TablePath } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/** An extract's declared window and max in seconds, which its expiry is judged by. */
+function freshnessSecondsOf(
+   declaration: Pick<ExtractDeclaration, "freshnessWindow" | "freshnessMax">,
+): { windowSeconds?: number; maxSeconds?: number } {
+   const facts = extractFreshnessFacts(declaration, undefined);
+   return {
+      ...(facts.freshnessWindowSeconds !== undefined
+         ? { windowSeconds: facts.freshnessWindowSeconds }
+         : {}),
+      ...(facts.freshnessMaxSeconds !== undefined
+         ? { maxSeconds: facts.freshnessMaxSeconds }
+         : {}),
+   };
+}
 
 /**
  * An extract generation's freshness facts, by the one rule every stored
@@ -677,6 +695,9 @@ type TargetState = ExtractResolution<ExtractRefusal>;
  * at its snapshot, or refused (not built, refused, or unreadable).
  */
 function relationEntryOf(state: TargetState): RelationEntry {
+   if (state.state === "bound" && state.expired) {
+      return { kind: "refused", code: "load-table-expired" };
+   }
    return state.state === "bound"
       ? {
            kind: "table@snapshot",
@@ -702,24 +723,25 @@ interface ExtractDestination {
 
 /**
  * The destination over the same catalog as managed connection `name`
- * (`isSameCatalog`): one of that name first, else the first by name.
+ * (`onSameCatalog`): one of that name first, else the first by name.
  */
 function destinationFor(
    name: string,
    managed: ApiConnection | undefined,
    destinations: readonly ApiConnection[],
 ): ExtractDestination | undefined {
-   const same = destinations
-      .filter((d) => !!d.name && isSameCatalog(managed, d))
-      .sort((a, b) =>
-         a.name === name
-            ? -1
-            : b.name === name
-              ? 1
-              : (a.name ?? "") < (b.name ?? "")
-                ? -1
-                : 1,
-      );
+   const same = onSameCatalog(
+      managed,
+      destinations.filter((d) => !!d.name),
+   ).sort((a, b) =>
+      a.name === name
+         ? -1
+         : b.name === name
+           ? 1
+           : (a.name ?? "") < (b.name ?? "")
+             ? -1
+             : 1,
+   );
    const chosen = same[0];
    return chosen?.name
       ? {
@@ -1236,6 +1258,33 @@ export class ExtractBoundConnection implements Connection {
       return new Set([...this.args.targets.values()].map((t) => t.address));
    }
 
+   /**
+    * The paths this binding answers its targets' readers at
+    * (`<destination>.<schema>.<address>`, lower case): a schema it answers
+    * carries one as its `tablePath`.
+    */
+   get qualifiedAddresses(): ReadonlySet<string> {
+      return new Set(
+         [...this.args.targets.values()].map((t) => t.qualified.toLowerCase()),
+      );
+   }
+
+   /**
+    * How this binding moves an ordinary table to its storage destination
+    * ({@link destinationTablePath}), when it has one: the path a table it
+    * is asked for is read at.
+    */
+   get moves(): DestinationMove | undefined {
+      const destination = this.args.destination;
+      return destination
+         ? {
+              connection: this.args.name,
+              destination: destination.name,
+              schemas: this.readable(),
+           }
+         : undefined;
+   }
+
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
@@ -1324,6 +1373,7 @@ export class ExtractBoundConnection implements Connection {
          ? await this.targetStates(
               targets.map((t) => t.target),
               destination,
+              now,
            ).catch((error: unknown) => {
               logger.warn("Extract statuses could not be read", {
                  destination: d?.name,
@@ -1443,7 +1493,7 @@ export class ExtractBoundConnection implements Connection {
          const served = state.served;
          const asOf = dateOf(served.dataAsOf)!.getTime();
          const facts = extractFreshnessFacts(declaration, served.dataAsOf);
-         const expired = freshnessOf(facts, new Date(now)) === "expired";
+         const expired = state.expired === true;
          const bound = freshnessBoundSeconds(facts);
          const lagging =
             manifestGeneration !== undefined &&
@@ -1642,8 +1692,12 @@ export class ExtractBoundConnection implements Connection {
             { connection: this.args.name, tables: [[catalog, schema, table]] },
          ).catch(() => false);
          if (!readable) {
-            errors[key] =
-               `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
+            // A table that is not there says so as DuckDB does, so the
+            // binding check reads it as missing (load-table-missing), never
+            // as a read that could not finish.
+            errors[key] = (await this.tableExists(destination, moved))
+               ? `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`
+               : `Catalog Error: Table with name ${table} does not exist!`;
             continue;
          }
          const fetched = await readTablesOn(
@@ -1664,6 +1718,29 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * Whether the destination's catalog holds table `moved`
+    * (`<catalog>.<schema>.<table>`), a view included. True when the catalog
+    * cannot be read: only a table known to be gone is said to be.
+    */
+   private async tableExists(
+      destination: Connection,
+      moved: string,
+   ): Promise<boolean> {
+      const [catalog, schema, table] = moved.split(".");
+      try {
+         const [row] = (
+            await this.internalSQL(
+               destination,
+               `SELECT count(*) AS n FROM information_schema.tables WHERE lower(table_catalog) = ${literal(catalog.toLowerCase())} AND lower(table_schema) = ${literal(schema.toLowerCase())} AND lower(table_name) = ${literal(table.toLowerCase())}`,
+            )
+         ).rows as { n?: unknown }[];
+         return Number(row?.n) > 0;
+      } catch {
+         return true;
+      }
    }
 
    /**
@@ -2035,7 +2112,7 @@ export class ExtractBoundConnection implements Connection {
       );
       const fresh =
          undecided.length > 0
-            ? await this.targetStates(undecided, destination)
+            ? await this.targetStates(undecided, destination, at.getTime())
             : new Map<string, TargetState>();
       const states = new Map<string, TargetState>();
       for (const t of named) {
@@ -2072,12 +2149,7 @@ export class ExtractBoundConnection implements Connection {
          // Past its bound, the one rule every stored table follows
          // (domain/freshness.ts): an extract has no warehouse to fall back
          // to, so its readers are refused (docs/inputs.md, §5).
-         if (
-            freshnessOf(
-               extractFreshnessFacts(target.declaration, state.served.dataAsOf),
-               at,
-            ) === "expired"
-         ) {
+         if (state.expired) {
             throw extractUnavailable(
                "EXTRACT_EXPIRED",
                target.declared,
@@ -2166,6 +2238,8 @@ export class ExtractBoundConnection implements Connection {
    private async targetStates(
       targets: readonly BoundTarget[],
       destination: Connection,
+      /** The instant a bound generation's expiry is judged at: the pin's. */
+      expiresAt?: number,
    ): Promise<Map<string, TargetState>> {
       const d = this.args.destination;
       const byAddress = new Map(targets.map((t) => [t.address, t]));
@@ -2196,10 +2270,12 @@ export class ExtractBoundConnection implements Connection {
                ...(target.declaration.decisionDigest !== undefined
                   ? { decisionDigest: target.declaration.decisionDigest }
                   : {}),
+               freshness: freshnessSecondsOf(target.declaration),
             };
          }),
          {
             now: Date.now(),
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
             entries: d ? this.args.manifestEntries() : [],
             destination: d?.name,
             served: this.lastServed,
@@ -2207,7 +2283,12 @@ export class ExtractBoundConnection implements Connection {
                originStateVerdict(finding, generationBound).state === "bound",
             readCatalog: (wanted) => this.generationFacts(wanted, destination),
             unreadable: (error, handles) => {
-               const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
+               // A DuckDB INTERNAL or FATAL error's text can quote a value
+               // or a server path: fixed words in its place.
+               const text =
+                  withheldFatalMessage(error) ??
+                  redactSecrets(this.asWritten(errMessage(error)));
+               const problem = `the destination's catalog could not be read: ${text}`;
                // Once per failure, not per statement: logged again only
                // after a read succeeds, or with another error.
                if (this.catalogUnreadableLogged !== problem) {
@@ -2217,7 +2298,7 @@ export class ExtractBoundConnection implements Connection {
                      {
                         destination: d?.name,
                         code: errorCodeOf(error),
-                        error: redactSecrets(this.asWritten(errMessage(error))),
+                        error: text,
                         targets: handles,
                      },
                   );
@@ -2968,6 +3049,31 @@ function readsRecorded(
          return (value as (...a: unknown[]) => unknown).bind(target);
       },
    });
+}
+
+/**
+ * How `connection` moves an ordinary table to its storage destination, when
+ * it is a package's extract-bound connection with one
+ * ({@link ExtractBoundConnection.moves}).
+ */
+export function destinationMoveOf(
+   connection: unknown,
+): DestinationMove | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.moves
+      : undefined;
+}
+
+/**
+ * The paths `connection` answers extract targets at, when it is a package's
+ * extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
+ */
+export function extractAddressesOf(
+   connection: unknown,
+): ReadonlySet<string> | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.qualifiedAddresses
+      : undefined;
 }
 
 /** The extract binder of package config `config`, when its package has one. */
@@ -3836,17 +3942,34 @@ export class ExtractBinder {
          managedOver: (name) => {
             const destination = destinations.find((d) => d.name === name);
             if (!destination) return undefined;
-            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const over = onSameCatalog(destination, managed);
             const named = over.find((c) => c.name === name);
             if (named) return named.name;
-            const shared = destinations.filter(
-               (d) => d.name && isSameCatalog(destination, d),
-            );
-            if (over.length === 1 && shared.length === 1) return over[0].name;
+            const namedDestinations = destinations.filter((d) => !!d.name);
+            const shared = onSameCatalog(destination, namedDestinations);
+            // The destination the plan builds the connection's extracts in
+            // (destinationFor) must be this one: an implicit match can pair
+            // it with another destination that names its schema alike.
+            const builtIn =
+               over.length === 1
+                  ? destinationFor(over[0].name, over[0], namedDestinations)
+                  : undefined;
+            if (
+               over.length === 1 &&
+               shared.length === 1 &&
+               builtIn?.name === name
+            ) {
+               return over[0].name;
+            }
             if (over.length === 0) return undefined;
             return {
                candidates: over.map((c) => c.name).sort(),
-               destinations: shared.map((d) => d.name!).sort(),
+               destinations: [
+                  ...new Set([
+                     ...shared.map((d) => d.name!),
+                     ...(builtIn ? [builtIn.name] : []),
+                  ]),
+               ].sort(),
             };
          },
          // Each file compiled as written, over the package's own connections.

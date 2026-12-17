@@ -26,9 +26,13 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "rollup@<hammer>/cim/agg.malloy": []
+          "daily@<hammer>/cim/base.malloy": [],
+          "rollup@<hammer>/cim/agg.malloy": [
+            "daily@<hammer>/cim/base.malloy"
+          ]
         },
         "order": [
+          "daily@<hammer>/cim/base.malloy",
           "rollup@<hammer>/cim/agg.malloy"
         ]
       },
@@ -90,6 +94,43 @@
       },
       "rollup@<hammer>/cim/agg.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/cim/base.malloy.materialize.malloy",
+            "modelFile": "<hammer>/cim/base.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/cim/base.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 11
+                }
+              },
+              "url": "<hammer>/cim/base.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cim/base.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -137,6 +178,12 @@
           [
             {
               "dependsOn": [],
+              "sourceID": "daily@<hammer>/cim/base.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/cim/base.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cim/agg.malloy"
             }
           ]

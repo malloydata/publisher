@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Read admission's collation port answered by lookups: the same rules
- * `admission_lookup.ts` applies, judged from what load, bind and build
- * recorded, with no catalog read and no compile of its own.
+ * Read admission's collation port answered by lookups: the dialect rules of
+ * `collation/`, judged from what load, bind and build recorded, with no
+ * catalog read and no compile of its own.
  *
  * - The source side reads `source_capability.ts`, which every bind reads
  *   for the model's runtime: each source's string fields by path (Postgres,
