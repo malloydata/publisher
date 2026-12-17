@@ -16,45 +16,75 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
+import process from "node:process";
+import { pathToFileURL } from "node:url";
 
-const args = process.argv.slice(2);
-const separator = args.indexOf("--");
-const expectAt = args.indexOf("--expect");
-if (
-  separator < 0 ||
-  expectAt < 0 ||
-  expectAt > separator ||
-  !args[expectAt + 1] ||
-  separator + 1 >= args.length
-) {
-  console.error(
-    "usage: generate-api-client.mjs --expect <file> -- <command> [args...]",
-  );
-  process.exit(2);
+/**
+ * The command line cmd.exe runs for `command` and `args` on Windows, where the
+ * command goes through the shell (`bunx` is a .cmd shim, and spawning it
+ * without one fails with ENOENT). A shell joins its arguments with spaces and
+ * keeps no boundaries of its own, so an argument holding whitespace, a quote
+ * or a character cmd reads (`& | < > ^ ( ) % !`) is put in double quotes, its
+ * quotes and the backslashes before them escaped as the C runtime reads them
+ * back. Any other argument, the generator's `--additional-properties=…`
+ * included, is passed byte for byte.
+ */
+export function windowsCommandLine(command, args) {
+  return [command, ...args].map(quoteForCmd).join(" ");
 }
-const expected = args[expectAt + 1];
-const [command, ...commandArgs] = args.slice(separator + 1);
 
-rmSync(expected, { force: true });
-const run = spawnSync(command, commandArgs, {
-  stdio: "inherit",
-  // `bunx` is a .cmd shim on Windows.
-  shell: process.platform === "win32",
-});
-if (run.error) {
-  console.error(
-    `generate-api-client: could not run ${command}: ${run.error.message}`,
-  );
-  process.exit(1);
+function quoteForCmd(arg) {
+  if (arg !== "" && !/[\s"&|<>^()%!]/.test(arg)) return arg;
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1");
+  return `"${escaped}"`;
 }
-if (run.status !== 0) {
-  process.exit(run.status ?? 1);
-}
-if (!existsSync(expected)) {
-  console.error(
-    `generate-api-client: ${command} exited 0 but did not write ${expected}. ` +
-      "openapi-generator-cli does this when its generator jar did not download; " +
-      "its output above says why. Run it again.",
-  );
-  process.exit(1);
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();
+
+function main() {
+  const args = process.argv.slice(2);
+  const separator = args.indexOf("--");
+  const expectAt = args.indexOf("--expect");
+  if (
+    separator < 0 ||
+    expectAt < 0 ||
+    expectAt > separator ||
+    !args[expectAt + 1] ||
+    separator + 1 >= args.length
+  ) {
+    console.error(
+      "usage: generate-api-client.mjs --expect <file> -- <command> [args...]",
+    );
+    process.exit(2);
+  }
+  const expected = args[expectAt + 1];
+  const [command, ...commandArgs] = args.slice(separator + 1);
+
+  rmSync(expected, { force: true });
+  // `bunx` is a .cmd shim on Windows, so the command runs through the shell
+  // there, as one command line whose arguments keep their boundaries.
+  const run =
+    process.platform === "win32"
+      ? spawnSync(windowsCommandLine(command, commandArgs), {
+          stdio: "inherit",
+          shell: true,
+        })
+      : spawnSync(command, commandArgs, { stdio: "inherit" });
+  if (run.error) {
+    console.error(
+      `generate-api-client: could not run ${command}: ${run.error.message}`,
+    );
+    process.exit(1);
+  }
+  if (run.status !== 0) {
+    process.exit(run.status ?? 1);
+  }
+  if (!existsSync(expected)) {
+    console.error(
+      `generate-api-client: ${command} exited 0 but did not write ${expected}. ` +
+        "openapi-generator-cli does this when its generator jar did not download; " +
+        "its output above says why. Run it again.",
+    );
+    process.exit(1);
+  }
 }

@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { windowsCommandLine } from "./generate-api-client.mjs";
 
 const SCRIPT = path.join(import.meta.dir, "generate-api-client.mjs");
 const dirs: string[] = [];
@@ -82,5 +83,42 @@ describe("generate-api-client.mjs", () => {
       stderr: "pipe",
     });
     expect(result.exitCode).toBe(2);
+  });
+});
+
+// On Windows the command runs through cmd.exe, which keeps no argument
+// boundaries of its own, so the line must carry them.
+describe("windowsCommandLine", () => {
+  it("quotes an argument holding a space or a character cmd reads", () => {
+    expect(
+      windowsCommandLine("C:\\Program Files\\bun.exe", [
+        "-e",
+        "require('fs').writeFileSync('out/api.ts', 'export {}')",
+        "a&b",
+      ]),
+    ).toBe(
+      `"C:\\Program Files\\bun.exe" -e "require('fs').writeFileSync('out/api.ts', 'export {}')" "a&b"`,
+    );
+  });
+
+  it("escapes a quote and the backslashes before it, and a trailing backslash", () => {
+    expect(
+      windowsCommandLine("x", ['say "hi"', 'a\\"b', "dir with space\\"]),
+    ).toBe(`x "say \\"hi\\"" "a\\\\\\"b" "dir with space\\\\"`);
+  });
+
+  it("passes the generator's own arguments byte for byte", () => {
+    const args = [
+      "openapi-generator-cli",
+      "generate",
+      "-i",
+      "../../api-doc.yaml",
+      "--additional-properties=supportsES6=true,withSeparateModelsAndApi=true,apiPackage=api",
+    ];
+    expect(windowsCommandLine("bunx", args)).toBe(["bunx", ...args].join(" "));
+  });
+
+  it("quotes an empty argument, so it is not dropped", () => {
+    expect(windowsCommandLine("x", [""])).toBe('x ""');
   });
 });
