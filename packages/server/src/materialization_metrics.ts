@@ -247,11 +247,12 @@ export const INCREMENTAL_STEP_REASONS = [
    "table_unreadable",
    "table_emptied",
    "shape_mismatch",
+   "ledger_entry_malformed",
    // Retired in 0.27.0 with the per-process ledger (a boundary is read off a
    // committed manifest): never counted, kept for one release so a query on
-   // them reads zero rather than an unknown value. Delete in 0.28.0.
+   // them reads zero rather than an unknown value.
+   // deprecation:incremental-step-ledger-reasons (removeIn 0.28.0)
    "ledger_unreadable",
-   "ledger_entry_malformed",
    "ledger_unheld",
    "plan_error",
    "merge_key_not_unique",
