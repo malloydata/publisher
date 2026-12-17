@@ -579,7 +579,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(internals().lastBoundManifests.has("signed-0@v1")).toBe(false);
    });
 
-   it("bounds the bytes it keeps across every record, ordinary ones going before a credentialed one, and never the one just bound", async () => {
+   it("bounds the bytes it keeps across every record, ordinary ones going before a credentialed one, and never a credentialed one for an ordinary bind", async () => {
       const MIB = 1024 * 1024;
       const remember = (name: string, bytes: number, credentialed: boolean) =>
          (
@@ -615,6 +615,14 @@ describe("an unversioned package bound from a credentialed read", () => {
       remember("signed-2", 64 * MIB, true);
       remember("signed-3", 64 * MIB, true);
       remember("signed-4", 64 * MIB, true);
+      expect(kept()).toEqual([
+         "signed@v1",
+         "signed-2@v1",
+         "signed-3@v1",
+         "signed-4@v1",
+      ]);
+      // Credentialed records alone fill the bound: an ordinary bind goes itself, and never takes a credentialed copy with it.
+      remember("plain-late", 1, false);
       expect(kept()).toEqual([
          "signed@v1",
          "signed-2@v1",

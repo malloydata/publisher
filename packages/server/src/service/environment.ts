@@ -9885,16 +9885,16 @@ export class Environment {
             count--;
          }
       }
-      // The bytes bound: the ordinary records go first, the least recently bound first, and never the one just bound.
+      // The bytes bound: the ordinary records go first, the least recently bound first. A credentialed record goes only for another credentialed bind, and the one just bound only if it is ordinary.
       let bytes = 0;
       for (const kept of this.lastBoundManifests.values()) {
          bytes += kept.manifest.bytes ?? 0;
       }
-      for (const evictCredentialed of [false, true]) {
+      for (const evictCredentialed of credentialed ? [false, true] : [false]) {
          for (const [oldest, kept] of this.lastBoundManifests) {
             if (bytes <= MAX_KEPT_MANIFEST_BYTES) break;
             if (
-               oldest === key ||
+               (credentialed && oldest === key) ||
                (kept.manifest.credentialed === true) !== evictCredentialed
             ) {
                continue;
