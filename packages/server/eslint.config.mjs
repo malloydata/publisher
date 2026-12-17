@@ -738,26 +738,35 @@ const HAND_BUILT_FILE_URL = [
 // response is marked with markDeprecated / deprecatedResponse /
 // setDeprecationHeaders, and a deprecation warning is logged with
 // noteDeprecated, whose text and code the register holds. So no hand-set
-// `Deprecation` header, and no logger call whose literal text says
-// "deprecated". src/deprecations/registry.spec.ts holds the third rule: a
+// `Deprecation` header, and no warning or info line whose literal text
+// announces a deprecation. src/deprecations/registry.spec.ts holds the third rule: a
 // comment that promises a removal names its entry (`deprecation:<id>`).
 // ---------------------------------------------------------------------------
 const DEPRECATION_THROUGH_REGISTER_MESSAGE =
    "Signal a deprecation through the register (src/deprecations/notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
-const LOGGER_CALL =
-   "CallExpression[callee.object.name='logger'][callee.property.name=/^(warn|info|error)$/]";
+// A warning or info line on the logger (`logger`, `log`, `this.logger`) or
+// the console.
+const LOG_CALL =
+   "CallExpression[callee.property.name=/^(warn|info)$/]:matches([callee.object.name=/^(logger|log|console)$/], [callee.object.property.name='logger'])";
+// Text that announces a deprecation: "x is deprecated", "deprecated: …",
+// "will be removed", "uses deprecated". Not "not deprecated", nor a refusal
+// that says a form "was deprecated".
+const ANNOUNCES_DEPRECATION =
+   "/\\b(is|are) deprecated\\b|\\bdeprecated:|will be removed|\\buses deprecated\\b/i";
 const DEPRECATION_THROUGH_REGISTER = [
    {
+      // A response's header: setHeader/header on anything, set/append on a
+      // response (`res`, `response`), so a Map's set is not a header.
       selector:
-         "CallExpression[callee.property.name=/^(set|setHeader|header|append)$/][arguments.0.value=/^deprecation$/i]",
+         "CallExpression:matches([callee.property.name=/^(setHeader|header)$/], [callee.object.name=/^(res|response)$/][callee.property.name=/^(set|append)$/])[arguments.0.value=/^deprecation$/i]",
       message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
    },
    {
-      selector: `${LOGGER_CALL}[arguments.0.value=/deprecated/i]`,
+      selector: `${LOG_CALL}[arguments.0.value=${ANNOUNCES_DEPRECATION}]`,
       message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
    },
    {
-      selector: `${LOGGER_CALL} > TemplateLiteral.arguments:first-child > TemplateElement[value.raw=/deprecated/i]`,
+      selector: `${LOG_CALL} > TemplateLiteral.arguments:first-child > TemplateElement[value.raw=${ANNOUNCES_DEPRECATION}]`,
       message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
    },
 ];
