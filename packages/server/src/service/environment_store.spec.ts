@@ -1021,6 +1021,7 @@ describe("EnvironmentStore Service", () => {
          return realCp(src, dest, opts);
       }) as typeof realCp);
 
+      const errorSpy = spyOn(logger, "error");
       try {
          const newEnvironmentStore = startedStore(
             new EnvironmentStore(serverRootPath, {
@@ -1041,11 +1042,14 @@ describe("EnvironmentStore Service", () => {
          expect(status.operationalState).toBe("serving");
          expect(status.loadErrors).toHaveLength(1);
          expect(status.loadErrors?.[0]?.package).toBe("middle");
-         expect(status.loadErrors?.[0]?.message).toContain(
+         // A failure it cannot place is reported by a fixed message, its detail is in the log.
+         expect(status.loadErrors?.[0]?.message).toBe("Internal server error.");
+         expect(JSON.stringify(errorSpy.mock.calls)).toContain(
             "simulated extract failure",
          );
       } finally {
          cpStub.restore();
+         errorSpy.mockRestore();
       }
    });
 
