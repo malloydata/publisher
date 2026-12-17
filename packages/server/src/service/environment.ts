@@ -1463,6 +1463,28 @@ export class Environment {
       }
    }
 
+   /** Forgets a landed schema of the catalog `lake` names: an admin drop finished, so one that was landed while it ran may now be gone, and the next landing must create it. */
+   public forgetLanded(lake: ApiConnection, schema: string): void {
+      const dropped = schema.toLowerCase();
+      for (const { destination, schemas } of landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncNames,
+      )) {
+         if (
+            !destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            )
+         ) {
+            continue;
+         }
+         const landed = this.landedSchemas.get(destination.name ?? "");
+         for (const s of schemas) {
+            if (s.toLowerCase() === dropped) landed?.schemas.delete(s);
+         }
+      }
+   }
+
    /** The pairs of `landing` that this environment has not landed under its destinations as they stand. */
    private notYetLanded(landing: readonly LandingSchemas[]): LandingSchemas[] {
       return landing

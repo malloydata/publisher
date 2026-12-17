@@ -220,6 +220,8 @@ describe("a storage destination's schema", () => {
       destinations: ReturnType<typeof lake>[];
       connections?: ReturnType<typeof lake>[];
       syncSchemas?: string[];
+      /** The order in which the environment is told to forget a landed schema, among the statements sent. */
+      log?: string[];
    }
    const adminOver = (
       environments: StubEnvironment[],
@@ -235,6 +237,9 @@ describe("a storage destination's schema", () => {
                      listStorageDestinations: () => e.destinations,
                      listApiConnections: () => e.connections ?? [],
                      syncSchemasIn: () => e.syncSchemas ?? [],
+                     forgetLanded: (_lake: unknown, schema: string) => {
+                        e.log?.push(`forget ${schema}`);
+                     },
                   }),
                ),
          }),
@@ -333,6 +338,43 @@ describe("a storage destination's schema", () => {
             "SCHEMA_IS_DESTINATION",
          ]);
          expect(sent).toEqual([]);
+      } finally {
+         locked.mockRestore();
+         attached.mockRestore();
+      }
+   });
+
+   it("has the environments forget a schema they landed once its drop has been sent, not before", async () => {
+      const log: string[] = [];
+      const a = adminOver([{ name: "prod", destinations: [], log }]);
+      const internals = a as unknown as Record<string, unknown>;
+      const locked = spyOn(
+         internals,
+         "withSchemaLock" as never,
+      ).mockImplementation(((
+         _c: string,
+         _s: string,
+         fn: (held: () => Promise<void>) => unknown,
+      ) => fn(async () => undefined)) as never);
+      const attached = spyOn(
+         internals,
+         "withAttached" as never,
+      ).mockImplementation(((
+         _n: string,
+         _m: string,
+         fn: (s: unknown) => unknown,
+      ) =>
+         fn({
+            runSQL: async (sql: string) => {
+               log.push(sql);
+            },
+         })) as never);
+      try {
+         await a.deleteSchema("c", "shop");
+         expect(log).toEqual([
+            expect.stringContaining("DROP SCHEMA"),
+            "forget shop",
+         ]);
       } finally {
          locked.mockRestore();
          attached.mockRestore();

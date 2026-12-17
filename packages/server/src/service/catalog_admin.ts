@@ -802,6 +802,12 @@ export class CatalogAdmin {
             );
          }),
       );
+      // A landing that ran while the drop was in flight recorded a receipt for a schema the drop then removed.
+      const lake = this.connection(name, undefined);
+      for (const environment of this.environments?.getLoadedEnvironments() ??
+         []) {
+         environment.forgetLanded(lake, schema);
+      }
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,

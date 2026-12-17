@@ -263,6 +263,37 @@ describe("Environment.landSyncs", () => {
       }
    });
 
+   it("lands a schema again once an admin drop that raced its landing has finished and forgotten it", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue(["shop"]);
+      try {
+         await env.landSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         const lake = env.listApiConnections()[0];
+         // Another catalog's drop leaves it alone.
+         env.forgetLanded(
+            {
+               ...lake,
+               ducklakeConnection: {
+                  ...catalog,
+                  catalog: { ...catalog.catalog, metadataSchema: "other" },
+               },
+            } as ApiConnection,
+            "shop",
+         );
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         env.forgetLanded(lake, "Shop");
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
    it("lands a schema again once its connection stops listing it and lists it again", async () => {
       const create = spyOn(
          storageAdmin,
