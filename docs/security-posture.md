@@ -398,8 +398,10 @@ guards and is as exposed as git is to the network it runs in.
   metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
   and `metadata.google.internal`, on the first request and on every redirect hop, whether the address is written
   or reached by name. An IPv6 form that carries one of those IPv4 addresses is refused by what it carries
-  (mapped, SIIT, compatible, NAT64 including the local-use prefix `64:ff9b:1::/48`, and 6to4), so private IPv4
-  behind a NAT64 gateway is still reachable, as it is directly.
+  (mapped, SIIT, compatible, the well-known NAT64 prefix and 6to4), so private IPv4 behind a NAT64 gateway
+  is still reachable, as it is directly. The local-use NAT64 prefix `64:ff9b:1::/48` is refused whole, private
+  IPv4 behind it included: RFC 6052 embeds the address four ways in it, so a decode of one layout would let
+  the metadata address through another.
 - **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
   beforehand, so a host that answers one address to a check and another to the connection reaches only
   the checked one.

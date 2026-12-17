@@ -74,10 +74,14 @@ describe("isForbiddenAddress", () => {
       "192.0.0.192",
       "::ffff:192.0.0.192",
       "::ffff:168.63.129.16",
-      // The local-use NAT64 prefix, judged by the IPv4 address it carries (RFC 6052's /48 layout, which skips bits 64-71).
+      // The whole local-use NAT64 prefix: RFC 6052 has four embedding layouts in it, so none is decoded.
+      "64:ff9b:1::a9fe:a9fe",
+      "64:ff9b:1::6464:64c8",
       "64:ff9b:1:a9fe:a9:fe00::",
       "64:ff9b:1:6464:64:c800::",
-      "64:ff9b:1:a83f:81:1000::",
+      "64:ff9b:1:a9:fea9:fe00::",
+      "64:ff9b:1:a00:0:500::",
+      "64:ff9b:1:c0a8:1:100::",
    ])("refuses %s", (address) => {
       expect(isForbiddenAddress(address)).toBe(true);
    });
@@ -98,10 +102,6 @@ describe("isForbiddenAddress", () => {
       "168.63.129.17",
       "192.0.0.193",
       "64:ff9b:2::1",
-      // The local-use NAT64 prefix in front of private IPv4: 10.0.0.5, 192.168.1.1 and 127.0.0.1.
-      "64:ff9b:1:a00:0:500::",
-      "64:ff9b:1:c0a8:1:100::",
-      "64:ff9b:1:7f00:0:100::",
       "::2",
       "::ffff:0:a00:1",
       "::ffff:0:7f00:1",

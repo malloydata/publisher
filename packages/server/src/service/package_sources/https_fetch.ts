@@ -191,7 +191,8 @@ function hextets(address: string): number[] | undefined {
 /**
  * The addresses a download never reaches: link-local (169.254/16 holds the AWS,
  * GCP, Azure and EKS Pod Identity endpoints, fe80::/10 its IPv6 form), Alibaba's
- * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer and Oracle's metadata address.
+ * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer, Oracle's metadata address and the
+ * local-use NAT64 prefix, whole (64:ff9b:1::/48: RFC 6052 embeds an IPv4 address four ways in it, and any can carry a metadata address).
  */
 const METADATA_RANGES = [
    "169.254.0.0/16",
@@ -202,6 +203,7 @@ const METADATA_RANGES = [
    "fd20:ce::254/128",
    "168.63.129.16/32",
    "192.0.0.192/32",
+   "64:ff9b:1::/48",
 ] as const;
 
 /** An address as its integer value, or undefined when it is neither an IPv4 nor an IPv6 address. */
@@ -260,14 +262,6 @@ export function isForbiddenAddress(address: string): boolean {
       (h[0] === 0x64 && h[1] === 0xff9b && zeros(2, 6)); // NAT64
    if (carriesIPv4) {
       return inForbiddenRange(false, (BigInt(h[6]) << 16n) + BigInt(h[7]));
-   }
-   // Local-use NAT64 64:ff9b:1::/48 (RFC 6052's /48 layout): the IPv4 address is in groups 3 to 5, with bits 64-71 skipped.
-   if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 1) {
-      const embedded =
-         (BigInt(h[3]) << 16n) |
-         (BigInt(h[4] & 0xff) << 8n) |
-         BigInt(h[5] >> 8);
-      return inForbiddenRange(false, embedded);
    }
    // 6to4 2002:a.b.c.d::/48 carries its IPv4 address in the second and third groups.
    return (
