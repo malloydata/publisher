@@ -133,7 +133,7 @@ manifest and status as the others ([shared contracts](materialization-architectu
 **Decision 1 (decided): how a runner is started.** A Publisher server the host starts for one build
 with `role: build`. `role` is `serve` (the default, which serves queries and the whole API),
 `build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
-on, since the admin API's catalog credential reaches every catalog. The host drives it over today's
+on or `PUBLISHER_ADMIN_CATALOG_DATABASE` set, since the admin API's catalog credential reaches every catalog. The host drives it over today's
 API: it publishes the version from a location the host names and starts the run with
 `buildInstructions` in the run request body. A location that is a signed `https://` link, for a runner with no cloud
 credentials, ships separately (#2641). With `role: build` a method-and-path allowlist,
