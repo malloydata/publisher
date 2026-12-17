@@ -8514,6 +8514,13 @@ export class Environment {
       let newPackage: Package;
       try {
          await fs.promises.rename(stagingPath, canonicalPath);
+         // On disk before the commit: a process that dies after it must not leave the downloaded value for the next boot to bind.
+         if (keptManifestLocation !== undefined) {
+            await this.writePackageManifest(packageName, {
+               name: packageName,
+               manifestLocation: keptManifestLocation,
+            });
+         }
 
          this.transition(packageName, { type: "beginLoad" });
          // A refusal is thrown inside the try so the swap rolls back.

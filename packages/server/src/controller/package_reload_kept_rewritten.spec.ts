@@ -10,7 +10,7 @@
  * the package serves the old table while its metadata names the manifest.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -144,5 +144,76 @@ describe("a reload of a package bound to a manifest rewritten in place", () => {
       const served = env.peekPackage("pkg")!;
       expect(served.getManifestLocation()).toBe(manifest);
       expect(await total(served)).toBe(7);
+   }, 30_000);
+
+   it("holds the kept manifest in the canonical publisher.json before the reload commits, whatever the downloaded one names", async () => {
+      const source = path.join(root, "source");
+      writePackageFiles(
+         source,
+         { "m.malloy": MODEL },
+         { manifest: { name: "pkg" } },
+      );
+      fs.mkdirSync(path.join(root, "env"));
+      env = await Environment.create("testEnv", path.join(root, "env"), []);
+      env.setRunStoreBindingResolver(async () => ({}));
+      await env.installPackage(
+         "pkg",
+         async (staging) => fs.cpSync(source, staging, { recursive: true }),
+         { update: { location: source } },
+      );
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!
+         .sourceEntityId!;
+      const manifest = path.join(root, "b.manifest.json");
+      fs.writeFileSync(
+         manifest,
+         manifestText(id, "old_t", "2026-01-01T00:00:00Z"),
+      );
+      await (
+         await pkg.getMalloyConfig().connections.lookupConnection("duckdb")
+      ).runSQL(
+         "CREATE OR REPLACE TABLE old_t AS SELECT 1 AS a, 42::BIGINT AS n",
+      );
+      await env.updatePackage("pkg", { manifestLocation: manifest });
+
+      // The location now serves a publisher.json that names an https manifest.
+      fs.writeFileSync(
+         path.join(source, "publisher.json"),
+         JSON.stringify({
+            name: "pkg",
+            manifestLocation: "https://h.example.test/downloaded.json",
+         }),
+      );
+      // The process dies between the commit and the post-commit rewrite: what is on disk then is what the next boot binds.
+      let onDisk: { manifestLocation?: string } | undefined;
+      const commit = spyOn(
+         env as unknown as { commitLoadedPackage: () => Promise<unknown> },
+         "commitLoadedPackage",
+      ).mockImplementation(async () => {
+         onDisk = JSON.parse(
+            fs.readFileSync(
+               path.join(root, "env", "pkg", "publisher.json"),
+               "utf-8",
+            ),
+         );
+         throw new Error("the process died");
+      });
+      const store = fakeOf<PackageAdmin>({
+         getEnvironment: async () => env,
+         downloadPackageInto: async (
+            _environment: string,
+            _package: string,
+            location: string,
+            target: string,
+         ) => fs.cpSync(location, target, { recursive: true }),
+      } as never);
+      try {
+         await new PackageController(store, testRetrieval(store))
+            .reloadPackage("testEnv", "pkg")
+            .catch(() => undefined);
+      } finally {
+         commit.mockRestore();
+      }
+      expect(onDisk?.manifestLocation).toBe(manifest);
    }, 30_000);
 });
