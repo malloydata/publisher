@@ -261,8 +261,8 @@ describe("the package and version lock keys", () => {
       expect(await serializes(lock("e1", "sales"), lock("e1", "sales"))).toBe(
          true,
       );
-      // characterizes current behaviour; SD-P2a/SD-P4 change this (one
-      // TableSet per PackageNode, whose key is folded).
+      // characterizes current behaviour; v1's storage changes this (its
+      // track B1: one active run per Slot, a unique key in the catalog).
       expect(await serializes(lock("e1", "Sales"), lock("e1", "sales"))).toBe(
          false,
       );
@@ -271,8 +271,8 @@ describe("the package and version lock keys", () => {
       );
    });
 
-   // characterizes current behaviour; SD-B5 step 2 (SD-P9) changes this (an
-   // exact TableLocation claim).
+   // characterizes current behaviour; SD-B5 step 2 (with addressing D15)
+   // changes this (an exact TableLocation claim).
    it("SD-L5 (the owned-name lock) is keyed by the folded leaf alone: one leaf in two schemas serializes", async () => {
       const lock = (name: string) => (fn: () => Promise<void>) =>
          withOwnedNameLock(name, fn);
