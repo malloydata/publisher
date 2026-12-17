@@ -909,9 +909,12 @@ describe("syncs on an environment push", () => {
       ).mockImplementation((id, change) =>
          write(id, {
             ...change,
-            syncs: () => {
-               throw new Error("injected");
-            },
+            // Only a store that carried the syncs step: one that did not has none to fail.
+            syncs:
+               change.syncs &&
+               (() => {
+                  throw new Error("injected");
+               }),
          }),
       );
       try {

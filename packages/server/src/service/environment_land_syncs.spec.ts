@@ -227,7 +227,7 @@ describe("Environment.landSyncs", () => {
       );
       try {
          const before = env.getEnvironmentMalloyConfig();
-         await env.landSyncs(["shop"], { reopen: true });
+         await env.landSyncs(["shop"]);
          expect(env.getEnvironmentMalloyConfig()).toBe(before);
          // The schema exists now, so this create made nothing, but a connection attached before it cannot see it.
          await env.landSyncs(["shop"]);
@@ -251,7 +251,8 @@ describe("Environment.landSyncs", () => {
       try {
          const landing = env.landSyncs(["shop"]);
          env.setSyncs([]);
-         gate.resolve(["shop"]);
+         // Already there, so nothing re-opens and the receipt is the only thing a stale landing could leave.
+         gate.resolve([]);
          await landing;
          // Dropped while no sync named it, as an admin may; then the sync is back.
          env.setSyncs(["shop"]);
