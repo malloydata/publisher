@@ -13812,6 +13812,56 @@ REDACTED = (("answer_override", ("reason",)), ("tool_call", ("arguments", "error
             ("search_target", ("search_text", "example_values")), ("message", ("text",)))
 
 
+def refiled_row(table: str, row: dict, target: str) -> dict:
+    """A stored row with its `target` set to `target`, and its key made again when the target is part of it
+    (check_row's key; a shared table's `kind|kind key`), so a keyed merge files it under the new target."""
+    row = {**row, "target": target}
+    kind = row.get(FROM_TABLE) or table
+    keys = kind_of(kind)[0] if row.get(FROM_TABLE) else SCHEMA[table][0]
+    if "target" not in keys:
+        return row
+    own = "|".join(str(row.get(k) or "") for k in keys)
+    if kind in CONTENT_TABLES and row.get("content_sha"):
+        own += "|" + row["content_sha"][:16]
+    if row.get(FROM_TABLE):
+        return {**row, "kind_key": own, "key": f"{kind}|{own}"}
+    return {**row, "key": own}
+
+
+def cmd_refile(a) -> int:
+    """R refile: write a run's stored rows again under another target, into a folder of batches the loader
+    merges (local_load, the merge R push uses), for a recording that tells two runs under one target (the
+    tour reads ?target=feederwatch; its latency run was made on feederwatch-slow). Every CSV batch in --rows
+    is read; each row whose `target` is --from-target is written with --target in its place, and a row of
+    any other target is left out. A table with no target column is copied whole. --rows is not changed."""
+    import csv as _csv
+    src, dst = pathlib.Path(a.rows), pathlib.Path(a.to)
+    if not src.is_dir():
+        raise Refused(f"there are no rows at {src}.", "--rows <a run's rows folder (R's --out)>")
+    if dst.resolve() == src.resolve():
+        raise Refused("refile writes to another folder than the one it reads.", "--to <a new folder>")
+    dst.mkdir(parents=True, exist_ok=True)
+    files = sorted((f for f in src.iterdir() if f.suffix == ".csv" and table_of(f)), key=name_order)
+    moved = kept_whole = 0
+    for f in files:
+        with f.open(newline="") as fh:
+            reader = _csv.DictReader(fh)
+            fields, rows = list(reader.fieldnames or []), list(reader)
+        if "target" in fields:
+            rows = [refiled_row(table_of(f), r, a.target) for r in rows if r.get("target") == a.from_target]
+            if not rows:
+                continue
+            moved += len(rows)
+        else:
+            kept_whole += 1
+        write_csv(dst / f.name, fields, rows)
+    print(f"# refiled {moved} row(s) of {a.from_target} under {a.target} into {dst}"
+          + (f"; {kept_whole} batch(es) with no target column copied whole" if kept_whole else "")
+          + f". Merge them: python3 -c 'import record, pathlib; record.local_load(pathlib.Path(\"<rows>\"), "
+            f"sorted(pathlib.Path(\"{dst}\").glob(\"*.csv\")))'", file=sys.stderr)
+    return 0
+
+
 def cmd_redact(a) -> int:
     """Store a target's answers again with their text blank: the same goldens,
     so a keyed load replaces each row, and a later file wins locally. By
@@ -15806,6 +15856,13 @@ def parser() -> argparse.ArgumentParser:
     tg.add_argument("--loops", default=None, help="with --add: quality, latency or both (default both)")
     tg.add_argument("--by", default=None, help="who changed the list")
 
+    rf = P("refile", "write a run's stored rows again under another target, for a recording that tells two runs "
+                     "under one target")
+    rf.add_argument("--rows", required=True, type=pathlib.Path, help="the run's rows folder (its --out)")
+    rf.add_argument("--from-target", required=True, help="the target the run's rows are filed under")
+    rf.add_argument("--target", required=True, help="the target to file them under")
+    rf.add_argument("--to", required=True, type=pathlib.Path, help="a new folder for the refiled batches")
+
     rd = P("redact", "store a target's answers again with their text blank (by question or by measurement)")
     rd.add_argument("--target", required=True)
     rd.add_argument("--qid", default=None)
@@ -15929,7 +15986,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,
+         "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "refile": cmd_refile, "backfill": cmd_backfill, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check, "caveat": cmd_caveat, "model-edit": cmd_model_edit,
          "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 

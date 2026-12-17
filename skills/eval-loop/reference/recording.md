@@ -231,6 +231,11 @@ answerer: `R measure` refuses otherwise.
   added since. A run folder not on this machine is named and skipped; a
   redacted answer stays blank. With a loader command, pass `--rows` and
   `--runs`.
+- **Two runs under one target, for a recording**: `R refile --rows <run's rows> --from-target A --target
+  B --to <folder>` writes that run's rows again under target B, each key made again, and leaves the run's
+  folder alone. Merge the folder into the recording's rows with `record.local_load`, the merge R push uses.
+  The FeederWatch tour files its latency run (made on `feederwatch-slow`) under `feederwatch` this way, so
+  one `?target=` tells both stories.
 - **A person corrects a verdict**: `R override --run R --qid Q --outcome
   pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
   the answer and its golden in the app; you never do. The judge's row stays,

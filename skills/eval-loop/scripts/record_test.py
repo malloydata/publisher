@@ -11984,6 +11984,36 @@ class SetAuditBeginTest(Base):
             serve.read_index = old
 
 
+class RefileTest(unittest.TestCase):
+    """Recording 10: run 2's latency rows sat under target feederwatch-slow, so the tour's ?target=feederwatch
+    lost its latency story. Recording 9 filed them under feederwatch by hand. `R refile` writes a run's rows
+    again under another target, as batches the loader merges, and leaves the run's own folder alone."""
+
+    def test_a_runs_rows_are_written_again_under_another_target(self):
+        src, out = pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, src)
+        self.addCleanup(shutil.rmtree, out)
+        record.write(src, "workflow", "w1", [{"workflow_run_id": "w1", "target": "feederwatch-slow"}])
+        record.write(src, "source_size", "s1", [{"target": "feederwatch-slow", "source": "observations", "kind": "rows",
+                                                "grain": "-", "measured_at": "2026-12-17T00:00:00+00:00", "rows": 9}])
+        before = sorted((p.name, p.read_text()) for p in src.iterdir())
+        rc = record.main(["refile", "--out", str(src), "--rows", str(src), "--from-target", "feederwatch-slow",
+                          "--target", "feederwatch", "--to", str(out)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sorted((p.name, p.read_text()) for p in src.iterdir()), before)
+        self.assertEqual([r["target"] for r in record.read_rows(out, "workflow")], ["feederwatch"])
+        self.assertEqual([(r["target"], r["source"]) for r in record.read_rows(out, "source_size")],
+                         [("feederwatch", "observations")])
+        # The target is part of source_size's key: the key is made again, so a merge files it under the new one.
+        self.assertTrue(record.read_rows(out, "source_size")[0]["key"].startswith("feederwatch|observations|"))
+        # A row of another target is not this run's: it is left out, never filed under the new one.
+        record.write(src, "workflow", "w2", [{"workflow_run_id": "w2", "target": "other"}])
+        shutil.rmtree(out)
+        record.main(["refile", "--out", str(src), "--rows", str(src), "--from-target", "feederwatch-slow",
+                     "--target", "feederwatch", "--to", str(out)])
+        self.assertEqual([r["workflow_run_id"] for r in record.read_rows(out, "workflow")], ["w1"])
+
+
 class RefusalMessageTest(unittest.TestCase):
     """A confirm replay's refusal names what happened to each query: a 403
     INHERITED_FILTER_UNVERIFIED is Publisher refusing the table (fix: an
