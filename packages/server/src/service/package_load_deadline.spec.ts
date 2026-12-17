@@ -240,9 +240,7 @@ describe("withPackageLoadDeadline", () => {
          read.release();
          // An interactive read, outside any load, still answers at waitMs.
          const again = await take("schema");
-         const interactive = await catalog
-            .acquire("metadata", "schema")
-            .catch((e: unknown) => e);
+         const interactive = await take("schema").catch((e: unknown) => e);
          expect(interactive).toBeInstanceOf(ConnectionPoolExhaustedError);
          again.release();
       } finally {
