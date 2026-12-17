@@ -231,7 +231,7 @@ paths:
 
         This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
         than ignored, because answering 200 here reads as a reload that worked. Reload is
-        per-environment: use `GET /environments/{environmentName}?reload=true`.
+        per-package: use `GET /environments/{environmentName}/packages/{packageName}?reload=true`.
       responses:
         "200":
           description: A list of all available environments
@@ -303,19 +303,12 @@ paths:
           in: query
           deprecated: true
           description: |
-            **Deprecated.** Re-reads the environment's block of `publisher.config.json` and reloads
-            the environment from it. Nothing first-party calls it, and the v1 API has no environment
-            reload. A response to `reload=true` carries `Deprecation: true`, and each use is counted in
-            `publisher_deprecated_usage_total{feature="environment_reload"}`; it is removed once that
-            reads zero (#1540). Under `frozenConfig` it is refused with 403, like any change to an
-            environment. To pick up a package's changed files, reload the package.
-
-            Load / reload the environment before returning result.
-
-            Only the two spellings OpenAPI serializes a boolean as are accepted:
-            `true` and `false`. Any other value (`1`, `yes`, `TRUE`, or the
-            parameter repeated) is refused with 400 rather than read as `false`,
-            which would answer 200 without recompiling.
+            **Removed in 0.27.0.** The environment reload, which re-read the environment's block of
+            `publisher.config.json`, is gone: any value but `false` is refused with 400, before the
+            environment is looked up. `false` asks for nothing and is accepted. To pick up a
+            package's changed files, reload the package
+            (`GET /environments/{environmentName}/packages/{packageName}?reload=true`); a changed
+            `publisher.config.json` is read when the server starts.
           required: false
           schema:
             type: boolean

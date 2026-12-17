@@ -219,12 +219,12 @@ describe("publisher_deprecated_usage_total", () => {
    });
 
    describe("GET /environments/{env}?reload=true", () => {
-      it("marks a reload deprecated and counts it; a plain read is neither", async () => {
-         const seen: boolean[] = [];
+      it("is refused since 0.27.0 removed it; reload=false and a plain read answer", async () => {
+         let reads = 0;
          const app = buildRouteApp({
             environmentStore: {
-               getEnvironment: async (_name: unknown, reload?: boolean) => {
-                  seen.push(reload === true);
+               getEnvironment: async () => {
+                  reads++;
                   return { serialize: () => ({ name: "env" }) } as never;
                },
             } as never,
@@ -232,15 +232,21 @@ describe("publisher_deprecated_usage_total", () => {
          const reload = await request(app).get(
             "/api/v0/environments/env?reload=true",
          );
-         expect(reload.status).toBe(200);
-         expect(reload.headers["deprecation"]).toBe("true");
+         expect(reload.status).toBe(400);
+         expect(reload.body.message).toContain(
+            "Environment reload was removed in 0.27.0",
+         );
+         expect(reload.headers["deprecation"]).toBeUndefined();
 
-         const plain = await request(app).get("/api/v0/environments/env");
-         expect(plain.status).toBe(200);
-         expect(plain.headers["deprecation"]).toBeUndefined();
-
-         expect(seen).toEqual([true, false]);
-         expect(await used("environment_reload")).toBe(1);
+         for (const path of [
+            "/api/v0/environments/env?reload=false",
+            "/api/v0/environments/env",
+         ]) {
+            const read = await request(app).get(path);
+            expect(read.status).toBe(200);
+            expect(read.headers["deprecation"]).toBeUndefined();
+         }
+         expect(reads).toBe(2);
       });
    });
 

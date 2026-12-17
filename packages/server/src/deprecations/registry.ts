@@ -32,25 +32,6 @@ const SLIP_TO_0_28 = {
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
    {
-      id: "environment-reload",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm: "`GET /api/v0/environments/{env}?reload=true`",
-      replacement:
-         "none: v1 has no environment reload; reload a package with `GET …/packages/{pkg}?reload=true`",
-      stage: "accepted",
-      deprecatedIn: "0.12.6",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "environment_reload",
-            countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/api-overview.md",
-   },
-   {
       id: "storage-destination-routes",
       kind: "deprecation",
       surface: "api-route",
