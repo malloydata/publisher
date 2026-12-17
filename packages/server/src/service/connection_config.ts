@@ -472,7 +472,8 @@ export function sessionLimitIgnoredMessage(name: string | undefined): string {
 /**
  * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
  * and `buildPoolSize`, whole numbers of sessions of at least 1;
- * `sessionLimit`, retired (accepted, ignored, with a warning); and
+ * `sessionLimit`, retired (a whole number of at least 1, then ignored, with
+ * a warning); and
  * `pooler`, `none` or `transaction`.
  */
 function validateSessionFields(connection: ApiConnection): void {
@@ -490,6 +491,14 @@ function validateSessionFields(connection: ApiConnection): void {
    }
    const limit: unknown = connection.sessionLimit;
    if (limit !== undefined && limit !== null) {
+      // Ignored, but still held to the schema's minimum, as it was before.
+      if (
+         !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
       const key = `${connection.name}\u0000${JSON.stringify(limit)}`;
       if (!warnedSessionLimit.has(key)) {
          warnedSessionLimit.add(key);

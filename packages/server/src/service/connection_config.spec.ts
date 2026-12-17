@@ -1083,6 +1083,22 @@ describe("SSH proxy validation", () => {
       }
    });
 
+   it.each([0, -1, 1.5, "2"])(
+      "still refuses a retired sessionLimit of %p, as the schema does",
+      (value) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               {
+                  ...directPg({}),
+                  sessionLimit: value as unknown as number,
+               },
+            ]),
+         ).toThrow(
+            `Connection 'pg-direct' has sessionLimit ${JSON.stringify(value)}: expected a whole number of sessions, at least 1.`,
+         );
+      },
+   );
+
    it.each([1, 30000, 2147483647])(
       "accepts statementTimeoutMilliseconds %p",
       (value) => {
