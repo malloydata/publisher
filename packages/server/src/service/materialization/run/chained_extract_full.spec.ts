@@ -276,7 +276,11 @@ describe("a chained incremental extract", () => {
          snapshot: 1,
       };
       const options = { reseed: false, tableHeld: () => true };
-      expect(autoMode(chained, prior, options)).toEqual({ mode: "full" });
+      const chainedFull = {
+         mode: "full",
+         reason: "upstream_generation_skipped",
+      } as const;
+      expect(autoMode(chained, prior, options)).toEqual(chainedFull);
       expect(
          autoMode(
             {
@@ -287,7 +291,7 @@ describe("a chained incremental extract", () => {
             prior,
             options,
          ),
-      ).toEqual({ mode: "full" });
+      ).toEqual(chainedFull);
       expect(autoMode({ ...chained, upstreams: [] }, prior, options)).toEqual({
          mode: "incremental",
          base: 1,
