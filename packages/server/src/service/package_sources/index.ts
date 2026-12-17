@@ -230,6 +230,9 @@ export class PackageSources {
       signal?: AbortSignal,
    ): Promise<void> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
+      // The schemes are case-insensitive, as a URL's are.
+      const scheme = (name: string) =>
+         packageLocation.slice(0, name.length).toLowerCase() === name;
       // Both before the Git branch, which takes any other https:// location.
       if (isHttpsArchiveURL(packageLocation)) {
          await this.httpsArchive.fetch(packageLocation, targetPath, {
@@ -237,25 +240,17 @@ export class PackageSources {
          });
       } else if (isAzureBlobURL(packageLocation)) {
          await this.azure.fetch(packageLocation, targetPath, opts);
-      } else if (
-         packageLocation.startsWith("https://") ||
-         packageLocation.startsWith("git@")
-      ) {
+      } else if (scheme("https://") || packageLocation.startsWith("git@")) {
          // No progress context: a publish's clone is labeled by repo alone.
          await this.git.fetch(packageLocation, targetPath, { signal });
-      } else if (packageLocation.startsWith("gs://")) {
+      } else if (scheme("gs://")) {
          await this.gcs.fetch(packageLocation, targetPath, opts);
-      } else if (packageLocation.startsWith("s3://")) {
+      } else if (scheme("s3://")) {
          await this.s3.fetch(packageLocation, targetPath, opts);
-      }
-      if (
-         !packageLocation.startsWith("/") &&
-         !path.isAbsolute(packageLocation)
+      } else if (
+         packageLocation.startsWith("/") ||
+         path.isAbsolute(packageLocation)
       ) {
-         await this.assertNamesNoHttpsManifest(targetPath);
-      }
-
-      if (packageLocation.startsWith("/") || path.isAbsolute(packageLocation)) {
          // Absolute paths from the publisher.config could be placed outside of
          // /etc/publisher, so they are mounted in the right place.
          // `path.isAbsolute` is what catches a Windows drive-letter path
@@ -263,6 +258,13 @@ export class PackageSources {
          // the install stages nothing and fails with a bare ENOENT rename.
          // Same pairing as isLocalPath.
          await this.local.fetch(packageLocation, targetPath, opts);
+         return;
+      } else {
+         throw new BadRequestError(
+            `Unsupported package location "${redactLocation(packageLocation)}": use an absolute path, a GitHub, gs://, s3://, Azure Blob Storage or https URL, or an https URL of a .zip.`,
+         );
       }
+      // A local directory is the operator's own; anything fetched is package content.
+      await this.assertNamesNoHttpsManifest(targetPath);
    }
 }

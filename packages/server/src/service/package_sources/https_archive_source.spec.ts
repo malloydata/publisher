@@ -735,6 +735,7 @@ describe("an https .zip location", () => {
          // The scheme is case-insensitive, as the manifest path reads it.
          "HTTPS://acct.blob.core.windows.net/packages/pkg.zip?sig=x",
          "HTTPS://h.example.test/p.zip",
+         "https://h.example.test/p.ZIP",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(true);
       }
@@ -764,7 +765,13 @@ describe("an https .zip location", () => {
       );
       const plain = `http://h.example.test/p.zip?sig=${SECRET}`;
       expect(s.forConfiguredLocation(plain, "/t")).toBeUndefined();
-      await s.fetchForPublish("env", "sales", plain, path.join(root, "p"));
+      const error = await failure(
+         s.fetchForPublish("env", "sales", plain, path.join(root, "p")),
+      );
+      // Refused by name, never fetched, and never left to fail as a bare ENOENT.
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect(error.message).toContain("http://h.example.test/p.zip");
+      expect(error.message).not.toContain(SECRET);
       expect(calls).toEqual([]);
    });
 

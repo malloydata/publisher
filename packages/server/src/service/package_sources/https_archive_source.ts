@@ -29,10 +29,7 @@ export function isHttpsArchiveURL(location: string): boolean {
       /^https:\/\//i.test(location) &&
       !isGitHubURL(location) &&
       !isAzureIdentityURL(location) &&
-      location
-         .replace(/[\t\n\r]/g, "")
-         .split(/[?#]/)[0]
-         .endsWith(".zip")
+      /\.zip$/i.test(location.replace(/[\t\n\r]/g, "").split(/[?#]/)[0])
    );
 }
 
