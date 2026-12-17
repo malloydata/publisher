@@ -4,7 +4,8 @@ info:
   version: "2"
   description: |
     Status: the contract between Publisher and the hosted dlt child, which a later release adds; the `dlt-sync` skill's
-    `run` already speaks it.
+    `run` already speaks it. The built-in sources (`builtin:<name>`) come in a follow-up; the skill's child resolves
+    `<file>:<source>` only until then.
 
     Internal. The contract between Publisher (the host) and the dlt child that pulls a sync's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `2`: a protocol 1 child took `secrets` as values, so it fails the handshake instead of

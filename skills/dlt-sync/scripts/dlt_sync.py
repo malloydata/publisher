@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "stripe==15.6.2", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1", "pendulum==3.3.0"]
+# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
     dlt_sync.py check <file.py>:<source> [--streams a,b] [--start V] [--end V] [--type stream.column=type ...]
-    (takes builtin:stripe, builtin:github or builtin:url for the skill's own sources/)
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout; the planned -dlt image keeps it in builtins.json)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is
@@ -23,7 +21,6 @@ import argparse
 import base64
 import contextlib
 import errno
-import hashlib
 import http.client
 import importlib.util
 import inspect
@@ -274,9 +271,6 @@ FIXED_MESSAGES = {
     "stream-unknown": "The source has no such stream.",
     "type-mismatch": "The staged data does not match the declared type.",
 }
-BUILTIN_PREFIX = "builtin:"
-BUILTIN_DIR = Path(__file__).resolve().parent / "sources"  # /opt/dlt/skill/sources in the -dlt image
-BUILTIN_NAME = re.compile(r"[a-z][a-z0-9_]*")
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 GUARD_MESSAGE = "a connection to a non-public address is refused"
 PUBLIC_REFUSAL = (
@@ -598,60 +592,8 @@ def inside(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
-def builtin_names() -> list[str]:
-    return sorted(path.stem for path in BUILTIN_DIR.glob("*.py"))
-
-
-MANIFEST_SCHEMA = 1
-
-
-PYTHON_VERSION = ".".join(str(part) for part in sys.version_info[:3])
-
-
-def builtin_version(name: str) -> str:
-    """A sha256 over what a built-in's behaviour can depend on: this script, its lock, the interpreter's version, the built-in's own file and everything under `sources/vendor/` (each file by relative path, `__pycache__` aside)."""
-    base = Path(__file__).resolve().parent
-    files = [Path(__file__).resolve(), BUILTIN_DIR / f"{name}.py"]
-    lock = Path(__file__).resolve().with_name(Path(__file__).name + ".lock")
-    if lock.is_file():  # an installed copy of the skill does not carry it
-        files.append(lock)
-    files += [path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts]
-    digest = hashlib.sha256(f"python {PYTHON_VERSION}\0".encode())
-    for path in sorted(files, key=lambda f: f.relative_to(base).as_posix()):
-        digest.update(path.relative_to(base).as_posix().encode() + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return digest.hexdigest()
-
-
-def builtin_manifest() -> dict[str, Any]:
-    """Each built-in as its own code declares it (`MANIFEST` in its file): settings, secret keys and streams with key, cursor and mode, and a version that changes with its code."""
-    builtins = []
-    for name in builtin_names():
-        module, _ = load_module(f"{BUILTIN_PREFIX}{name}")
-        declared = getattr(module, "MANIFEST", None)
-        if not isinstance(declared, dict):
-            raise Refusal(f"{name}.py declares no MANIFEST")
-        builtins.append({"name": name, "version": builtin_version(name), **declared})
-    return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
-
-
-def manifest_text() -> str:
-    return json.dumps(builtin_manifest(), indent=2, sort_keys=True) + "\n"
-
-
-def resolve_builtin(source: str) -> tuple[Path, str]:
-    """`builtin:<name>` as the skill's own `sources/<name>.py` and the source's name, which is the file's."""
-    name = source[len(BUILTIN_PREFIX) :]
-    path = BUILTIN_DIR / f"{name}.py"
-    if not BUILTIN_NAME.fullmatch(name) or not path.is_file():
-        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in builtin_names())}")
-    return path, name
-
-
 def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
-    """The file and the source's name: `builtin:<name>` is the skill's own source, never one of `sources_dir`'s; `<file>:<source>` is the file inside `sources_dir`, by realpath."""
-    if source.startswith(BUILTIN_PREFIX):
-        return resolve_builtin(source)
+    """The file and the source's name: `<file>:<source>`, the file inside `sources_dir`, by realpath."""
     file_text, _, attribute = source.rpartition(":")
     if not file_text or not attribute:
         raise Refusal(f"{source!r} is not <file>:<source>")
@@ -1032,37 +974,20 @@ def snake_case() -> Callable[[str], str]:
     return NamingConvention().normalize_identifier
 
 
-def inject_builtin(module: Any) -> None:
-    """What a built-in cannot import (this script is `__main__`): the staging check, the refusal a value that breaks its type raises, the JSON helpers for nested columns, and the rule a text meets to be a number."""
-    module.staging_check = check_staging
-    module.mismatch = mismatch
-    module.dense = _dense
-    module.json_text = _json_text
-    module.number_of_text = number_of_text
-
-
 def load_module(target: str) -> tuple[Any, str]:
-    """Import `builtin:<name>` or `<file.py>:<source>` with dlt's project dir on the file's directory, so its .dlt/ config is read; the module and the source's name."""
-    if target.startswith(BUILTIN_PREFIX):
-        path, attribute = resolve_builtin(target)
-    else:
-        path_text, _, attribute = target.rpartition(":")
-        if not path_text or not attribute:
-            raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
-        path = Path(path_text).resolve()
-        if not path.is_file():
-            raise Refusal(f"{path} does not exist")
-    builtin = inside(path, BUILTIN_DIR)
+    """Import `<file.py>:<source>` with dlt's project dir on the file's directory, so its .dlt/ config is read; the module and the source's name."""
+    path_text, _, attribute = target.rpartition(":")
+    if not path_text or not attribute:
+        raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
+    path = Path(path_text).resolve()
+    if not path.is_file():
+        raise Refusal(f"{path} does not exist")
     os.environ.update(DLT_ENV)
     os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or str(path.parent)
-    name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name (stripe) must not shadow the package it imports
-    if not builtin:
-        sys.path.insert(0, str(path.parent))
-    spec = importlib.util.spec_from_file_location(name, path)
+    sys.path.insert(0, str(path.parent))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    if builtin:
-        inject_builtin(module)
+    sys.modules[path.stem] = module
     spec.loader.exec_module(module)
     if not hasattr(module, attribute):
         raise Refusal(f"{path.name} has no {attribute!r}")
@@ -1824,8 +1749,6 @@ def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Pat
 
 def check_source(target: str) -> tuple[str, str]:
     """`target` as a RunInput `source` and the directory it is read from: a file is read from its own directory."""
-    if target.startswith(BUILTIN_PREFIX):
-        return target, str(BUILTIN_DIR)
     file_text, _, attribute = target.rpartition(":")
     if not file_text or not attribute:
         raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
@@ -1843,14 +1766,10 @@ def open_author_source(
         raise
     except Exception as error:  # noqa: BLE001 - a source that cannot be built is refused as `sync` fails it, before any stream
         # An author's own bug keeps its type and the last frame, since `check` is how it is found.
-        where = ""
-        if not source.startswith(BUILTIN_PREFIX):
-            frames = traceback.extract_tb(error.__traceback__)
-            own = os.path.realpath(os.path.join(sources_dir, source.rpartition(":")[0]))
-            frame = next((f for f in reversed(frames) if os.path.realpath(f.filename) == own), frames[-1])  # the author's line, not a library's
-            where = f" ({frame.filename}:{frame.lineno})"
-        kind = "" if source.startswith(BUILTIN_PREFIX) else f"{type(error).__name__}: "
-        raise Refusal(f"the source could not be built: {kind}{error}{where}", "fix its settings (dlt's config or SOURCES__ variables) or its code", child_code(error)) from error
+        frames = traceback.extract_tb(error.__traceback__)
+        own = os.path.realpath(os.path.join(sources_dir, source.rpartition(":")[0]))
+        frame = next((f for f in reversed(frames) if os.path.realpath(f.filename) == own), frames[-1])  # the author's line, not a library's
+        raise Refusal(f"the source could not be built: {type(error).__name__}: {error} ({frame.filename}:{frame.lineno})", "fix its settings (dlt's config or SOURCES__ variables) or its code", child_code(error)) from error
 
 
 @dataclass(frozen=True)
@@ -2687,7 +2606,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dlt_sync.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check")
-    check.add_argument("target", help="<file.py>:<source>, or builtin:<name>")
+    check.add_argument("target", help="<file.py>:<source>")
     check.add_argument("--streams")
     check.add_argument("--start")
     check.add_argument("--end")
@@ -2711,7 +2630,6 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument("--admin", default=DEFAULT_ADMIN)
     reset.add_argument("--catalog", default=DEFAULT_CATALOG)
     commands.add_parser("sync")
-    commands.add_parser("manifest")
     return parser
 
 
@@ -2719,9 +2637,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "sync":
         return child_main(sys.stdin.buffer, claim_stdout())
-    if args.command == "manifest":
-        sys.stdout.write(manifest_text())
-        return 0
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)  # captured stdout is block-buffered, which prints each error: before its stream header
     try:

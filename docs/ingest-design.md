@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Only the `dlt-sync` skill and the child protocol contract ship (`docs/dlt-child-protocol.yaml` and `child_protocol.ts`).** Routes, fields and codes are sketches until they are built, and a
+> **Status: proposed. Only the `dlt-sync` skill and the child protocol contract ship (`docs/dlt-child-protocol.yaml`).** Routes, fields and codes are sketches until they are built, and a
 > name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
 > a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
 > the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
@@ -236,7 +236,7 @@ when a manifest names the next snapshot.*
 
 ## 6. The skill: dlt's external-run path
 
-This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check`, the built-in sources and
+This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check` and
 the child's core, and its `run` driver becomes a writer of the builder's table through the builder's primitive
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
 `Idempotency-Key`, with no server change on 0.25.2. The skill writes only while the
