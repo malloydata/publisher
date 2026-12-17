@@ -6,7 +6,7 @@
  * behalf (ms2data/service#7802):
  *
  * - a published version bound to a manifest compiles once: its models are
- *   hydrated over the manifest's colocated entries, so the bind that follows
+ *   hydrated over the manifest's database entries, so the bind that follows
  *   does not reload them, and it serves what the load-then-reload served;
  * - a rebind whose entries differ only in what a compile does not read
  *   (freshness, schemas) binds them without a package compile;
@@ -16,6 +16,7 @@
  * Driven on real Packages in a real Environment, counting package compiles
  * at the load pool.
  */
+import { withNativeSchema } from "../test_helpers/host_manifest";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
@@ -35,7 +36,7 @@ import { Package } from "./package";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -101,6 +102,9 @@ describe("a package compiles once per thing a compile reads", () => {
 
    afterEach(async () => {
       compiles.mockRestore();
+      // Release every loaded package: a table a rebind could not read keeps
+      // a retry timer that would otherwise fire into a later spec file.
+      await env.closeAllConnections().catch(() => {});
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
@@ -111,7 +115,13 @@ describe("a package compiles once per thing a compile reads", () => {
          sourceLocation: null,
       });
 
-   /** A host manifest binding `summary` to `summary_a`, and its colocated entries. */
+   /** `summary_a`'s columns, as its build records them (host_manifest.ts). */
+   const SUMMARY_TYPES = [
+      { name: "a", type: "INTEGER" },
+      { name: "n", type: "BIGINT" },
+   ];
+
+   /** A host manifest binding `summary` to `summary_a`, and its database entries. */
    async function writeManifest(
       pkg: Package,
    ): Promise<{ file: string; entries: FreshnessManifest }> {
@@ -125,19 +135,25 @@ describe("a package compiles once per thing a compile reads", () => {
             builtAt: new Date().toISOString(),
             strict: false,
             entries: {
-               [id!]: {
-                  sourceEntityId: id,
-                  sourceName: "summary",
-                  physicalTableName: "summary_a",
-                  connectionName: "duckdb",
-               },
+               [id!]: withNativeSchema(
+                  {
+                     sourceEntityId: id,
+                     sourceName: "summary",
+                     physicalTableName: "summary_a",
+                     connectionName: "duckdb",
+                  },
+                  SUMMARY_TYPES,
+               ),
             },
          }),
       );
       return {
          file,
          entries: {
-            [id!]: { tableName: "summary_a", connectionName: "duckdb" },
+            [id!]: withNativeSchema(
+               { tableName: "summary_a", connectionName: "duckdb" },
+               SUMMARY_TYPES,
+            ),
          },
       };
    }
@@ -160,8 +176,8 @@ describe("a package compiles once per thing a compile reads", () => {
       // Each keeps its registry row's manifest: none, and the manifest.
       expect(before.getManifestLocation()).toBeNull();
       expect(once.getManifestLocation()).toBe(file);
-      expect(once.materialization().getBuildManifestEntries()).toEqual(
-         before.materialization().getBuildManifestEntries(),
+      expect(once.materialization().binding.getBuildManifestEntries()).toEqual(
+         before.materialization().binding.getBuildManifestEntries(),
       );
       await once.getModel("m.malloy")!.prepareServedCopy();
       await before.getModel("m.malloy")!.prepareServedCopy();
@@ -170,9 +186,19 @@ describe("a package compiles once per thing a compile reads", () => {
       );
       expect(await total(before)).toBe(42);
       expect(await total(once)).toBe(42);
-      expect(once.getPackageMetadata().warnings).toEqual(
-         before.getPackageMetadata().warnings,
-      );
+      // The same warnings, but that a version bound to a manifest is a
+      // host's, and with no contractLocation from its host its inputs are
+      // not checked (load-contract-absent); the standalone load captured.
+      expect(
+         (once.getPackageMetadata().warnings ?? []).filter(
+            (w) => w.code !== "load-contract-absent",
+         ),
+      ).toEqual([...(before.getPackageMetadata().warnings ?? [])]);
+      expect(
+         once
+            .getPackageMetadata()
+            .warnings?.filter((w) => w.code === "load-contract-absent"),
+      ).toHaveLength(1);
       // Binding the same manifest again compiles nothing either.
       await (
          env as unknown as {
@@ -187,9 +213,11 @@ describe("a package compiles once per thing a compile reads", () => {
       const pkg = await loadVersion(missing);
       expect(compiles).toHaveBeenCalledTimes(1);
       expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
-         "live_fallback",
+         "bind_failed",
       );
-      expect(pkg.materialization().getBuildManifestEntries()).toBeUndefined();
+      expect(
+         pkg.materialization().binding.getBuildManifestEntries(),
+      ).toBeUndefined();
       expect(await total(pkg)).toBe(1);
    });
 
@@ -230,11 +258,8 @@ describe("a package compiles once per thing a compile reads", () => {
       ).toBe(false);
       expect(compiles).toHaveBeenCalledTimes(1);
       expect(pkg.getModel("m.malloy")).toBe(model);
-      const bound = (
-         pkg.materialization() as unknown as {
-            boundColocatedEntries(): FreshnessManifest;
-         }
-      ).boundColocatedEntries();
+      const bound =
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {};
       expect(bound[id]).toMatchObject({
          dataAsOf: "2026-11-02T00:00:00Z",
          schema: [
@@ -253,6 +278,28 @@ describe("a package compiles once per thing a compile reads", () => {
       ).toBe(true);
       expect(compiles).toHaveBeenCalledTimes(2);
       expect(pkg.getManifestLocation()).toBeNull();
+   });
+
+   it("cancels an unread table's retry when the package is released, and schedules none after", async () => {
+      const probe = await loadVersion(null);
+      const { entries } = await writeManifest(probe);
+      const [id] = Object.keys(entries);
+      const pkg = await loadVersion(null);
+      // `summary_b` does not exist: the bind cannot read it, and retries.
+      await pkg.reloadAllModels(
+         { [id]: { ...entries[id], tableName: "summary_b" } },
+         { ifChanged: true },
+      );
+      const unread = () =>
+         (pkg.getPackageMetadata().warnings ?? []).find(
+            (w) => w.code === "database-table-unreadable",
+         );
+      expect(pkg.materialization().binding.hasUnreadDatabaseTables()).toBe(
+         true,
+      );
+      expect(unread()?.message).toContain("A retry is pending.");
+      await pkg.releaseConnections();
+      expect(unread()?.message).not.toContain("A retry is pending.");
    });
 
    it("keeps a version's stored manifestLocation through a load and every rebind", async () => {

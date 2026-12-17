@@ -11,8 +11,7 @@
  *    before, and a restart that loads the package from config. The failure
  *    names the mistake with its code; the package never serves around it.
  *  - The SAME mistake gets the same outcome on every annotation: `#@ persist`
- *    on a source, `#(materialize)`, `#(preaggregate)`, v1 `#@ preaggregate`, a
- *    persisted view and a persisted named query (the table below).
+ *    on a source, `#(materialize)`, `#(rollup)`, a persisted view and a persisted named query (the table below).
  *  - A VALID annotation Publisher cannot build is refused alone: the package
  *    loads, the item is not built, and it answers live with live's rows.
  */
@@ -64,13 +63,8 @@ const ROUTES: Record<string, Route> = {
       model: (line) =>
          `${HEADER}source: raw is ${ROWS}\n${line}\nsource: orders is raw extend { dimension: big is amount > 6 }\n`,
    },
-   preaggregate: {
-      name: "#(preaggregate)",
-      model: (line) =>
-         `${HEADER}source: orders is ${ROWS} extend {\n  ${line}\n  measure: total is amount.sum()\n}\n`,
-   },
-   v1Preaggregate: {
-      name: "#@ preaggregate",
+   rollup: {
+      name: "#(rollup)",
       model: (line) =>
          `${HEADER}source: orders is ${ROWS} extend {\n  ${line}\n  measure: total is amount.sum()\n}\n`,
    },
@@ -94,20 +88,17 @@ interface Mistake {
 
 const MISTAKES: Mistake[] = [
    {
-      name: "a storage= that names nothing",
+      name: "a key that names nothing",
       lines: {
-         persist: ['#@ persist name="t" storage=""', "persist-invalid"],
+         // On a source `#@ persist` is `#(materialize)`'s synonym.
+         persist: ['#@ persist name="t" storage=""', "materialize-invalid"],
          materialize: ['#(materialize) storage=""', "materialize-invalid"],
-         preaggregate: [
-            '#(preaggregate) grain=["category"] storage=""',
-            "preaggregate-invalid",
-         ],
-         v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=""',
-            "preaggregate-invalid",
-         ],
-         view: ['#@ persist storage=""', "persist-view-invalid"],
-         query: ['#@ persist storage=""', "persist-query-invalid"],
+         // A rollup drops its storage= with a warning: its empty name= is the
+         // same mistake.
+         rollup: ['#(rollup) grain=["category"] name=""', "rollup-invalid"],
+         // Retired on a result, named or empty: never read.
+         view: ['#@ persist storage=""', "persist-retired-key"],
+         query: ['#@ persist storage=""', "persist-retired-key"],
       },
    },
    {
@@ -115,13 +106,9 @@ const MISTAKES: Mistake[] = [
       lines: {
          persist: ['#@ persist nmae="t"', "persist-unknown-key"],
          materialize: ['#(materialize) nmae="t"', "materialize-unknown-key"],
-         preaggregate: [
-            '#(preaggregate) grain=["category"] stroage="lake"',
-            "preaggregate-unknown-key",
-         ],
-         v1Preaggregate: [
-            '#@ preaggregate grain="category" stroage="lake"',
-            "preaggregate-unknown-key",
+         rollup: [
+            '#(rollup) grain=["category"] stroage="lake"',
+            "rollup-unknown-key",
          ],
          view: ['#@ persist nmae="t"', "persist-unknown-key"],
          query: ['#@ persist nmae="t"', "persist-unknown-key"],
@@ -130,18 +117,15 @@ const MISTAKES: Mistake[] = [
    {
       name: "an unknown key written inside the directive or a group",
       lines: {
-         persist: ['#@ persist { nmae="t" }', "persist-unknown-key"],
+         // On a source every key inside `persist { … }` is an old key form.
+         persist: ['#@ persist { nmae="t" }', "annotation-old-key-form"],
          materialize: [
             '#(materialize) freshness.windw="1h"',
             "materialize-unknown-key",
          ],
-         preaggregate: [
-            '#(preaggregate) grain=["category"] freshness.windw="1h"',
-            "preaggregate-unknown-key",
-         ],
-         v1Preaggregate: [
-            '#@ preaggregate { grain="category" stroage="lake" }',
-            "preaggregate-unknown-key",
+         rollup: [
+            '#(rollup) grain=["category"] freshness.windw="1h"',
+            "rollup-unknown-key",
          ],
          view: ['#@ persist { nmae="t" }', "persist-unknown-key"],
          query: ['#@ persist { nmae="t" }', "persist-unknown-key"],
@@ -152,59 +136,47 @@ const MISTAKES: Mistake[] = [
       lines: {
          persist: ['#@ persist name="t', "persist-unparseable"],
          materialize: ['#(materialize) name="t', "materialize-unparseable"],
-         preaggregate: [
-            '#(preaggregate) grain=["category"',
-            "preaggregate-unparseable",
-         ],
-         v1Preaggregate: [
-            '#@ preaggregate grain="category',
-            "preaggregate-unparseable",
-         ],
-         view: ['#@ persist name="t', "persist-view-unparseable"],
-         query: ['#@ persist name="t', "persist-query-unparseable"],
+         rollup: ['#(rollup) grain=["category"', "rollup-unparseable"],
+         view: ['#(materialize) name="t', "materialize-view-unparseable"],
+         query: ['#(materialize) name="t', "materialize-query-unparseable"],
       },
    },
    {
       name: "an @env. reference",
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
-         persist: ["#@ persist name=@env.TABLE", "persist-invalid"],
-         materialize: [
-            "#(materialize) storage=@env.LAKE",
-            "materialize-invalid",
+         persist: ["#@ persist name=@env.TABLE", "materialize-invalid"],
+         materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
+         rollup: [
+            '#(rollup) grain=["category"] name=@env.TABLE',
+            "rollup-invalid",
          ],
-         preaggregate: [
-            '#(preaggregate) grain=["category"] storage=@env.LAKE',
-            "preaggregate-invalid",
-         ],
-         v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=@env.LAKE',
-            "preaggregate-invalid",
-         ],
-         view: ["#@ persist name=@env.TABLE", "persist-view-invalid"],
-         query: ["#@ persist name=@env.TABLE", "persist-query-invalid"],
+         view: ["#(materialize) name=@env.TABLE", "materialize-view-invalid"],
+         query: ["#(materialize) name=@env.TABLE", "materialize-query-invalid"],
       },
    },
    {
       name: "a name= Publisher reserves for its own tables",
       lines: {
-         persist: ['#@ persist name="t__p0123abcd"', "persist-invalid"],
+         persist: ['#@ persist name="t__p0123abcd"', "materialize-invalid"],
          materialize: [
             '#(materialize) name="t__p0123abcd"',
             "materialize-invalid",
          ],
          // A rollup's name= leaf starts its table's name, which Publisher
          // ends with its own hash: a leaf already ending so is invalid.
-         preaggregate: [
-            '#(preaggregate) grain=["category"] name="t__p0123abcd"',
-            "preaggregate-invalid",
+         rollup: [
+            '#(rollup) grain=["category"] name="t__p0123abcd"',
+            "rollup-invalid",
          ],
-         v1Preaggregate: [
-            '#@ preaggregate grain="category" name="t__p0123abcd"',
-            "preaggregate-invalid",
+         view: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-view-invalid",
          ],
-         view: ['#@ persist name="t__p0123abcd"', "persist-view-invalid"],
-         query: ['#@ persist name="t__p0123abcd"', "persist-query-invalid"],
+         query: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-query-invalid",
+         ],
       },
    },
 ];
@@ -254,8 +226,38 @@ const ROUTE_MISTAKES: [
    [
       "query",
       'a lone refresh="incremental"',
-      '#@ persist refresh="incremental"',
-      "persist-query-invalid",
+      '#(materialize) refresh="incremental"',
+      "materialize-query-invalid",
+   ],
+   [
+      "persist",
+      "a lookback= without merge_key=",
+      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2d"',
+      "materialize-invalid",
+   ],
+   [
+      "persist",
+      "a lookback= that is not a duration",
+      '#@ persist name="t" refresh="incremental" watermark="category" merge_key="category" lookback="2 months"',
+      "materialize-invalid",
+   ],
+   [
+      "materialize",
+      "a lookback= without merge_key=",
+      '#(materialize) refresh="incremental" watermark="id" lookback="2d"',
+      "materialize-invalid",
+   ],
+   [
+      "view",
+      "a lookback= on a result rebuilt whole",
+      '#(materialize) lookback="2d"',
+      "materialize-view-invalid",
+   ],
+   [
+      "query",
+      "a lookback= on a result rebuilt whole",
+      '#(materialize) lookback="2d"',
+      "materialize-query-invalid",
    ],
 ];
 
@@ -320,7 +322,7 @@ async function failure(run: () => Promise<unknown>): Promise<Error> {
 describe("the load-versus-refused policy", () => {
    // The load worker reads its settings when it starts, so they are
    // installed before the pool: materialization v2 on, as by default.
-   const settings = installSettings({ env: { PUBLISHER_MATERIALIZE: "true" } });
+   const settings = installSettings({ env: {} });
    usePackageLoadPool();
    afterAll(() => settings.restore());
 
@@ -428,7 +430,7 @@ describe("the load-versus-refused policy", () => {
                }),
             );
             const restore = installSettings({
-               env: { PUBLISHER_MATERIALIZE: "true" },
+               env: {},
                cwd: server,
             }).restore;
             const store = startedStore(new EnvironmentStore(server));
@@ -443,9 +445,16 @@ describe("the load-versus-refused policy", () => {
                   const entry = status.loadErrors?.find(
                      (e) => e.package === c.pkg,
                   );
-                  return [c.label, !!entry?.message?.includes(`[${c.code}]`)];
+                  return [
+                     c.label,
+                     !!entry?.message?.includes(`[${c.code}]`),
+                     // The code as a field too, so no client parses it out.
+                     !!entry?.codes?.includes(c.code),
+                  ];
                });
-               expect(outcomes).toEqual(CASES.map((c) => [c.label, true]));
+               expect(outcomes).toEqual(
+                  CASES.map((c) => [c.label, true, true]),
+               );
             } finally {
                for (const environment of store.getLoadedEnvironments()) {
                   await environment.closeAllConnections();
@@ -465,20 +474,26 @@ describe("the load-versus-refused policy", () => {
    describe("a run's gate text over the files equals the load's failure", () => {
       // The run reads the load gate's text off the plan it compiles from the
       // files (plan/load_gate_text.ts); it must say exactly what the load
-      // fails with, row for row, near misses and #@ preaggregate included.
+      // fails with, row for row, near misses and the retired rollup
+      // spellings included.
       const NEAR_MISSES: [string, string][] = [
          ["#@ persits", ROUTES.persist.model('#@ persits name="t"')],
          [
             "#(materialise)",
             ROUTES.materialize.model('#(materialise) name="t"'),
          ],
+         [
+            "#(preaggregate)",
+            ROUTES.rollup.model('#(preaggregate) grain=["category"]'),
+         ],
+         [
+            "#@ preaggregate",
+            ROUTES.rollup.model('#@ preaggregate grain="category"'),
+         ],
       ];
       const rows: [string, string][] = [
-         // A table name is also checked on the raw text before the models
-         // compile (assertPersistNamesQuoted), which a run does not re-read.
-         ...CASES.filter((c) => !/ name=$/.test(c.label.split(" on ")[0])).map(
-            (c) => [c.label, c.model] as [string, string],
-         ),
+         // A table name checked on the raw text included: a run reads it too.
+         ...CASES.map((c) => [c.label, c.model] as [string, string]),
          ...NEAR_MISSES,
       ];
       for (const [label, model] of rows) {
@@ -496,21 +511,9 @@ describe("the load-versus-refused policy", () => {
                      await packages.create({ "model.malloy": model }),
                   );
                   expect(
-                     loadGateText(
-                        {
-                           plan: plan.plan,
-                           annotationFindings: plan.annotationFindings,
-                           incrementalDeclarations:
-                              plan.incrementalDeclarations,
-                           ...(plan.materializePlans
-                              ? { materializePlans: plan.materializePlans }
-                              : {}),
-                           ...(plan.modelGateLines
-                              ? { modelGateLines: plan.modelGateLines }
-                              : {}),
-                        },
-                        { enforceCollisions: true, versionScoped: false },
-                     ),
+                     loadGateText(plan, {
+                        versionScoped: false,
+                     }),
                   ).toBe(loadFailure);
                } finally {
                   await packages.cleanup();
@@ -539,20 +542,20 @@ describe("the load-versus-refused policy", () => {
       }
 
       it(
-         "a v1 #@ preaggregate over a fan-out join: the rollup is not built, the package loads, and the measure answers live",
+         "a #(rollup) measure that aggregates through a fan-out join: its rollup is not built, the package loads, and the measure answers live",
          async () => {
             const pkg = await load(`${HEADER}source: lines is ${ROWS}
 source: orders is ${ROWS} extend {
   join_many: lines on lines.id = id
-  #@ preaggregate grain="category"
-  measure: total is amount.sum()
+  #(rollup) grain=["category"]
+  measure: total is lines.amount.sum()
 }
 `);
             const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "preaggregate-not-built",
+               (w) => w.code === "rollup-not-built",
             );
             expect(warnings.map((w) => [w.subject, w.severity])).toEqual([
-               ["orders", "warn"],
+               ["orders.total", "warn"],
             ]);
             expect(
                Object.values(pkg.getBuildPlan()?.sources ?? {}).filter(
@@ -573,22 +576,22 @@ source: orders is ${ROWS} extend {
       );
 
       it(
-         "an incremental #(materialize) on a dialect that cannot refresh incrementally: refused alone, its sibling planned",
+         "an incremental source whose window field no refresh can honour: refused alone, its sibling planned",
          async () => {
             const pkg = await load(`${HEADER}source: raw is ${ROWS}
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 `);
             const notBuilt = (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "materialize-not-built",
+               (w) => /-not-built$/.test(w.code ?? ""),
             );
             expect(notBuilt.map((w) => [w.subject, w.severity])).toEqual([
                ["inc", "warn"],
             ]);
-            expect(notBuilt[0].message).toContain('dialect "duckdb"');
+            expect(notBuilt[0].message).toContain("calculate:");
             // The sibling is planned, so a run builds it.
             expect(
                Object.values(pkg.getBuildPlan()?.sources ?? {}).some((s) =>

@@ -1,0 +1,44 @@
+{
+  "extracts": [
+    {
+      "target": "credible.spaced",
+      "targetKind": "source",
+      "queryName": "spaced",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "line total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the spaced column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "lt": 1658.25
+          },
+          {
+            "status": "returned",
+            "lt": 1347.5
+          },
+          {
+            "status": "shipped",
+            "lt": 1636.75
+          }
+        ]
+      }
+    ]
+  ]
+}

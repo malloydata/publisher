@@ -3,14 +3,14 @@
 
 import { Annotations } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import type { PersistSource } from "@malloydata/malloy";
 import {
    notesDeclarePersist,
    persistAnnotationFields,
+   emptyStorageOf,
    placementOf,
    readNotes,
+   storageOf,
 } from "./declaration";
-import { declaresOwnPersist } from "./addressing";
 
 function notes(line: string) {
    return [
@@ -27,8 +27,7 @@ function notes(line: string) {
    ];
 }
 
-const placed = (line: string) =>
-   placementOf(readNotes(notes(line), "@").tag, "persist");
+const placed = (line: string) => placementOf(readNotes(notes(line), "@").tag);
 
 const fields = (line: string) =>
    persistAnnotationFields(
@@ -37,19 +36,49 @@ const fields = (line: string) =>
       >[0]),
    );
 
+describe("persistAnnotationFields: the build plan's annotationFields", () => {
+   it("carries a list-valued key as a list of strings, every other value a string", () => {
+      expect(
+         fields(
+            '#@ persist name="t" refresh="incremental" watermark="d" merge_key=["id", "region"] lookback="2d"',
+         ),
+      ).toEqual({
+         name: "t",
+         refresh: "incremental",
+         watermark: "d",
+         merge_key: ["id", "region"],
+         lookback: "2d",
+      });
+   });
+
+   it("keeps name= and refresh= strings: a list written there is left out", () => {
+      const out = fields('#@ persist name=["t"] refresh=["incremental"]');
+      expect(out.name).toBeUndefined();
+      expect(out.refresh).toBeUndefined();
+   });
+});
+
+describe("storageOf: the destination a storage= names", () => {
+   const tagOf = (line: string) => readNotes(notes(line), "@").tag;
+
+   it("names it trimmed", () => {
+      expect(storageOf(tagOf('#@ persist storage=" lake "'))).toBe("lake");
+   });
+
+   it("names nothing for an empty or blank one, which is the empty storage=", () => {
+      expect(storageOf(tagOf('#@ persist storage="   "'))).toBeUndefined();
+      expect(emptyStorageOf(tagOf('#@ persist storage="   "'))).toBe(true);
+      expect(emptyStorageOf(tagOf('#@ persist storage=" lake "'))).toBe(false);
+   });
+});
+
 describe("placementOf: the one placement rule", () => {
-   it("places a table beside or inside the key, the nested form winning", () => {
-      expect(placed('#@ persist storage="lake"')).toEqual({
-         placement: { tier: "storage", destination: "lake" },
-      });
-      expect(placed('#@ persist { storage="lake" name="t" }')).toEqual({
-         placement: { tier: "storage", destination: "lake", name: "t" },
-      });
-      expect(placed('#@ persist { storage="in" } storage="out"')).toEqual({
-         placement: { tier: "storage", destination: "in" },
-      });
+   it("places a table in the database tier, named beside the key", () => {
       expect(placed('#@ persist name="t"')).toEqual({
-         placement: { tier: "colocated", name: "t" },
+         placement: { tier: "database", name: "t" },
+      });
+      expect(placed("#@ persist")).toEqual({
+         placement: { tier: "database" },
       });
    });
 
@@ -58,22 +87,6 @@ describe("placementOf: the one placement rule", () => {
       ["whitespace", '#@ persist storage="  "'],
       ["a list", '#@ persist storage=["lake"]'],
       ["a block", '#@ persist storage { at="lake" }'],
-      ["nested and empty", '#@ persist { storage="" }'],
-      ["a nested list", '#@ persist { storage=["lake"] }'],
-      ["a nested block", '#@ persist { storage { at="lake" } }'],
-      // The nested form wins even when it names nothing: never the flat one.
-      [
-         "a nested list over a flat name",
-         '#@ persist { storage=["x"] } storage="lake"',
-      ],
-      [
-         "a nested block over a flat name",
-         '#@ persist { storage { at="x" } } storage="lake"',
-      ],
-      [
-         "nested whitespace over a flat name",
-         '#@ persist { storage=" " } storage="lake"',
-      ],
    ] as const) {
       it(`refuses a storage= that is ${label}, with no destination in its fields`, () => {
          expect(placed(line)).toEqual({ refused: "empty_storage" });
@@ -81,16 +94,27 @@ describe("placementOf: the one placement rule", () => {
       });
    }
 
-   it("passes any other text through as a name, trimmed, for the resolver to look up", () => {
-      expect(placed('#@ persist storage="  lake  "')).toEqual({
-         placement: { tier: "storage", destination: "lake" },
+   // `#@ persist { … }` fails the load (annotation_reader.ts
+   // persistKeysRetiredFindings, old_key_forms.ts): nothing in it places.
+   it("never reads a key inside persist { … }", () => {
+      expect(
+         placed('#@ persist { name="in" storage="lake" } name="out"'),
+      ).toEqual({ placement: { tier: "database", name: "out" } });
+      expect(placed('#@ persist { storage="" }')).toEqual({
+         placement: { tier: "database" },
       });
-      expect(placed('#@ persist storage="no.such"')).toEqual({
-         placement: { tier: "storage", destination: "no.such" },
-      });
-      expect(placed("#@ persist storage=5")).toEqual({
-         placement: { tier: "storage", destination: "5" },
-      });
+      expect(fields('#@ persist { name="in" }').name).toBeUndefined();
+   });
+
+   it("refuses a storage= the load did not rewrite, never placing it, and keeps it out of the fields", () => {
+      for (const line of [
+         '#@ persist storage="lake"',
+         '#@ persist storage="  lake  "',
+         "#@ persist storage=5",
+      ]) {
+         expect(placed(line)).toEqual({ refused: "empty_storage" });
+         expect(fields(line).storage).toBeUndefined();
+      }
    });
 });
 
@@ -121,50 +145,5 @@ describe("notesDeclarePersist: a source's own `#@ persist`", () => {
       expect(notesDeclarePersist([])).toBe(false);
       expect(notesDeclarePersist(notes("# persist"))).toBe(false);
       expect(notesDeclarePersist(notes("#(materialize)"))).toBe(false);
-   });
-});
-
-describe("declaresOwnPersist: the fold's reading of one compiled source", () => {
-   const sourceWith = (annotation: () => unknown) =>
-      ({
-         get annotation() {
-            return annotation();
-         },
-      }) as unknown as PersistSource;
-
-   it("counts an unreadable or missing annotation as declaring", () => {
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => {
-               throw new Error("unreadable");
-            }),
-         ),
-      ).toBe(true);
-      expect(declaresOwnPersist(sourceWith(() => undefined))).toBe(true);
-      // A note the reader cannot place throws inside it: declaring.
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ preaggregate" }] })),
-         ),
-      ).toBe(true);
-   });
-
-   it("reads its own notes and block notes with the declaration reader", () => {
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ persist", at }] })),
-         ),
-      ).toBe(true);
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ blockNotes: [{ text: "#@ persist", at }] })),
-         ),
-      ).toBe(true);
-      expect(
-         declaresOwnPersist(
-            sourceWith(() => ({ notes: [{ text: "#@ preaggregate", at }] })),
-         ),
-      ).toBe(false);
-      expect(declaresOwnPersist(sourceWith(() => ({ notes: [] })))).toBe(false);
    });
 });

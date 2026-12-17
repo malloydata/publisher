@@ -12,8 +12,8 @@ type: order_summary__served is {
 
 source: raw_orders is duckdb.table('data/orders.csv')
 
-#@ persist name="order_summary"
-source: order_summary is duckdb.virtual('218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9')::order_summary__served extend {
+#(materialize) name="order_summary"
+source: order_summary is duckdb.virtual('fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9')::order_summary__served extend {
   private rename:
     total_revenue__stored is total_revenue
   dimension:

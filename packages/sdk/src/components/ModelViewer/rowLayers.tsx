@@ -8,6 +8,7 @@ import {
    IconGivens,
    IconLock,
    IconResult,
+   IconSql,
    IconValues,
 } from "./icons";
 import { SegmentIcons } from "./SegmentIcons";
@@ -21,6 +22,7 @@ export type RowLayer =
    | "result"
    | "fields"
    | "code"
+   | "sql"
    | "values"
    | "givens"
    | "access";
@@ -31,16 +33,19 @@ const LAYER_ORDER: ReadonlyArray<RowLayer> = [
    "givens",
    "fields",
    "code",
+   // After the Malloy: the SQL Publisher compiled it to.
+   "sql",
    "values",
    "access",
 ];
 
-/** Each layer's icon and word: a result's chart, the code brackets, the lock a
- *  governed thing carries. */
+/** Each layer's icon and word: a result's chart, the code brackets for the
+ *  Malloy, the database the SQL runs on, the lock a governed thing carries. */
 const LAYER_OPTIONS: Record<RowLayer, { icon: ReactNode; label: string }> = {
    result: { icon: <IconResult size={14} />, label: "Result" },
    fields: { icon: <IconFields size={14} />, label: "Fields" },
-   code: { icon: <IconCode size={14} />, label: "Code" },
+   code: { icon: <IconCode size={14} />, label: "Malloy" },
+   sql: { icon: <IconSql size={14} />, label: "SQL" },
    values: { icon: <IconValues size={14} />, label: "Values" },
    givens: { icon: <IconGivens size={14} />, label: "Givens" },
    access: { icon: <IconLock size={14} />, label: "Access" },

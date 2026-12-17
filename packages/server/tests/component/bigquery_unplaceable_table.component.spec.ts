@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A colocated table on BigQuery needs a dataset, which only a dotted `name=`
+ * A database table on BigQuery needs a dataset, which only a dotted `name=`
  * gives it: a rollup's own or its base's container, or a source's
  * dataset-qualified name. A valid declaration with none is refused at plan,
  * alone, on every mechanism (`#@ persist`, a persisted view, `#(materialize)`,
- * `#(preaggregate)` and `#@ preaggregate`), with the one refusal record:
+ * `#(rollup)`), with the one refusal record:
  * its mechanism's `*-not-built` warning and a `refusedSources` entry with the
  * reason `needs_qualified_name`. The package loads, the rest is planned, and
  * nothing reaches the warehouse: the check is the plan's.
@@ -44,6 +44,12 @@ function standInBigQuery(name: string, ran: string[]): Connection {
          return { rows: [], totalRows: 0 };
       },
    });
+   // The plan's container check reads the dataset's metadata through the
+   // client; answer it here (the dataset exists) rather than over the
+   // network, where a 404 for the stand-in project refuses every table.
+   Object.assign((connection as unknown as { bigQuery: object }).bigQuery, {
+      dataset: () => ({ getMetadata: async () => [{}] }),
+   });
    return connection;
 }
 
@@ -53,10 +59,11 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Colocated #@ persist: a bare name places nothing, a dotted one a dataset.
-#@ persist name="bare_t"
+// Database #(materialize) name= (and a bare #@ persist, its synonym): a bare name places
+// nothing, a dotted one a dataset.
+#(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
-#@ persist name="scratch.placed_t"
+#(materialize) name="scratch.placed_t"
 source: placed is ${rows(conn)} -> { group_by: k; aggregate: placed_total is n.sum() }
 #@ persist
 source: unnamed is ${rows(conn)} -> { group_by: k; aggregate: unnamed_total is n.sum() }
@@ -69,20 +76,20 @@ source: mz_placed is ${rows(conn, ", 1 AS one")}
 
 // Rollups: their own name= container, their base's, or none.
 source: facts is ${rows(conn, ", 2 AS two")} extend {
-  #(preaggregate) grain=["k"]
+  #(rollup) grain=["k"]
   measure: v2_none is n.sum()
-  #(preaggregate) grain=["k"] name="scratch.facts_rollup"
+  #(rollup) grain=["k"] name="scratch.facts_rollup"
   measure: v2_named is n.max()
-  #@ preaggregate grain="k"
+  #(rollup) grain=["k"]
   measure: v1_none is n.min()
 }
-#@ persist name="scratch.based_t"
+#(materialize) name="scratch.based_t"
 source: based is ${rows(conn, ", 3 AS three")} -> { select: * } extend {
-  #(preaggregate) grain=["k"]
+  #(rollup) grain=["k"]
   measure: inherits is n.sum()
 }
 
-// A persisted view, colocated, with no name.
+// A persisted view, database, with no name.
 source: viewed is ${rows(conn, ", 4 AS four")} extend {
   #@ persist
   view: by_k is { group_by: k; aggregate: vt is n.sum() }
@@ -98,12 +105,7 @@ afterEach(() => {
 });
 
 async function load(conn: string, connections: Map<string, Connection>) {
-   restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_PACKAGE_VERSIONING: "off",
-      },
-   }).restore;
+   restore = installSettings({ env: {} }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "bq-unplaceable-"));
    const dir = path.join(work, "pkg");
    writePackageFiles(
@@ -119,7 +121,7 @@ async function load(conn: string, connections: Map<string, Connection>) {
          .map((s) => s.name)
          .sort(),
       refused: Object.values(plan?.refusedSources ?? {})
-         .map((r) => [r.name, r.tier, r.reason])
+         .map((r) => [r.name, r.origin, r.reason])
          .sort(),
       warnings: (pkg.getPackageMetadata().warnings ?? [])
          .filter((w) => w.code?.endsWith("-not-built"))
@@ -129,7 +131,7 @@ async function load(conn: string, connections: Map<string, Connection>) {
    };
 }
 
-describe("a colocated BigQuery table with no dataset is refused at plan", () => {
+describe("a database BigQuery table with no dataset is refused at plan", () => {
    it("refuses each mechanism alone, with one record and reason, and plans the rest", async () => {
       const ran: string[] = [];
       const { planned, refused, warnings, messages } = await load(
@@ -146,14 +148,13 @@ describe("a colocated BigQuery table with no dataset is refused at plan", () => 
          expect(refusedNames).toContain(name);
       }
       // The view's build source, and `facts`'s one unplaced rollup (its
-      // `#(preaggregate)` and `#@ preaggregate` measures share a grain, so
-      // one table), which stays listed beside its refusal, as a refused
+      // `#(rollup)` measures share a grain, so one table), which stays listed beside its refusal, as a refused
       // rollup does.
       expect(refusedNames.filter((n) => n.startsWith("viewed"))).toHaveLength(
          1,
       );
       const refusedRollups = refused
-         .filter((r) => r[1] === "preaggregate")
+         .filter((r) => r[1] === "rollup")
          .map((r) => String(r[0]));
       expect(refusedRollups).toEqual([
          expect.stringMatching(/^facts__rollup__k__/),
@@ -169,16 +170,24 @@ describe("a colocated BigQuery table with no dataset is refused at plan", () => 
          expect.stringMatching(/^based__rollup__k__/),
          expect.stringMatching(/^facts__rollup__k__/),
       ]);
-      // Its mechanism's not-built warning, never an error.
+      // Its mechanism's not-built warning, never an error. `#@ persist` on
+      // a source is `#(materialize)`'s synonym, so `unnamed`'s is that route's.
       expect(new Set(warnings.map((w) => w[0]))).toEqual(
          new Set([
-            "persist-not-built",
             "materialize-not-built",
             "persist-view-not-built",
-            "preaggregate-not-built",
+            "rollup-not-built",
          ]),
       );
       expect(warnings.every((w) => w[2] === "warn")).toBe(true);
+      // Each source refused here warns for itself, `unnamed` included.
+      for (const subject of ["bare", "unnamed", "mz_bare"]) {
+         expect(warnings).toContainEqual([
+            "materialize-not-built",
+            subject,
+            "warn",
+         ]);
+      }
       expect(
          messages.some((m) => m?.includes("where a table needs a dataset")),
       ).toBe(true);

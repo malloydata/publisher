@@ -2,39 +2,34 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A materialized table past its source's own row-level gate under G3, with
- * the gated-sources switch off, adversarially, through the real package path
+ * A materialized table past its source's own row-level gate under G3,
+ * adversarially, through the real package path
  * (conformance/package_harness.ts): the plan's eligibility, the bind, the
- * router and `govern()`. Once per tier: a colocated `#(materialize)` table,
- * and a `storage=` table under `#(materialize)` and v1 `#@ persist` alike.
+ * router and `govern()`. Once per model: database `#(materialize)` tables,
+ * and `#(materialize)` and v1 `#@ persist` tables side by side.
  *
  * G3 serves a table past the entry point's own row-level gate because the
- * gate is re-applied when it is read. A maintainer-approved exception made
- * ahead of the question-14 review, for consistency: colocated and `storage=`
- * behave the same under a source's own row-level gate (an `#(access_filter)`
- * row filter, an `#(authorize)` lock, the two together, or a lock inherited
- * from a base). These specs pin that, and no further:
+ * gate is re-applied when it is read: a source's own row-level gate (an
+ * `#(access_filter)` row filter, an `#(authorize)` lock, the two together,
+ * or a lock inherited from a base). These specs pin that, and no further:
  *
  * - every caller, interleaved, gets exactly live's rows (or live's denial),
  *   from the served copy;
  * - the stored table holds every row, and its build SQL no gate value, so no
  *   build bakes one caller's rows;
  * - the gate cannot be read around: a caller's `rename:` or `except:` of the
- *   gate column, a raw read of the destination table, and a caller join are
+ *   gate column, a raw read of the stored table, and a caller join are
  *   answered exactly as live;
  * - what G3 does not admit stays refused and answers live: an inherited row
  *   filter, a joined gate, a given the build would substitute;
- * - an answer reading a G3 table beside one that is not answers live;
- * - removing the gate's re-proof denies the answer, removing the re-applied
- *   gate makes the per-caller check fail, and so does judging an answer by
- *   the exact-match tables alone (no `tablesReadForGates`).
+ * - removing the gate's re-proof denies the answer, and removing the
+ *   re-applied gate makes the per-caller check fail.
  */
 
-import { QueryMaterializer } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
-import { G3_COLOCATED_MODEL, G3_STORAGE_MODEL } from "./g3_models";
+import { G3_DATABASE_MODEL, G3_PERSIST_MODEL } from "./g3_models";
 import {
    freshLoadPool,
    type LoadedFixture,
@@ -66,7 +61,7 @@ function both(
    rest: Omit<Case, "name" | "malloy">,
 ): Case[] {
    return (["mz", "v1"] as const).map((prefix) => ({
-      name: `${prefix === "mz" ? "#(materialize)" : "#@ persist"} storage=: ${name}`,
+      name: `${prefix === "mz" ? "#(materialize)" : "#@ persist"}: ${name}`,
       malloy: query(prefix),
       ...rest,
    }));
@@ -89,15 +84,13 @@ interface Tier {
    checkPlan(fixture: LoadedFixture): void;
    /** Each stored table holds every row, whoever asks. */
    checkTables(fixture: LoadedFixture, loader: Loader): Promise<void>;
-   /** With the switch on: the query read from storage and the verdicts. */
-   switchOn: { malloy: string; liveOnly: boolean; verdicts: string[] };
-   /** The caller in the north region; the colocated model also reads STATUS. */
+   /** The caller in the north region; the database model also reads STATUS. */
    north: Givens;
 }
 
-const COLOCATED: Tier = {
-   label: "colocated #(materialize)",
-   model: G3_COLOCATED_MODEL,
+const DATABASE: Tier = {
+   label: "database #(materialize)",
+   model: G3_DATABASE_MODEL,
    cases: [
       {
          name: "the gated source",
@@ -153,7 +146,7 @@ const COLOCATED: Tier = {
          ...SERVED,
       },
       {
-         name: "a storage= table under its own gate, admitted as colocated (G3)",
+         name: "a second table under its own gate",
          malloy: "run: gated_sto -> { group_by: region; aggregate: n }",
          ...SERVED_ROWS,
       },
@@ -171,7 +164,6 @@ const COLOCATED: Tier = {
       "gated_pairs:serves",
       "locked:serves",
       "locked_rows:serves",
-      // G3 on the storage tier, on the same conditions.
       "gated_sto:serves",
       // An inherited gate, a joined gate, a given the build would
       // substitute: refused.
@@ -216,24 +208,9 @@ const COLOCATED: Tier = {
       expect(gated?.sql).toBeDefined();
       expect(gated?.sql).not.toMatch(/north|south|east|west/i);
    },
-   switchOn: {
-      malloy: "run: gated_sto -> { group_by: region; aggregate: n }",
-      liveOnly: false,
-      verdicts: [
-         "gated:serves",
-         "gated_inline:serves",
-         "gated_pairs:serves",
-         "locked:serves",
-         "locked_rows:serves",
-         "gated_sto:serves",
-         "gated_ext_tbl:live:refused",
-         "mat_joiner:live:refused",
-         "baked:live:refused",
-      ],
-   },
 };
 
-const STORAGE_GATED = [
+const PERSIST_GATED = [
    "mz_gated",
    "v1_gated",
    "mz_lock",
@@ -244,9 +221,9 @@ const STORAGE_GATED = [
    "v1_inh_lock",
 ];
 
-const STORAGE: Tier = {
-   label: "storage=",
-   model: G3_STORAGE_MODEL,
+const PERSIST: Tier = {
+   label: "#(materialize) and #@ persist",
+   model: G3_PERSIST_MODEL,
    cases: [
       ...both(
          "an #(access_filter) row filter",
@@ -279,7 +256,7 @@ const STORAGE: Tier = {
          (p) => `run: ${p}_mix -> { group_by: region; aggregate: n }`,
          SERVED_ROWS,
       ),
-      // Refused on this tier as on colocated: built nowhere, answered live.
+      // Refused: built nowhere, answered live.
       ...both(
          "a row filter inherited from its base, refused",
          (p) => `run: ${p}_inh_rows -> { group_by: region; aggregate: n }`,
@@ -290,23 +267,20 @@ const STORAGE: Tier = {
          (p) => `run: ${p}_baked -> { group_by: region; aggregate: n }`,
          LIVE,
       ),
-      // Refused itself; a query on it is answered live, as on colocated, but
-      // not from the joined gated table either: that table is in the
-      // destination, which the live source cannot join across connections
-      // (`CROSS_CONNECTION`), so live it is, not a gate difference.
+      // Refused itself (a joined gate); a query on it is answered from the
+      // joined gated table, exactly as live (the `join-bypass` warning).
       {
-         name: "#(materialize) storage=: a source joining a gated one, refused itself",
+         name: "#(materialize): a source joining a gated one, refused itself",
          malloy:
             "run: mz_joiner -> { group_by: g.region; aggregate: n_customers, g.n }",
-         via: "live",
+         via: "served_copy",
       },
-      // A G3 table beside a table G3 did not admit (an ungated storage=
-      // one): the answer stays live.
+      // A G3 table beside an ungated stored one: the answer is served.
       ...both(
-         "an answer reading the gated table and an ungated storage= table",
+         "an answer reading the gated table and an ungated stored table",
          (p) =>
             `run: ${p}_mix -> { group_by: c.segment, region; aggregate: n }`,
-         LIVE,
+         SERVED_ROWS,
       ),
       // A caller join into a gated source: Publisher does not enforce a
       // joined source's gate on the parent, live or served (the
@@ -329,27 +303,25 @@ const STORAGE: Tier = {
             malloy: `run: ${p}_gated extend { except: region } -> { aggregate: n }`,
          },
       ]),
-      ...["duckdb", "lake"].flatMap((connection) =>
-         ["g3s_mz", "g3s_v1"].flatMap((table) => [
-            {
-               name: `${connection}.table() on the destination table ${table}`,
-               malloy: `run: ${connection}.table('${table}') -> { group_by: region; aggregate: n is count() }`,
-            },
-            {
-               name: `${connection}.sql() on the destination table ${table}`,
-               malloy: `run: ${connection}.sql("SELECT * FROM ${table}") -> { group_by: region; aggregate: n is count() }`,
-            },
-         ]),
-      ),
+      ...["g3s_mz", "g3s_v1"].flatMap((table) => [
+         {
+            name: `duckdb.table() on the stored table ${table}`,
+            malloy: `run: duckdb.table('${table}') -> { group_by: region; aggregate: n is count() }`,
+         },
+         {
+            name: `duckdb.sql() on the stored table ${table}`,
+            malloy: `run: duckdb.sql("SELECT * FROM ${table}") -> { group_by: region; aggregate: n is count() }`,
+         },
+      ]),
    ],
-   servedFrom: "storage",
+   servedFrom: "database",
    north: { REGIONS: ["north"], ROLE: "admin" },
    verdicts: [
       "mz_gated:serves",
       "v1_gated:serves",
-      // A v1 extension inherits `#@ persist` and shares the table, its gate
-      // grafted through the extension as on colocated.
-      "v1_ext:serves",
+      // A v1 extension that only inherits `#@ persist` holds no table and has
+      // no verdict: it is served through its base's table, its gate grafted
+      // through the extension at read.
       "mz_lock:serves",
       "v1_lock:serves",
       "mz_lock_rows:serves",
@@ -360,34 +332,37 @@ const STORAGE: Tier = {
       "mz_mix:serves",
       "v1_mix:serves",
       // An inherited row filter, a joined gate, a given the build would
-      // substitute: refused as on colocated.
+      // substitute: refused.
       "mz_inh_rows:live:refused",
       "v1_inh_rows:live:refused",
       "mz_joiner:live:refused",
       "mz_baked:live:refused",
       "v1_baked:live:refused",
    ],
-   locked: STORAGE_GATED.filter((name) => /lock/.test(name)).map(
+   locked: PERSIST_GATED.filter((name) => /lock/.test(name)).map(
       (name) => `run: ${name} -> { group_by: region; aggregate: n }`,
    ),
    guarded: (cases) => cases.filter((c) => /_gated -> /.test(c.malloy)),
    checkPlan(fixture) {
       expect(
          fixture.built
-            .filter((b) => b.tier === "storage")
+            .filter((b) => b.tier === "database")
             .map((b) => b.name)
             .sort(),
-      ).toEqual([...STORAGE_GATED, "cust_sto", "mz_mix", "v1_mix"].sort());
+      ).toEqual([...PERSIST_GATED, "cust_sto", "mz_mix", "v1_mix"].sort());
    },
-   async checkTables(fixture, loader) {
+   async checkTables(fixture) {
+      const warehouse = (await fixture.pkg.getMalloyConnection("duckdb")) as {
+         runSQL(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
+      };
       const count = async (table: string) => {
-         const { rows } = await loader.lake.runSQL(
-            `SELECT COUNT(*) AS n, COUNT(DISTINCT region) AS regions FROM ${table}`,
+         const { rows } = await warehouse.runSQL(
+            `SELECT COUNT(*) AS n, COUNT(DISTINCT region) AS regions FROM "${table}"`,
          );
          return [Number(rows[0].n), Number(rows[0].regions)];
       };
       const plan = fixture.pkg.getBuildPlan()?.sources ?? {};
-      for (const name of STORAGE_GATED) {
+      for (const name of PERSIST_GATED) {
          const source = Object.values(plan).find((s) => s.name === name);
          expect(source?.sql).toBeDefined();
          // The build SQL names no caller's region nor role: the gate is not
@@ -399,28 +374,11 @@ const STORAGE: Tier = {
          expect(await count(table)).toEqual([48, 4]);
       }
    },
-   switchOn: {
-      malloy: "run: v1_gated -> { group_by: region; aggregate: n }",
-      liveOnly: true,
-      verdicts: [
-         "mz_inh_rows:live:refused",
-         "v1_inh_rows:live:refused",
-         "mz_joiner:live:refused",
-         "mz_baked:live:refused",
-         "v1_baked:live:refused",
-      ],
-   },
 };
 
 const EAST_WEST = { REGIONS: ["east", "west"], ROLE: "viewer" };
 const NO_GROUP = { REGIONS: [] as string[], ROLE: "admin" };
 const NOBODY = {};
-
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
 
 const key = (malloy: string, givens: object) =>
    `${malloy} ${JSON.stringify(givens)}`;
@@ -472,13 +430,13 @@ const filesOf = (model: string) => ({
    "m.malloy": model,
 });
 
-for (const tier of [COLOCATED, STORAGE]) {
+for (const tier of [DATABASE, PERSIST]) {
    const NORTH = tier.north;
    const CALLERS = [NORTH, EAST_WEST, NO_GROUP, NOBODY];
    /** Interleaved, then repeated, so a graft or cache shared across callers shows. */
    const ORDER = [NORTH, EAST_WEST, NO_GROUP, NOBODY, EAST_WEST, NORTH, NOBODY];
 
-   describe(`${tier.label} past its own row-level gate under G3 (gated sources off)`, () => {
+   describe(`${tier.label} past its own row-level gate under G3`, () => {
       let restore: () => void = () => {};
       let loader: Loader;
       let fixture: LoadedFixture;
@@ -491,7 +449,7 @@ for (const tier of [COLOCATED, STORAGE]) {
          ).governor;
 
       beforeAll(async () => {
-         restore = installSettings({ env: G3_ONLY }).restore;
+         restore = installSettings({ env: {} }).restore;
          // The plan (and its eligibility) is computed in a load worker, which
          // reads its settings at spawn.
          await freshLoadPool();
@@ -677,290 +635,13 @@ for (const tier of [COLOCATED, STORAGE]) {
                },
             );
          });
-
-         if (tier === STORAGE) {
-            describe("an answer reading the gated table and an ungated storage= table spelled another way", () => {
-               /** What the served copy answered with, each time it was asked. */
-               type Served = {
-                  tablesRead: { sourceName: string }[];
-                  gateTablesRead?: { sourceName: string }[];
-               };
-               /**
-                * Run `malloy` with the served copy's SQL also reading the
-                * ungated `g3s_cust` table, quoted unlike its bound path, so
-                * the served copy's exact match misses it. `dropJudged` drops
-                * the fail-closed read (`tablesReadForGates`), as if it were
-                * removed.
-                */
-               async function respelled(
-                  malloy: string,
-                  dropJudged: boolean,
-               ): Promise<{ outcome: Outcome; served: Served[] }> {
-                  const copy = (
-                     fixture.pkg.getModel("m.malloy") as unknown as {
-                        servedCopy: {
-                           loadQuery: (...args: unknown[]) => Promise<Served>;
-                        };
-                     }
-                  ).servedCopy;
-                  const loadQuery = copy.loadQuery;
-                  const served: Served[] = [];
-                  copy.loadQuery = async (...args) => {
-                     const answer = await loadQuery.apply(copy, args);
-                     served.push(answer);
-                     return dropJudged
-                        ? { ...answer, gateTablesRead: undefined }
-                        : answer;
-                  };
-                  const getSQL = QueryMaterializer.prototype.getSQL;
-                  const spy = spyOn(
-                     QueryMaterializer.prototype,
-                     "getSQL",
-                  ).mockImplementation(async function (
-                     this: QueryMaterializer,
-                     ...args: Parameters<typeof getSQL>
-                  ) {
-                     const sql = await getSQL.apply(this, args);
-                     return sql.replace(
-                        /( as base)/,
-                        "$1 LEFT JOIN (SELECT 1 AS one FROM lake.G3S_CUST LIMIT 0) AS g3s_probe ON TRUE",
-                     );
-                  });
-                  try {
-                     const outcome = await fixture.run(
-                        "m.malloy",
-                        malloy,
-                        NORTH as Givens,
-                     );
-                     return { outcome, served };
-                  } finally {
-                     copy.loadQuery = loadQuery;
-                     spy.mockRestore();
-                  }
-               }
-
-               for (const p of ["mz", "v1"] as const) {
-                  const malloy = `run: ${p}_mix -> { group_by: region; aggregate: n }`;
-                  it(`judges it to read both, and answers live (${p})`, async () => {
-                     const { outcome, served } = await respelled(malloy, false);
-                     const last = served.at(-1);
-                     expect(last?.tablesRead.map((b) => b.sourceName)).toEqual([
-                        `${p}_mix`,
-                     ]);
-                     expect(
-                        last?.gateTablesRead?.map((b) => b.sourceName).sort(),
-                     ).toEqual(["cust_sto", `${p}_mix`].sort());
-                     if ("error" in outcome) throw new Error(outcome.error);
-                     expect(outcome.answer.via ?? outcome.answer.servedBy).toBe(
-                        "live",
-                     );
-                     const l = live.get(key(malloy, NORTH))!;
-                     if ("error" in l) throw new Error(l.error);
-                     expect(
-                        rowDifference(l.answer.rows, outcome.answer.rows),
-                     ).toBeUndefined();
-                  });
-
-                  it(`without the fail-closed read, the per-caller check fails: it is served past the gate (${p})`, async () => {
-                     const { outcome } = await respelled(malloy, true);
-                     if ("error" in outcome) throw new Error(outcome.error);
-                     expect(() =>
-                        expectAsLive(
-                           tier,
-                           { name: "mixed", malloy, via: "live" },
-                           NORTH as Givens,
-                           live.get(key(malloy, NORTH))!,
-                           outcome,
-                        ),
-                     ).toThrow();
-                     expect(outcome.answer.via).toBe("served_copy");
-                  });
-               }
-            });
-         }
       });
    });
-
-   describe(`${tier.label}: the same package with the gated-sources switch on`, () => {
-      it("serves the same gates, the storage= table among them, and refuses the same", async () => {
-         const restore = installSettings({
-            env: { ...G3_ONLY, PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-         }).restore;
-         await freshLoadPool();
-         const loader = await loadFixture(filesOf(tier.model));
-         try {
-            const { malloy, liveOnly, verdicts } = tier.switchOn;
-            const liveOut = await loader.run(
-               "m.malloy",
-               malloy,
-               NORTH as Givens,
-            );
-            const fixture = await loader.bind();
-            expect(
-               fixture.verdicts
-                  .filter((v) => !liveOnly || v.includes(":live"))
-                  .sort(),
-            ).toEqual([...verdicts].sort());
-            const served = await fixture.run(
-               "m.malloy",
-               malloy,
-               NORTH as Givens,
-            );
-            if ("error" in served || "error" in liveOut) {
-               throw new Error("failed");
-            }
-            expect(served.answer.via).toBe("served_copy");
-            expect(served.answer.servedFrom).toBe("storage");
-            expect(
-               rowDifference(liveOut.answer.rows, served.answer.rows),
-            ).toBeUndefined();
-         } finally {
-            await loader.dispose();
-            restore();
-            await freshLoadPool();
-         }
-      }, 180_000);
-   });
 }
 
-describe("a served answer that names a storage= table beside a colocated one, spelled another way (G3, gated sources off)", () => {
-   // A gated colocated table and an ungated storage= table, both bound in
-   // the served copy. G3 admits an answer past the gate only when every
-   // table it reads is colocated.
-   const MIXED = `##! experimental { givens }
-import "raw.malloy"
-
-given: REGIONS :: string[]
-
-#(materialize) name="g3w_cust" storage="lake"
-source: cust_sto is customers_raw -> { select: id, segment } extend {
-  primary_key: id
-}
-
-#(access_filter) region in $REGIONS
-#(materialize) name="g3w_gated"
-source: gated_mix is orders_raw -> {
-  select: id, customer_id, region, amount
-} extend {
-  join_one: c is cust_sto on c.id = customer_id
-  measure: n is count()
-}
-`;
-   const CALLER: Givens = { REGIONS: ["north"] };
-   const QUERY = "run: gated_mix -> { group_by: region; aggregate: n }";
-   let restore: () => void = () => {};
-   let fixture: LoadedFixture;
-   let live: Outcome;
-
-   beforeAll(async () => {
-      restore = installSettings({ env: G3_ONLY }).restore;
-      await freshLoadPool();
-      const loader = await loadFixture(filesOf(MIXED));
-      live = await loader.run("m.malloy", QUERY, CALLER);
-      fixture = await loader.bind();
-   }, 120_000);
-   afterAll(async () => {
-      await fixture?.dispose();
-      restore();
-      await freshLoadPool();
-   });
-
-   /** What the served copy answered with, each time it was asked. */
-   type Served = {
-      tablesRead: { tier: string }[];
-      gateTablesRead?: { tier: string }[];
-   };
-   async function runRecording(respell: boolean): Promise<{
-      outcome: Outcome;
-      served: Served[];
-   }> {
-      const copy = (
-         fixture.pkg.getModel("m.malloy") as unknown as {
-            servedCopy: { loadQuery: (...args: unknown[]) => Promise<Served> };
-         }
-      ).servedCopy;
-      const loadQuery = copy.loadQuery;
-      const served: Served[] = [];
-      copy.loadQuery = async (...args) => {
-         const answer = await loadQuery.apply(copy, args);
-         served.push(answer);
-         return answer;
-      };
-      const getSQL = QueryMaterializer.prototype.getSQL;
-      // The served copy's SQL also reads the storage table, quoted
-      // differently from the bound `"lake"."g3w_cust"`. Only the quoting
-      // defeats the served copy's exact match (sqlTableReads ignores case).
-      const respelled = respell
-         ? spyOn(QueryMaterializer.prototype, "getSQL").mockImplementation(
-              async function (
-                 this: QueryMaterializer,
-                 ...args: Parameters<typeof getSQL>
-              ) {
-                 const sql = await getSQL.apply(this, args);
-                 return sql.replace(
-                    /FROM "g3w_gated" as base/,
-                    'FROM "g3w_gated" as base LEFT JOIN (SELECT 1 AS one FROM "lake".g3w_cust LIMIT 0) AS g3w_probe ON TRUE',
-                 );
-              },
-           )
-         : undefined;
-      try {
-         const outcome = await fixture.run("m.malloy", QUERY, CALLER);
-         return { outcome, served };
-      } finally {
-         copy.loadQuery = loadQuery;
-         respelled?.mockRestore();
-      }
-   }
-
-   it("binds both tables", () => {
-      expect([...fixture.verdicts].sort()).toEqual([
-         "cust_sto:serves",
-         "gated_mix:serves",
-      ]);
-   });
-
-   it("baseline: a colocated-only answer is served from the copy past its gate", async () => {
-      const { outcome, served } = await runRecording(false);
-      if ("error" in outcome || "error" in live) throw new Error("failed");
-      expect(outcome.answer.via).toBe("served_copy");
-      expect(
-         rowDifference(live.answer.rows, outcome.answer.rows),
-      ).toBeUndefined();
-      expect(served.at(-1)?.gateTablesRead?.map((b) => b.tier)).toEqual([
-         "colocated",
-      ]);
-   });
-
-   it("judges the answer to read the storage table too, and answers live, not from the copy past its gate", async () => {
-      const { outcome, served } = await runRecording(true);
-      // The served copy's exact match finds the colocated table alone…
-      expect(served.at(-1)?.tablesRead.map((b) => b.tier)).toEqual([
-         "colocated",
-      ]);
-      // …and the gate judgement sees the storage binding beside it.
-      expect(
-         served
-            .at(-1)
-            ?.gateTablesRead?.map((b) => b.tier)
-            .sort(),
-      ).toEqual(["colocated", "storage"]);
-      // So the router keeps it off G3: answered exactly as live.
-      if ("error" in live) throw new Error(live.error);
-      if ("error" in outcome) throw new Error(outcome.error);
-      expect(outcome.answer.via ?? outcome.answer.servedBy).toBe("live");
-      expect(
-         rowDifference(live.answer.rows, outcome.answer.rows),
-      ).toBeUndefined();
-   });
-});
-
-describe("a persisted view or query over a gated source, the same on both tiers", () => {
-   // Its own leg reads it past the gate only with the gated-sources switch
-   // on (the view leg; the query leg never). Off, neither tier builds the
-   // view; on, the colocated view is built as before and the storage= view
-   // stays refused. A persisted query that reaches a gate is never planned,
-   // whatever the switch (persisted_query.component.spec.ts): answered live.
+describe("a persisted view or query over a gated source", () => {
+   // Neither is built. A persisted query that reaches a gate is never
+   // planned (persisted_query.component.spec.ts): answered live.
    const VIEWS = `##! experimental { givens persistence }
 import "raw.malloy"
 
@@ -969,95 +650,70 @@ given: REGIONS :: string[]
 #(access_filter) region in $REGIONS
 source: g_orders is orders_raw extend {
   measure: n is count()
-  #@ persist name="g3v_col"
+  #(materialize) name="g3v_col"
   view: by_region_col is { group_by: region; aggregate: n }
-  #@ persist name="g3v_sto" storage="lake"
-  view: by_region_sto is { group_by: region, status; aggregate: n }
 }
 
-#@ persist name="g3q_col"
+#(materialize) name="g3q_col"
 query: q_col is g_orders -> { group_by: region; aggregate: c is count() }
 `;
-   const QUERIES = [
-      "run: g_orders -> by_region_col",
-      "run: g_orders -> by_region_sto",
-      "run: q_col",
-   ];
+   const QUERIES = ["run: g_orders -> by_region_col", "run: q_col"];
    const CALLERS_V: Givens[] = [
       { REGIONS: ["north"] },
       { REGIONS: ["east", "west"] },
    ];
 
-   for (const gated of [false, true]) {
-      it(`gated sources ${gated ? "on" : "off"}: ${gated ? "the colocated view is built, the storage= view refused" : "no view is built on either tier"}, and every caller gets live's rows`, async () => {
-         const restore = installSettings({
-            env: {
-               ...G3_ONLY,
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: String(gated),
-            },
-         }).restore;
-         await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": VIEWS,
-         });
-         try {
-            const live = new Map<string, Outcome>();
-            for (const q of QUERIES) {
-               for (const [i, g] of CALLERS_V.entries()) {
-                  live.set(`${q}#${i}`, await loader.run("m.malloy", q, g));
-               }
+   it("no view is built, and every caller gets live's rows", async () => {
+      const restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      const loader = await loadFixture({
+         ...DATA_FILES,
+         "raw.malloy": RAW_MODEL,
+         "m.malloy": VIEWS,
+      });
+      try {
+         const live = new Map<string, Outcome>();
+         for (const q of QUERIES) {
+            for (const [i, g] of CALLERS_V.entries()) {
+               live.set(`${q}#${i}`, await loader.run("m.malloy", q, g));
             }
-            const fixture = await loader.bind();
-            const built = fixture.built.map((b) => b.name).sort();
-            expect(built).toEqual(
-               gated ? ["g_orders__by_region_col__view"] : [],
-            );
-            const refusals = (fixture.pkg.getBuildPlan()?.refusedSources ??
-               {}) as Record<
-               string,
-               { name: string; tier: string; reason?: string }
-            >;
-            expect(
-               Object.values(refusals)
-                  .map((r) => `${r.name}:${r.tier}:${r.reason}`)
-                  .sort(),
-            ).toEqual(
-               (gated
-                  ? [
-                       "g_orders__by_region_sto__view:storage:access_filter",
-                       "q_col__query:colocated:access_filter",
-                    ]
-                  : [
-                       "g_orders__by_region_col__view:colocated:access_filter",
-                       "g_orders__by_region_sto__view:storage:access_filter",
-                       "q_col__query:colocated:access_filter",
-                    ]
-               ).sort(),
-            );
-            for (const q of QUERIES) {
-               for (const [i, g] of CALLERS_V.entries()) {
-                  const l = live.get(`${q}#${i}`)!;
-                  const served = await fixture.run("m.malloy", q, g);
-                  if ("error" in l) throw new Error(l.error);
-                  if ("error" in served) throw new Error(served.error);
-                  expect(
-                     rowDifference(l.answer.rows, served.answer.rows),
-                  ).toBeUndefined();
-                  // Only the colocated view, with the switch on, is read past
-                  // the gate.
-                  expect([q, served.answer.servedBy]).toEqual([
-                     q,
-                     gated && q.endsWith("by_region_col") ? "view" : "live",
-                  ]);
-               }
-            }
-         } finally {
-            await loader.dispose();
-            restore();
-            await freshLoadPool();
          }
-      }, 180_000);
-   }
+         const fixture = await loader.bind();
+         const built = fixture.built.map((b) => b.name).sort();
+         expect(built).toEqual([]);
+         const refusals = (fixture.pkg.getBuildPlan()?.refusedSources ??
+            {}) as Record<
+            string,
+            { name: string; tier: string; reason?: string }
+         >;
+         expect(
+            Object.values(refusals)
+               .map((r) => `${r.name}:${r.tier}:${r.reason}`)
+               .sort(),
+         ).toEqual(
+            [
+               "g_orders__by_region_col__view:database:access_filter",
+               "q_col__query:database:access_filter",
+            ].sort(),
+         );
+         for (const q of QUERIES) {
+            for (const [i, g] of CALLERS_V.entries()) {
+               const l = live.get(`${q}#${i}`)!;
+               const served = await fixture.run("m.malloy", q, g);
+               if ("error" in l) throw new Error(l.error);
+               if ("error" in served) throw new Error(served.error);
+               expect(
+                  rowDifference(l.answer.rows, served.answer.rows),
+               ).toBeUndefined();
+               expect([q, served.answer.servedBy]).toEqual([q, "live"]);
+            }
+         }
+      } finally {
+         await loader.dispose();
+         restore();
+         await freshLoadPool();
+      }
+   }, 180_000);
 });

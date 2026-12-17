@@ -22,7 +22,8 @@ import {
 import * as Malloy from "@malloydata/malloy-interfaces";
 import {
    annotationTexts,
-   modelAnnotations,
+   isOwnDocument,
+   modelNoteTexts,
    notePositionKey,
    ownLevelNotes,
    ownLevelNoteTexts,
@@ -43,13 +44,14 @@ import {
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
 } from "./authorize_routes";
-import { modelInfoOf } from "./model_info";
+import { sourceInfoOf } from "./model_info";
 import {
-   parseFilters,
+   parseFilterNotes,
+   servedFilters,
    sourceFilterNotes,
    type FilterDefinition,
 } from "./filter";
-import { gateExprsForRoute } from "./gate_registry_walk";
+import { gateGroupsForRoute } from "./gate_registry_walk";
 import { derivedStructsReachable } from "./governance/ir/source_graph";
 
 /** A `#(filter)` definition enriched with the dimension's Malloy type. */
@@ -179,20 +181,13 @@ function considerNoteOwner(
  * The `SourceInfo` for every source THIS model can resolve: `modelDef.contents`,
  * its own declarations plus exactly the names its imports selected (the same
  * set as Malloy's `Model.explores`). Not every source of each imported file,
- * which would report names that resolve nowhere here.
- *
- * `modelDefToModelInfo` emits only `exports`, and imported names are stored
- * `exported: false`, so `exports` is widened for the call
- * (`sourceDefToSourceInfo` is not exported).
+ * which would report names that resolve nowhere here, and not its named
+ * queries, which the model's `queries` lists.
  */
 export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
-   const names = Object.keys(modelDef.contents).filter((name) =>
-      isSourceDef(modelDef.contents[name]),
-   );
-   const exports = [...new Set([...modelDef.exports, ...names])];
-   return modelInfoOf({ ...modelDef, exports }).entries.filter(
-      (entry) => entry.kind === "source",
-   ) as Malloy.SourceInfo[];
+   return Object.entries(modelDef.contents)
+      .filter(([, entry]) => isSourceDef(entry))
+      .map(([name]) => sourceInfoOf(modelDef, name));
 }
 
 /**
@@ -200,11 +195,14 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * authorize gates.
  *
  * Filters: the `annotations.inherits` chain is collected child-first then
- * reversed, so `parseFilters`' last-wins dedup lets a child override its
- * base. A filter parse error goes to `onParseError` and extraction
- * continues. The filter walk reads `blockNotes` only, so a block-form
- * `#(filter) ... required` is dropped; reading both note keys would start
- * rejecting requests live models serve, so that is a known limitation.
+ * reversed, so `parseFilterNotes`' last-wins dedup lets a child override its
+ * base. A malformed note goes to `onParseError` and is dropped alone; the
+ * source keeps its well-formed filters, and a malformed `required` note
+ * makes the source refuse its queries. The filter walk reads `blockNotes`
+ * only, so a `#(filter)` Malloy files under `notes` is not applied; reading
+ * both note keys would start rejecting requests live models serve, so that
+ * is a known limitation, and the package carries a `filter-invalid`
+ * warning for each such note.
  *
  * Authorize: per route, the source's own gate, else the nearest ancestor's
  * via {@link effectiveAncestorGateExprs}. An extension that declares its own
@@ -224,11 +222,16 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * `assertNoMisplacedAuthorizeAnnotations`). An unannotated join of a gated
  * source carries Malloy's by-reference copy of that source's gate note,
  * which is not misplaced; see the join handling in the field loop.
+ *
+ * `modelNotes` are the model's `##` note texts at every level of its import
+ * lineage: pass `Model.modelAnnotations.texts()` where a compiled `Model` is
+ * in hand. Omitted, they are folded from `modelDef` ({@link modelNoteTexts}).
  */
 export function extractSourcesFromModelDef(
    modelDef: ModelDef,
    givens: unknown,
    onParseError?: (sourceName: string, err: unknown) => void,
+   modelNotes: readonly string[] = modelNoteTexts(modelDef),
 ): {
    sources: ExtractedSource[];
    filterMap: Map<string, FilterDefinition[]>;
@@ -364,18 +367,11 @@ export function extractSourcesFromModelDef(
          ),
       );
    }
-   // The model's `##` notes, folded across imports as the `##(authorize)`
-   // refusal below reads them.
-   {
-      const folded = modelAnnotations(modelDef);
-      nearMissAuthorize.push(
-         ...collectAuthorizeNearMissesAllRoutes(
-            [...(folded.notes ?? []), ...(folded.blockNotes ?? [])].map(
-               (note) => note.text,
-            ),
-         ),
-      );
-   }
+   // The model's `##` notes at every level of its import lineage, as the
+   // `##(authorize)` refusal below reads them.
+   nearMissAuthorize.push(
+      ...collectAuthorizeNearMissesAllRoutes([...modelNotes]),
+   );
    assertNoAuthorizeNearMisses(nearMissAuthorize);
 
    // See the return type's docs for these two maps.
@@ -383,11 +379,11 @@ export function extractSourcesFromModelDef(
    const attributedAuthorizeOwnNotes: AuthorizeOwnNotesMap = new Map();
 
    // Nothing reads a model's own notes for authorize, so a `##(authorize)` is
-   // always a misplacement. Folded across imports so one in an imported file
-   // is refused too. At most one finding: a `"file"` finding has no name to
-   // tell two apart.
+   // always a misplacement. Every level of the import lineage is read, so one
+   // in an imported file is refused too, whatever `##` notes the importer has.
+   // At most one finding: a `"file"` finding has no name to tell two apart.
    {
-      const fileNoteTexts = ownLevelNoteTexts(modelAnnotations(modelDef));
+      const fileNoteTexts = [...modelNotes];
       if (containsAuthorizeAnnotationTag(fileNoteTexts)) {
          misplacedAuthorize.push({
             kind: "file",
@@ -412,9 +408,19 @@ export function extractSourcesFromModelDef(
          let filters: ExtractedFilter[] | undefined;
          if (allAnnotations.length > 0) {
             try {
-               const parsed = parseFilters(allAnnotations);
+               // One malformed note is dropped alone; the well-formed notes
+               // beside it still apply, and a malformed required one makes
+               // the source refuse its queries (see servedFilters).
+               const notes = parseFilterNotes(allAnnotations);
+               for (const note of notes.invalid) {
+                  onParseError?.(sourceName, new Error(note.message));
+               }
+               const served = servedFilters(notes);
+               if (served.length > 0) {
+                  filterMap.set(sourceName, served);
+               }
+               const parsed = notes.filters;
                if (parsed.length > 0) {
-                  filterMap.set(sourceName, parsed);
                   const fields = struct.fields;
                   filters = parsed.map((f) => {
                      const field = fields.find(
@@ -449,11 +455,16 @@ export function extractSourcesFromModelDef(
             ownNotesByRoute.set(route, notesForRoute);
             // The gate itself is still read by text below: it genuinely
             // applies to an inheriting entry point; only the diagnostic
-            // signal uses attribution.
+            // signal uses attribution. A note written in another file was
+            // validated by that file's own load; here it is inherited, so a
+            // gate this model's scope cannot compile (a given the import
+            // renamed) denies this entry point instead of failing the load.
             attributedOwnNotesByRoute.set(
                route,
                notesForRoute.filter(
-                  (note) => authorizeNoteDeclaredBy.get(note) === struct,
+                  (note) =>
+                     authorizeNoteDeclaredBy.get(note) === struct &&
+                     isOwnDocument(modelDef, note.at.url),
                ),
             );
          }
@@ -469,15 +480,22 @@ export function extractSourcesFromModelDef(
          // Per route, so each wire field reports only its own route.
          const routeGroupsByRoute = new Map<string, string[][]>();
          for (const route of CANONICAL_AUTHORIZE_ROUTES) {
-            const groupsForRoute = gateExprsForRoute(
+            const groupsForRoute = gateGroupsForRoute(
                struct as SourceDef,
                modelDef,
                route,
             );
-            for (const exprs of groupsForRoute) {
-               groupsForSource.push({ route, exprs });
+            for (const { exprs, fromBase } of groupsForRoute) {
+               groupsForSource.push({
+                  route,
+                  exprs,
+                  ...(fromBase ? { fromBase: true as const } : {}),
+               });
             }
-            routeGroupsByRoute.set(route, groupsForRoute);
+            routeGroupsByRoute.set(
+               route,
+               groupsForRoute.map((g) => g.exprs),
+            );
          }
          if (groupsForSource.length > 0) {
             authorizeMap.set(sourceName, groupsForSource);

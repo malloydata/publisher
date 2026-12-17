@@ -1,0 +1,61 @@
+{
+  "extracts": [
+    {
+      "target": "credible.two_stage",
+      "targetKind": "source",
+      "queryName": "two_stage",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "customers",
+          "type": "number"
+        },
+        {
+          "name": "t2",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the second stage's columns",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "c": "6n",
+            "t": 885
+          },
+          {
+            "region": "north",
+            "c": "8n",
+            "t": 1316
+          },
+          {
+            "region": "south",
+            "c": "8n",
+            "t": 1257.5
+          },
+          {
+            "region": "west",
+            "c": "7n",
+            "t": 1112.5
+          },
+          {
+            "region": null,
+            "c": "4n",
+            "t": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

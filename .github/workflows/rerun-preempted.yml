@@ -1,0 +1,150 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Reruns, once, the failed jobs of a run that lost a runner. `credible-ubuntu-24.04` is spot capacity,
+# so a reclaimed machine fails its job with no fault in the code; without this the run stays red until
+# someone reruns it by hand.
+#
+# A lost runner concludes the job `failure` with the annotation "The operation was canceled.", "A task
+# was canceled." or, when the shutdown interrupted a step, "Process completed with exit code 130." (the
+# step's SIGINT). A cancellation by a person or by `concurrency` concludes `cancelled`, so it never
+# matches. A timeout also ends "The operation was canceled.", after "exceeded the maximum execution
+# time", which tells it apart. The run is rerun only when every failed job lost its runner, or is a gate
+# that failed because a job it gathers did: a run with a test failure or a timeout in it stays red, so
+# neither gets a second try along with the lost job. Only a first attempt is rerun (a gate run's second
+# too, below), so a run that keeps failing is not retried forever.
+#
+# A pull request's run is rerun only while its commit is still the pull request's head. A newer push has
+# its own run in the same concurrency group, and rerunning the older one would cancel it.
+#
+# The release gates (release-gates.yml) run on GitHub's macOS runners, whose capacity is scarce: a macOS
+# job that waits too long is cancelled, "The job was not acquired by Runner of type hosted", with no test
+# run, and its roll-up then fails the run. That cancelled job counts as a lost runner too; any other
+# cancelled job (a person, `concurrency`) stops the rerun, as a failure does. A gate run is
+# rerun only while no other gate run on its branch is queued or running: that one tests a newer commit,
+# and a rerun would wait in the same concurrency group and could push it out. Capacity can stay short for
+# half an hour, so a gate run gets a second rerun; every other workflow gets one.
+#
+# It calls the GitHub API and nothing else: no checkout, so the write token never meets a pull
+# request's code, a fork's included. It runs on GitHub's runners for the same reason.
+
+name: Rerun preempted jobs
+
+on:
+  workflow_run:
+    # Every workflow with a job on `credible-ubuntu-24.04`, by its `name:`, so a rename there must change
+    # here.
+    workflows:
+      - build
+      - App Playwright E2E
+      - Security Scan
+      - Image Scan
+      - skills
+      - hammer-nightly
+      # The release gates: a macOS job GitHub found no runner for. A trigger names a workflow by its
+      # `name:` only; the job's `if:` and IS_GATE below hold it to the gate's path in this repository.
+      - Release gates
+    types: [completed]
+
+permissions:
+  # `gh run rerun`.
+  actions: write
+  # The failed jobs' annotations.
+  checks: read
+  # The pull request's current head.
+  pull-requests: read
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && (github.event.workflow_run.run_attempt == 1
+        || (github.event.workflow_run.path == '.github/workflows/release-gates.yml'
+          && github.event.workflow_run.repository.full_name == github.repository
+          && github.event.workflow_run.head_repository.full_name == github.repository
+          && github.event.workflow_run.run_attempt == 2))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun the failed jobs once if a runner was lost
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          # The release gates, by path and in this repository, not by a name any workflow could take.
+          IS_GATE: >-
+            ${{ github.event.workflow_run.path == '.github/workflows/release-gates.yml'
+              && github.event.workflow_run.repository.full_name == github.repository
+              && github.event.workflow_run.head_repository.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          # Every job that did not pass. A job GitHub found no runner for concludes `cancelled`.
+          failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id)\t\(.conclusion)\t\(.name)"')
+          lost="" other=""
+          while IFS=$'\t' read -r job conclusion name; do
+            [ -n "$job" ] || continue
+            msgs=$(gh api "repos/$REPO/check-runs/$job/annotations?per_page=100" --jq '.[].message') || msgs=""
+            if [ "$conclusion" = "cancelled" ]; then
+              # One that never got a runner. Any other cancellation (a person, `concurrency`) stops the
+              # rerun, like a failure.
+              if grep -q 'was not acquired by Runner' <<<"$msgs"; then
+                lost="$lost $name"
+              else
+                other="$other $name"
+              fi
+            elif [ "$conclusion" != "failure" ]; then
+              other="$other $name"
+            elif grep -q 'exceeded the maximum execution time' <<<"$msgs"; then
+              other="$other $name"
+            elif grep -qE 'The operation was canceled\.|A task was canceled\.|exit code 130\.' <<<"$msgs"; then
+              lost="$lost $name"
+            elif [ "$name" = "Cross Platform Tests / Platform: (ubuntu-latest)" ] \
+              || [ "$name" = "Playwright (packages/app)" ] \
+              || [ "$name" = "Gate (macOS, Windows) / Platform: (macOS, Windows)" ]; then
+              # A gate over sharded jobs (cross-platform-tests.yml's Linux gate, app-playwright.yml's
+              # roll-up, the release gates' macOS and Windows roll-up), which fails when a shard does:
+              # the shards decide. By job name, so a rename there must change here.
+              :
+            else
+              other="$other $name"
+            fi
+          done <<<"$failed"
+          if [ -z "$lost" ] || [ -n "$other" ]; then
+            echo "Leaving $RUN_URL as it is. Lost a runner:${lost:- none}. Failed otherwise:${other:- none}."
+            exit 0
+          fi
+
+          # A merge queue run is not worth rerunning: a failed required gate has
+          # already dropped its pull request from the queue, and its
+          # gh-readonly-queue branch is gone. The author queues it again.
+          if [ "$EVENT" = "merge_group" ]; then
+            echo "Leaving $RUN_URL as it is: a merge queue run; its pull request left the queue when the gate failed, so queue it again."
+            exit 0
+          fi
+
+          if [ "$EVENT" = "pull_request" ]; then
+            current=$(gh api "repos/$REPO/pulls?state=open&head=$HEAD_OWNER:$HEAD_BRANCH" --jq '.[0].head.sha // ""')
+            if [ "$current" != "$HEAD_SHA" ]; then
+              echo "Leaving $RUN_URL as it is: its pull request has moved on (head ${current:-closed})."
+              exit 0
+            fi
+          fi
+
+          if [ "$IS_GATE" = "true" ]; then
+            newer=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
+            if [ "$newer" != "0" ]; then
+              echo "Leaving $RUN_URL as it is: another gate run on $HEAD_BRANCH is queued or running, and tests a newer commit."
+              exit 0
+            fi
+          fi
+
+          echo "::notice::Rerunning the failed jobs of $RUN_URL:$lost lost their runner."
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed

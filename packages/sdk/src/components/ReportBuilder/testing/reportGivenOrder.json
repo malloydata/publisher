@@ -4,7 +4,7 @@
    "cases": [
       {
          "name": "the model's read first, then each tile's bindings",
-         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=grid tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: subject ~ $SUBJECT; where: recall_date ~ $SINCE }\n  view: subject_tile is by_subject\n}\n",
+         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=\"grid\" tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: subject ~ $SUBJECT; where: recall_date ~ $SINCE }\n  view: subject_tile is by_subject\n}\n",
          "tiles": {
             "recalls_tiles -> year_tile": ["MANUFACTURER", "SUBJECT", "SINCE"],
             "recalls_tiles -> subject_tile": ["MANUFACTURER"]
@@ -13,7 +13,7 @@
       },
       {
          "name": "a binding on the second tile follows the first tile's reads",
-         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=grid tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE }\n  view: subject_tile is by_subject + { where: subject ~ $SUBJECT }\n}\n",
+         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=\"grid\" tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE }\n  view: subject_tile is by_subject + { where: subject ~ $SUBJECT }\n}\n",
          "tiles": {
             "recalls_tiles -> year_tile": ["MANUFACTURER", "SINCE"],
             "recalls_tiles -> subject_tile": ["MANUFACTURER", "SUBJECT"]
@@ -22,7 +22,7 @@
       },
       {
          "name": "a tile's bindings in the order it binds them, not declaration order",
-         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=grid tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE; where: subject ~ $SUBJECT }\n  view: subject_tile is by_subject\n}\n",
+         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=\"grid\" tiles=[\"recalls_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: recalls_tiles is recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE; where: subject ~ $SUBJECT }\n  view: subject_tile is by_subject\n}\n",
          "tiles": {
             "recalls_tiles -> year_tile": ["MANUFACTURER", "SINCE", "SUBJECT"],
             "recalls_tiles -> subject_tile": ["MANUFACTURER"]
@@ -31,7 +31,7 @@
       },
       {
          "name": "a model given only a later tile reads comes after an earlier tile's binding",
-         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=grid tiles=[\"all_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: all_tiles is all_recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE }\n}\n\nsource: recalls_tiles is recalls extend {\n  view: subject_tile is by_subject + { where: subject ~ $SUBJECT }\n}\n",
+         "report": "##! experimental.givens\nimport \"recalls.malloy\"\n\ngiven:\n  SUBJECT :: filter<string> is f''\n  SINCE :: filter<date> is f''\n\n## artifact { layout=\"grid\" tiles=[\"all_tiles -> year_tile\", \"recalls_tiles -> subject_tile\"] }\nsource: all_tiles is all_recalls extend {\n  view: year_tile is by_year + { where: recall_date ~ $SINCE }\n}\n\nsource: recalls_tiles is recalls extend {\n  view: subject_tile is by_subject + { where: subject ~ $SUBJECT }\n}\n",
          "tiles": {
             "all_tiles -> year_tile": ["SINCE"],
             "recalls_tiles -> subject_tile": ["MANUFACTURER", "SUBJECT"]

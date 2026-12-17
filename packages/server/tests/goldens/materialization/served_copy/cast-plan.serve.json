@@ -19,7 +19,7 @@
         ]
       ],
       "query": "a faithful cast: a boolean from an integer",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     },
     {
@@ -40,7 +40,7 @@
         ]
       ],
       "query": "a faithful cast: a date from a timestamp",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     },
     {
@@ -61,7 +61,7 @@
         ]
       ],
       "query": "a faithful cast: a date from an instant",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     },
     {
@@ -124,7 +124,7 @@
         ]
       ],
       "query": "a big integer, persisted",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     },
     {
@@ -167,7 +167,7 @@
         ]
       ],
       "query": "a query reading no cast column",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     }
   ]

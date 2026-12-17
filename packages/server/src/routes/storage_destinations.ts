@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * DEPRECATED: the main API's storage-destination routes, the table listing, drop
- * and file cleanup an orchestrator's garbage collection used. The admin API's
+ * DEPRECATED: the main API's storage-destination routes, the table listing and
+ * file cleanup an orchestrator's garbage collection used. The admin API's
  * catalog resources replace them (admin-api-doc.yaml: GET and DELETE
  * `/catalogs/{c}/schemas/{s}/tables[/{t}]`, and DELETE `/catalogs/{c}/snapshots`).
  * Every response carries `Deprecation: true`. Removing them is deleting this
@@ -32,19 +32,6 @@ export function registerStorageDestinationRoutes(
             req.params.schemaName,
          ),
       ),
-   );
-   app.delete(
-      `${destination}/schemas/:schemaName/tables/:tableName`,
-      ...before,
-      apiRoute(async (req, res) => {
-         await controller.dropTable(
-            req.params.environmentName,
-            req.params.destinationName,
-            req.params.schemaName,
-            req.params.tableName,
-         );
-         res.status(204).send();
-      }),
    );
    app.post(
       `${destination}/fileCleanups`,

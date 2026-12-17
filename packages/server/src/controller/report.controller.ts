@@ -1,18 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
    BadRequestError,
    CompileRefusedError,
-   DashboardNotFoundError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    InstalledFromLocationError,
    InvalidModelPathError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
+   ReportNotFoundError,
    WriteConflictError,
    WriteRollbackFailedError,
    WriteRolledBackError,
@@ -30,6 +32,10 @@ import {
    readReportTagOfText,
    reportWritePathProblem,
 } from "../service/report";
+import {
+   annotationLimitProblem,
+   assertAnnotationsWithinLimits,
+} from "../service/annotation_size";
 import { formatProblem } from "../service/query_text";
 import type {
    ConfigFreezeReader,
@@ -42,6 +48,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { NO_MODEL_READ_PARTS } from "../service/model";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -80,7 +87,7 @@ class ReportWriteRefusedError extends BadRequestError {
  * error's type rather than set at each throw site, so a new branch cannot be
  * forgotten. Every refusal shares outcome `refused` (nothing was written).
  */
-function outcomeOf(error: Error): {
+export function reportWriteOutcomeOf(error: Error): {
    outcome: ReportWriteOutcome;
    reason: ReportWriteReason;
 } {
@@ -90,11 +97,20 @@ function outcomeOf(error: Error): {
       return { outcome: "compile_failed", reason: "compile_failed" };
    if (error instanceof WriteRollbackFailedError)
       return { outcome: "rollback_failed", reason: "reload_failed" };
-   if (error instanceof WriteRolledBackError)
+   // A reload that ran out of time after the write is rolled back too, and
+   // answers 504. One that ran out before anything was written (a cold
+   // package's first load) rolled nothing back.
+   if (
+      error instanceof WriteRolledBackError ||
+      (error instanceof PackageLoadTimeoutError &&
+         error.rolledBack !== undefined)
+   )
       return { outcome: "rolled_back", reason: "reload_failed" };
    const reason: ReportWriteReason =
-      error instanceof InstalledFromLocationError
-         ? "installed_from_location"
+      error instanceof InstalledFromLocationError ||
+      (error instanceof PackageVersionError &&
+         error.reason === "PACKAGE_IS_VERSIONED")
+         ? "versioned"
          : error instanceof ReportWriteRefusedError
            ? error.reason
            : error instanceof InvalidModelPathError
@@ -160,7 +176,7 @@ export class ReportController {
             ? await p.getReport(reportPath)
             : undefined;
       if (!report) {
-         throw new DashboardNotFoundError(
+         throw new ReportNotFoundError(
             `Report ${reportPath} does not exist in package ${packageName}`,
          );
       }
@@ -194,7 +210,8 @@ export class ReportController {
          typeof modelPath === "string" &&
          typeof body?.source === "string" &&
          !this.environmentStore.publisherConfigIsFrozen &&
-         reportWritePathProblem(modelPath) === undefined
+         reportWritePathProblem(modelPath) === undefined &&
+         annotationLimitProblem([body.source]) === undefined
             ? readReportTagOfText(body.source)
             : undefined;
       const layout: ReportLayout =
@@ -215,7 +232,7 @@ export class ReportController {
          );
          return result;
       } catch (error) {
-         const { outcome, reason } = outcomeOf(error as Error);
+         const { outcome, reason } = reportWriteOutcomeOf(error as Error);
          recordReportWrite(outcome, reason, Date.now() - startedAt, layout);
          throw error;
       }
@@ -228,11 +245,12 @@ export class ReportController {
       body: ApiModelSourceWrite,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiModelSourceWriteResult> {
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError(
-            'Cannot write a report: publisher.config.json has "frozenConfig": true.',
-         );
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "writing a report",
+         'Cannot write a report: publisher.config.json has "frozenConfig": true.',
+      );
       try {
          assertSafeRelativeModelPath(modelPath);
       } catch (error) {
@@ -250,14 +268,15 @@ export class ReportController {
             "The request body needs a `source`: the whole file's Malloy text.",
          );
       }
+      assertAnnotationsWithinLimits([body.source]);
       // An untagged file is a model that other files may import, not a
       // report. A tag that does not parse, or that sets `kind=`, passes here so
       // the compile below refuses it with the lint's fix.
       if (!carriesArtifactTag(body.source)) {
          throw new ReportWriteRefusedError(
             "untagged",
-            `\`${modelPath}\` has no artifact tag (\`## artifact { layout=grid … }\` ` +
-               `or \`## artifact { layout=linear … }\`), so it is not a report. ` +
+            `\`${modelPath}\` has no artifact tag (\`## artifact { layout="grid" … }\` ` +
+               `or \`## artifact { layout="linear" … }\`), so it is not a report. ` +
                `Only a report can be written here.`,
          );
       }
@@ -282,9 +301,9 @@ export class ReportController {
          false,
       );
       // A package installed from a location is fetched again from it on
-      // reload, which replaces its files: a report written here would be lost.
-      // Interim, until package storage keeps API writes apart from the fetched
-      // copy (#1560).
+      // reload, which replaces its files: a report written here would be lost,
+      // since package storage does not keep API writes apart from the fetched
+      // copy.
       const installedFrom = target.getPackageMetadata().location;
       if (installedFrom) {
          throw new InstalledFromLocationError(
@@ -358,7 +377,8 @@ export class ReportController {
                throw new WriteVerifyError(
                   `\`${modelPath}\` is not in the reloaded package`,
                );
-            await written.getModel().catch((cause) => {
+            // Only whether it compiled: no larger part of the read is built.
+            await written.getModel(NO_MODEL_READ_PARTS).catch((cause) => {
                throw new WriteVerifyError(
                   `\`${modelPath}\` did not compile once the package reloaded`,
                   { cause },

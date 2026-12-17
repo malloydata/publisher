@@ -2,9 +2,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Set the top-level "version" field of one or more package.json files, and
-// the [project] version of a pyproject.toml (the Python SDK, which releases in
-// lockstep with sdk/app/server).
+// Set the top-level "version" field of one or more package.json files.
 //
 //   node scripts/set-version.mjs <version> <file>...
 //
@@ -12,10 +10,10 @@
 // "wrote the version" from "the version was already that" without diffing. Both
 // are success; only a file it could not set is a failure.
 //
-// `release.yml`'s `prepare` calls it on the release branch, which later merges
-// back into `main`. It is a script rather than a shell function in that job so
-// it can be tested. It was lifted verbatim from `prepare`, and the reason it is
-// hand-rolled comes with it:
+// `release.yml` calls it to write each package's version into a canary or a
+// release build (the repository's manifests read `0.0.0-dev`), and the
+// Dockerfile calls it for the image's manifests. It is a script rather than
+// a shell function so it can be tested, and the reason it is hand-rolled is:
 //
 //   We can't use `npm version --workspaces` here: this repo uses Bun's
 //   `workspace:*` dependency protocol, which npm rejects with
@@ -40,10 +38,8 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 
-// Deliberately looser than release.yml's `^(\d+)\.(\d+)\.(\d+)$`, which guards
-// arithmetic and so must refuse a prerelease. Nothing is computed from the
-// version here, and prereleases are a supported release shape (`npm-sdk.yml`
-// routes a hyphenated version to the `next` dist-tag), so `0.2.0-rc.1` has to
+// Deliberately loose: nothing is computed from the version here, and every
+// canary is a prerelease (`0.19.5-canary.<time>.<hash>`), so prereleases have to
 // pass. What this rejects is anything that could not be a version at all — most
 // importantly a `"` or a newline, which would corrupt the JSON rather than
 // merely being wrong.
@@ -54,50 +50,6 @@ const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 // every file here follows it. Anchoring harder than this would mean parsing, and
 // parsing is what loses the formatting.
 const FIELD = /("version"\s*:\s*")[^"]*(")/;
-
-// pyproject.toml: PEP 621 puts the version in the [project] table, so the key
-// is found inside that table and nowhere else. No TOML parser ships with Node,
-// and parsing would lose the formatting anyway, so this walks lines: the
-// table runs from its `[project]` header to the next header line, and inside
-// it the version is the one `version = "..."` line. A file where that
-// cannot be found is refused rather than guessed at, the same as a
-// package.json with no version field.
-const TABLE_HEADER = /^\s*\[\[?[^\]]+\]\]?\s*(#.*)?$/;
-const PROJECT_HEADER = /^\s*\[project\]\s*(#.*)?$/;
-const TOML_VERSION = /^(\s*version\s*=\s*")([^"\r\n]*)("[^\r\n]*\r?)$/;
-
-/** The [project] version line's index and current value, or null. */
-function projectVersionLine(lines) {
-  const start = lines.findIndex((line) => PROJECT_HEADER.test(line));
-  if (start === -1) return null;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (TABLE_HEADER.test(lines[i])) return null;
-    const m = TOML_VERSION.exec(lines[i]);
-    if (m) return { index: i, value: m[2] };
-  }
-  return null;
-}
-
-function setToml(file, before) {
-  // Split on "\n" and join with it, so CRLF and the trailing newline survive
-  // as they are: a `\r` stays at the end of its line, outside the match.
-  const lines = before.split("\n");
-  const found = projectVersionLine(lines);
-  if (!found) {
-    fail(`${file} has no version = "..." line in its [project] table to set`);
-  }
-  lines[found.index] = lines[found.index].replace(
-    TOML_VERSION,
-    `$1${version}$3`,
-  );
-  const after = lines.join("\n");
-  // The JSON branch re-parses to confirm; this re-reads the same way it read.
-  const check = projectVersionLine(after.split("\n"));
-  if (!check || check.value !== version) {
-    fail(`${file} does not declare version "${version}" in [project] after the replace`);
-  }
-  return after;
-}
 
 function fail(message) {
   console.error(`set-version: ${message}`);
@@ -123,19 +75,6 @@ for (const file of files) {
     before = readFileSync(file, "utf8");
   } catch (error) {
     fail(`could not read ${file}: ${error.message}`);
-  }
-
-  if (file.endsWith(".toml")) {
-    const after = setToml(file, before);
-    if (after !== before) {
-      try {
-        writeFileSync(file, after);
-      } catch (error) {
-        fail(`could not write ${file}: ${error.message}`);
-      }
-      changed++;
-    }
-    continue;
   }
 
   if (!FIELD.test(before)) {

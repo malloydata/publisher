@@ -35,6 +35,21 @@ describe("changedFields", () => {
       ).toEqual([]);
    });
 
+   it("ignores a reload response's receipt and the inline fields sent back", () => {
+      expect(
+         changed({
+            ...current,
+            reloadMode: "recompiled",
+            servedRevision: 3,
+            sourceContentSha: "abc",
+            materializationSummary: { mode: "off", counts: {}, items: [] },
+            boundManifestDigest: "def",
+            classification: { classes: [] },
+            secureGivens: [],
+         }),
+      ).toEqual([]);
+   });
+
    it("reads null, absent and empty-string fields as unset", () => {
       expect(
          changed({

@@ -37,3 +37,54 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total"),0) as "grand"
 FROM built.a as base
+
+-- generated files
+
+-- ==== <hammer>/prt/prt.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.prt_orders')
+
+                       
+source: a is orders -> {
+  group_by: k
+  aggregate: total is amount.sum()
+}
+
+                       
+source: b is a -> {
+  aggregate: grand is total.sum()
+}
+
+-- ==== <hammer>/prt/prt.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { a__mat } from 'prt.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.prt_orders')
+
+                       
+source: a is a__mat
+
+                       
+source: b is a -> {
+  aggregate: grand is total.sum()
+}
+
+-- ==== <hammer>/prt/prt.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { a__mat__base is a } from 'prt.malloy'
+
+#@ persist name="prt_a"
+source: a__mat is a__mat__base
+
+-- ==== <hammer>/prt/prt.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { b__mat__base is b } from 'prt.malloy.0.materialize-build.malloy'
+
+#@ persist name="prt_b"
+source: b__mat is b__mat__base
+
+-- ==== <hammer>/prt/prt.malloy.materialize.malloy
+##! experimental.persistence
+import { a__mat } from 'prt.malloy.0.materialize-level.malloy'
+import { b__mat } from 'prt.malloy.1.materialize-level.malloy'

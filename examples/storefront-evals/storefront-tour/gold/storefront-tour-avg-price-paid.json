@@ -1,0 +1,21 @@
+{
+ "qid": "storefront-tour-avg-price-paid",
+ "truthQuery": "run: t_order_items -> { aggregate: avg_price_paid is sale_price.avg() }",
+ "verifyQuery": "run: t_order_items -> { group_by: product_id; aggregate: paid is sale_price.sum(), lines is count() } -> { aggregate: avg_price_paid is paid.sum() / lines.sum() }",
+ "truthRows": [
+  {
+   "avg_price_paid": 82.74877622653574
+  }
+ ],
+ "verifyRows": [
+  {
+   "avg_price_paid": 82.74877622653409
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on avg_price_paid"
+ },
+ "derivedAt": "2026-12-12",
+ "truthPackage": "storefront-tour-truth"
+}

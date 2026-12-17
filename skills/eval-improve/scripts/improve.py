@@ -46,19 +46,31 @@ quietly tests the old model. `--watch-mode` says Publisher was started with
 `--watch-env` (`eval.py serve model --set <set> --watch-env <env>`), which symlinks
 local-dir packages in place and makes edits live; then the helper is just a
 reload. Without it the helper syncs the edit onto the served copy first, which
-works only on a server with versioning off. Either way a package the server
+works only on an older server with versioning off (current releases always
+serve published versions, so use watch mode). Either way a package the server
 serves as a published version is refused before any agent starts (the server
 is asked, in both modes): nothing synced there is served, the sync would
 delete it, and a reload of it answers 200 without reading the edit. Either way
 the agent gets one generated script rather than a general shell.
+
+`--experiment <name>` is the third way, and the one that works on a server
+that publishes versions, which is the default: the agent's edits are served as
+the experiment `<package>.<name>` beside the main package (experiment.py), and
+the helper publishes the working tree as that experiment again after each
+edit. The agent probes the experiment, the main package and its record are
+never touched, and no watch mode or restart is needed. The routine's improve
+mode runs this way.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from typing import Any
@@ -67,13 +79,20 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import default_manifest, manifest_skills, skills_roots, spawn_agent  # noqa: E402
+from agent_harness import manifest_skills, role_files, skills_roots, spawn_agent  # noqa: E402
 import config  # noqa: E402
 import ledger  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import golden_rows  # noqa: E402
+import attempts  # noqa: E402
+import golden_leak  # noqa: E402
+from boxes import propose_rules  # noqa: E402
+from boxes import golden_rules  # noqa: E402
+# Propose's rules, asked from their one home (boxes/propose_rules.py).
+from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
 
 SKILLS_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+EXPERIMENT_PY = SKILLS_ROOT / "eval-loop" / "scripts" / "experiment.py"
 IMPROVE_TOOLS = ("mcp__publisher__get_context",
                  "mcp__publisher__execute_query",
                  "mcp__publisher__compile_model",
@@ -112,6 +131,37 @@ if sha:
     print("\\"sourceContentSha\\":\\"%s\\"" % sha)
 '"""
 
+# On a server that watches the model's files: no reload. The watching server recompiles a saved file by
+# itself and builds its search index; a reload on top of that starts a second build over the first. The
+# helper waits until the served content differs from what it saw last (kept beside it: what was served
+# before the agent started, then what each call printed), and prints what is served. The wait is one
+# deadline, WATCH_WAIT_S from the helper's start: every request and every pause is cut to what is left of
+# it, so a server that answers slowly cannot stretch it.
+WATCH_WAIT_S = 60
+WATCH_WAIT = """# the watching server recompiles a saved file by itself: no reload is asked for
+python3 -c '
+import json, pathlib, time, urllib.request
+base = "{rest_url}/api/v0"
+seen = pathlib.Path("{seen}")
+deadline = time.monotonic() + {wait}
+def sha():
+    try:
+        left = max(1, min(30, deadline - time.monotonic()))
+        with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=left) as r:
+            return json.load(r).get("sourceContentSha")
+    except Exception:
+        return None
+before = seen.read_text().strip() if seen.is_file() else None
+now = last = sha()
+while not (now and now != before) and time.monotonic() < deadline:
+    time.sleep(min(2, max(0, deadline - time.monotonic())))
+    now = sha()
+    last = now or last
+if last:
+    seen.write_text(last)
+    print("\\"sourceContentSha\\":\\"%s\\"" % last)
+'"""
+
 SYNC_SCRIPT = """#!/bin/bash
 set -euo pipefail
 {sync}{reload}
@@ -119,7 +169,61 @@ echo "reloaded; if sourceContentSha did not change, the edit did not reach the s
 """
 
 
+# With --experiment: publish the working tree as the experiment again. Its last
+# line is the same `"sourceContentSha":"..."` the reload prints, so the
+# agent's instruction to watch that value holds in both modes.
+EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir {model_dir} --no-build
+"""
+
 SYNC_HELPER = "sync_and_reload.sh"
+
+# For a run nobody is watching. The skill tells a speed edit to wait for the
+# user's yes, because a stored table costs a build on every refresh. Here
+# the yes comes later and from the right place: the edit is measured and left
+# on a branch, and a person merges it or does not.
+UNATTENDED = """
+NOBODY IS HERE TO ASK
+
+This run is unattended. Do not wait for approval and do not ask a question:
+nobody will answer. Where the skill says to propose an edit and wait for the
+user, make the edit instead. It is not published: it is measured as an
+experiment beside the main package and left on a branch, and a person approves
+it by merging that branch. If you would not make the edit without asking,
+make none and say why in `disagreement`.
+"""
+
+
+# `[performance] serving` (`table_storage`, its older name): where a stored
+# table may live. Some owners require every table in their own warehouse;
+# others allow none there. Improve mode refuses an edit that breaks it, and
+# refuses `storage=` in every mode. Which table to propose in each mode is
+# the rule in eval-loop's reference/latency-concepts.md; this only names it.
+NEVER = ("The forms never to write are in the same file, \"In every mode, never write\"; improve mode "
+         "refuses an edit that adds one.\n")
+STORAGE_RULE = {
+    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)` or "
+                 "`#(materialize)`, picked by the rule in eval-loop's `reference/latency-concepts.md`. "
+                 "Never `#(extract)`. " + NEVER,
+    "lake": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
+                "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
+                "written as `malloy-materialization`'s `reference/serving.md` says. Never `#(materialize)`, "
+                "`#(rollup)` or `#@ persist`: each builds in the warehouse. " + NEVER,
+    "either": "\nWHERE A TABLE MAY LIVE\n\nIn the source's own warehouse or as an `#(extract)`, picked "
+              "by the rule in eval-loop's `reference/latency-concepts.md`. " + NEVER,
+}
+
+
+def served_sha(rest_url: str | None, environment: str, package: str) -> str | None:
+    """The content hash the model server serves for this package now (`sourceContentSha` of its serving
+    state), or None when the server cannot be asked."""
+    if not rest_url:
+        return None
+    url = f"{rest_url.rstrip('/')}/api/v0/environments/{environment}/packages/{package}/status"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return json.load(r).get("sourceContentSha") or None
+    except Exception:
+        return None
 
 
 def served_version(rest_url: str | None, environment: str,
@@ -146,7 +250,7 @@ def served_as_versions(served: pathlib.Path) -> bool:
     """Whether Publisher serves this package folder as published versions.
 
     A version lives in `<pkg>/<version>/`, so the folder holds no
-    publisher.json of its own. A copy (versioning off) does, and a watch
+    publisher.json of its own. A copy (an older server with versioning off) does, and a watch
     mount is a symlink to the source.
     """
     return (served.is_dir() and not served.is_symlink()
@@ -161,7 +265,7 @@ def git(args: list[str], cwd: pathlib.Path) -> str:
 def candidate_diff(model_dir: pathlib.Path, extra: tuple[str, ...] = ()) -> str:
     """The agent's edit: tracked changes plus new files, minus our own helper.
 
-    `git diff` alone omits untracked files, so a new skills/ file left an empty
+    `git diff` alone omits untracked files, so a new skill file left an empty
     patch that `git clean` then deleted. `--no-index` diffs each against
     /dev/null without touching the index.
     """
@@ -190,15 +294,30 @@ THE CLUSTER
 THE CASES IN IT
 {cases}
 
+Every case of the set, not only this cluster's, is in {cases_file}: the
+working cases whole, the holdout and test cases as their questions only. It is
+the one case file you may read. Never open the set's own folder. Step 4 of the
+skill says when to read it.
+
+WHAT WAS ALREADY TRIED ON THIS SET
+
+Each entry is an edit that was put to the acceptance check, newest first,
+those aimed at your cases before the rest. A DROPPED edit failed for the
+reason given: do not make it again, and do not make a reworded version of it.
+If you believe a dropped edit was right and the drop was noise, say so in
+`disagreement` and make no edit. A KEPT edit is already in the model.
+
+{prior}
+
 MAKING YOUR EDIT REACH THE SERVER
 
 After each edit run `bash ./sync_and_reload.sh`. It prints `sourceContentSha`.
 If that value does not change, your edit did NOT reach the server and every
 probe you run afterwards is testing the old model. This covers a package skill
-under skills/ as well as a .malloy file: both are part of the hash.
+in a skill set as well as a .malloy file: both are part of the hash.
 
 One edit for the cluster's shared root cause, not one per case.
-
+{unattended}
 READ THE CLUSTER'S `sufficiency` BEFORE YOU EDIT
 
 It reports whether the diagnosis was PROBED, worst case across the cluster's
@@ -213,14 +332,35 @@ the failure this field exists to prevent.
 WHEN YOU ARE DONE
 
 Give the report block, then emit the JSON object as the LAST thing in your
-reply, with nothing after it. Both shapes, and the golden re-derivation you run
-BEFORE either, are defined in `reference/output-contract.md` of the eval-improve
-skill -- read that file; a shape invented here is dropped.
+reply, with nothing after it. Both shapes, and the golden-suspect list of Step 4
+that comes BEFORE either, are defined in `reference/output-contract.md` of the
+eval-improve skill -- read that file; a shape invented here is dropped.
 
 A reply that ends in prose is a lost result. The edit still happened and the
 receipts -- probes, edit tier, golden-suspect list -- are gone, so the
 acceptance check has nothing to weigh.
 """
+
+
+def model_under_test(a: argparse.Namespace) -> pathlib.Path | None:
+    """The edited model for the verifier's `--model`: `<package>.malloy`, else
+    the model directory when it holds any .malloy file, else None.
+
+    Named by the configured package, not `a.package`: with `--experiment` that
+    is `<package>.<name>`, which no file is called. The served copy is skipped
+    for an experiment too, because it is the main package, which the agent
+    never edits.
+    """
+    name = getattr(a, "model_package", None) or a.package
+    served = (a.server_root / "publisher_data" / a.environment / name
+              if a.server_root and not getattr(a, "experiment", None) else None)
+    for cand in (served, a.model_dir):
+        if cand and (cand / f"{name}.malloy").exists():
+            return cand / f"{name}.malloy"
+    # The verifier takes a package directory as well as a file.
+    if a.model_dir and a.model_dir.is_dir() and any(a.model_dir.rglob("*.malloy")):
+        return a.model_dir
+    return None
 
 
 def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
@@ -247,13 +387,19 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
                 "why": f"no verify_goldens.py at {script}"}
     if not diff.strip():
         return {"ran": False, "why": "no edit to invalidate anything"}
+    if not any((c.get("golden") or {}) for c in ledger.read_cases(a.set_dir)):
+        # A speed set made only of a logged workload holds no golden, so an
+        # edit cannot invalidate one; the replay's own row check is what
+        # guards it. Calling that "could not run" blocked every speed edit.
+        return {"ran": False, "why": "the set holds no golden, so the edit cannot invalidate one"}
 
-    model = None
-    for cand in (a.server_root / "publisher_data" / a.environment / a.package
-                 if a.server_root else None, a.model_dir):
-        if cand and (cand / f"{a.package}.malloy").exists():
-            model = cand / f"{a.package}.malloy"
-            break
+    model = model_under_test(a)
+    # Without `--model` the verifier skips its stale-rubric and name checks and
+    # still exits 0, so a clean result would claim checks that never ran.
+    if model is None:
+        return {"ran": False, "couldNotRun": True,
+                "why": f"no .malloy file in {a.model_dir}, so the stale-rubric and "
+                       f"name checks cannot run against the edited model"}
     # `--set` is required by the verifier and was never passed, so argparse
     # exited 2 on every call: `clean` was false whenever there was a diff, and
     # the acceptance check below reported BLOCKED for every cluster that made an
@@ -282,15 +428,16 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
     # getattr: older callers and the tests build this Namespace by hand.
     if getattr(a, "definitions", None):
         cmd += ["--definitions", str(a.definitions)]
-    if model:
-        cmd += ["--model", str(model)]
+    # Findings in full: this output is parsed here and saved under artifacts/,
+    # which the agent that edits the model never opens. It is not printed.
+    cmd += ["--model", str(model), "--show-values"]
     # The isolation guard needs to know what is under test; without it the
     # guard reads `set.json`'s `targetPackage`, which nothing writes.
     if a.package:
         cmd += ["--target-package", a.package]
     try:
         # No cwd: `--set` is absolute and the verifier resolves `--cases` and
-        # the gold artifacts under it, so nothing here is relative any more.
+        # the golden artifacts under it, so nothing here is relative any more.
         # Running in the set dir also crashed outright when the path did not
         # exist, and it crashed AFTER the model edit, losing the receipts.
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -311,26 +458,132 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
         return {"ran": False, "couldNotRun": True,
                 "why": f"verify_goldens could not run (exit {p.returncode}); "
                        f"see artifacts/clusters/*/verify_goldens.txt",
-                "model": str(model) if model else None,
+                "model": str(model),
                 "tail": (p.stderr or p.stdout or "").strip().splitlines()[-25:]}
-    return {"ran": True, "clean": p.returncode == 0,
-            "model": str(model) if model else None,
-            "tail": (p.stdout or p.stderr or "").strip().splitlines()[-25:]}
+    out = {"ran": True, "clean": p.returncode == 0,
+           "model": str(model),
+           "tail": (p.stdout or p.stderr or "").strip().splitlines()[-25:]}
+    if p.returncode == 1:
+        # The question is whether THIS edit broke a golden. A finding the set
+        # already had before the edit (a set name the model text never
+        # mentions, say) is not that, and blocking on it blocked every edit on
+        # such a set: the shipped storefront tour could never accept one.
+        before = unedited_failures(a, cmd, model)
+        if before is not None:
+            new_ones = sorted(hard_failures(p.stdout) - before)
+            out["preExisting"] = sorted(hard_failures(p.stdout) & before)
+            out["clean"] = not new_ones
+            if out["preExisting"]:
+                (d / "verify_goldens.txt").write_text(
+                    p.stdout + p.stderr + "\n\nAlso failing on the unedited model, so not "
+                    "caused by this edit:\n" + "\n".join(f"  {f}" for f in out["preExisting"]) + "\n")
+    return out
+
+
+def hard_failures(text: str) -> set[str]:
+    """The verifier's failing lines: each drifted or erroring golden, and each
+    finding it lists under "finding(s) besides value drift"."""
+    out: set[str] = set()
+    in_findings = False
+    for line in text.splitlines():
+        if line.startswith(("  DIFF", "  ERROR")):
+            out.add(" ".join(line.split()))
+        if line.rstrip().endswith("finding(s) besides value drift:"):
+            in_findings = True
+            continue
+        if in_findings:
+            if not line.startswith("  "):
+                in_findings = False
+            else:
+                out.add(line.strip())
+    return out
+
+
+def unedited_failures(a: argparse.Namespace, cmd: list[str],
+                      model: pathlib.Path) -> set[str] | None:
+    """The verifier's failures on the model as committed, before the edit, or
+    None when that cannot be read (not a git checkout): then the edited
+    result stands on its own, as before."""
+    if not a.model_dir:
+        return None
+    root = pathlib.Path(a.model_dir)
+    try:
+        prefix = subprocess.run(["git", "rev-parse", "--show-prefix"], cwd=root,
+                                capture_output=True, text=True, check=True).stdout.strip()
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="unedited-"))
+        tar = subprocess.run(["git", "archive", f"HEAD:{prefix}" if prefix else "HEAD"],
+                             cwd=root, capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(tmp)], input=tar, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    try:
+        same = tmp / model.name if model.is_file() else tmp
+        if not same.exists():
+            return None
+        i = cmd.index("--model")
+        p = subprocess.run(cmd[:i + 1] + [str(same)] + cmd[i + 2:],
+                           capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return hard_failures(p.stdout) if p.returncode in (0, 1) else None
+
+
+# `served_by`, `skipped` and `shape` come from each query's path report: what
+# answered it, why existing tables did not (GRAIN_TOO_COARSE, MISSING_FIELD,
+# with the server's sentence), and the grouped-by, filtered-by and measures a
+# table must hold to answer it. They are what picks a rollup's grain.
+REPLAY_FIELDS = ("qid", "source", "query", "givens", "modelPath", "count",
+                 "median_ms", "error", "served_by", "skipped", "shape")
 
 
 def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
-                    set_dir: pathlib.Path | None) -> list[dict[str, Any]]:
-    """Each case in the cluster with its question, key and rubric.
+                    set_dir: pathlib.Path | None,
+                    run: pathlib.Path | None = None) -> list[dict[str, Any]]:
+    """What the improver is shown about each case in the cluster.
 
-    The key comes through `golden_rows`, so a rows golden kept in
-    `golden.path` reaches the improver as its rows rather than as no key.
+    A speed issue gets the replayed queries and their timings, read from the
+    replay's results, and nothing from the case: a replay times every split,
+    so its qids include test and holdout cases whose goldens the improver must
+    never see, and a speed edit needs the query, not the answer.
+
+    Any other issue gets each case's question, key and rubric. The golden comes
+    through `golden_rows`, so a rows golden kept in `golden.path` reaches the
+    improver as its rows rather than as no golden. A `test` case is skipped:
+    diagnose never puts one in a cluster, and this keeps its golden out even if
+    an issue names one.
     """
+    if issue.get("component") == "performance":
+        want = set(issue.get("qids", []))
+        rows = (ledger.read_jsonl(run / "results.jsonl")
+                if run and (run / "results.jsonl").is_file() else [])
+        return [{k: r.get(k) for k in REPLAY_FIELDS}
+                for r in rows if r.get("qid") in want]
     out = []
     for q in issue.get("qids", []):
+        if (cases.get(q) or {}).get("split") == "test":
+            continue
         g = (cases.get(q) or {}).get("golden") or {}
         out.append({"qid": q, "question": (cases.get(q) or {}).get("question"),
                     "golden": golden_rows.key_value_or_note(g, set_dir, q),
-                    "rubric": g.get("rubric")})
+                    "rubric": golden_rules.rubric_text(g)})
+    return out
+
+
+def improver_cases(set_dir: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
+    """The case file the improver is handed: every case of the set, with each
+    holdout and test case cut to what Pin hands an answerer (`pin.item_of`).
+
+    The set's own `cases.jsonl` holds every held-out golden until the set is
+    sealed, so it is never the file named. `dest` is a folder of its own, the
+    only one added to the improver's reach for it."""
+    from boxes.pin import item_of  # Pin's: a case with its key left out
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / "cases.jsonl"
+    out.write_text("".join(
+        json.dumps(item_of(c) if ledger.is_held_out(c) else c, ensure_ascii=False) + "\n"
+        for c in ledger.read_cases(set_dir)))
     return out
 
 
@@ -347,7 +600,25 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                                environment=a.environment,
                                package=a.package)
     sync = ""
-    if not a.watch_mode:
+    if a.experiment:
+        import shlex
+        reload_cmd = EXPERIMENT_SYNC.format(
+            python=shlex.quote(sys.executable),
+            experiment_py=shlex.quote(str(EXPERIMENT_PY)), name=shlex.quote(a.experiment),
+            set_dir=shlex.quote(str(a.set_dir.resolve())),
+            model_dir=shlex.quote(str(a.model_dir.resolve())))
+    elif a.watch_mode:
+        seen = (d / "served_sha.txt").resolve()
+        reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
+                                       package=a.package, seen=str(seen), wait=WATCH_WAIT_S)
+        # What is served before the agent edits anything: the helper's first call waits for another content
+        # than this. With nothing kept, the content from before the edit would pass at once.
+        before = served_sha(a.rest_url, a.environment, a.package)
+        if before:
+            seen.write_text(before)
+        else:
+            seen.unlink(missing_ok=True)
+    else:
         served = (a.server_root / "publisher_data" / a.environment / a.package
                   if a.server_root else None)
         if served:
@@ -357,7 +628,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     helper.write_text(SYNC_SCRIPT.format(sync=sync, reload=reload_cmd))
     helper.chmod(0o755)
 
-    members = cluster_members(issue, cases, a.set_dir)
+    members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
+    case_file = improver_cases(a.set_dir, d / "improver-cases").resolve()
 
     r = spawn_agent(
         IMPROVE_PROMPT.format(
@@ -375,10 +647,15 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                                  "sufficiency", "diagnosis", "evidence")},
                                indent=2),
             cases=json.dumps(members, indent=2)[:8000],
-            cases_file=(a.set_dir / "cases.jsonl").resolve()),
-        skills=["eval-improve", *a.role_skills], skills_root=a.roots,
+            unattended=(UNATTENDED if getattr(a, "unattended", False) else "")
+            + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
+            prior=attempts.brief(attempts.relevant(a.prior, issue.get("qids", [])))[:6000],
+            cases_file=case_file),
+        skills=[], files=role_files("improver", a.role_skills, getattr(a, "no_role_skills", False)),
+        skills_root=a.roots,
         model=a.model,
         mcp_url=a.mcp_url, tools=IMPROVE_TOOLS, cwd=a.model_dir,
+        add_dirs=(case_file.parent,),
         turns=a.max_turns, timeout=a.timeout, retries=a.retries,
         save_transcript=d / "improver.jsonl")
     (d / "improver.md").write_text(r.text)
@@ -392,6 +669,15 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     # whose stored value silently moved is invisible here, which is why the
     # agent is asked for goldenSuspect as well.
     audit = verify_goldens(a, d, diff)
+    # Two checks a script can make on the diff itself, before anything is
+    # re-answered. An edit that states a case's answer passes that case for
+    # nothing, and one that was already rejected would cost two runs to
+    # reject again.
+    leak = sealed_leaks(golden_leak.check(diff, a.keys, a.golden_queries, a.accepted),
+                        {q for q, c in cases.items() if ledger.is_held_out(c)})
+    again = attempts.same_edit(a.prior, diff)
+    # The kind of edit the improver states, checked while the edit is still served.
+    kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff)
 
     helper.unlink(missing_ok=True)
     if a.isolate:
@@ -404,16 +690,117 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
 
     res = {"issue_id": cid, "qids": issue.get("qids", []),
            "diffStat": stat, "diffEmpty": not diff.strip(),
-           "goldenAudit": audit,
+           "goldenAudit": audit, "goldenLeak": leak,
+           "duplicateOf": ({"at": again.get("at"), "what": again.get("what"),
+                            "failedRules": again.get("failedRules")} if again else None),
+           "patchSha": attempts.patch_sha(diff),
+           "kindStops": kind_stops,
            "patchPath": str((d / "edit.patch").relative_to(art.parent)),
            "cost_usd": r.cost_usd, "wall_seconds": r.wall_seconds,
            "attempts": r.attempts, "agentError": r.error,
-           **(r.json or {})}
+           **(r.json or {}),
+           **({"editKind": kind, "attestedBy": source} if kind else {})}
     out.write_text(json.dumps(res, indent=2))
     return res
 
 
+def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> tuple[str, str, list[dict[str, Any]]]:
+    """(the kind of edit the improver stated, its attested source, what stops
+    it): Propose's rules for an edit and its kind (propose_rules.stated_edit),
+    on the edit as it stands. Nothing for no edit. A curate edit is checked on
+    the model server while the edit is still served (eval-loop's
+    edit_checks.py): the package compiles, and the queries people ran compile.
+    Served as an experiment it is another package, so that check is said to
+    be missing."""
+    if not diff.strip():
+        return "", "", []
+    try:
+        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        conventions = []
+    found: dict[str, Any] = {"diff": diff}
+    if "package_compiles" in propose_rules.EDIT_CHECKS.get(str(reply.get("editKind") or "").strip().lower(), ()):
+        if getattr(a, "experiment", None):
+            found.update(compile_errors=None, workload={"queries": 0, "failed": [], "missing":
+                         "the edit was served as an experiment, which the check does not read"})
+        else:
+            import edit_checks  # noqa: E402  (eval-loop's scripts are on the path)
+            found["compile_errors"], found["workload"] = edit_checks.check(
+                a.set_dir, getattr(a, "workload", None), a.rest_url)
+    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions, **found)
+
+
+def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stops of a result's kind of edit the conductor has not given a reason for; one that
+    cannot be passed stays open whatever the reason."""
+    return [x for x in r.get("kindStops") or [] if not (x.get("passable") and r.get("kindOk"))]
+
+
+def split_ids(text: str) -> set[str]:
+    return {x.strip() for x in (text or "").split(",") if x.strip()}
+
+
+def record_overrides(r: dict[str, Any], a: argparse.Namespace,
+                     art: pathlib.Path) -> None:
+    """Write the conductor's reasons to go past this cluster's leak or repeat
+    stop (--leak-ok, --repeat-ok, --why) onto its result, and into its
+    result.json, so a cached result keeps them. Only a stop the result has
+    is recorded."""
+    leaked = {x.get("qid") for x in r.get("goldenLeak") or []}
+    leak_ok = {q: a.why for q in sorted(leaked & getattr(a, "leak_ok", set()))}
+    repeat_ok = (a.why if r.get("duplicateOf")
+                 and r["issue_id"] in getattr(a, "repeat_ok", set()) else None)
+    kind_ok = (a.why if any(x.get("passable") for x in r.get("kindStops") or [])
+               and r["issue_id"] in getattr(a, "kind_ok", set()) else None)
+    if not leak_ok and not repeat_ok and not kind_ok:
+        return
+    r.update({**({"leakOk": {**(r.get("leakOk") or {}), **leak_ok}} if leak_ok else {}),
+              **({"repeatOk": repeat_ok} if repeat_ok else {}), **({"kindOk": kind_ok} if kind_ok else {})})
+    if kind_ok:
+        print(f"  going past a check of the edit's kind: {a.why}")
+    for q in leak_ok:
+        print(f"  going past the leak stop for {q}: {a.why}")
+    if repeat_ok:
+        print(f"  going past the repeat stop: {a.why}")
+    out = art / "clusters" / r["issue_id"].replace("/", "_") / "result.json"
+    if out.is_file():
+        out.write_text(json.dumps({k: v for k, v in r.items() if k != "_cached"}, indent=2))
+
+
+def open_leaks(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The leaks of a result the conductor has not given a reason for."""
+    ok = r.get("leakOk") or {}
+    return [x for x in r.get("goldenLeak") or [] if x.get("qid") not in ok]
+
+
+def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
+    """(result, golden suspects, golden audit) for each cluster that stops the
+    acceptance check. A leak or a repeat the conductor gave a reason for does
+    not; a suspect golden or an audit that failed or never ran always does."""
+    out = []
+    for r in results:
+        g, aud = r.get("goldenSuspect") or [], r.get("goldenAudit") or {}
+        if (g or (aud.get("ran") and not aud.get("clean")) or aud.get("couldNotRun")
+                or open_leaks(r) or (r.get("duplicateOf") and not r.get("repeatOk")) or open_kind_stops(r)):
+            out.append((r, g, aud))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
+    """`run`, then take down the experiment it started, however it ended."""
+    started: dict[str, Any] = {}
+    try:
+        return run(argv, started)
+    finally:
+        if started:
+            import contextlib
+            import io
+            import experiment
+            with contextlib.redirect_stdout(io.StringIO()):
+                experiment.stop(started["cfg"], started["name"])
+
+
+def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, type=pathlib.Path)
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
@@ -421,15 +808,25 @@ def main(argv: list[str] | None = None) -> int:
                     help="the model's git checkout. Default: [model] repo in "
                          "eval.toml")
     ap.add_argument("--server-root", type=pathlib.Path, default=None,
-                    help="Publisher SERVER_ROOT; only needed without watch "
+                    help="Publisher server root (PUBLISHER_ROOT); only needed without watch "
                          "mode. Each accepted edit is rsynced onto the copy "
                          "this root serves and reloaded, which works only "
-                         "with versioning off: a root serving published "
-                         "versions is refused. Default: the one "
+                         "on an older server with versioning off: a root "
+                         "serving published versions is refused. Default: the one "
                          "`serve.py --role model` uses, when it exists")
     ap.add_argument("--watch-mode", action="store_true",
                     help="Publisher was started with --watch-env, so edits are "
                          "live and the helper only reloads")
+    ap.add_argument("--experiment", default=None, metavar="NAME",
+                    help="serve the agent's edits as the experiment "
+                         "<package>.<NAME> beside the main package, and have "
+                         "the agent probe that. Works on a server that "
+                         "publishes versions, where --watch-mode and the "
+                         "sync do not, and leaves the main package alone")
+    ap.add_argument("--unattended", action="store_true",
+                    help="tell the agent nobody will answer a question or approve "
+                         "an edit: it makes the edit, which is then measured and "
+                         "left on a branch for a person to merge")
     ap.add_argument("--model", default="opus", help="the modeling agent")
     ap.add_argument("--environment", default=None)
     ap.add_argument("--package", default=None)
@@ -471,26 +868,47 @@ def main(argv: list[str] | None = None) -> int:
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--force", action="store_true",
                     help="redo clusters that already have a result")
+    ap.add_argument("--leak-ok", default="", metavar="QIDS",
+                    help="go on past the golden-leak stop for these questions: "
+                         "the figure is a constant of the business, not the "
+                         "answer. Needs --why; recorded on the cluster result")
+    ap.add_argument("--repeat-ok", default="", metavar="ISSUE_IDS",
+                    help="go on past the repeat stop for these clusters: the "
+                         "edit repeats a dropped one, and something else "
+                         "differs. Needs --why, saying what; recorded on the "
+                         "cluster result")
+    ap.add_argument("--kind-ok", default="", metavar="ISSUE_IDS",
+                    help="go on past a check of the edit's kind that a reason may pass for these "
+                         "clusters (a define edit that names no attested source, which is then "
+                         "flagged for a person; a define edit outside the model's files; a curate "
+                         "edit whose workload check failed or could not run). Needs --why; recorded "
+                         "on the cluster result. An edit with no kind, a source that names nobody "
+                         "and a curate edit that does not compile cannot be passed")
+    ap.add_argument("--why", default="",
+                    help="the reason for --leak-ok, --repeat-ok or --kind-ok")
     ap.add_argument("--no-isolate", dest="isolate", action="store_false",
                     help="keep each edit in the tree instead of reverting")
     ap.add_argument("--manifest", default=None,
-                    help="shipped manifest whose skills the improving agent "
-                         "loads, on top of skill:eval-improve. This is a "
-                         "modeling task and the edit ladder's top rungs are "
-                         "documentation edits, so the modeling manifest's "
-                         "skills are the doctrine the edit is supposed to "
-                         "follow")
+                    help="a shipped manifest group whose skills the improving "
+                         "agent also loads, whole, on top of its files "
+                         "(agent_harness.ROLE_FILES, which already hold the "
+                         "modeling doctrine an edit follows). None by default")
     ap.add_argument("--skills-root", default=None,
                     help="checkout holding skills/ and manifests/ for the role "
                          "skills (a Publisher checkout); this checkout still "
                          "supplies the eval-* skills. Also EVAL_SKILLS_ROOT")
     ap.add_argument("--no-role-skills", action="store_true",
-                    help="load only skill:eval-improve and its transitive "
-                         "closure, as runs before 2026-09-01 did. That closure "
-                         "is the eval-* skills alone, so the modeling doctrine "
-                         "the edit ladder assumes -- malloy-gotchas-modeling "
-                         "above all -- is NOT loaded")
+                    help="install only the eval-* files of the role, no "
+                         "malloy-* skill such as malloy-gotchas-modeling")
     a = ap.parse_args(argv)
+    a.leak_ok, a.repeat_ok, a.why = (split_ids(a.leak_ok), split_ids(a.repeat_ok),
+                                     " ".join(a.why.split()))
+    a.kind_ok = split_ids(a.kind_ok)
+    if (a.leak_ok or a.repeat_ok or a.kind_ok) and not a.why:
+        raise SystemExit("--leak-ok, --repeat-ok and --kind-ok go past a stop, so they need "
+                         "a reason. Fix: --why \"<why the figure is not the "
+                         "answer, what differs from the dropped edit, or why the edit's kind "
+                         "check does not apply>\"")
     cfg = config.load(a.set_dir)
     a.model_dir = cfg.need(a.model_dir, "model", "repo", "--model-dir")
     a.environment = cfg.need(a.environment, "model", "environment",
@@ -501,14 +919,15 @@ def main(argv: list[str] | None = None) -> int:
     a.truth_publisher = a.truth_publisher or cfg.truth_publisher()
     a.truth_environment = a.truth_environment or cfg.get("truth", "environment")
     a.skills_root = a.skills_root or cfg.get("paths", "skills_root")
+    a.table_storage = config.table_storage(cfg)
     if not a.server_root and not a.watch_mode and cfg.server_root("model").exists():
         a.server_root = cfg.server_root("model")
     a.roots = skills_roots(a.skills_root)
     repo = a.roots[0].parent if a.skills_root else SKILLS_ROOT.parent
-    if not a.manifest:
-        a.manifest = default_manifest("modeling", repo)
-    a.role_skills = ([] if a.no_role_skills
-                     else manifest_skills(a.manifest, repo))
+    # The improver's files are agent_harness.ROLE_FILES; a manifest group is
+    # installed on top only when one is named.
+    a.role_skills = (manifest_skills(a.manifest, repo)
+                     if a.manifest and not a.no_role_skills else [])
 
     if not git(["rev-parse", "--git-dir"], a.model_dir).strip():
         raise SystemExit(f"{a.model_dir} is not a git repo; isolation and the "
@@ -518,15 +937,26 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{a.model_dir} has uncommitted changes; commit or "
                          f"stash first so each candidate diff is only its own "
                          f"edit:\n{dirty}")
-    if not a.watch_mode and not a.server_root:
+    if a.experiment:
+        # The agent edits the working tree and probes the experiment, so what
+        # the main package is served as does not matter: nothing writes to it.
+        import experiment
+        import publish
+        experiment.sync(cfg, a.experiment, a.model_dir, build=False)
+        started.update(cfg=cfg, name=a.experiment)
+        publish.warm(cfg, a.environment, publish.experiment_package(a.package, a.experiment))
+        a.model_package = a.package
+        a.package = publish.experiment_package(a.package, a.experiment)
+        print(f"edits are served as {a.environment}/{a.package}; the main package is untouched")
+    elif not a.watch_mode and not a.server_root:
         print("warning: no --watch-mode and no --server-root, so the agent "
               "cannot sync its edit into Publisher's snapshot; every probe it "
               "runs will test the unedited model")
     # Asked in both modes: --watch-mode is the caller's claim, and a server
     # started with --watch-env over a preserved root still serves a version.
-    version = served_version(a.rest_url, a.environment, a.package)
+    version = None if a.experiment else served_version(a.rest_url, a.environment, a.package)
     served = (a.server_root / "publisher_data" / a.environment / a.package
-              if a.server_root and not a.watch_mode else None)
+              if a.server_root and not a.watch_mode and not a.experiment else None)
     if version or (served is not None and served_as_versions(served)):
         what = (f"the model server serves {a.package} as published version "
                 f"{version}" if version else f"{served} holds published versions")
@@ -536,18 +966,15 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(
             f"{what}, which is immutable: {why}. Fix: restart the model "
             f"server in watch mode, `eval.py serve model --set {a.set_dir} "
-            f"--watch-env {a.environment} --reinit`, then pass --watch-mode")
+            f"--watch-env {a.environment} --reinit`, then pass --watch-mode. Or pass "
+            f"--experiment <name>, which needs neither")
 
-    events = read_jsonl(a.run / "events.jsonl")
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
+    a.prior = attempts.read(a.set_dir)
+    a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
-    status: dict[str, str] = {}
-    for e in events:
-        if e.get("kind") == "issue_status":
-            status[e["issue_id"]] = e["status"]
-    issues = [e for e in events if e.get("kind") == "issue"
-              and e.get("owner") in ("model", "package-skill")
-              and status.get(e["issue_id"]) == "open"]
+    # The open findings an edit may act on: Propose's rule.
+    issues = propose_rules.open_findings(ledger.read_findings(a.run))
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
         issues = [i for i in issues if i["issue_id"] in want]
@@ -566,7 +993,7 @@ def main(argv: list[str] | None = None) -> int:
     art.mkdir(parents=True, exist_ok=True)
     print(f"{len(issues)} model/package-skill clusters, agent {a.model}, "
           f"{'isolated' if a.isolate else 'cumulative'}, "
-          f"{'watch mode' if a.watch_mode else 'snapshot sync'}")
+          f"{'served as an experiment' if a.experiment else 'watch mode' if a.watch_mode else 'snapshot sync'}")
 
     results = []
     for n, issue in enumerate(issues, 1):
@@ -574,6 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n[{n}/{len(issues)}] {issue['issue_id']}  {len(qids)} cases")
         print(f"  {(issue.get('diagnosis') or '')[:100]}")
         r = improve_cluster(issue, cases, a, art)
+        record_overrides(r, a, art)
         results.append(r)
         if r.get("_cached"):
             print("  (cached; --force to redo)")
@@ -600,8 +1028,16 @@ def main(argv: list[str] | None = None) -> int:
                 for line in (aud.get("tail") or [])[-6:]:
                     print(f"      {line}")
             for g in (r.get("goldenSuspect") or []):
-                print(f"  ! golden_suspect {g.get('qid')} via {g.get('entity')}: "
-                      f"{g.get('stored')} -> {g.get('rederived')}")
+                # The improver lists suspects and re-derives nothing
+                # (eval-improve Step 4), so this names the entity only.
+                print(f"  ! golden_suspect {g.get('qid')}: reads {g.get('entity')}, whose meaning "
+                      f"the edit changed; check it")
+            for x in (r.get("goldenLeak") or []):
+                print(f"  ! {leak_said(x)}")
+            if r.get("duplicateOf"):
+                dup = r["duplicateOf"]
+                print(f"  ! this same edit was DROPPED on {dup.get('at')} ({dup.get('what')}): "
+                      + "; ".join(f"{k}: {v}" for k, v in (dup.get("failedRules") or {}).items()))
 
     # Keyed by issue_id so a re-run replaces its own candidates instead of
     # appending a second set. This script may be re-invoked after a crash.
@@ -613,10 +1049,17 @@ def main(argv: list[str] | None = None) -> int:
         diffSummary=r.get("diffStat") or "(no change)",
         probes=r.get("probes") or [], edit=r.get("edit"),
         editTier=r.get("editTier"), disagreement=r.get("disagreement"),
+        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
+        kindOk=r.get("kindOk"),
         compiled=r.get("compiled"), patchPath=r.get("patchPath"),
         meaningChanged=r.get("meaningChanged") or [],
         goldenSuspect=r.get("goldenSuspect") or [],
         goldenAudit=r.get("goldenAudit") or {},
+        goldenLeak=r.get("goldenLeak") or [],
+        duplicateOf=r.get("duplicateOf"),
+        patchSha=r.get("patchSha"),
+        leakOk=r.get("leakOk") or {},
+        repeatOk=r.get("repeatOk"),
         improvedBy=a.model,
         at=ledger.now(),
     ) for r in results]
@@ -635,26 +1078,40 @@ def main(argv: list[str] | None = None) -> int:
 
     # A rerun against a golden this edit invalidated measures nothing, so the
     # acceptance check does not get to start until a human settles each one. Reported, not
-    # repaired: an improver editing its own answer key removes the only
+    # repaired: an improver editing its own golden removes the only
     # independent check on the edit.
     # `couldNotRun` blocks alongside a real finding. The two are different facts
     # -- one is evidence about a golden, the other is the absence of evidence --
     # and the report below keeps them apart, but neither is a pass. Letting an
     # unrun check through was the same false-green the exit-code split fixed one
     # layer down.
-    blocked = [(r, r.get("goldenSuspect") or [],
-                (r.get("goldenAudit") or {}))
-               for r in results]
-    blocked = [(r, g, aud) for r, g, aud in blocked
-               if g or (aud.get("ran") and not aud.get("clean"))
-               or aud.get("couldNotRun")]
+    blocked = blocking(results)
     if blocked:
         print(f"\nACCEPTANCE CHECK BLOCKED: {len(blocked)} cluster(s) either may "
-              f"have invalidated a golden or were never checked. Settle each "
+              f"have invalidated a golden, were never checked, state a case's "
+              f"answer, or repeat a dropped edit. Settle each "
               f"through the golden side door in skill:eval-loop, and re-run any "
               f"verification that failed to start, before re-answering.")
         for r, g, aud in blocked:
             print(f"  {r['issue_id']}")
+            for x in open_leaks(r):
+                if x.get("heldOut"):
+                    print(f"    {leak_said(x)}. Which case is not shown, since it would "
+                          f"tell you a held-out answer. Take it out of the edit and run "
+                          f"improve again; --leak-ok cannot pass a held-out golden")
+                    continue
+                print(f"    {leak_said(x)}. "
+                      f"Re-asking that case would pass it for nothing. Take the value out "
+                      f"of the edit; or, when it is a constant of the business and not "
+                      f"the answer, --leak-ok {x['qid']} --why \"business constant: ...\"")
+            if r.get("duplicateOf") and not r.get("repeatOk"):
+                print(f"    the same edit was dropped on {r['duplicateOf'].get('at')}; "
+                      f"read why in {attempts.path(a.set_dir)} before paying to reject it again. "
+                      f"To try it again anyway: --repeat-ok {r['issue_id']} --why \"<what differs>\"")
+            for x in open_kind_stops(r):
+                print(f"    {x['said']} Fix: {x['fix']}" + (
+                    f"; or, with a reason, --kind-ok {r['issue_id']} --why \"<the reason>\"" if x.get("passable")
+                    else ""))
             if aud.get("ran") and not aud.get("clean"):
                 print(f"    verify_goldens failed; see "
                       f"artifacts/clusters/*/verify_goldens.txt")
@@ -662,8 +1119,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    verify_goldens DID NOT RUN ({aud.get('why')}); this "
                       f"cluster is unverified, not clean")
             for x in g:
-                print(f"    {x.get('qid')}: {x.get('entity')} "
-                      f"{x.get('stored')} -> {x.get('rederived')}")
+                # A suspect names an entity, never a golden's value.
+                print(f"    {x.get('qid')}: reads {x.get('entity')}, whose meaning the edit "
+                      f"changed; check it")
         return 2
     if a.isolate and edited:
         print(f"\nEach edit is a patch under {art}/clusters/<issue_id>/"

@@ -4,15 +4,19 @@
 import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
-import { Writable } from "stream";
 import { EnvironmentNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import type { PackageFetchOptions, PackageSource } from "./types";
-import { unzipEnvironment } from "./zip";
+import {
+   settledOrThrow,
+   unlessAborted,
+   type PackageFetchOptions,
+   type PackageSource,
+} from "./types";
+import { downloadAndUnzip } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
 export function isS3URL(location: string): boolean {
@@ -20,16 +24,35 @@ export function isS3URL(location: string): boolean {
 }
 
 /**
- * Stream an object's body to `filePath`, settling when the file is written.
- * Awaited, so an error mid-transfer (the network, the disk) rejects the
- * download rather than surfacing as an unhandled rejection.
+ * Write an object's body to `filePath` chunk by chunk, each write awaited,
+ * so memory stays at one chunk and nothing waits on a stream's `drain`
+ * (which Bun's `fs.WriteStream` can fail to emit). An error mid-transfer
+ * (the network, the disk) cancels the body, closes the file and rejects the
+ * download, rather than surfacing as an unhandled rejection.
  */
 async function writeBody(
-   body: { transformToWebStream(): ReadableStream },
+   body: { transformToWebStream(): ReadableStream<Uint8Array> },
    filePath: string,
 ): Promise<void> {
-   const file = fs.createWriteStream(filePath);
-   await body.transformToWebStream().pipeTo(Writable.toWeb(file));
+   const reader = body.transformToWebStream().getReader();
+   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
+      await reader.cancel(error).catch(() => undefined);
+      throw error;
+   });
+   try {
+      for (
+         let chunk = await reader.read();
+         !chunk.done;
+         chunk = await reader.read()
+      ) {
+         await out.writeFile(chunk.value);
+      }
+   } catch (error) {
+      await reader.cancel(error).catch(() => undefined);
+      await out.close().catch(() => undefined);
+      throw error;
+   }
+   await out.close();
 }
 
 /** Every object under an S3 prefix, or one archive extracted. */
@@ -40,8 +63,13 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { environmentName }: PackageFetchOptions,
+      { environmentName, signal }: PackageFetchOptions,
    ): Promise<void> {
+      signal?.throwIfAborted();
+      // Each request is aborted with the load, and the load does not wait
+      // on one that does not stop (resolving credentials ignores the
+      // abortSignal).
+      const abort = signal ? { abortSignal: signal } : {};
       const isCompressedFile = s3Path.endsWith(".zip");
       assertSafeEnvironmentPath(absoluteDirPath);
       const trimmedPath = s3Path.slice(5);
@@ -50,32 +78,44 @@ export class S3PackageSource implements PackageSource {
       const s3Client = this.client();
 
       if (isCompressedFile) {
+         // One archive, extracted beside itself into the target, then removed.
          const zipFilePath = `${absoluteDirPath}.zip`;
-         await fs.promises.mkdir(path.dirname(zipFilePath), {
-            recursive: true,
-         });
-
-         const command = new GetObjectCommand({
-            Bucket: bucketName,
-            Key: prefix,
-         });
-         const item = await s3Client.send(command);
-         if (!item.Body) {
-            throw new EnvironmentNotFoundError(
-               `Environment ${environmentName} not found in ${s3Path}`,
+         await downloadAndUnzip(zipFilePath, async () => {
+            await fs.promises.mkdir(path.dirname(zipFilePath), {
+               recursive: true,
+            });
+            const command = new GetObjectCommand({
+               Bucket: bucketName,
+               Key: prefix,
+            });
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
+            const item = await unlessAborted(
+               s3Client.send(command, abort),
+               signal,
             );
-         }
-         await writeBody(item.Body, zipFilePath);
-
-         await unzipEnvironment(zipFilePath);
+            if (!item.Body) {
+               throw new EnvironmentNotFoundError(
+                  `Environment ${environmentName} not found in ${s3Path}`,
+               );
+            }
+            await writeBody(item.Body, zipFilePath);
+         });
          logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
          return;
       }
 
-      const objects = await s3Client.listObjectsV2({
-         Bucket: bucketName,
-         Prefix: prefix,
-      });
+      const objects = await unlessAborted(
+         s3Client.listObjectsV2(
+            {
+               Bucket: bucketName,
+               Prefix: prefix,
+            },
+            abort,
+         ),
+         signal,
+      );
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
@@ -84,37 +124,42 @@ export class S3PackageSource implements PackageSource {
             `Environment ${environmentName} not found in ${s3Path}`,
          );
       }
-      await Promise.all(
-         objects.Contents?.map(async (object) => {
-            const key = object.Key;
-            if (!key) {
-               return;
-            }
-            // Strip a leading `/`, as for GCS.
-            const relativeFilePath = key
-               .replace(prefix, "")
-               .replace(/^\/+/, "");
-            if (!relativeFilePath || relativeFilePath.endsWith("/")) {
-               return;
-            }
-            const absoluteFilePath = safeJoinUnderRoot(
-               absoluteDirPath,
-               relativeFilePath,
-            );
-            await fs.promises.mkdir(path.dirname(absoluteFilePath), {
-               recursive: true,
-            });
-            const command = new GetObjectCommand({
-               Bucket: bucketName,
-               Key: key,
-            });
-            const item = await s3Client.send(command);
-            if (!item.Body) {
-               return;
-            }
-            await writeBody(item.Body, absoluteFilePath);
-         }),
-      );
+      // Every file's directory work settles before a failure is answered,
+      // and the first failure aborts the others' requests (see
+      // settledOrThrow).
+      await settledOrThrow(objects.Contents, signal, async (object, group) => {
+         const key = object.Key;
+         if (!key) {
+            return;
+         }
+         // Strip a leading `/`, as for GCS.
+         const relativeFilePath = key.replace(prefix, "").replace(/^\/+/, "");
+         if (!relativeFilePath || relativeFilePath.endsWith("/")) {
+            return;
+         }
+         const absoluteFilePath = safeJoinUnderRoot(
+            absoluteDirPath,
+            relativeFilePath,
+         );
+         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+            recursive: true,
+         });
+         const command = new GetObjectCommand({
+            Bucket: bucketName,
+            Key: key,
+         });
+         // Before the request: a cancel during the mkdir above starts no
+         // credential lookup or request.
+         group.throwIfAborted();
+         const item = await unlessAborted(
+            s3Client.send(command, { abortSignal: group }),
+            group,
+         );
+         if (!item.Body) {
+            return;
+         }
+         await writeBody(item.Body, absoluteFilePath);
+      });
       logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
    }
 }

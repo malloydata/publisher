@@ -8,9 +8,8 @@ import path from "path";
 import { tmpName } from "./helpers/fixtures";
 
 /**
- * The package page's version switch, against a server that publishes
- * versions (`PUBLISHER_PACKAGE_VERSIONING=on`, as playwright.config.ts starts
- * it, promotion `on-publish`). The spec publishes its own package to a fresh
+ * The package page's version switch, against a server with promotion
+ * `on-publish`, as playwright.config.ts starts it. The spec publishes its own package to a fresh
  * environment: `sales` 1.0.0 with one model, then 1.1.0, which adds a second,
  * so each version's page is told apart by what it lists.
  *
@@ -103,10 +102,6 @@ test.describe("package versions — the version switch", () => {
    // eslint-disable-next-line no-empty-pattern
    test.beforeAll(async ({}, testInfo) => {
       const baseURL = testInfo.project.use.baseURL ?? "http://localhost:4000";
-      const status = await (await api(baseURL, "GET", "/status")).json();
-      // The suite's server publishes versions (playwright.config.ts): one
-      // that does not is a failure, not a skip.
-      expect(status.packageVersioning).toBe("on");
       env = tmpName("versions");
       const created = await api(baseURL, "POST", "/environments", {
          name: env,

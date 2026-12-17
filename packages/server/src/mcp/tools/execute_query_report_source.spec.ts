@@ -84,7 +84,7 @@ source: orders is duckdb.sql("""
       fs.mkdirSync(path.join(tempDir, "models"));
       fs.writeFileSync(
          path.join(tempDir, REPORT),
-         `## artifact { layout=grid title="Editable Charts" tiles=["r -> kpis_r"] }
+         `## artifact { layout="grid" title="Editable Charts" tiles=["r -> kpis_r"] }
 import { flights } from '../flights.malloy'
 import { flights_raw } from '../hidden.malloy'
 source: r is flights extend {
@@ -99,7 +99,7 @@ source: raw_r is flights_raw extend {
       fs.writeFileSync(
          path.join(tempDir, ORDERS_REPORT),
          `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["mine -> by_org"] }
+## artifact { layout="grid" title="Orders" tiles=["mine -> by_org"] }
 import '../orders.malloy'
 source: mine is orders extend {
   where: org_id = 2 or org_id = 1

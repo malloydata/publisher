@@ -19,14 +19,12 @@ id still names that).
 Under the v1 cutover (the only path since 6g), the planner
 compiles a build copy of the file with the flag as its first line (D3), so the
 author's file needs no flag: the source is planned under its own address, built
-into the lake and served from its table by the served copy.
+in the warehouse and served from its table by the served copy.
 
 The proof: build, mutate the warehouse, re-query. A **stale** re-query (the
 pre-mutation value) proves the stored table answered.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pwf_orders
 
@@ -43,7 +41,7 @@ Note the **missing** `##! experimental.persistence` header.
 ```malloy
 source: orders is orders_pg.table('public.pwf_orders')
 
-#@ persist name="pwf_daily" storage=lake
+#@ persist name="pwf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -52,7 +50,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query base
 

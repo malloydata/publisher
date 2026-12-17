@@ -160,19 +160,20 @@ describe("materialization run telemetry, through a real build", () => {
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
 
-      // One built, one failed: counted once each, by kind and tier.
+      // One built, one failed: counted once each, by kind and tier. `#@ persist`
+      // on a source is `#(materialize)`'s synonym, so its kind is `materialize`.
       expect(
          await builds({
-            kind: "persist",
-            tier: "colocated",
+            kind: "materialize",
+            tier: "database",
             outcome: "built",
             failure_class: "none",
          }),
       ).toBe(1);
       expect(
          await builds({
-            kind: "persist",
-            tier: "colocated",
+            kind: "materialize",
+            tier: "database",
             outcome: "failed",
             failure_class: "unclassified",
          }),
@@ -185,7 +186,7 @@ describe("materialization run telemetry, through a real build", () => {
          (
             await harness.collectHistogram(
                "publisher_materialization_build_duration_ms",
-               { kind: "persist", tier: "colocated", method: "full" },
+               { kind: "materialize", tier: "database", method: "full" },
             )
          ).count,
       ).toBe(2);
@@ -201,19 +202,23 @@ describe("materialization run telemetry, through a real build", () => {
          level: "info",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             mode: "auto",
             trigger: "api",
             sourceCount: 2,
          },
       });
+      // An unversioned package's events carry no version.
+      expect(started.meta).not.toHaveProperty("version");
       const finished = events("materialization.build.finished");
       expect(finished).toHaveLength(1);
       expect(finished[0]).toMatchObject({
          level: "info",
          meta: {
             runId: first.id,
-            kind: "persist",
-            tier: "colocated",
+            environmentName: ENV,
+            kind: "materialize",
+            tier: "database",
             method: "full",
             sourceName: "good",
          },
@@ -228,6 +233,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "error",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             sourceName: "bad",
             outcome: "failed",
             failureClass: "unclassified",
@@ -240,6 +246,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "warn",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             outcome: "partial",
             built: 1,
             reused: 0,

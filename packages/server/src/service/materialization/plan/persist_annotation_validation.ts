@@ -12,11 +12,15 @@
  * injection vector). Pure.
  */
 
-import { BadRequestError } from "../../../errors";
-import { codedLine, PERSIST_INVALID_CODE } from "../../annotation_reader";
+import type { PersistNameProblem } from "../domain/package_plan";
+import {
+   codedLine,
+   sigilLineOpens,
+   PERSIST_INVALID_CODE,
+} from "../../annotation_reader";
 import type { Annotations } from "@malloydata/malloy";
 import { hasEnvReference, routeReadsEnv } from "../../motly";
-import { hasReservedTableSuffix } from "../domain/table_name";
+import { isPlainNamePath, tableNameProblem } from "../domain/table_name";
 import {
    EMPTY_STORAGE_REASON,
    placementOf,
@@ -29,8 +33,6 @@ export const ENV_REFERENCE_REASON =
    "materialization annotation may not: Publisher never reads it, so the " +
    "line's directives are lost. Write the value into the model";
 
-/** A line whose first non-whitespace content is a `#@ persist` directive. */
-const PERSIST_LINE_PATTERN = /^\s*#@\s+persist\b/;
 /**
  * A bare (unquoted) `name=` value. The lookbehind requires a standalone key:
  * `tablename=` and `queryMetadata.name=` are not the persist name. `\b` would
@@ -43,49 +45,11 @@ const UNQUOTED_NAME_PATTERN = /(?<![.\w])name\s*=\s*(?!["'])/;
  * because a line may repeat the key; every occurrence is validated, so which one
  * the tag parser keeps does not matter.
  */
-const QUOTED_NAME_VALUE_PATTERN = /(?<![.\w])name\s*=\s*(["'])(.*?)\1/g;
-
-/**
- * The only safe persist name: dot-separated `[A-Za-z0-9_-]` segments. The value
- * is inlined into `CREATE OR REPLACE TABLE` / `DROP TABLE IF EXISTS` DDL, so a
- * quote, backtick, `;` or whitespace would be an injection vector.
- *
- * Must match the control plane's `PhysicalTableName` grammar, or the two
- * services disagree on which names are legal. Hyphens and leading digits are
- * allowed for hyphenated BigQuery project ids (`my-proj.mydataset.events`).
- */
-const SAFE_NAME_PATH = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
-
-/**
- * Why an author's table `name=` is invalid, on any route, or undefined: it is
- * not a {@link SAFE_NAME_PATH} (it is inlined into DDL), or its table segment
- * ends the way Publisher names its own tables (`__p<hash>`,
- * `__v<version>_<hash>`), so it could be another package's table.
- */
-export function tableNameProblem(name: string): string | undefined {
-   if (!SAFE_NAME_PATH.test(name)) {
-      return (
-         `its name= "${name}" is not a plain identifier path: dot-separated ` +
-         "segments of letters, digits, underscores and hyphens, since the " +
-         "name is inlined into the table's DDL"
-      );
-   }
-   if (hasReservedTableSuffix(name)) {
-      return (
-         `its name= "${name}" ends the way Publisher names a package's or a ` +
-         "version's own tables (__p<hash>, __v<version>_<hash>), so it could " +
-         "be another package's table; give it another name="
-      );
-   }
-   return undefined;
-}
-
-/** One `#@ persist name=` mistake: its load-failure line, and an unsafe value. */
-export interface PersistNameProblem {
-   line: string;
-   /** The quoted value that is not a {@link SAFE_NAME_PATH}, when it is one. */
-   unsafeValue?: string;
-}
+// A backslash escapes the next character, so an escaped quote stays inside
+// the value: the whole value is judged (and is unsafe, as it holds a
+// backslash), and matches the value the tag parser reads once unescaped.
+const QUOTED_NAME_VALUE_PATTERN =
+   /(?<![.\w])name\s*=\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
 
 /**
  * The `#@ persist name=<value>` annotations of one model whose name is
@@ -94,7 +58,7 @@ export interface PersistNameProblem {
  * annotations:
  *  - Unquoted: the build plan silently drops a bare value, so the source would
  *    serve but never materialize.
- *  - Quoted but not {@link SAFE_NAME_PATH}: the value is inlined into DDL, so it
+ *  - Quoted but not {@link isPlainNamePath}: the value is inlined into DDL, so it
  *    could close the identifier and append statements.
  *
  * Scans raw source lines rather than compiled annotations, because the tag
@@ -107,7 +71,7 @@ export function persistNameProblems(
 ): PersistNameProblem[] {
    const problems: PersistNameProblem[] = [];
    for (const rawLine of modelSource.split("\n")) {
-      if (!PERSIST_LINE_PATTERN.test(rawLine)) continue;
+      if (!sigilLineOpens(rawLine, "@", "persist")) continue;
       // A line that reads the environment is invalid whatever its name says
       // (persist-invalid, a 400 with its code, persistDeclarationProblems).
       if (hasEnvReference(rawLine)) continue;
@@ -126,7 +90,7 @@ export function persistNameProblems(
          continue;
       }
       const unsafe = [...rawLine.matchAll(QUOTED_NAME_VALUE_PATTERN)].find(
-         (match) => !SAFE_NAME_PATH.test(match[2]),
+         (match) => !isPlainNamePath(match[2]),
       );
       if (unsafe) {
          problems.push({
@@ -147,17 +111,6 @@ export function persistNameProblems(
    return problems;
 }
 
-/** {@link persistNameProblems}, thrown as one 400 when there are any. */
-export function assertPersistNamesQuoted(
-   modelSource: string,
-   modelPath: string,
-): void {
-   const problems = persistNameProblems(modelSource, modelPath);
-   if (problems.length > 0) {
-      throw new BadRequestError(problems.map((p) => p.line).join("\n"));
-   }
-}
-
 /**
  * Why a `#@ persist` declaration (on a source, a view or a named query) is
  * invalid, beyond its keys (annotation_reader reports those): a line that
@@ -170,7 +123,7 @@ export function persistDeclarationProblems(annotations: Annotations): string[] {
    if (routeReadsEnv(annotations, "@")) return [ENV_REFERENCE_REASON];
    const tag = readRouteIfAny(annotations, "@");
    if (!tag?.has("persist")) return [];
-   const placed = placementOf(tag, "persist");
+   const placed = placementOf(tag);
    if ("refused" in placed) return [EMPTY_STORAGE_REASON];
    const name = placed.placement.name?.trim();
    const problem = name ? tableNameProblem(name) : undefined;

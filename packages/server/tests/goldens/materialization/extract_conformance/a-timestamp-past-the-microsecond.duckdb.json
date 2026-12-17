@@ -1,0 +1,32 @@
+{
+  "extracts": [
+    {
+      "target": "credible.fine",
+      "targetKind": "source",
+      "queryName": "fine",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "v",
+          "type": "sql native",
+          "originType": "timestamp_ns"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "buildProblems": 2,
+  "rounds": [
+    [
+      {
+        "query": "a nanosecond timestamp",
+        "refused": "EXTRACT_AWAITING_BUILD"
+      }
+    ]
+  ]
+}

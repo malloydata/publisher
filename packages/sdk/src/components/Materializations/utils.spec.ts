@@ -132,9 +132,9 @@ describe("parseMetadata and triggerLabel", () => {
 
    it("reads the fields a run carries", () => {
       const meta = parseMetadata(
-         run({ trigger: "SCHEDULER", sourcesBuilt: 3 }),
+         run({ trigger: "scheduler", sourcesBuilt: 3 }),
       );
-      expect(meta.trigger).toBe("SCHEDULER");
+      expect(meta.trigger).toBe("scheduler");
       expect(meta.sourcesBuilt).toBe(3);
    });
 
@@ -146,8 +146,8 @@ describe("parseMetadata and triggerLabel", () => {
    });
 
    it("calls a run manual unless the scheduler says otherwise", () => {
-      expect(triggerLabel({ trigger: "SCHEDULER" })).toBe("Scheduled");
-      expect(triggerLabel({ trigger: "ON_DEMAND" })).toBe("Manual");
+      expect(triggerLabel({ trigger: "scheduler" })).toBe("Scheduled");
+      expect(triggerLabel({ trigger: "on_demand" })).toBe("Manual");
       expect(triggerLabel({})).toBe("Manual");
    });
 });

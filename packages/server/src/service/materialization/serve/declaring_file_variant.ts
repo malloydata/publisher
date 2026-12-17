@@ -4,14 +4,14 @@
 /**
  * The declaring-file overlay both router legs that compile a caller's text
  * over a stored table share: the persisted-view leg (`view_variants.ts`) and
- * the `#(preaggregate)` rollup leg (`rollup_variants.ts`).
+ * the `#(rollup)` rollup leg (`rollup_variants.ts`).
  *
  * The queried source is redeclared IN AN OVERLAY OF ITS OWN DECLARING FILE,
  * over the stored table, so it keeps the author's `sourceID`, with the
  * source's entry-point gates written on it as note lines ({@link gateLines}):
  * every gate the governor keys on that source (by name, then by `sourceID`)
  * finds its graft target in the variant, exactly as the served copy keeps it
- * by re-rooting the author's own file (R3, route then govern). The file's
+ * by re-rooting the author's own file (route then govern). The file's
  * other names come from a copy of it (`<file><copySuffix>`), and the query
  * model imports every name of the author's model from its declaring file,
  * the redeclared source from the overlay.
@@ -27,6 +27,7 @@
  * persisted table.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
 import * as path from "path";
@@ -36,10 +37,11 @@ import { collectEntryPointGates } from "../../gate_classification";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
+import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
-import { packageFiles } from "../text/package_files";
+import { servedPackageFiles } from "../text/package_files";
+import { compiledTextsOf } from "../../../utils";
 import { authorNameImports, relativeImport } from "./author_imports";
 
 /** A variant compiled over the author's declaring file. */
@@ -114,6 +116,12 @@ export async function compileDeclaringFileVariant(args: {
    alsoExported?: readonly string[];
    /** Appended to the declaring file's path to name its copy. */
    copySuffix: string;
+   /**
+    * The file that declares the named query the caller runs. When it is the
+    * author's model, that file keeps reading the overlay, so the query reads
+    * the redeclared source.
+    */
+   calledQueryURL?: string;
    /** The query model's URL, beside the author's model. */
    queryModelURL: URL;
    /** The `##!` line both generated files start with. */
@@ -132,7 +140,13 @@ export async function compileDeclaringFileVariant(args: {
    if ("error" in declared) return declared;
    const { declaringURL, copyURL, copyName } = declared;
    const modelFile = path.join(packagePath, modelPath);
-   const authorFiles = packageFiles(packagePath, modelPath, packageConfig);
+   // As the served model read its files (a broken save since is not read).
+   const authorFiles = servedPackageFiles(
+      packagePath,
+      modelPath,
+      packageConfig,
+      compiledTextsOf(modelDef),
+   );
    // The author's files with source-level `#@` lines blanked, the declaring
    // file's under the copy.
    const blanked = await authorFiles.blanked(modelDef);
@@ -161,6 +175,24 @@ export async function compileDeclaringFileVariant(args: {
       ...(source !== "" ? [source] : []),
       ...(args.alsoRedeclared ?? []),
    ]);
+   // The files this variant writes at an author file's URL, from the text
+   // the compile read: read as written, so a file an extract's compile
+   // re-roots is not refused as an edit of it.
+   const written = new Set<string>([overlayKey(declaringURL)]);
+   for (const importer of await retargetImporters({
+      namesModel: modelDef,
+      modelFile,
+      redeclared,
+      declaringURL,
+      copyURL,
+      overlay,
+      authorFiles,
+      ...(args.calledQueryURL !== undefined
+         ? { calledQueryURL: args.calledQueryURL }
+         : {}),
+   })) {
+      written.add(overlayKey(importer));
+   }
    const declaration = await args.declare({
       declaringURL,
       copyURL,
@@ -221,16 +253,79 @@ ${exportAll}`,
 ${imports}
 ${extra}`,
    );
-   const { runtime, materializer, model } = await packageFiles(
+   const { runtime, materializer, model } = await servedPackageFiles(
       packagePath,
       modelPath,
       args.config,
+      compiledTextsOf(modelDef),
+      written,
    ).compile(args.queryModelURL, overlay);
    return {
       materializer,
       modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
       runtime: runtime as unknown as GraftRuntime,
    };
+}
+
+/**
+ * Every other author file that imports the declaring file reads its copy,
+ * so a declaration there (a sibling extension of the redeclared source that
+ * reads a column the stored table lacks) compiles as the author's model
+ * does, and only the query model's run target reads the stored table. The
+ * author's model is left alone when it exports a redeclared name: the query
+ * model imports that name from it, and when it declares the named query the
+ * caller runs: the query model imports that query from it. A sibling
+ * declaration there that the stored table cannot serve then fails the
+ * variant's compile, and the query answers live. Each retargeted file is
+ * set in `overlay`; returns their URLs.
+ */
+async function retargetImporters(args: {
+   namesModel: ModelDef;
+   modelFile: string;
+   redeclared: ReadonlySet<string>;
+   declaringURL: URL;
+   copyURL: URL;
+   overlay: Map<string, string>;
+   authorFiles: GeneratedFiles;
+   calledQueryURL?: string;
+}): Promise<URL[]> {
+   const { namesModel, redeclared, declaringURL, copyURL, overlay } = args;
+   const exported = new Set(
+      (namesModel as { exports?: string[] }).exports ?? [],
+   );
+   const modelHref = overlayKey(pathToFileURL(args.modelFile));
+   const calledInModel =
+      args.calledQueryURL !== undefined &&
+      overlayKey(args.calledQueryURL) === modelHref;
+   const retargetedURLs: URL[] = [];
+   for (const importer of importersOf(namesModel, declaringURL)) {
+      // `importersOf` returns only the model file (its edges are the root
+      // file's own imports). Were it widened to follow the import tree, this
+      // exemption would have to cover every file on the caller's import path
+      // from the called query's file down to the declaring file, or a named
+      // query read through an intermediate file would answer live again.
+      if (
+         overlayKey(importer) === modelHref &&
+         (calledInModel || [...redeclared].some((n) => exported.has(n)))
+      ) {
+         continue;
+      }
+      const text =
+         overlay.get(overlayKey(importer)) ??
+         (await args.authorFiles.readIfAny(importer.href));
+      if (text === undefined) continue;
+      const retargeted = importsRetargeted(
+         text,
+         importer,
+         declaringURL,
+         copyURL,
+      );
+      if (retargeted !== undefined) {
+         overlay.set(importer.href, retargeted);
+         retargetedURLs.push(importer);
+      }
+   }
+   return retargetedURLs;
 }
 
 /**
@@ -243,7 +338,7 @@ export function declaringFileOf(
    sourceID: string,
    copySuffix: string,
 ): DeclaringFile {
-   const declared = splitSourceID(sourceID);
+   const declared = parseSourceID(sourceID);
    if (!declared) return { error: "no declaring file" };
    return declaringFileAt(declared.name, declared.url, copySuffix);
 }
@@ -298,13 +393,65 @@ async function namesDeclaredIn(
    return { names: [...names].sort(), givens };
 }
 
+/**
+ * The author files that import `declaringURL` directly, by the model's import
+ * edges, the declaring file itself left out.
+ */
+function importersOf(modelDef: ModelDef, declaringURL: URL): URL[] {
+   const to = overlayKey(declaringURL);
+   const out = new Map<string, URL>();
+   const imports =
+      (
+         modelDef as {
+            imports?: { importURL?: unknown; location?: { url?: unknown } }[];
+         }
+      ).imports ?? [];
+   for (const i of imports) {
+      const from = i.location?.url;
+      if (typeof from !== "string" || typeof i.importURL !== "string") continue;
+      if (overlayKey(i.importURL) !== to || overlayKey(from) === to) continue;
+      try {
+         out.set(overlayKey(from), new URL(from));
+      } catch {
+         continue;
+      }
+   }
+   return [...out.values()];
+}
+
+/**
+ * `text`, the file at `fileURL`, with each import of `declaringURL` pointed at
+ * `copyURL`. Undefined when nothing is rewritten or the text does not lex.
+ */
+function importsRetargeted(
+   text: string,
+   fileURL: URL,
+   declaringURL: URL,
+   copyURL: URL,
+): string | undefined {
+   const to = overlayKey(declaringURL);
+   const copy = relativeImport(fileURL, copyURL.href);
+   if (copy === undefined) return undefined;
+   const edits = importRewrites(text, (written) => {
+      let resolved: string;
+      try {
+         resolved = new URL(written, fileURL).href;
+      } catch {
+         return undefined;
+      }
+      return overlayKey(resolved) === to ? copy : undefined;
+   });
+   if (!edits || edits.length === 0) return undefined;
+   return applyEdits(text, edits);
+}
+
 /** The routes a row-level gate is written on. */
 const GATE_ROUTES = new Set(["authorize", "access_filter"]);
 
 /**
  * The source's entry-point gates (the governor's walk: own, inherited, a
  * derivation's base), as note lines for the variant's source, so `govern()`
- * finds them there (R3). Throws when one cannot be written as a single line:
+ * finds them there. Throws when one cannot be written as a single line:
  * the variant is then not compiled and the stored table not read.
  */
 function gateLines(modelDef: ModelDef, sourceID: string): string {

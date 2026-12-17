@@ -62,13 +62,11 @@
             "name": "flight_count",
             "entity_type": "measure",
             "entity_id": "measure:flights:flight_count",
-            "relevance": 1,
             "description": "Number of flights.",
             "data_type": "number",
             "matched_targets": [
               {
-                "search_text": "number of flights",
-                "relevance": 1
+                "search_text": "number of flights"
               }
             ]
           },
@@ -76,73 +74,14 @@
             "name": "start_date",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:start_date",
-            "relevance": 1,
             "data_type": "date",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 1
-              }
-            ]
-          },
-          {
-            "name": "arrival_code",
-            "entity_type": "dimension",
-            "entity_id": "dimension:flights:arrival_code",
-            "relevance": 0.42361111111111105,
-            "data_type": "string",
-            "matched_targets": [
-              {
-                "search_text": "start date",
-                "relevance": 0.4236
-              }
-            ]
-          },
-          {
-            "name": "arrives_at",
-            "entity_type": "dimension",
-            "entity_id": "dimension:flights:arrives_at",
-            "relevance": 0.41780821917808214,
-            "description": "Airport the flight lands at.",
-            "data_type": "string",
-            "matched_targets": [
-              {
-                "search_text": "start date",
-                "relevance": 0.4178
-              }
-            ],
-            "aliases": [
-              "destination"
-            ]
-          },
-          {
-            "name": "id",
-            "entity_type": "dimension",
-            "entity_id": "dimension:flights:id",
-            "relevance": 0.41216216216216217,
-            "data_type": "number",
-            "matched_targets": [
-              {
-                "search_text": "start date",
-                "relevance": 0.4122
-              }
-            ]
-          },
-          {
-            "name": "origin_code",
-            "entity_type": "dimension",
-            "entity_id": "dimension:flights:origin_code",
-            "relevance": 0.4066666666666667,
-            "data_type": "string",
-            "matched_targets": [
-              {
-                "search_text": "start date",
-                "relevance": 0.4067
+                "search_text": "start date"
               }
             ]
           }
-        ],
-        "relevance": 1
+        ]
       },
       {
         "source_info": {
@@ -161,24 +100,97 @@
             "name": "race_count",
             "entity_type": "measure",
             "entity_id": "measure:races:race_count",
-            "relevance": 0.4919354838709677,
             "description": "Number of races.",
             "data_type": "number",
             "matched_targets": [
               {
-                "search_text": "number of flights",
-                "relevance": 0.4919
+                "search_text": "number of flights"
+              }
+            ]
+          },
+          {
+            "name": "start_date",
+            "entity_type": "dimension",
+            "entity_id": "dimension:races:start_date",
+            "data_type": "date",
+            "matched_targets": [
+              {
+                "search_text": "start date"
               }
             ]
           }
-        ],
-        "relevance": 0.4919354838709677
+        ]
+      },
+      {
+        "source_info": {
+          "resource_id": {
+            "environment": "pin",
+            "package": "fixture",
+            "model_path": "shop.malloy",
+            "source": "orders"
+          },
+          "one_line_summary": "One row per order placed in the web shop.",
+          "docs": "One row per order placed in the web shop.",
+          "joins": []
+        },
+        "entities": [
+          {
+            "name": "start_date",
+            "entity_type": "dimension",
+            "entity_id": "dimension:orders:start_date",
+            "data_type": "date",
+            "matched_targets": [
+              {
+                "search_text": "start date"
+              }
+            ]
+          },
+          {
+            "name": "customer_email",
+            "entity_type": "dimension",
+            "entity_id": "dimension:orders:customer_email",
+            "data_type": "string",
+            "matched_targets": [
+              {
+                "search_text": "start date"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "source_info": {
+          "resource_id": {
+            "environment": "pin",
+            "package": "fixture",
+            "model_path": "shop.malloy",
+            "source": "orders_public"
+          },
+          "one_line_summary": "Orders without personal data.",
+          "docs": "Orders without personal data.",
+          "joins": []
+        },
+        "entities": [
+          {
+            "name": "start_date",
+            "entity_type": "dimension",
+            "entity_id": "dimension:orders_public:start_date",
+            "data_type": "date",
+            "matched_targets": [
+              {
+                "search_text": "start date"
+              }
+            ]
+          }
+        ]
       }
     ],
     "ranking": "relevance",
-    "total_available": 2,
-    "returned": 2,
+    "total_available": 4,
+    "returned": 4,
     "retrieval": "semantic",
+    "retrieval_model": "stub-model@64",
+    "judge_model": "off",
     "engine": "fcj",
     "clusters": [
       {
@@ -201,11 +213,7 @@
             "measure:flights:flight_count"
           ],
           "1": [
-            "dimension:flights:start_date",
-            "dimension:flights:arrival_code",
-            "dimension:flights:arrives_at",
-            "dimension:flights:id",
-            "dimension:flights:origin_code"
+            "dimension:flights:start_date"
           ]
         }
       },
@@ -221,11 +229,56 @@
           }
         ],
         "covers": [
-          0
+          0,
+          1
         ],
         "picks": {
           "0": [
             "measure:races:race_count"
+          ],
+          "1": [
+            "dimension:races:start_date"
+          ]
+        }
+      },
+      {
+        "query_from": {
+          "source": "orders",
+          "model_path": "shop.malloy"
+        },
+        "sources": [
+          {
+            "source": "orders",
+            "joins": []
+          }
+        ],
+        "covers": [
+          1
+        ],
+        "picks": {
+          "1": [
+            "dimension:orders:start_date",
+            "dimension:orders:customer_email"
+          ]
+        }
+      },
+      {
+        "query_from": {
+          "source": "orders_public",
+          "model_path": "shop.malloy"
+        },
+        "sources": [
+          {
+            "source": "orders_public",
+            "joins": []
+          }
+        ],
+        "covers": [
+          1
+        ],
+        "picks": {
+          "1": [
+            "dimension:orders_public:start_date"
           ]
         }
       }
@@ -236,7 +289,9 @@
         "search_text": "number of flights",
         "clusters": [
           true,
-          true
+          true,
+          false,
+          false
         ]
       },
       {
@@ -244,7 +299,9 @@
         "search_text": "start date",
         "clusters": [
           true,
-          false
+          true,
+          true,
+          true
         ]
       }
     ],
@@ -256,12 +313,18 @@
     "total_available": 0,
     "returned": 0,
     "retrieval": "indexing",
+    "retrieval_progress": {
+      "embedded": 0,
+      "total": 0
+    },
+    "retrieval_model": "stub-model",
+    "judge_model": "off",
     "warnings": [
       "This package's search index is still being built, so there are no results yet. Nothing is wrong: ask the same question again in a few seconds. A request with no search_text (a listing) works now."
     ]
   },
   "ranked/offset refused on a listing that is not a source browse": {
-    "error": "Invalid offset: paging works on a ranked search (a target with search_text) and on a pure source listing (every search_target of type `source`, none with search_text). Fix: drop `offset`, or add search_text to a target.",
+    "error": "Invalid offset: offset counts sources, and this is a field listing (entity targets with no search_text). Fix: send the previous response's next_entity_offset as entity_offset instead.",
     "suggestions": [
       "This is not transient. The same arguments will fail the same way, so change them rather than retrying.",
       "The message above names what was wrong. If it names an expected format, use that format exactly."
@@ -298,12 +361,10 @@
             "name": "start_date",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:start_date",
-            "relevance": 1,
             "data_type": "date",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 1
+                "search_text": "start date"
               }
             ]
           },
@@ -311,12 +372,10 @@
             "name": "arrival_code",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:arrival_code",
-            "relevance": 0.4919354838709677,
             "data_type": "string",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 0.4919
+                "search_text": "start date"
               }
             ]
           },
@@ -324,13 +383,11 @@
             "name": "arrives_at",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:arrives_at",
-            "relevance": 0.4841269841269841,
             "description": "Airport the flight lands at.",
             "data_type": "string",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 0.4841
+                "search_text": "start date"
               }
             ],
             "aliases": [
@@ -341,12 +398,10 @@
             "name": "id",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:id",
-            "relevance": 0.4765625,
             "data_type": "number",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 0.4766
+                "search_text": "start date"
               }
             ]
           },
@@ -354,23 +409,22 @@
             "name": "origin_code",
             "entity_type": "dimension",
             "entity_id": "dimension:flights:origin_code",
-            "relevance": 0.46923076923076923,
             "data_type": "string",
             "matched_targets": [
               {
-                "search_text": "start date",
-                "relevance": 0.4692
+                "search_text": "start date"
               }
             ]
           }
-        ],
-        "relevance": 1
+        ]
       }
     ],
     "ranking": "relevance",
     "total_available": 1,
     "returned": 1,
     "retrieval": "semantic",
+    "retrieval_model": "stub-model@64",
+    "judge_model": "off",
     "engine": "fcj",
     "clusters": [
       {
@@ -422,32 +476,9 @@
             "description": "Orders per month."
           },
           {
-            "name": "status",
-            "entity_type": "dimension",
-            "entity_id": "dimension:orders:status",
-            "description": "Order lifecycle status."
-          },
-          {
-            "name": "state",
-            "entity_type": "dimension",
-            "entity_id": "dimension:orders:state",
-            "description": "State the order ships to."
-          },
-          {
             "name": "city",
             "entity_type": "dimension",
             "entity_id": "dimension:orders:city"
-          },
-          {
-            "name": "total_revenue",
-            "entity_type": "measure",
-            "entity_id": "measure:orders:total_revenue",
-            "description": "Sum of order revenue."
-          },
-          {
-            "name": "order_count",
-            "entity_type": "measure",
-            "entity_id": "measure:orders:order_count"
           },
           {
             "name": "customer",
@@ -456,10 +487,33 @@
             "description": "The customer who placed it."
           },
           {
+            "name": "order_count",
+            "entity_type": "measure",
+            "entity_id": "measure:orders:order_count"
+          },
+          {
+            "name": "state",
+            "entity_type": "dimension",
+            "entity_id": "dimension:orders:state",
+            "description": "State the order ships to."
+          },
+          {
+            "name": "status",
+            "entity_type": "dimension",
+            "entity_id": "dimension:orders:status",
+            "description": "Order lifecycle status."
+          },
+          {
             "name": "top_orders",
             "entity_type": "query",
             "entity_id": "query:orders:top_orders",
             "description": "The largest orders."
+          },
+          {
+            "name": "total_revenue",
+            "entity_type": "measure",
+            "entity_id": "measure:orders:total_revenue",
+            "description": "Sum of order revenue."
           }
         ]
       }
@@ -531,7 +585,7 @@
     "returned": 1,
     "next_offset": 1,
     "warnings": [
-      "Returned 1 of 2 sources in scope. Pass next_offset back as offset for the next page, or narrow with search_text or more targeted scopes."
+      "Returned 1 of 2 sources in scope. Pass next_offset back as offset, with every other argument unchanged, for the next page, or narrow with search_text or more targeted scopes."
     ]
   },
   "unconfigured/listing: include_code": {
@@ -571,21 +625,21 @@
         },
         "entities": [
           {
+            "name": "order_count",
+            "entity_type": "measure",
+            "entity_id": "measure:orders:order_count"
+          },
+          {
             "name": "total_revenue",
             "entity_type": "measure",
             "entity_id": "measure:orders:total_revenue",
             "description": "Sum of order revenue."
-          },
-          {
-            "name": "order_count",
-            "entity_type": "measure",
-            "entity_id": "measure:orders:order_count"
           }
         ]
       }
     ],
     "ranking": "prominence",
-    "total_available": 3,
+    "total_available": 2,
     "returned": 2
   },
   "unconfigured/listing: non-source kinds, capped by limit": {
@@ -604,24 +658,24 @@
         },
         "entities": [
           {
+            "name": "region",
+            "entity_type": "dimension",
+            "entity_id": "dimension:customers:region"
+          },
+          {
             "name": "state",
             "entity_type": "dimension",
             "entity_id": "dimension:customers:state",
             "description": "State the customer lives in."
-          },
-          {
-            "name": "region",
-            "entity_type": "dimension",
-            "entity_id": "dimension:customers:region"
           }
         ]
       }
     ],
     "ranking": "prominence",
-    "total_available": 5,
+    "total_available": 2,
     "returned": 1,
     "warnings": [
-      "Returned 2 of 5 matching entities. Raise limit (max 150) or narrow the query to see the rest."
+      "Returned 2 of 5 entities in scope. To see the rest, list one source's fields by setting scopes[].source (that listing pages with entity_offset), or narrow with search_text."
     ]
   },
   "unconfigured/listing: offset beyond the results": {
@@ -630,7 +684,7 @@
     "total_available": 2,
     "returned": 0,
     "warnings": [
-      "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages."
+      "offset 50 is past the end: there are 2 sources in scope. Start again without offset."
     ]
   },
   "unconfigured/listing: second page via offset": {
@@ -651,10 +705,7 @@
     ],
     "ranking": "prominence",
     "total_available": 2,
-    "returned": 1,
-    "warnings": [
-      "Returned 1 of 2 sources in scope. Pass next_offset back as offset for the next page, or narrow with search_text or more targeted scopes."
-    ]
+    "returned": 1
   },
   "unconfigured/listing: stale package": {
     "sources": [

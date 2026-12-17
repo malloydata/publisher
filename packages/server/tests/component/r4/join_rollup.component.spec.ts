@@ -4,7 +4,7 @@
 /**
  * R4 for join-to-rollup (materialization v2, phase 4, A7): with
  * PUBLISHER_MATERIALIZE on, a query on a source that reads a joined source's
- * measures is answered from the joined source's `#(preaggregate)` rollup,
+ * measures is answered from the joined source's `#(rollup)` rollup,
  * read at its grain through the re-pointed join, and equals live; a query
  * the rollup cannot reproduce is answered live with the path report's
  * reason. The fixture keeps parents with no joined rows (flight 4), a joined
@@ -19,10 +19,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -45,39 +43,41 @@ const seedSql = [
     ) AS t(flight_id, size, duty_hours)`,
 ];
 
-/** The joined sources' rollups, colocated or in the scenario's destination. */
-function model(placement: string): string {
+/** The joined sources' rollups. */
+function model(): string {
    return `source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]${placement}
-  #(preaggregate) grain=["flight_id", "kind"]${placement}
+  #(rollup) grain=["flight_id"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: seg_miles is miles.sum()
-  #(preaggregate) grain=["flight_id"]${placement}
-  #(preaggregate) grain=["flight_id", "kind"]${placement}
+  #(rollup) grain=["flight_id"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: longest is miles.max()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: shortest is miles.min()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: p_miles is miles.sum() { where: kind = 'p' }
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: spread is longest - shortest
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: seg_count is count()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: miles_per_seg is miles.sum() / count()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: padded_miles is sum(miles + 1)
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: floor_longest is max(coalesce(miles, 0))
+  #(rollup) grain=["flight_id", "kind"]
+  measure: kinds is count(kind)
 }
 
 source: crew is duckdb.table('crew_raw') extend {
   primary_key: flight_id
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: crew_count is count()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: most_hours is duty_hours.max()
 }
 
@@ -202,6 +202,16 @@ const SERVED = [
       "a grand total of parent and joined aggregates through a join_one checked unique",
       "run: flights -> { aggregate: flight_count, crew.crew_size, crew.most_hours, crew.crew_count }",
    ],
+   // A query's own zone, reading nothing through the join that the build
+   // evaluated in the model's zone (b-tz-caller).
+   [
+      "a query in its own time zone that reads no time through the join",
+      "run: flights -> { timezone: 'America/Los_Angeles'; group_by: carrier; aggregate: segments.seg_miles }",
+   ],
+   [
+      "a nest in its own time zone that reads no time through the join",
+      "run: flights -> { group_by: carrier; nest: n is { timezone: 'America/Los_Angeles'; group_by: segments.kind; aggregate: segments.seg_miles } }",
+   ],
 ] as const;
 
 const LIVE = [
@@ -236,16 +246,6 @@ const LIVE = [
       "COUNT_SEMANTICS",
    ],
    [
-      "a query in its own time zone",
-      "run: flights -> { timezone: 'America/Los_Angeles'; group_by: carrier; aggregate: segments.seg_miles }",
-      "TIME_ZONE",
-   ],
-   [
-      "a nest in its own time zone",
-      "run: flights -> { group_by: carrier; nest: n is { timezone: 'America/Los_Angeles'; group_by: segments.kind; aggregate: segments.seg_miles } }",
-      "TIME_ZONE",
-   ],
-   [
       "a source whose own where: reads the join",
       "run: p_flights -> { group_by: carrier; aggregate: segments.seg_miles }",
       "COUNT_SEMANTICS",
@@ -253,6 +253,11 @@ const LIVE = [
    [
       "a max of a value that is not NULL on a childless parent",
       "run: flights -> { group_by: carrier; aggregate: segments.floor_longest }",
+      "COUNT_SEMANTICS",
+   ],
+   [
+      "a distinct count, which a rollup answers only on its own source",
+      "run: flights -> { group_by: carrier; aggregate: segments.kinds }",
       "COUNT_SEMANTICS",
    ],
 ] as const;
@@ -273,12 +278,11 @@ const COUNTS = [
    ],
 ] as const;
 
-describe("R4: join-to-rollup (A7), a joined source's colocated rollup, equal to live", () => {
+describe("R4: join-to-rollup (A7), a joined source's database rollup, equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
-         files: { "m.malloy": model("") },
+         files: { "m.malloy": model() },
          seedSql,
          preaggregate: true,
       });
@@ -395,28 +399,28 @@ source: segments is duckdb.table('segs_raw') extend {
   dimension:
     line_kind is lines.kind
     kind_or_p is coalesce(kind, 'p')
-  #(preaggregate) grain=["flight_id", "line_kind"]
+  #(rollup) grain=["flight_id", "line_kind"]
   measure: seg_miles is miles.sum()
-  #(preaggregate) grain=["flight_id", "line_kind"]
+  #(rollup) grain=["flight_id", "line_kind"]
   measure: longest is miles.max()
-  #(preaggregate) grain=["flight_id", "kind"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: kind_weight is kinds.weight.sum()
-  #(preaggregate) grain=["flight_id", "kind"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: heaviest is kinds.weight.max()
-  #(preaggregate) grain=["flight_id", "kind"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: kind_count is kinds.count()
-  #(preaggregate) grain=["flight_id", "seg_id"]
+  #(rollup) grain=["flight_id", "seg_id"]
   measure: line_qty is lines.qty.sum()
-  #(preaggregate) grain=["flight_id", "kind_or_p"]
+  #(rollup) grain=["flight_id", "kind_or_p"]
   measure: p_weight is kinds_or_p.weight.sum()
-  #(preaggregate) grain=["flight_id", "kind_or_p"]
+  #(rollup) grain=["flight_id", "kind_or_p"]
   measure: p_kind_count is kinds_or_p.count()
 }
 source: crew is duckdb.table('crew_raw') extend {
   primary_key: flight_id
   join_many: certs on certs.flight_id = flight_id
   dimension: cert_kind is certs.kind
-  #(preaggregate) grain=["flight_id", "cert_kind"]
+  #(rollup) grain=["flight_id", "cert_kind"]
   measure: crew_size is size.sum()
 }
 source: flights is duckdb.table('flights_raw') extend {
@@ -624,7 +628,6 @@ const FAN_OUT_LIVE = [
 
 describe("R4: join-to-rollup (A7) with fan-out grain dimensions and join-level measures (row 27)", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": fanOutModel },
@@ -677,7 +680,6 @@ describe("R4: join-to-rollup (A7) with fan-out grain dimensions and join-level m
  */
 describe("R4: join-to-rollup (A7) through a join keyed on a field the query source repeats", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -686,17 +688,17 @@ source: crew is duckdb.table('crew_raw') extend {
   primary_key: flight_id
   join_many: certs on certs.flight_id = flight_id
   dimension: cert_kind is certs.kind
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
-  #(preaggregate) grain=["flight_id", "cert_kind"]
+  #(rollup) grain=["flight_id", "cert_kind"]
   measure: crew_by_cert is size.sum()
-  #(preaggregate) grain=["flight_id", "duty_hours"]
+  #(rollup) grain=["flight_id", "duty_hours"]
   measure: crew_by_hours is size.sum()
 }
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
   join_one: crew with flight_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 source: legs is duckdb.table('legs_raw') extend {
@@ -763,47 +765,8 @@ source: legs is duckdb.table('legs_raw') extend {
    });
 });
 
-describe("R4: join-to-rollup (A7) declines a joined source's rollup in a storage destination the query source is not stored in", () => {
-   let fixture: R4Fixture;
-   useMaterializationOn();
-   beforeAll(async () => {
-      fixture = await buildScenario({
-         files: { "m.malloy": model(` storage="${DESTINATION}"`) },
-         seedSql,
-         preaggregate: true,
-      });
-   });
-   afterAll(async () => {
-      await disposeScenarios();
-   });
-
-   it("answers live, saying the rollup is across connections (CROSS_CONNECTION)", async () => {
-      const malloy =
-         "run: flights -> { group_by: carrier; aggregate: segments.seg_miles }";
-      expectLive(await fixture.run({ name: "storage", malloy }));
-      fixture.setBindings(fixture.bindings);
-      const { path } = await fixture.runAsIs(malloy);
-      expect(
-         path?.considered
-            .filter((c) => c.kind === "rollup")
-            .map((c) => c.reason),
-      ).toContain("CROSS_CONNECTION");
-   });
-
-   it("still serves the joined source's own queries from its storage rollup", async () => {
-      expectServedFromRollup(
-         await fixture.run({
-            name: "child",
-            malloy:
-               "run: segments -> { group_by: flight_id; aggregate: seg_miles }",
-         }),
-      );
-   });
-});
-
 describe("R4: join-to-rollup (A7) on a gated source", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -811,7 +774,7 @@ describe("R4: join-to-rollup (A7) on a gated source", () => {
 given: CARRIER :: string is 'AA'
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 #(access_filter) carrier = $CARRIER
@@ -829,43 +792,36 @@ source: flights is duckdb.table('flights_raw') extend {
       await disposeScenarios();
    });
 
-   it("answers a gated entry point live, with its gate held (CONTRACT)", async () => {
+   it("answers a gated entry point from the rollup, its gate grafted on the variant (g-mixed, question 14)", async () => {
       const malloy =
          "run: flights -> { group_by: carrier; aggregate: segments.seg_miles }";
       const run = await fixture.run({ name: "gated", malloy });
-      expectLive(run);
+      expect(run.servedBy?.kind).toBe("rollup");
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
       expect(run.served.map((r) => r.carrier)).toEqual(["AA"]);
-      fixture.setBindings(fixture.bindings);
-      const { path } = await fixture.runAsIs(malloy);
-      expect(
-         path?.considered
-            .filter((c) => c.kind === "rollup")
-            .map((c) => c.reason),
-      ).toContain("CONTRACT");
    });
 });
 
 describe("R4: join-to-rollup (A7) where live and a rollup disagree by construction", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
             "m.malloy": `source: segments is duckdb.table('segs_ts_raw') extend {
   primary_key: seg_id
   dimension: seg_day is seg_ts.day
-  #(preaggregate) grain=["flight_id", "seg_day"]
+  #(rollup) grain=["flight_id", "seg_day"]
   measure: seg_miles is miles.sum()
 }
 source: segs_la is duckdb.table('segs_ts_raw') extend {
   timezone: 'America/Los_Angeles'
   primary_key: seg_id
   dimension: seg_day is seg_ts.day
-  #(preaggregate) grain=["flight_id", "seg_day"]
+  #(rollup) grain=["flight_id", "seg_day"]
   measure: seg_miles is miles.sum()
 }
 source: crew_dup is duckdb.table('crew_dup_raw') extend {
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
 }
 source: flights is duckdb.table('flights_raw') extend {
@@ -912,6 +868,11 @@ source: flights_la is flights extend { timezone: 'America/Los_Angeles' }
       [
          "a joined source read in the query source's time zone, not its own",
          "run: flights -> { group_by: segs_la.seg_day; aggregate: segs_la.seg_miles }",
+         "TIME_ZONE",
+      ],
+      [
+         "a query in its own time zone, reading a joined truncation stored in the model's",
+         "run: flights -> { timezone: 'America/Los_Angeles'; group_by: segments.seg_day; aggregate: segments.seg_miles }",
          "TIME_ZONE",
       ],
       [
@@ -994,11 +955,11 @@ source: flights_la is flights extend { timezone: 'America/Los_Angeles' }
 /** The fixture's crew, a declared join_one, with flight 1 held twice. */
 const CREW_DUP_MODEL = `source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 source: crew_dup is duckdb.table('crew_dup_raw') extend {
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
 }
 source: flights is duckdb.table('flights_raw') extend {
@@ -1018,12 +979,11 @@ const CREW_DUP_SEED = [
 describe("R4: join-to-rollup (A7) where no build checked the join_one's key (known limitation 29)", () => {
    let unique: R4Fixture;
    let repeated: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       // As for a table a host's manifest binds, or a build whose check
       // could not run: unknown.
       unique = await buildScenario({
-         files: { "m.malloy": model("") },
+         files: { "m.malloy": model() },
          seedSql,
          preaggregate: true,
          rollupKeyChecks: false,
@@ -1097,7 +1057,6 @@ describe("R4: join-to-rollup (A7) where no build checked the join_one's key (kno
 
 describe("R4: join-to-rollup (A7) and a key check that no longer describes the table (known limitation 29)", () => {
    let stale: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       // A pass bound over a table whose rows now repeat the key: what a
       // check over an earlier generation would say. A run never binds one
@@ -1141,10 +1100,10 @@ const PARENT_KEY_MODEL = `source: certs is duckdb.table('certs_raw') extend {
 }
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]
-  #(preaggregate) grain=["flight_id", "kind"]
+  #(rollup) grain=["flight_id"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: seg_miles is miles.sum()
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: key_miles is miles.sum()
 }
 source: flights is duckdb.table('flights_raw') extend {
@@ -1183,7 +1142,6 @@ const PARENT_KEY_SEED = [
 
 describe("R4: join-to-rollup (A7) through a join_many whose parent key the data breaks", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": PARENT_KEY_MODEL },
@@ -1307,7 +1265,7 @@ given: CARRIER :: string is 'AA'
 
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 source: flights_g is duckdb.table('flights_g_raw') extend {
@@ -1326,7 +1284,6 @@ const GIVEN_KEY_SEED = [
 
 describe("R4: join-to-rollup (A7) through a join_many on the key of a query source whose rows depend on a given", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": GIVEN_KEY_MODEL },
@@ -1391,17 +1348,17 @@ const NULL_CHILD_KEY_SEED = [
     ) AS t(cert_id, flight_id)`,
 ];
 
-function nullChildKeyModel(placement: string): string {
+function nullChildKeyModel(): string {
    return `source: certs is duckdb.table('certs_raw') extend { primary_key: cert_id }
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: seg_count is count()
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: padded_miles is sum(miles + 1)
-  #(preaggregate) grain=["flight_id"]${placement}
+  #(rollup) grain=["flight_id"]
   measure: longest is miles.max()
 }
 source: flights is duckdb.table('flights_raw') extend {
@@ -1437,10 +1394,9 @@ const NULL_CHILD_KEY_LIVE = [
 
 describe("R4: join-to-rollup (A7) through a join to a source whose own primary key the data holds NULL or repeated", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
-         files: { "m.malloy": nullChildKeyModel("") },
+         files: { "m.malloy": nullChildKeyModel() },
          seedSql: NULL_CHILD_KEY_SEED,
          preaggregate: true,
       });

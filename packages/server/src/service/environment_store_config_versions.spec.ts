@@ -12,12 +12,11 @@ import { parseEnvironmentName, parsePackageName, VersionRef } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 
 /**
- * With package versioning on, a package in publisher.config.json loads as a
- * publish of its location: the version its publisher.json declares, by the
- * same rules as `POST .../packages`. The config is read on a first boot (and
- * on `--init`); a later boot restores what was published. A watched
- * environment, and a server with versioning off, load configured packages as
- * before, with no versions.
+ * A package in publisher.config.json loads as a publish of its location: the
+ * version its publisher.json declares, by the same rules as
+ * `POST .../packages`. The config is read on a first boot (and on `--init`);
+ * a later boot restores what was published. A watched environment loads its
+ * configured packages in place, with no versions.
  */
 
 const ENV = "org";
@@ -103,9 +102,8 @@ async function versionsOf(s: EnvironmentStore, packageName: string) {
    };
 }
 
-describe("configured packages with package versioning on", () => {
+describe("configured packages", () => {
    it("publishes each as the version its publisher.json declares, and restores it on a later boot", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       configure([{ name: "sales", location: source("sales", "1.2.0") }]);
 
       const first = await openStore();
@@ -134,7 +132,6 @@ describe("configured packages with package versioning on", () => {
    });
 
    it("publishes a package whose location is relative to the config, as the bundled examples' config names them, and restores it from there", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       source("sales", "1.2.0");
       configure([{ name: "sales", location: "../sources/sales" }]);
 
@@ -165,7 +162,6 @@ describe("configured packages with package versioning on", () => {
    });
 
    it("records a package whose publisher.json declares no version as its load error, and loads the others", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       configure([
          { name: "plain", location: source("plain") },
          { name: "sales", location: source("sales", "1.0.0") },
@@ -183,7 +179,6 @@ describe("configured packages with package versioning on", () => {
    });
 
    it("under explicit promotion publishes with no latest, as a publish does", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       env.PUBLISHER_VERSION_PROMOTION = "explicit";
       configure([{ name: "sales", location: source("sales", "1.0.0") }]);
 
@@ -195,7 +190,6 @@ describe("configured packages with package versioning on", () => {
    });
 
    it("loads a watched environment's packages in place, with no versions", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       env.PUBLISHER_WATCH = ENV;
       configure([{ name: "sales", location: source("sales", "1.0.0") }]);
 
@@ -213,22 +207,16 @@ describe("configured packages with package versioning on", () => {
    });
 });
 
-describe("configured packages with package versioning off", () => {
-   it("loads them as before, with no versions, whatever their publisher.json says", async () => {
+describe("configured packages where PUBLISHER_PACKAGE_VERSIONING=off is still set", () => {
+   it("publishes them as versions all the same: the retired setting is not read", async () => {
       env.PUBLISHER_PACKAGE_VERSIONING = "off";
       configure([{ name: "sales", location: source("sales", "1.0.0") }]);
 
       const s = await openStore();
-      expect((await versionsOf(s, "sales")).ids).toEqual([]);
-      const environment = await s.getEnvironment(
-         parseEnvironmentName(ENV),
-         false,
-      );
-      const served = await environment.getPackage(
-         parsePackageName("sales"),
-         false,
-      );
-      expect(served.getVersionId()).toBeUndefined();
+      expect(await versionsOf(s, "sales")).toEqual({
+         latest: "1.0.0",
+         ids: ["1.0.0"],
+      });
    });
 });
 
@@ -244,7 +232,6 @@ describe("a configured package whose boot publish was refused", () => {
    }
 
    it("answers its compile error when read again, not a missing manifest", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       const dir = source("broken", "1.0.0");
       writeModel(dir, `source: numbers is duckdb.table('no_such_table_xyz')\n`);
       configure([{ name: "broken", location: dir }]);
@@ -271,7 +258,6 @@ describe("a configured package whose boot publish was refused", () => {
    });
 
    it("is published as its version once the cause clears, with no restart", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       const dir = source("late", "1.0.0");
       writeModel(dir, `source: numbers is duckdb.table('late_table_xyz')\n`);
       configure([{ name: "late", location: dir }]);
@@ -312,7 +298,6 @@ describe("retrying a refused configured package's publish", () => {
       publish: () => Promise<unknown>,
       fingerprint?: () => Promise<string | undefined>,
    ) {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       configure([{ name: "ok", location: source("ok", "1.0.0") }]);
       const s = await openStore();
       const environment = await s.getEnvironment(
@@ -413,7 +398,6 @@ describe("retrying a refused configured package's publish", () => {
    });
 
    it("answers a refused remote package's boot error on every read, and never publishes it", async () => {
-      env.PUBLISHER_PACKAGE_VERSIONING = "on";
       configure([{ name: "ok", location: source("ok", "1.0.0") }]);
       const s = await openStore();
       const environment = await s.getEnvironment(

@@ -53,7 +53,7 @@ source: raw is duckdb.sql("""SELECT * FROM (VALUES (1,7,'a'),(2,9,'b'),(1,8,'c')
 source: vis is duckdb.sql("""SELECT * FROM (VALUES (1,7),(2,9)) AS v(org_id, user_id)""")
 source: scoped is raw extend { where: org_id = $ORG_ID }
 source: pp(x::number is 0) is raw extend { where: org_id = x }
-#@ persist name="grants" storage=lake
+#@ persist name="grants"
 source: grants is vis -> { select: * } extend { where: org_id = $ORG_ID }
 `;
 }
@@ -62,7 +62,7 @@ const CASES: Record<string, string> = {
    // A join to a materialized given-scoped source, which the gate admits: the
    // join is not in the build, and the joined source's binding re-applies its
    // own term per caller.
-   "a join to a materialized given-scoped source": `#@ persist name="p" storage=lake
+   "a join to a materialized given-scoped source": `#@ persist name="p"
 source: p is raw -> { select: * } extend {
   join_one: g is grants on user_id = g.user_id
   dimension: visible is g.user_id is not null
@@ -70,47 +70,47 @@ source: p is raw -> { select: * } extend {
 
    // The same join, read BY the persisted query: the grant table's term is now
    // in the build, so the artifact holds one caller's grants.
-   "a materialized given-scoped source read by the persisted query": `#@ persist name="p" storage=lake
+   "a materialized given-scoped source read by the persisted query": `#@ persist name="p"
 source: p is raw extend {
   join_one: g is grants on user_id = g.user_id
 } -> { group_by: s, granted is g.user_id is not null; aggregate: n is count() }`,
 
-   "extend-block where:": `#@ persist name="p" storage=lake
+   "extend-block where:": `#@ persist name="p"
 source: p is raw -> { select: * } extend { where: org_id = $ORG_ID }`,
 
-   "inside the persisted query": `#@ persist name="p" storage=lake
+   "inside the persisted query": `#@ persist name="p"
 source: p is raw -> { where: org_id = $ORG_ID; select: * }`,
 
-   "in a group_by": `#@ persist name="p" storage=lake
+   "in a group_by": `#@ persist name="p"
 source: p is raw -> { group_by: s, mine is org_id = $ORG_ID; aggregate: n is count() }`,
 
-   "inherited and read by the query": `#@ persist name="p" storage=lake
+   "inherited and read by the query": `#@ persist name="p"
 source: p is scoped -> { group_by: s; aggregate: n is count() }`,
 
-   "inherited through extend": `#@ persist name="p" storage=lake
+   "inherited through extend": `#@ persist name="p"
 source: p is scoped extend { where: s != 'zzz' }`,
 
-   "a declared dimension": `#@ persist name="p" storage=lake
+   "a declared dimension": `#@ persist name="p"
 source: p is raw -> { select: * } extend { dimension: mine is org_id = $ORG_ID }`,
 
-   "a join's on: condition": `#@ persist name="p" storage=lake
+   "a join's on: condition": `#@ persist name="p"
 source: p is raw -> { select: * } extend {
   join_one: v is vis on v.user_id = user_id and v.org_id = $ORG_ID
 }`,
 
-   "a joined source's own where:": `#@ persist name="p" storage=lake
+   "a joined source's own where:": `#@ persist name="p"
 source: p is raw -> { select: * } extend {
   join_one: v is (vis extend { where: org_id = $ORG_ID }) on v.user_id = user_id
 }`,
 
    // The pair that decides the gate's one narrowing: the same join, read and
    // unread by the persisted query.
-   "a given-scoped join the query does not read": `#@ persist name="p" storage=lake
+   "a given-scoped join the query does not read": `#@ persist name="p"
 source: p is raw extend { join_one: g is scoped on g.user_id = user_id } -> {
   aggregate: c is count()
 }`,
 
-   "a given-scoped join the query reads": `#@ persist name="p" storage=lake
+   "a given-scoped join the query reads": `#@ persist name="p"
 source: p is raw extend { join_one: g is scoped on g.user_id = user_id } -> {
   group_by: gs is g.s
   aggregate: c is count()
@@ -118,10 +118,10 @@ source: p is raw extend { join_one: g is scoped on g.user_id = user_id } -> {
 
    // The shape that made the marker empirical: bound as a source argument, so
    // substituted without ever being referenced.
-   "bound as a source argument": `#@ persist name="p" storage=lake
+   "bound as a source argument": `#@ persist name="p"
 source: p is pp(x is $ORG_ID) -> { select: * }`,
 
-   "no given at all": `#@ persist name="p" storage=lake
+   "no given at all": `#@ persist name="p"
 source: p is raw -> { select: * } extend { where: s = 'a' }`,
 };
 
@@ -171,9 +171,10 @@ describe("the build's dependence on a given's value decides the gate", () => {
       });
    }
 
-   it("a join to a materialized given-scoped source does not bake and is admitted, and reading it in the query bakes and is refused", async () => {
-      // The loop above only asserts one direction. The admission this shape
-      // carries is the converse, so pin both halves for it explicitly.
+   it("a join to a materialized given-scoped source does not bake and is still refused, and reading it in the query bakes and is refused", async () => {
+      // The loop above only asserts one direction. A join to a given-scoped
+      // source is refused although it bakes nothing (the gate over-refuses:
+      // a stored table holding the join would hold one caller's rows).
       const verdict = async (name: string) => {
          const body = CASES[name];
          const a = await buildSQLUnder(body, "1");
@@ -189,7 +190,7 @@ describe("the build's dependence on a given's value decides the gate", () => {
       };
       expect(
          await verdict("a join to a materialized given-scoped source"),
-      ).toEqual({ bakes: false, admitted: true });
+      ).toEqual({ bakes: false, admitted: false });
       expect(
          await verdict(
             "a materialized given-scoped source read by the persisted query",

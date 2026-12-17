@@ -31,7 +31,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/ujs/ujs.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/ujs/ujs.malloy, counts@<hammer>/ujs/ujs.malloy
+-- reads: daily@<hammer>/ujs/ujs.malloy
 -- sourceEntityId: 9508c458098dd2677d0ad4064fe96e9f4d9d6f2166d5a287821d6faf3a1fcb05
 -- compiler key: 9508c458098dd2677d0ad4064fe96e9f4d9d6f2166d5a287821d6faf3a1fcb05 (the sourceEntityId)
 -- build SQL:
@@ -50,3 +50,76 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/ujs/ujs.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.ujs_orders')
+
+                            
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: daily_c is daily extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                            
+source: rollup is daily_c -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/ujs/ujs.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'ujs.malloy.0.materialize-level.malloy'
+import { counts__mat } from 'ujs.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.ujs_orders')
+
+                            
+source: counts is counts__mat
+
+                           
+source: daily is daily__mat
+
+source: daily_c is daily extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                            
+source: rollup is daily_c -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/ujs/ujs.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { counts__mat__base is counts } from 'ujs.malloy'
+import { daily__mat__base is daily } from 'ujs.malloy'
+
+#@ persist name="ujs_counts"
+source: counts__mat is counts__mat__base
+
+#@ persist name="ujs_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/ujs/ujs.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'ujs.malloy.0.materialize-build.malloy'
+
+#@ persist name="ujs_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/ujs/ujs.malloy.materialize.malloy
+##! experimental.persistence
+import { counts__mat, daily__mat } from 'ujs.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'ujs.malloy.1.materialize-level.malloy'

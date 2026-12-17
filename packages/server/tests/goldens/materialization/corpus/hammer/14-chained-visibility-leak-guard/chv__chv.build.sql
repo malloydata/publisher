@@ -47,3 +47,60 @@ SELECT
 FROM built.daily as base
 GROUP BY 1,2
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/chv/chv.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chv_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total_amount is amount.sum()
+}
+
+                            
+source: rollup is daily -> {
+  group_by: order_date, region
+  aggregate: t is total_amount.sum()
+} extend {
+  except: region
+}
+
+-- ==== <hammer>/chv/chv.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.chv_orders')
+
+                           
+source: daily is daily__mat
+
+                            
+source: rollup is daily -> {
+  group_by: order_date, region
+  aggregate: t is total_amount.sum()
+} extend {
+  except: region
+}
+
+-- ==== <hammer>/chv/chv.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'chv.malloy'
+
+#@ persist name="chv_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/chv/chv.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'chv.malloy.0.materialize-build.malloy'
+
+#@ persist name="chv_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/chv/chv.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'chv.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'chv.malloy.1.materialize-level.malloy'

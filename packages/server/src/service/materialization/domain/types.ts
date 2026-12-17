@@ -14,6 +14,8 @@
  */
 
 import { components } from "../../../api";
+import type { TableRecord } from "./physical_table";
+import type { TableCollations } from "./collation";
 
 // Wire types for the build protocol.
 export type MaterializationStatus =
@@ -21,9 +23,30 @@ export type MaterializationStatus =
 export type BuildPlan = components["schemas"]["BuildPlan"];
 export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
+
+export { entryDestination } from "./physical_table";
+
+/**
+ * What an incremental refresh's late-row check found below one delta's lower
+ * bound (run/incremental_apply.ts, `countLateRows`): rows the source holds,
+ * stamped in the window `[from, to)` directly below where the delta started
+ * reading, that the stored table lacks. No delta reads below that bound, so
+ * they stay missing until a rebuild or a `lookback=` that reaches them. The
+ * manifest entry's `lateRows`; raised as a package warning
+ * (`INCREMENTAL_LATE_ROWS_CODE`, domain/incremental.ts) while it is bound.
+ */
+export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
+
+/**
+ * The manifest entry's `mergeKeyNotUnique`: the newest check of an
+ * incremental source's `merge_key=` found a key repeated in its rows. A
+ * delta or skip that does not check the key again carries it onto its entry;
+ * raised as a package warning (`INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE`,
+ * domain/incremental.ts) while it is bound.
+ */
+export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
-export type Realization = components["schemas"]["Realization"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
@@ -31,6 +54,27 @@ export type Realization = components["schemas"]["Realization"];
  * counterpart is `IncrementalLedgerEntry` in storage/DatabaseInterface.ts.
  */
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
+
+/**
+ * A `buildInstructions.ledger` entry dropped at create: the table it named
+ * and what was wrong with it. A malformed one's source seeds under
+ * `ledger_entry_malformed`; a stale one's (measured under another definition
+ * of its source, as after a publish or rollback) under `reasonCode`,
+ * `lineage_changed`. An entry naming no string table cannot be attributed to
+ * a source and is only logged.
+ */
+export interface MalformedLedgerEntry {
+   physicalTableName: string;
+   /**
+    * The connection of the table whose source seeds, for a stale entry: a
+    * table of the same name on another connection keeps its own reason.
+    * Absent for a malformed entry, whose connection may be unreadable.
+    */
+   connectionName?: string;
+   defect: string;
+   /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
+   reasonCode?: "lineage_changed" | "table_renamed";
+}
 
 /** How a delta advances the serving table. */
 export type IncrementalStrategy = "merge" | "range_replace";
@@ -48,6 +92,25 @@ export type IncrementalStrategy = "merge" | "range_replace";
 export type SourceFailure = components["schemas"]["SourceFailure"];
 
 /**
+ * Every `SourceFailure.code` a run sets, snake_case (docs/materialization.md,
+ * "Build failure codes"). An extract's failure is `extract_finding`, the
+ * finding's own code in `extractFinding`.
+ */
+export const SOURCE_FAILURE_CODES = [
+   "contract_capture_failed",
+   "schema_incompatible",
+   "definition_changed",
+   "instruction_unresolved",
+   "upstream_connection_unproven",
+   "table_owned_elsewhere",
+   "table_ownership_unverified",
+   "incremental_merge_key_null",
+   "extract_finding",
+] as const;
+
+export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
+
+/**
  * One persist source a run did not attempt because the eligibility gate refused
  * it. The same shape the build plan reports under `refusedSources`; auto-run
  * records its refusals in the run's `metadata.refusedSources`, keyed by sourceID
@@ -57,24 +120,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
-
-/**
- * Whether a run manifest entry records a FAILED source, in the deprecated
- * shape.
- *
- * Run manifests at rest (in `publisher.db` and bound manifest files) may hold a
- * failed source INTO `entries`, and this build still mirrors failures there.
- * Its `physicalTableName` names a table the build never created; with stable
- * auto-run names (`selfAssignTableName`) that is the PREVIOUS generation's real
- * table, which would be served as though fresh.
- *
- * Applied at the READ boundaries a persisted manifest enters through:
- * `splitManifestEntries` and `getMostRecentManifestEntries`. Delete this with
- * `ManifestEntry.error`.
- */
-export function isLegacyFailedEntry(entry: { error?: string | null }): boolean {
-   return Boolean(entry?.error);
-}
 
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
@@ -93,20 +138,50 @@ export interface BuildManifest {
 }
 
 /**
- * A wire manifest entry carrying the control-plane freshness fields alongside
- * the physical `tableName`. This is what the publisher retains at bind so the
- * serve path can re-evaluate `age vs window` per query (see
- * {@link ../freshness}). A `{ tableName }`-only value is structurally
- * assignable here (the freshness fields are optional), so callers that only
- * know a table name — e.g. the post-build auto-load — bind un-gated entries.
+ * A bound manifest entry: the physical `tableName`, its `dataAsOf`, and,
+ * once the snapshot stamps them from the table's declarations alone
+ * (`domain/freshness.ts` `withDeclaredFreshness`), its window, fallback and
+ * max. This is what the publisher retains at bind so the serve path can
+ * re-evaluate `age vs window` per query (see {@link ../freshness}). A
+ * `{ tableName }`-only value is structurally assignable here (the freshness
+ * fields are optional), so callers that only know a table name — e.g. the
+ * post-build auto-load — bind entries the snapshot then stamps.
  *
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
- *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
- *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale. The
+ *                 one freshness fact a wire entry gives.
+ *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
+   /**
+    * Set by the bind for a database table read by Malloy's build-manifest
+    * substitution (a rollup, a persisted view or query) whose columns moved
+    * since its build: the columns it holds now, on its connection, but those
+    * the bind left out. Its leg reads it through a typed `virtual()` source
+    * over them, each moved column read by the one stored-column read plan (a
+    * faithful cast, or left out); Malloy's
+    * substitution, which no cast reaches, is never used for it. Internal,
+    * never on the wire.
+    */
+   heldRead?: HeldRead;
+   /**
+    * Set by the bind beside {@link heldRead}: the stored columns it left out
+    * (gone, a type Malloy reads as no basic type, a timestamp that gained or
+    * lost its zone off DuckDB, a big integer now a float). Each leg declines
+    * only a query that reads one. Internal, never on the wire.
+    */
+   leftOutColumns?: string[];
+   /**
+    * Set when the snapshot is built: the plan stores this table as of its
+    * build (`PackagePlan.asOfBuild`), so read admission declines an access
+    * decision over it. A database persisted view's or query's table has no
+    * serve binding to carry `Binding.asOfBuild`, only this entry. Internal,
+    * never on the wire.
+    */
+   asOfBuild?: boolean;
    /**
     * The connection the physical table lives on, carried from the run
     * manifest so the bind step can quote `tableName` for that connection's
@@ -116,27 +191,80 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
    /**
-    * The colocated table's columns as its build captured them (the wire
+    * The table's declared `freshness.max`, in seconds, once a snapshot
+    * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
+    */
+   freshnessMaxSeconds?: number;
+   /**
+    * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
-    * build captured none. The served copy binds a v1 colocated
-    * table with it (colocated_bindings.ts).
+    * build captured none. The served copy binds a v1 database
+    * table with it (database_bindings.ts).
     */
    schema?: { name: string; type: string }[];
    /**
-    * The colocated table's columns with their types as the warehouse's own
+    * The database table's columns with their types as the warehouse's own
     * catalog names them (the wire entry's `nativeSchema`), which the served
-    * copy casts a big-integer column to exactly (known limitation 12).
+    * copy casts a big-integer column to exactly.
     */
    nativeSchema?: { name: string; type: string }[];
    /**
-    * A `#(preaggregate)` rollup's key check (known limitation 29), as the
-    * auto-run that wrote or carried this table recorded it: whether the rows
-    * it grouped held its one grain dimension once per value. Internal, never
-    * on the wire; absent (unknown) on every entry a host's manifest binds.
+    * The key checks the table's contract records, as a bind reads them
+    * under the primary keys the models declare now (`keyUniquenessOfContract`):
+    * a `#(rollup)` rollup's own key, and each checked source's primary key.
+    * Internal, never on the wire: set only by a bind, off the contract.
     */
    keyUniqueness?: KeyUniqueness;
+   /**
+    * The wire entry's `lateRows`: what the run's late-row check found below
+    * an incremental delta, raised as a package warning while it is bound.
+    */
+   lateRows?: LateRows;
+   /**
+    * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
+    * source's `merge_key=` found a key repeated, raised as a package warning
+    * while it is bound, on every replica that binds it.
+    */
+   mergeKeyNotUnique?: MergeKeyNotUnique;
+   /**
+    * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
+    * standalone refresh reads them: which build of its parent's table it last
+    * read (run/incremental_upstream.ts, `boundParentReads`).
+    */
+   ledger?: ManifestEntry["ledger"];
+   builtFrom?: ManifestEntry["builtFrom"];
+   /**
+    * The wire entry's `contract`, as the host stored it (read with
+    * `parseContract`): a table with none is never served from.
+    */
+   contract?: unknown;
+   /** The wire entry's `builtAt`: which build of the table a verdict judged. */
+   builtAt?: string;
+   /**
+    * The wire entry's `builtAddress`: the content address its table was
+    * built at. A bind declines an entry whose `builtAddress` is not its key
+    * (`address_moved`, serve/bind.ts `addressMoved`).
+    */
+   builtAddress?: string;
+}
+
+/** See {@link FreshnessAwareManifestEntry.heldRead}. */
+interface HeldRead {
+   /** The connection the table is on: its build source's. */
+   connectionName: string;
+   /**
+    * Each column it holds now, in DuckDB's spelling, with its native type;
+    * `moved` for one whose type moved since the build (read as it is, a
+    * lossless widening, or through a faithful cast).
+    */
+   columns: {
+      name: string;
+      type: string;
+      nativeType?: string;
+      moved?: true;
+   }[];
 }
 
 /** See {@link FreshnessAwareManifestEntry.keyUniqueness}. */
@@ -151,14 +279,27 @@ export interface KeyUniqueness {
     * source known true here.
     */
    parentKeys?: Record<string, boolean>;
+   /**
+    * The primary key column each of {@link parentKeys} checked, by sourceID.
+    * A check is read only while the source still declares that key: one with
+    * no column recorded, or another, is unknown, and its joins answer live.
+    */
+   parentKeyColumns?: Record<string, string>;
+   /**
+    * The key check of each join_one the rollup's grain reads, over the joined
+    * source, by `<join>.<keyColumn>` (`account.account_id`): true when no
+    * non-NULL value repeats. A query that reads nothing through a join is
+    * served only when its key is known true here.
+    */
+   grainJoinKeys?: Record<string, boolean>;
 }
 
 /**
- * One bound colocated table's columns as the bind read them from its
+ * One bound database table's columns as the bind read them from its
  * warehouse (DuckDB's spelling, as {@link FreshnessAwareManifestEntry.schema}),
  * or why they could not be read, in which case the table answers live.
  */
-export type ObservedColumns =
+export type ObservedColumns = (
    | {
         /**
          * Each column, `type` absent for one whose warehouse type Malloy
@@ -169,9 +310,21 @@ export type ObservedColumns =
            type?: string;
            /** Its type as the warehouse's catalog names it (`numeric(10,2)`). */
            nativeType?: string;
+           /**
+            * The catalog names a 128-bit integer, but the table is in DuckLake,
+            * whose Parquet files hold the column as a DOUBLE: `type` and
+            * `nativeType` say DOUBLE, what its values hold.
+            */
+           storedAsDouble?: true;
         }[];
         /** The connection's dialect the types were read on. */
         dialect?: string;
+        /**
+         * Its column collations, read beside its columns
+         * (`readTableCollations`); absent on an engine whose collations are
+         * not read.
+         */
+        collations?: TableCollations;
      }
    | {
         /** Why, as a fixed class: what a package warning may say. */
@@ -181,17 +334,56 @@ export type ObservedColumns =
          * the log alone, never the API.
          */
         detail?: string;
-     };
+        /**
+         * The read failed on a transient database error (the database out
+         * of sessions, a session lost, a connect refused or timed out:
+         * `isTransientDatabaseError`).
+         */
+        transient?: true;
+        /**
+         * This server's own session broker turned the read away (no free
+         * session within its wait: `sessionBrokerRefusal`), so it says
+         * nothing of the table: a check that could not finish, never a
+         * verdict. Internal, never on the API.
+         */
+        brokerRefused?: true;
+        /**
+         * Publisher refused the read's statement as a bad request
+         * (`isRefusedRead`: an extract-bound connection's statement gate,
+         * say), so reading again gets the same refusal: never retried.
+         * Internal, never on the API.
+         */
+        refused?: true;
+     }
+) & {
+   /**
+    * The path the package's model SQL names the table at, rendered for its
+    * dialect, when that is not where it was built: a managed connection's
+    * table read through the package's extract-bound view, on the storage
+    * destination's session, at the destination's name for it
+    * (`destinationTablePath`). The served copy reads it there.
+    */
+   servedAt?: string;
+};
 
-/** Why the bind could not read a database table's columns. */
-export type UnreadReason =
-   | "connection_failed"
-   | "timed_out"
-   | "catalog_query_failed"
-   | "not_found"
-   | "ambiguous"
-   | "unparseable"
-   | "not_read";
+/**
+ * Why a table's columns could not be read, at plan time (an upstream table's
+ * reading) or at bind (a bound table): `components["schemas"]["UnreadReason"]`.
+ */
+export type UnreadReason = components["schemas"]["UnreadReason"];
+
+/**
+ * Whether `reason` is a failure to read the catalog, which a later read may
+ * not repeat, rather than what the catalog holds (`not_found`, `ambiguous`,
+ * `unparseable`), which is stable.
+ */
+export function isFailedRead(reason: UnreadReason): boolean {
+   return (
+      reason !== "not_found" &&
+      reason !== "ambiguous" &&
+      reason !== "unparseable"
+   );
+}
 
 /** Full (unfiltered) manifest map keyed by sourceEntityId. */
 export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
@@ -202,4 +394,82 @@ export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
  */
 export type RunManifestLoad =
    | { loaded: true }
-   | { loaded: false; step: "reload" | "bind"; error: string };
+   | {
+        loaded: false;
+        step: "reload" | "bind";
+        error: string;
+        /**
+         * A host owns what the package or version serves, so none of the
+         * run's tables are served and its `error` says so: no consequence
+         * of the failed step is appended to it.
+         */
+        hostOwned?: true;
+     };
+
+/** The step of a run's manifest load that did not take. */
+export type ManifestLoadStep = "reload" | "bind" | "timeout";
+
+/** Why a table a run replaced is kept rather than reclaimed, and listed. */
+export type KeptTableReason =
+   | "author_name"
+   | "destination_missing"
+   | "may_be_served";
+
+/**
+ * A table an auto-run replaced and Publisher keeps, listed on the run record
+ * (`metadata.keptTables`) and raised as a package warning
+ * (`table-kept`) until the table is dropped or the name is
+ * reused: one at an author's exact `name=` (`author_name`), which Publisher
+ * never drops; one in a storage destination that is no longer configured
+ * (`destination_missing`), which it cannot reach; or one at the name the
+ * source is served under now, left in its old place by a move
+ * (`may_be_served`), which may be the very table served.
+ */
+export interface KeptTable extends TableRecord {
+   sourceEntityId: string;
+   sourceName?: string;
+   connectionName: string;
+   storageDestinationName?: string;
+   reason: KeptTableReason;
+}
+
+/** A run that can write nothing more. */
+export const TERMINAL_RUN_STATUSES = [
+   "MANIFEST_FILE_READY",
+   "FAILED",
+   "CANCELLED",
+] as const satisfies readonly MaterializationStatus[];
+
+/** The statuses a run holds its slot in: every status but the terminal ones. */
+export const ACTIVE_RUN_STATUSES = [
+   "PENDING",
+   "MANIFEST_ROWS_READY",
+] as const satisfies readonly MaterializationStatus[];
+
+const TERMINAL: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUSES);
+
+/** Whether a run with `status` has not settled: it may still write. */
+export function isActiveRun(status: string): boolean {
+   return !TERMINAL.has(status);
+}
+
+/**
+ * A build-plan source's `annotationFields`: each top-level key of its `#@`
+ * route, a string, or a list of strings for a list-valued key
+ * (`merge_key=["a","b"]`). The keys the control plane reads (`name`,
+ * `refresh`) are always strings: a list written there is left out.
+ */
+export type AnnotationFields = Record<string, string | string[]> & {
+   name?: string;
+   refresh?: string;
+};
+
+/** The columns an {@link AnnotationFields} `merge_key` names, a string standing for one; undefined when it names none. */
+export function mergeKeyColumns(
+   value: string | string[] | undefined,
+): string[] | undefined {
+   const names = (typeof value === "string" ? [value] : (value ?? []))
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+   return names.length > 0 ? names : undefined;
+}

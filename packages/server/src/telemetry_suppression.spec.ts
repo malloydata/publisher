@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    lazyCounter,
    lazyHistogram,
+   metricsAreSuppressed,
    resetInstrumentsForTesting,
+   withMetrics,
    withoutMetrics,
 } from "./telemetry";
 import {
@@ -45,6 +47,33 @@ describe("withoutMetrics", () => {
       expect(
          (await harness.collectHistogram("publisher_test_suppression_ms"))
             .count,
+      ).toBe(1);
+   });
+
+   it("withMetrics records inside a suppressed scope, and the scope resumes after it", async () => {
+      const seen: boolean[] = [];
+      await withoutMetrics(async () => {
+         withMetrics(() => {
+            seen.push(metricsAreSuppressed());
+            counter().add(1);
+         });
+         seen.push(metricsAreSuppressed());
+         counter().add(10);
+      });
+      expect(seen).toEqual([false, true]);
+      // An async body is refused at the type level: it would run, with
+      // everything it awaits, unsuppressed.
+      if (seen.length < 0) {
+         // @ts-expect-error a promise-returning callback is not allowed
+         withMetrics(async () => 1);
+         // @ts-expect-error nor one returning a promise it made
+         withMetrics(() => Promise.resolve(1));
+         const maybe = (): number | Promise<number> => 1;
+         // @ts-expect-error nor one that may return a promise
+         withMetrics(maybe);
+      }
+      expect(
+         await harness.collectCounter("publisher_test_suppression_total"),
       ).toBe(1);
    });
 });

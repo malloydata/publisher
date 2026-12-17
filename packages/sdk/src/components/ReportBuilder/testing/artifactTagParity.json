@@ -76,10 +76,10 @@
          "tag": null
       },
       {
-         "name": "a tile's kind=text is inside the tag, not a tag of its own",
-         "source": "## artifact { kind=notebook tiles=[intro { kind=text }, \"s -> v\"] }\n##|(markdown) intro\n# Hi\n|##\nrun: x",
+         "name": "a tile's kind=\"text\" is inside the tag, not a tag of its own",
+         "source": "## artifact { kind=notebook tiles=[\"intro\" { kind=\"text\" }, \"s -> v\"] }\n##|(markdown) intro\n# Hi\n|##\nrun: x",
          "tag": [
-            "## artifact { kind=notebook tiles=[intro { kind=text }, \"s -> v\"] }"
+            "## artifact { kind=notebook tiles=[\"intro\" { kind=\"text\" }, \"s -> v\"] }"
          ]
       },
       {

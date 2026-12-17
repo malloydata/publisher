@@ -1,0 +1,26 @@
+{
+  "environments": [
+    {
+      "name": "dlt-sync",
+      "packages": [{ "name": "models", "location": "./models" }],
+      "connections": [
+        {
+          "name": "lake",
+          "type": "ducklake",
+          "ducklakeConnection": {
+            "catalog": {
+              "metadataSchema": "dlt_sync",
+              "postgresConnection": {
+                "host": "127.0.0.1",
+                "port": 5433,
+                "databaseName": "postgres",
+                "userName": "postgres",
+                "password": "dev"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

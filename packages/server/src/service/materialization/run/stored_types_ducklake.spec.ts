@@ -6,13 +6,15 @@
 // afterwards land in the cast columns. Each delta
 // is computed by the warehouse, uncast, so it relies on DuckDB converting the
 // warehouse's types on INSERT, which is what these tests pin.
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { deltaStatements } from "./incremental_apply";
-import { createTableWithDeclaredTypes } from "./materialization_build_session";
+import {
+   createTableWithDeclaredTypes,
+   IsolatedSessionConnection,
+} from "./materialization_build_session";
 
 const DECLARED = [
    { name: "id", type: "number" },
@@ -27,7 +29,7 @@ const SEED = `SELECT * FROM (VALUES
    (3, TIMESTAMP '2026-02-20 00:00:00', 1)
 ) AS t(id, d, flag)`;
 
-let open: { conn: DuckDBConnection; dir: string } | undefined;
+let open: { conn: IsolatedSessionConnection; dir: string } | undefined;
 
 afterEach(async () => {
    if (!open) return;
@@ -37,11 +39,11 @@ afterEach(async () => {
    open = undefined;
 });
 
-async function lake(): Promise<DuckDBConnection> {
+async function lake(): Promise<IsolatedSessionConnection> {
    const dir = mkdtempSync(join(tmpdir(), "ducklake-types-"));
    // File-backed host: db-duckdb shares one in-memory instance between
    // connections, where another file's `lake` may still be attached.
-   const conn = new DuckDBConnection(
+   const conn = new IsolatedSessionConnection(
       "ducklake_types",
       join(dir, "host.duckdb"),
    );
@@ -57,7 +59,7 @@ async function lake(): Promise<DuckDBConnection> {
    return conn;
 }
 
-async function rows(conn: DuckDBConnection): Promise<unknown[]> {
+async function rows(conn: IsolatedSessionConnection): Promise<unknown[]> {
    const result = await conn.runSQL(
       "SELECT id, CAST(d AS VARCHAR) AS d, flag FROM lake.t ORDER BY id",
    );
@@ -82,15 +84,106 @@ describe("a declared-type cast on a DuckLake build", () => {
       ]);
    }, 120000);
 
-   it("falls back to the warehouse's types when a cast cannot convert a value", async () => {
+   it("fails the build when a cast cannot convert a value, and writes no table", async () => {
+      const conn = await lake();
+      await expect(
+         createTableWithDeclaredTypes(
+            conn,
+            "lake.t",
+            `SELECT 1 AS id, DATE '2026-01-15' AS d, 'open' AS flag`,
+            { columns: DECLARED },
+         ),
+      ).rejects.toThrow(/could not be cast to its column's declared type/);
+      const tables = await conn.runSQL(
+         "SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'",
+      );
+      expect(tables.rows).toEqual([]);
+   }, 120000);
+});
+
+// P4-01: DuckLake writes a 128-bit integer to Parquet as a DOUBLE. A build
+// that computes one in DuckDB (no passthrough) stores it as DECIMAL(38,0),
+// which keeps every digit; past 38 digits the cast fails, and so does the
+// build.
+describe("a DuckDB-computed 128-bit integer on a DuckLake build (P4-01)", () => {
+   it("is stored as DECIMAL(38,0), every digit kept", async () => {
       const conn = await lake();
       const schema = await createTableWithDeclaredTypes(
          conn,
          "lake.t",
-         `SELECT 1 AS id, DATE '2026-01-15' AS d, 'open' AS flag`,
-         { columns: DECLARED },
+         `SELECT k, SUM(v) AS total FROM (VALUES
+            ('a', 4530000000000225186::BIGINT), ('a', 1::BIGINT)
+          ) AS w(k, v) GROUP BY k`,
+         {
+            columns: [
+               { name: "k", type: "string" },
+               { name: "total", type: "number" },
+            ],
+         },
       );
-      expect(schema.find((c) => c.name === "flag")?.type).toBe("VARCHAR");
+      expect(schema).toEqual([
+         { name: "k", type: "VARCHAR" },
+         { name: "total", type: "DECIMAL(38,0)" },
+      ]);
+      const stored = await conn.runSQL(
+         "SELECT total::VARCHAR AS total FROM lake.t",
+      );
+      expect(stored.rows).toEqual([{ total: "4530000000000225187" }]);
+   }, 120000);
+
+   it("past 38 digits, fails the build", async () => {
+      const conn = await lake();
+      await expect(
+         createTableWithDeclaredTypes(
+            conn,
+            "lake.t",
+            "SELECT 150000000000000000000000000000000000001::HUGEINT AS h, 1 AS flag",
+            {
+               columns: [
+                  { name: "h", type: "number" },
+                  { name: "flag", type: "boolean" },
+               ],
+            },
+         ),
+      ).rejects.toThrow(/could not be cast to its column's declared type/);
+   }, 120000);
+
+   it("leaves a passthrough's columns as they arrive", async () => {
+      const conn = await lake();
+      const schema = await createTableWithDeclaredTypes(
+         conn,
+         "lake.t",
+         "SELECT 1::HUGEINT AS h",
+         { columns: [{ name: "h", type: "number" }] },
+         { sourceType: "bigquery" },
+      );
+      expect(schema).toEqual([{ name: "h", type: "HUGEINT" }]);
+   }, 120000);
+});
+
+// P3-06..09: a warehouse that folds Malloy's quoted aliases (Snowflake with
+// QUOTED_IDENTIFIERS_IGNORE_CASE = TRUE) returns them upper-cased; the build
+// stores each under the name its build source declares.
+describe("a column the warehouse returned case-folded (P3-06..09)", () => {
+   it("is stored under its declared name", async () => {
+      const conn = await lake();
+      const schema = await createTableWithDeclaredTypes(
+         conn,
+         "lake.t",
+         `SELECT 'east' AS "REGION", 2 AS "VIEWS__PARTIAL", 3 AS "Other"`,
+         {
+            columns: [
+               { name: "region", type: "string" },
+               { name: "views__partial", type: "number" },
+            ],
+         },
+         { sourceType: "snowflake" },
+      );
+      expect(schema.map((c) => c.name)).toEqual([
+         "region",
+         "views__partial",
+         "Other",
+      ]);
    }, 120000);
 });
 
@@ -105,7 +198,7 @@ describe("a delta into a table the build cast", () => {
       (4, TIMESTAMP '2026-02-25 00:00:00', 0)
    ) AS w(id, d, flag)`;
 
-   async function seeded(): Promise<DuckDBConnection> {
+   async function seeded(): Promise<IsolatedSessionConnection> {
       const conn = await lake();
       await createTableWithDeclaredTypes(conn, "lake.t", SEED, {
          columns: DECLARED,
@@ -241,7 +334,9 @@ describe("a Postgres build keeps a binary or interval column's warehouse type", 
 // replacement drops the layout, so the delta that follows writes unpartitioned
 // files.
 describe("a table an earlier partition= build laid out", () => {
-   async function laidOutFiles(conn: DuckDBConnection): Promise<string[]> {
+   async function laidOutFiles(
+      conn: IsolatedSessionConnection,
+   ): Promise<string[]> {
       const files = await conn.runSQL(
          "SELECT data_file FROM ducklake_list_files('lake', 't')",
       );

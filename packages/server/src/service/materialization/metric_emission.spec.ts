@@ -3,7 +3,6 @@
 
 import { Package } from "../package";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { DuckDBConnection as BuildSession } from "@malloydata/db-duckdb";
 import {
    afterAll,
@@ -43,17 +42,22 @@ import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
 } from "./plan/build_plan_compile";
-import { deriveBuildPlanOutcome } from "./plan/build_plan";
+import { recordEligibilityRefusals } from "./run/run_telemetry";
+import { derivePackagePlan } from "./plan/build_plan";
 import {
+   createIsolatedBuildSession,
    createTableWithDeclaredTypes,
    issuePassthroughRead,
 } from "./run/materialization_build_session";
-import { noteWrongTierRecompute } from "./run/materialization_run_support";
 import { MaterializationScheduler } from "./run/materialization_scheduler";
 import {
    MaterializationService,
    type RunBuildOptions,
 } from "./run/materialization_service";
+import { fakeContractReads } from "../../test_helpers/contract_fixture";
+
+// Builds over fake connections, which answer no catalog query.
+fakeContractReads();
 
 /**
  * Each materialization instrument below, by name, emitted from the code that
@@ -83,27 +87,31 @@ afterAll(() => packages.cleanup());
 
 /**
  * How many times `publisher_materialization_eligibility_refused_total` counts
- * ONE refused source while a package's build plan is derived: once, at the
- * plan's one verdict for its table.
+ * ONE refused source for a package's build plan: once, at the plan's one
+ * verdict for its table, recorded where the plan is adopted.
  */
 const ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE = 1;
 
-const NOW_SOURCE = `##! experimental.persistence
+// Refused as current_time: its build reads the clock, and a given scopes it
+// (an access input), so a table as of its build would keep a grant past its
+// time.
+const NOW_SOURCE = `##! experimental { persistence givens }
+given: ORG :: number is 1
 #@ persist
-source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id }
+source: recent is duckdb.sql("select 1 as id, now() as at") -> { where: at > now() - 1 day; select: id } extend { where: id = $ORG }
 `;
 
-const BLANK_STORAGE_SOURCE = `##! experimental.persistence
+const FREE_PARAMETER_SOURCE = `##! experimental { persistence parameters }
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist storage=""
-source: by_category is orders -> { group_by: category; aggregate: n is count() }
+#@ persist
+source: by_category(x::number) is orders -> { group_by: category; aggregate: n is count() }
 `;
 
 const ONE_PERSIST_SOURCE = `##! experimental.persistence
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -111,9 +119,14 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    it("counts one refused source once per plan", async () => {
       const pkg = await packages.create(NOW_SOURCE);
       const outcome = await computePackageBuildPlan(pkg);
+      expect(Object.keys(outcome.plan?.refusedSources ?? {})).toHaveLength(1);
+      // Deriving counts; it records nothing until the plan is adopted.
       expect(
-         Object.keys(outcome.sourceEligibility?.refused ?? {}),
-      ).toHaveLength(1);
+         await harness.collectCounter(
+            "publisher_materialization_eligibility_refused_total",
+         ),
+      ).toBe(0);
+      recordEligibilityRefusals(outcome.eligibilityRefused);
       expect(
          await harness.collectAttributes(
             "publisher_materialization_eligibility_refused_total",
@@ -126,18 +139,18 @@ describe("publisher_materialization_eligibility_refused_total", () => {
       ).toBe(ELIGIBILITY_REFUSALS_PER_REFUSED_SOURCE);
    }, 30_000);
 
-   it("counts a source under its wire refusal, when the gates disagree", async () => {
-      // A blank `storage=` is refused for its placement on the wire, and is
-      // colocated to every other gate.
-      const pkg = await packages.create(BLANK_STORAGE_SOURCE);
+   it("counts a source under its wire refusal", async () => {
+      // An unbound parameter is refused on the wire, whatever its gates say.
+      const pkg = await packages.create(FREE_PARAMETER_SOURCE);
       const outcome = await computePackageBuildPlan(pkg);
+      recordEligibilityRefusals(outcome.eligibilityRefused);
       const refused = Object.values(outcome.plan?.refusedSources ?? {});
-      expect(refused.map((r) => r.reason)).toEqual(["empty_storage"]);
+      expect(refused.map((r) => r.reason)).toEqual(["free_parameter"]);
       expect(
          await harness.collectAttributes(
             "publisher_materialization_eligibility_refused_total",
          ),
-      ).toEqual([{ reason: "empty_storage" }]);
+      ).toEqual([{ reason: "free_parameter" }]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
@@ -146,19 +159,15 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    }, 30_000);
 
    it("counts no source the plan does not refuse", async () => {
-      // Colocated and buildable on the package's DuckDB sandbox, which a
-      // `storage=` build cannot pass through: the storage gate's verdict
-      // (only whether it may be served from a stored table) is not a refusal.
+      // Database and buildable on the package's DuckDB sandbox.
       const pkg = await packages.create(ONE_PERSIST_SOURCE);
       const compiled = await compilePackageBuildPlan(pkg);
-      const outcome = deriveBuildPlanOutcome(
+      const outcome = derivePackagePlan(
          { ...compiled, connectionTypes: { duckdb: "duckdb" } },
          null,
       );
+      recordEligibilityRefusals(outcome.eligibilityRefused);
       expect(outcome.plan?.refusedSources ?? {}).toEqual({});
-      expect(Object.values(outcome.sourceEligibility.refused)).toEqual([
-         expect.stringContaining("cannot be passed through"),
-      ]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
@@ -281,7 +290,7 @@ describe("a run's instruments", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_auto_load_total",
-            { outcome: "failure" },
+            { outcome: "failed" },
          ),
       ).toBe(1);
    });
@@ -327,7 +336,7 @@ describe("the build loop's instruments", () => {
       realization: "COPY",
    });
 
-   it("publisher_materialization_duplicate_target_skipped_total: once per extra route to a table built this run", async () => {
+   it("builds a table once for two routes to it in one run", async () => {
       const connection = {
          runSQL: sinon.stub().resolves(),
       } as unknown as MalloyConnection;
@@ -350,9 +359,9 @@ describe("the build loop's instruments", () => {
          [instruction("bshared1", "shared_v1")],
       );
       expect(
-         await harness.collectCounter(
-            "publisher_materialization_duplicate_target_skipped_total",
-         ),
+         await harness.collectCounter("publisher_materialization_build_total", {
+            outcome: "built",
+         }),
       ).toBe(1);
    });
 
@@ -393,45 +402,10 @@ describe("the build loop's instruments", () => {
          ),
       ).toBe(1);
    });
-
-   it("publisher_materialization_stale_upstream_entry_total: once per run per upstream, by the recomputing build's tier", async () => {
-      const planFacts = {};
-      const note = (upstream: string, build: "colocated" | "storage") =>
-         noteWrongTierRecompute({
-            planFacts,
-            build,
-            sourceName: "down",
-            upstream,
-            detail: "moved",
-         });
-      note("up_a", "storage");
-      note("up_a", "storage");
-      note("up_b", "colocated");
-      // Another run (its own plan facts) counts the same upstream again.
-      noteWrongTierRecompute({
-         planFacts: {},
-         build: "storage",
-         sourceName: "down",
-         upstream: "up_a",
-         detail: "moved",
-      });
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_stale_upstream_entry_total",
-            { build: "storage" },
-         ),
-      ).toBe(2);
-      expect(
-         await harness.collectCounter(
-            "publisher_materialization_stale_upstream_entry_total",
-            { build: "colocated" },
-         ),
-      ).toBe(1);
-   });
 });
 
 describe("a storage build's instruments", () => {
-   it("publisher_storage_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
+   it("publisher_extract_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
       const runSQL = async (sql: string) => {
          if (sql.includes("maxResults := 1")) {
             throw new Error("Access Denied: bigquery.jobs.list");
@@ -449,33 +423,35 @@ describe("a storage build's instruments", () => {
       expect(read.jobId).toBeNull();
       expect(
          await harness.collectAttributes(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toEqual([{ reason: "job_listing_unavailable" }]);
       expect(
          await harness.collectCounter(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toBe(1);
    });
 
-   it("publisher_storage_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
-      const conn = new DuckDBConnection("metric_emission_cast", ":memory:");
+   it("publisher_extract_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
+      const { session, dispose } = createIsolatedBuildSession(
+         "metric_emission_cast",
+      );
       try {
          await createTableWithDeclaredTypes(
-            conn,
+            session,
             "t",
             `SELECT 'open' AS flag`,
             {
                columns: [{ name: "flag", type: "boolean" }],
             },
-         );
+         ).catch(() => undefined);
       } finally {
-         await conn.close();
+         await dispose();
       }
       expect(
          await harness.collectAttributes(
-            "publisher_storage_column_type_mismatch_total",
+            "publisher_extract_column_type_mismatch_total",
          ),
       ).toEqual([{ stage: "build", declared: "cast_failed" }]);
    });
@@ -495,14 +471,13 @@ describe("a package load's build-plan instruments", () => {
 
    it("publisher_materialization_build_plan_compute_duration_ms: one sample per load, by where it was computed", async () => {
       const { pm, pkg } = await materialization(ONE_PERSIST_SOURCE);
-      expect(await pm.applyLoadBuildPlan(undefined)).toBeNumber();
+      expect(await pm.plan.load(undefined)).toBeNumber();
       const outcome = await computePackageBuildPlan(pkg);
-      await pm.applyLoadBuildPlan({
+      await pm.plan.load({
          ok: true,
-         outcome,
+         packagePlan: outcome,
          durationMs: 42,
-         digestSkipped: [],
-         eligibilityRefused: {},
+         diagnostics: [],
       });
       expect(
          (
@@ -523,11 +498,11 @@ describe("a package load's build-plan instruments", () => {
    it("publisher_materialization_build_plan_compute_failed_total: a plan the worker failed, its refusals still counted", async () => {
       const { pm } = await materialization(ONE_PERSIST_SOURCE);
       expect(
-         await pm.applyLoadBuildPlan({
+         await pm.plan.load({
             ok: false,
             error: "compile failed",
             durationMs: 5,
-            digestSkipped: [],
+            diagnostics: [],
             eligibilityRefused: { current_time: 2 },
          }),
       ).toBeUndefined();

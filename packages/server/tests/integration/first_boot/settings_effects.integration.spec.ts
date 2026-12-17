@@ -10,6 +10,7 @@ import {
    pollUntil,
    singlePackageConfig,
    spawnServer,
+   statusWithHost,
    tempDir,
    writeSourcePackage,
    type SpawnedServer,
@@ -59,11 +60,16 @@ describe("settings in a running server", () => {
 
    describe("rateLimit", () => {
       it("answers 429 past the limit", async () => {
-         const server = await boot({ env: { PUBLISHER_RATE_LIMIT: "2" } });
+         // A quiet log leaves out the listening lines, so the harness always
+         // probes both ports before returning: the limit must not count those.
+         const server = await boot({
+            env: { PUBLISHER_RATE_LIMIT: "2", LOG_LEVEL: "warn" },
+         });
          const statuses: number[] = [];
          for (let i = 0; i < 3; i++) {
             statuses.push(
-               (await fetch(`${server.baseUrl}/api/v0/status`)).status,
+               // Not /api/v0/status, which the limiter never counts.
+               (await fetch(`${server.baseUrl}/api/v0/environments`)).status,
             );
          }
          expect(statuses).toEqual([200, 200, 429]);
@@ -152,22 +158,19 @@ describe("settings in a running server", () => {
    async function versionStatus(server: SpawnedServer) {
       return (await (
          await fetch(`${server.baseUrl}/api/v0/status`)
-      ).json()) as { packageVersioning?: string; versionPromotion?: string };
+      ).json()) as { versionPromotion?: string };
    }
 
-   describe("packageVersioning", () => {
-      it("is reported on /status, in any case", async () => {
+   describe("packageVersioning (retired)", () => {
+      it("starts whatever it is set to, warns that it is ignored, and is not on /status", async () => {
          const server = await boot({
-            env: { PUBLISHER_PACKAGE_VERSIONING: "On" },
+            env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
          });
-         expect((await versionStatus(server)).packageVersioning).toBe("on");
-      });
-
-      it("refuses to start on a value other than on or off", async () => {
-         expect(
-            await refused({ env: { PUBLISHER_PACKAGE_VERSIONING: "true" } }),
-         ).toContain(
-            'packageVersioning from PUBLISHER_PACKAGE_VERSIONING: expected one of "off" or "on", got "true"',
+         expect(server.output()).toContain(
+            "PUBLISHER_PACKAGE_VERSIONING is ignored: packageVersioning was removed",
+         );
+         expect(await versionStatus(server)).not.toHaveProperty(
+            "packageVersioning",
          );
       });
    });
@@ -307,6 +310,34 @@ describe("settings in a running server", () => {
          expect(res.status).toBe(200);
       });
 
+      it("answers the Hosts of admin.allowedHosts and refuses another", async () => {
+         const adminPort = await getFreePort();
+         await boot({
+            env: {
+               PUBLISHER_ADMIN_PORT: String(adminPort),
+               PUBLISHER_ADMIN_ALLOWED_HOSTS: "publisher-admin",
+            },
+         });
+         // No catalog database is configured, so a route that is reached answers 503.
+         expect(await statusWithHost(adminPort, "publisher-admin")).toBe(503);
+         expect(await statusWithHost(adminPort, "other")).toBe(403);
+      });
+
+      it("refuses to start on a bad admin.allowedHosts entry", async () => {
+         const server = await spawnServer({
+            env: {
+               PUBLISHER_ADMIN_PORT: String(await getFreePort()),
+               PUBLISHER_ADMIN_ALLOWED_HOSTS: "http://publisher-admin",
+            },
+         });
+         servers.push(server);
+         expect(await server.waitForExit()).not.toBe(0);
+         // Logged as an uncaught exception, after the logger loads, so on stdout.
+         expect(server.output()).toContain(
+            "admin.allowedHosts: 'http://publisher-admin' is not a hostname",
+         );
+      });
+
       it("refuses to start on a port that is not one", async () => {
          expect(
             await refused({ env: { PUBLISHER_ADMIN_PORT: "abc" } }),
@@ -335,7 +366,7 @@ describe("settings in a running server", () => {
          cleanups.push(cwd.cleanup);
          await boot({
             cwd: cwd.dir,
-            env: { PUBLISHER_NO_MCP_CONFIG: undefined },
+            env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: undefined },
          });
          expect(
             await pollUntil(
@@ -348,8 +379,12 @@ describe("settings in a running server", () => {
 
       it("refuses to start on a value that is not a boolean", async () => {
          expect(
-            await refused({ env: { PUBLISHER_NO_MCP_CONFIG: "maybe" } }),
-         ).toContain("mcp.configFileEnabled from PUBLISHER_NO_MCP_CONFIG");
+            await refused({
+               env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: "maybe" },
+            }),
+         ).toContain(
+            "mcp.configFileEnabled from PUBLISHER_MCP_CONFIG_FILE_ENABLED",
+         );
       });
    });
 

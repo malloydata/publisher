@@ -20,6 +20,7 @@
  */
 
 import { createHash } from "crypto";
+import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
 import { quotedIdentifier, quotedPath } from "../malloy_text";
 
 /**
@@ -30,6 +31,11 @@ import { quotedIdentifier, quotedPath } from "../malloy_text";
 export interface DimIndexFingerprintInputs {
    sqlFingerprint: string;
    requiredFilterDimensions: string[];
+   /**
+    * The build IDs its query compiles through (`index_reach_record.ts`):
+    * internal, read by the build plan's `indexes`, never by `/entities`.
+    */
+   recordedBuildIds?: RecordedBuildIds;
 }
 
 /**

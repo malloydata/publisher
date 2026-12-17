@@ -78,12 +78,6 @@ describe("CLI integration (real server)", () => {
     expect(r.output).toContain("persist_test.malloy");
   });
 
-  it("reports no notebooks for a package without any", async () => {
-    const r = await runCli(["list", "notebook", ...SCOPE], baseUrl);
-    expect(r.code).toBe(0);
-    expect(r.output).toContain("No notebooks");
-  });
-
   it("lists databases", async () => {
     const r = await runCli(["list", "database", ...SCOPE], baseUrl);
     expect(r.code).toBe(0);
@@ -98,7 +92,16 @@ describe("CLI integration (real server)", () => {
       baseUrl,
     );
     expect(r.code).toBe(1);
-    expect(r.output).toContain("--limit must be a non-negative integer");
+    expect(r.output).toContain("--limit must be an integer of at least 1");
+  });
+
+  it("rejects --limit 0, which the server refuses", async () => {
+    const r = await runCli(
+      ["list", "materialization", ...SCOPE, "--limit", "0"],
+      baseUrl,
+    );
+    expect(r.code).toBe(1);
+    expect(r.output).toContain("--limit must be an integer of at least 1");
   });
 
   // ── materialization lifecycle ─────────────────────────────────────
@@ -175,8 +178,7 @@ describe("CLI integration (real server)", () => {
 
   // ── schedule set / view / clear ───────────────────────────────────
   //
-  // Package versioning is on by default, so `it-env`'s package is a published
-  // version: immutable, its schedule declared in its publisher.json. A
+  // `it-env`'s package is a published version: immutable, its schedule declared in its publisher.json. A
   // schedule PATCH applies only to a package with no versions, which here is
   // the watched environment's in-place copy.
 

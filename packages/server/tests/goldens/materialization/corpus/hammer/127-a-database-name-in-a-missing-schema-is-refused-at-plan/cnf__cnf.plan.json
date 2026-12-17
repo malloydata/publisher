@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily_orders@<hammer>/cnf/cnf.malloy": []
+        },
+        "order": [
+          "daily_orders@<hammer>/cnf/cnf.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily_orders@<hammer>/cnf/cnf.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily_orders@<hammer>/cnf/cnf.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "cnf_reports.daily_orders"
+        },
+        "sourceID": "daily_orders@<hammer>/cnf/cnf.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily_orders@<hammer>/cnf/cnf.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily_orders@<hammer>/cnf/cnf.malloy": "cnf.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily_orders@<hammer>/cnf/cnf.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily_orders@<hammer>/cnf/cnf.malloy": {
+        "annotationFields": {
+          "name": "cnf_reports.daily_orders"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "cnf.malloy",
+        "name": "daily_orders",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cnf_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "dec88f11d2e10bd21b47fa044f9c96529bec7787f5298f6782405f9def186520",
+        "sourceID": "daily_orders@<hammer>/cnf/cnf.malloy",
+        "sql": "sha256:324fbb3d8d426572"
+      }
+    }
+  }
+}

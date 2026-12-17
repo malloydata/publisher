@@ -23,8 +23,6 @@ from the refused one and the message says which move.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.gbb_orders
 
 | order_id:int | org_id:int | amount:num |
@@ -47,7 +45,7 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.gbb_orders')
 
-#@ persist name="gbb_orders" storage=lake
+#(materialize) name="gbb_orders_t"
 source: orders is raw -> { where: org_id = $ORG_ID; select: * }
 ```
 
@@ -61,4 +59,4 @@ Expect:
 
 | source | tier    | reason                   |
 | ------ | ------- | ------------------------ |
-| orders | storage | given_in_persisted_query |
+| orders | database | reads_given |

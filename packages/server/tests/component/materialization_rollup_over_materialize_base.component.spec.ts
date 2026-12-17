@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A colocated rollup over a colocated `#(materialize)` base builds from the
+ * A database rollup over a database `#(materialize)` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
  * and stores the same rows, as one over a `#@ persist` base does
  * (materialization_rollup_over_stored_base.component.spec.ts). End to end
@@ -14,17 +14,21 @@
  *  - built in a run that rebuilds only the rollup, it reads the base's table
  *    carried from the run before, a computed grain dimension read from the
  *    stored column;
- *  - with no base table in the run, a base too old for the rollup's window,
- *    or a host's reference to the base at another tier, it builds from the
- *    warehouse as planned;
- *  - over a gated base, under G3 or with gated sources on, it stores the
- *    warehouse build's rows and answers each caller as live;
+ *  - a run of the rollup alone builds its base first and reads that table,
+ *    as does a run whose base table is too old for the rollup's window; a
+ *    host's reference to the base that names a storage destination is
+ *    refused at create, never built from the warehouse;
+ *  - over a gated base, under G3, it stores the warehouse build's rows and
+ *    answers each caller as live;
  *  - over an extension table (P10), it reads the extension's own table;
  *  - a base whose stored copy does not compile builds its rollup from the
- *    warehouse, and leaves every other rollup's reuse alone.
+ *    warehouse, and leaves every other rollup's reuse alone;
+ *  - a base whose `except:` names a column its table never stores is read
+ *    from its table, the item dropped from its copy (P2-29).
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterEach,
    beforeEach,
@@ -54,6 +58,7 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import * as addressing from "../../src/service/materialization/plan/addressing";
 
 setDefaultTimeout(120_000);
 
@@ -77,7 +82,7 @@ function modelOf(
    rollupExtra = "",
    materializeExtra = "",
 ): string {
-   const rollup = `#(preaggregate) grain=["${grain}"]${rollupExtra}`;
+   const rollup = `#(rollup) grain=["${grain}"]${rollupExtra}`;
    return `##! experimental.persistence
 source: raw is ${RAW}
 
@@ -93,7 +98,7 @@ source: orders is raw extend {
 }
 
 source: plain is raw extend {
-  #(preaggregate) grain=["cat"]
+  #(rollup) grain=["cat"]
   measure: plain_total is amt.sum()
 }
 `;
@@ -117,7 +122,7 @@ type Entry = {
    dataAsOf?: string;
 };
 
-describe("a colocated rollup over a colocated #(materialize) base", () => {
+describe("a database rollup over a database #(materialize) base", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -133,7 +138,7 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
       settings: Record<string, string> = {},
    ): Promise<void> {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", ...settings },
+         env: { ...settings },
       }).restore;
       // The package-load worker reads its settings when it starts.
       await __setPackageLoadPoolForTests(null);
@@ -142,6 +147,8 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
          { "m.malloy": model },
          { manifest: { name: PKG, description: "fixture" } },
       );
+      // A storage destination the host's references may name (the
+      // wrong-tier test); nothing here builds into it.
       env = await Environment.create(ENV, envPath, []);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
@@ -157,10 +164,7 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
       ));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -209,6 +213,19 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
       }
    }
 
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, { sourceName?: string; dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
+   }
+
    function entries(m: Materialization): Entry[] {
       return Object.values(
          (m.manifest as { entries: Record<string, Entry> }).entries,
@@ -217,7 +234,7 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
    const rollupOf = (m: Materialization, base: string) => {
       const hit = entries(m).find(
          (e) =>
-            e.origin === "preaggregate" &&
+            e.origin === "rollup" &&
             e.sourceName.startsWith(`${base}__rollup__`),
       );
       if (!hit) throw new Error(`no rollup of ${base}`);
@@ -275,6 +292,56 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
          rows: normalized(result.compactResult as Record<string, unknown>[]),
          servedBy: result.path?.servedBy?.kind ?? "live",
       };
+   }
+
+   /** A query's rows, each value as a string (never through a double), and which table answered. */
+   async function exactAnswer(query: string) {
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
+      return {
+         rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
+            Object.fromEntries(
+               Object.entries(r).map(([k, v]) => [k, String(v)]),
+            ),
+         ),
+         servedBy: result.path?.servedBy?.kind ?? "live",
+      };
+   }
+
+   /**
+    * The rollup `m` built answers `orders` by `sub` equal to live (the same
+    * aggregates over `raw`, which nothing stores). Then the rollup's table and
+    * the base's are tampered, each with its own suffix, so an answer read
+    * from the base's table, or live, is told apart from one read from the
+    * rollup's.
+    */
+   async function expectBySubFromRollup(m: Materialization): Promise<void> {
+      const live = await exactAnswer(
+         "run: raw -> { group_by: sub; aggregate: grand is amt.sum(), rows is count(), least is amt.min(); order_by: sub }",
+      );
+      expect(live.servedBy).toBe("live");
+      const served = await exactAnswer(queryAt("sub"));
+      expect(served.servedBy).toBe("rollup");
+      expect(served.rows).toEqual(live.rows);
+      for (const [table, tag] of [
+         [rollupOf(m, "orders").physicalTableName, "_rollup"],
+         [entryOf(m, "orders").physicalTableName, "_base"],
+      ]) {
+         await (
+            await connection()
+         ).runSQL(`UPDATE "${table}" SET sub = sub || '${tag}'`);
+      }
+      const tampered = await exactAnswer(queryAt("sub"));
+      expect(tampered.servedBy).toBe("rollup");
+      expect(tampered.rows).toEqual(
+         live.rows.map((r) => ({ ...r, sub: `${r.sub}_rollup` })),
+      );
    }
 
    /** The rollup's planned SQL: what its warehouse build runs. */
@@ -352,21 +419,58 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
       ]);
    });
 
-   it("builds from the warehouse when the run holds no table of the base", async () => {
+   it("builds the base first when a run names only the rollup, and reads its table", async () => {
       await setUp();
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       const rollupName = Object.values(pkg.getBuildPlan()!.sources).find(
-         (s) => s.origin === "preaggregate" && s.name.startsWith("orders__"),
+         (s) => s.origin === "rollup" && s.name.startsWith("orders__"),
       )!.name;
       const m = await build({ sourceNames: [rollupName] });
       expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
       const rollup = rollupOf(m, "orders");
-      expect(entries(m).map((e) => e.sourceName)).toEqual([rollup.sourceName]);
-      // It read the raw rows, and says so: no `upstreamReuse`.
-      expect(rollup.upstreamReuse).toBeUndefined();
-      expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
+      const base = entryOf(m, "orders");
+      expect(rollup.upstreamReuse).toBe("reused");
+      expect(createdBy(rollup.physicalTableName)).toContain(
+         `"${base.physicalTableName}"`,
+      );
       const served = await answer(queryAt("cat"));
       expect(served.servedBy).toBe("rollup");
+   });
+
+   it("refuses a rollup whose base's table has no address the run can read, never building it from the warehouse", async () => {
+      await setUp();
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const rollupName = Object.values(pkg.getBuildPlan()!.sources).find(
+         (s) => s.origin === "rollup" && s.name.startsWith("orders__"),
+      )!.name;
+      const first = await build({ sourceNames: ["orders"] });
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      // The base's address withheld, only where the rollup's build asks
+      // for the table it reads.
+      const plannedAddressOf = addressing.plannedAddressOf;
+      const withheld = spyOn(addressing, "plannedAddressOf").mockImplementation(
+         ((...args: Parameters<typeof plannedAddressOf>) => {
+            if (new Error().stack?.includes("readableRollupBase")) {
+               throw new Error("address withheld");
+            }
+            return plannedAddressOf(...args);
+         }) as never,
+      );
+      statements.length = 0;
+      let second: Materialization;
+      try {
+         second = await build({ sourceNames: [rollupName] });
+      } finally {
+         withheld.mockRestore();
+      }
+      expect(
+         statements.filter(
+            (s) => /\bCREATE\b/i.test(s) && s.includes(RAW_MARK),
+         ),
+      ).toEqual([]);
+      expect(JSON.stringify(second.error ?? second.manifest)).toContain(
+         "its table has no address this run can read",
+      );
    });
 
    it("builds a rollup over a base that is not materialized from the warehouse", async () => {
@@ -377,36 +481,41 @@ describe("a colocated rollup over a colocated #(materialize) base", () => {
       expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
    });
 
-   it("leaves out only a base whose stored copy does not compile: the other rollups still read their bases' tables", async () => {
-      // `clipped`'s re-rooted copy keeps `except: mark`, and its build source
-      // has no `mark`: the copy does not compile, so its rollup builds from
-      // the warehouse, while the `#@ persist` and the other `#(materialize)`
-      // rollups still read their bases' tables.
+   it("refuses only the rollup whose base's stored copy does not compile: the other rollups still read their bases' tables", async () => {
+      // `tagged` renames `mark` to `tag` and then excludes `tag`: its table
+      // stores neither, so its re-rooted copy cannot rename `mark` and does
+      // not compile. Its rollup is refused at plan (upstream_table_unusable)
+      // and answered live, never built from the warehouse, while the
+      // `#@ persist` and the other `#(materialize)` rollups still read their
+      // bases' tables.
       await setUp(`##! experimental.persistence
 source: raw is ${RAW}
 
-#@ persist name="porders_tbl"
+#(materialize) name="porders_tbl"
 source: porders is raw extend {
-  #(preaggregate) grain=["cat"]
+  #(rollup) grain=["cat"]
   measure: pgrand is amt.sum()
 }
 
 #(materialize) name="orders_mat"
 source: orders is raw extend {
-  #(preaggregate) grain=["cat"]
+  #(rollup) grain=["cat"]
   measure: grand is amt.sum()
 }
 
-#(materialize) name="clipped_mat"
-source: clipped is raw extend {
-  except: mark
-  #(preaggregate) grain=["cat"]
-  measure: cgrand is amt.sum()
+#(materialize) name="tagged_mat"
+source: tagged is raw extend {
+  rename: tag is mark
+}
+extend {
+  except: tag
+  #(rollup) grain=["cat"]
+  measure: tgrand is amt.sum()
 }
 `);
       const query = (base: string, measure: string) =>
          `run: ${base} -> { group_by: cat; aggregate: ${measure}; order_by: cat }`;
-      const live = await answer(query("clipped", "cgrand"));
+      const live = await answer(query("tagged", "tgrand"));
       const m = await build();
       expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
 
@@ -418,55 +527,90 @@ source: clipped is raw extend {
          expect(create).not.toContain(RAW_MARK);
       }
 
-      const clipped = rollupOf(m, "clipped");
-      expect(clipped.upstreamReuse).toBeUndefined();
-      expect(createdBy(clipped.physicalTableName)).toContain(RAW_MARK);
-      expect(
-         await rowsOf(`SELECT * FROM ${clipped.physicalTableName}`),
-      ).toEqual(await rowsOf(await plannedSQL(clipped)));
-      const served = await answer(query("clipped", "cgrand"));
+      expect(() => rollupOf(m, "tagged")).toThrow("no rollup of tagged");
+      const served = await answer(query("tagged", "tgrand"));
+      expect(served.servedBy).not.toBe("rollup");
+      expect(served.rows).toEqual(live.rows);
+   });
+
+   it("P2-29: reads the table of a base whose except: names a column it never stores", async () => {
+      // The table never stores `mark`, so the re-rooted copy drops the
+      // `except:` item rather than refusing to compile over it.
+      await setUp(`##! experimental.persistence
+source: raw is ${RAW}
+
+#(materialize) name="orders_mat"
+source: orders is raw extend {
+  #(rollup) grain=["cat"]
+  measure: grand is amt.sum()
+}
+
+#(materialize) name="clipped_mat"
+source: clipped is raw extend {
+  except: mark
+  #(rollup) grain=["cat"]
+  measure: cgrand is amt.sum()
+}
+`);
+      const query = `run: clipped -> { group_by: cat; aggregate: cgrand; order_by: cat }`;
+      const live = await answer(query);
+      const m = await build();
+      expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
+      for (const name of ["orders", "clipped"]) {
+         const rollup = rollupOf(m, name);
+         expect([name, rollup.upstreamReuse]).toEqual([name, "reused"]);
+         const create = createdBy(rollup.physicalTableName);
+         expect(create).toContain(`"${entryOf(m, name).physicalTableName}"`);
+         expect(create).not.toContain(RAW_MARK);
+      }
+      const served = await answer(query);
       expect(served.servedBy).toBe("rollup");
       expect(served.rows).toEqual(live.rows);
    });
 
    describe("with freshness", () => {
-      it("builds a windowed rollup from the warehouse over a carried base of unknown age, and serves it", async () => {
+      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
          const windowed = ' freshness.window="1h"';
          await setUp(modelOf("cat", windowed));
          const first = await build();
          expect(rollupOf(first, "orders").upstreamReuse).toBe("reused");
-         // The base declares nothing, so its carried entry has no anchor.
-         expect(entryOf(first, "orders").dataAsOf).toBeUndefined();
+         // An entry an earlier release committed carries no anchor.
+         expect(entryOf(first, "orders").dataAsOf).toBeDefined();
+         await withoutAnchor(first, "orders");
          await rewrite(modelOf("sub", windowed));
          const started = Date.now();
          const second = await build();
-         expect(second.metadata).toMatchObject({ sourcesReused: 2 });
+         // The rollup's edge to its base: a table of unknown age is rebuilt,
+         // not carried, and the rollup reads the rebuilt table.
          const rollup = rollupOf(second, "orders");
-         expect(rollup.upstreamReuse).toBeUndefined();
-         expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
+         expect(rollup.upstreamReuse).toBe("reused");
+         expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
          expect(Date.parse(rollup.dataAsOf!)).toBeGreaterThanOrEqual(
             started - 1000,
          );
-         const served = await answer(queryAt("sub"));
-         expect(served.servedBy).toBe("rollup");
+         await expectBySubFromRollup(second);
       });
 
-      it("builds a rollup whose window is narrower than its carried base's age from the warehouse", async () => {
+      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it", async () => {
          const base = ' freshness.window="1h"';
-         const rollupWindow = ' freshness.window="2s"';
+         // Wide enough that the rebuilt rollup is still fresh when the
+         // query below runs on a loaded runner; the wait outlasts it.
+         const rollupWindow = ' freshness.window="8s"';
          await setUp(modelOf("cat", rollupWindow, base));
          const first = await build();
          const baseAnchor = entryOf(first, "orders").dataAsOf!;
-         await until(baseAnchor, 2500);
+         await until(baseAnchor, 8500);
          await rewrite(modelOf("sub", rollupWindow, base));
+         const started = Date.now();
          const second = await build();
-         // The base is inside its own window, so it is carried.
-         expect(entryOf(second, "orders").dataAsOf).toBe(baseAnchor);
+         // Past the rollup's window, so rebuilt for it.
+         expect(
+            Date.parse(entryOf(second, "orders").dataAsOf!),
+         ).toBeGreaterThanOrEqual(started - 1000);
          const rollup = rollupOf(second, "orders");
-         expect(rollup.upstreamReuse).toBeUndefined();
-         expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
-         const served = await answer(queryAt("sub"));
-         expect(served.servedBy).toBe("rollup");
+         expect(rollup.upstreamReuse).toBe("reused");
+         expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
+         await expectBySubFromRollup(second);
       });
 
       it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
@@ -483,7 +627,7 @@ source: clipped is raw extend {
       });
    });
 
-   it("builds from the warehouse on a host's run whose reference to the base is at another tier", async () => {
+   it("reads a host's reference to the base, and refuses one that names a storage destination at create", async () => {
       await setUp();
       const first = await build();
       const base = entryOf(first, "orders");
@@ -516,16 +660,13 @@ source: clipped is raw extend {
       expect(createdBy(read.physicalTableName)).toContain(
          `"${base.physicalTableName}"`,
       );
-      // At another tier, it is not: the rollup reads the warehouse.
+      // One naming a storage destination names no table a run reads: the
+      // run is refused at create, never built from the warehouse.
       statements.length = 0;
-      const moved = await host({ storageDestinationName: "lake" });
-      expect([moved.status, moved.error]).toEqual([
-         "MANIFEST_FILE_READY",
-         null,
-      ]);
-      const warehouse = rollupOf(moved, "orders");
-      expect(warehouse.upstreamReuse).toBeUndefined();
-      expect(createdBy(warehouse.physicalTableName)).toContain(RAW_MARK);
+      await expect(host({ storageDestinationName: "lake" })).rejects.toThrow(
+         "names storageDestinationName 'lake', which is retired",
+      );
+      expect(statements.some((s) => s.includes(RAW_MARK))).toBe(false);
    });
 
    const GATED = `##! experimental { persistence givens }
@@ -535,7 +676,7 @@ source: raw is ${RAW}
 #(access_filter) cat = $CAT
 #(materialize) name="orders_mat"
 source: orders is raw extend {
-  #(preaggregate) grain=["cat"]
+  #(rollup) grain=["cat"]
   measure: grand is amt.sum()
 }
 `;
@@ -574,11 +715,6 @@ source: orders is raw extend {
       await expectGatedReuse();
    });
 
-   it("builds a rollup over a gated base from the base's table, storing the warehouse build's rows, and answers each caller as live", async () => {
-      await setUp(GATED, { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" });
-      await expectGatedReuse();
-   });
-
    it("builds a rollup over an extension table from the extension's own table", async () => {
       await setUp(`##! experimental.persistence
 source: raw is ${RAW}
@@ -591,7 +727,7 @@ source: orders is raw extend {
 #(materialize) name="tagged_mat"
 source: tagged is orders extend {
   dimension: tag is concat(upper_cat, '-', sub)
-  #(preaggregate) grain=["tag"]
+  #(rollup) grain=["tag"]
   measure: grand is amt.sum()
 }
 `);

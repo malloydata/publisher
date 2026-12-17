@@ -6,26 +6,16 @@
  * itself and binds the result the way it believes a run does. This spec
  * builds the same small models through the real {@link MaterializationService}
  * and checks that the harness still agrees with it, table for table and
- * answer for answer, for a colocated `#@ persist` table, a `storage=` one, and
- * a colocated `#(preaggregate)` rollup. A difference here means R4 is proving
- * something about a build no run performs.
- *
- * The storage case fakes the DuckLake seams as the other DuckLake component
- * specs do: the attaches open a catalog kept in a local file, the warehouse
- * (a DuckDB connection) is reported to the build as Postgres so the
- * passthrough build is taken, and the serve destination is a DuckDB with the
- * file catalog attached read-only.
+ * answer for answer, for a `#(materialize)` table, a `#@ persist` one, and a
+ * `#(rollup)` rollup, each in the warehouse. A difference here means R4 is
+ * proving something about a build no run performs.
  */
 
-import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { unrecordedAudit } from "../../../src/service/access_record";
-import * as connection from "../../../src/service/connection";
-import { recordConnectionsAsForTests } from "../../../src/service/connection_type";
 import { Environment } from "../../../src/service/environment";
 import { parsePackageName } from "../../../src/service/identity";
 import { MaterializationService } from "../../../src/service/materialization/run/materialization_service";
@@ -43,7 +33,6 @@ import { installSettings } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -54,7 +43,6 @@ import { serviceOverEnvironment } from "../../../src/test_helpers/materializatio
 const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
-const LAKE = "lake";
 
 const RAW = `source: raw is warehouse.sql("""
   SELECT * FROM (VALUES
@@ -63,10 +51,10 @@ const RAW = `source: raw is warehouse.sql("""
 """)`;
 
 /**
- * The colocated model, all in the warehouse: a `#(materialize)` table, a
+ * The database model, all in the warehouse: a `#(materialize)` table, a
  * `#@ persist` one, and a rollup.
  */
-const COLOCATED = `##! experimental { persistence }
+const DATABASE = `##! experimental { persistence }
 ${RAW}
 
 #(materialize) name="by_cat_t"
@@ -76,29 +64,17 @@ source: by_cat is raw -> { group_by: cat; aggregate: total is amt.sum() }
 source: by_cat_v1 is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 source: orders is raw extend {
-  #(preaggregate) grain=["cat"]
+  #(rollup) grain=["cat"]
   measure: total is amt.sum()
 }
 `;
 
-/** The storage model: one table, in the `lake` destination. */
-const STORAGE = `##! experimental { persistence }
-${RAW}
-
-#@ persist storage="${LAKE}"
-source: by_region is raw -> { group_by: region; aggregate: total is amt.sum() }
-`;
-
-/** A model's text as the R4 harness reads it: its connection and destination. */
+/** A model's text as the R4 harness reads it: its connection. */
 function asR4(model: string): string {
-   return model
-      .replace(/\bwarehouse\./g, "duckdb.")
-      .replace(`storage="${LAKE}"`, `storage="${DESTINATION}"`);
+   return model.replace(/\bwarehouse\./g, "duckdb.");
 }
 
 const SETTINGS = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
    PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
 };
 
@@ -136,11 +112,7 @@ interface ServiceFixture {
    service: MaterializationService;
 }
 
-async function serviceFixture(
-   model: string,
-   destinations: unknown[] = [],
-   beforeLoad?: (env: Environment) => void,
-): Promise<ServiceFixture> {
+async function serviceFixture(model: string): Promise<ServiceFixture> {
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "r4-harness-drift-")),
    );
@@ -159,13 +131,7 @@ async function serviceFixture(
       [ENV_ID, ENV, envPath],
    );
    const repo = createDuckDBRepository(db);
-   const env = await Environment.create(
-      ENV,
-      envPath,
-      [WAREHOUSE as never],
-      destinations as never,
-   );
-   beforeLoad?.(env);
+   const env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
    await env.addPackage(PKG);
    const pkg = await env.getPackage(parsePackageName(PKG), false);
    const service = serviceOverEnvironment(
@@ -241,7 +207,7 @@ async function servedBy(
    };
 }
 
-describe("R4 harness drift: colocated tables agree with a real run", () => {
+describe("R4 harness drift: database tables agree with a real run", () => {
    let restore: () => void;
    let f: ServiceFixture | undefined;
    /** The `#(materialize)` table and the rollup, as R4 builds them. */
@@ -253,18 +219,17 @@ describe("R4 harness drift: colocated tables agree with a real run", () => {
    beforeAll(async () => {
       restore = installSettings({ env: SETTINGS }).restore;
       await freshLoadPool();
-      f = await serviceFixture(COLOCATED);
+      f = await serviceFixture(DATABASE);
       run = await build(f);
       r4 = await buildScenario({
-         files: { "m.malloy": asR4(COLOCATED) },
+         files: { "m.malloy": asR4(DATABASE) },
          seedSql: [],
          materialize: true,
          preaggregate: true,
       });
       r4v1 = await buildScenario({
-         files: { "m.malloy": asR4(COLOCATED) },
+         files: { "m.malloy": asR4(DATABASE) },
          seedSql: [],
-         colocated: ["by_cat_v1"],
          unbuilt: ["by_cat"],
       });
    }, 120_000);
@@ -280,15 +245,21 @@ describe("R4 harness drift: colocated tables agree with a real run", () => {
    const serviceTable = (match: (name: string) => boolean) =>
       entries(run).find((e) => match(e.sourceName ?? ""))!.physicalTableName;
 
-   /** A harness's colocated table, by the prefix of its name. */
+   /** A harness's database table, by the prefix of its name. */
    async function harnessTable(r: R4Fixture, prefix: string): Promise<string> {
       const found = (
          await r.duckdb.runSQL(
             `SELECT table_name FROM information_schema.tables WHERE table_name LIKE '${prefix}%' ORDER BY table_name`,
          )
       ).rows as { table_name: string }[];
-      expect(found.map((t) => t.table_name).length).toBe(1);
-      return found[0].table_name;
+      // The harness names a table `<prefix><index>`, and LIKE reads `_` as
+      // any one character: `r4_by_cat__` also matches `r4_by_cat_v1_1`.
+      const stem = prefix.replace(/_+$/, "");
+      const named = found
+         .map((t) => t.table_name)
+         .filter((n) => new RegExp(`^${stem}_\\d+$`).test(n));
+      expect(named.length).toBe(1);
+      return named[0];
    }
 
    async function serviceRows(table: string): Promise<Row[]> {
@@ -360,7 +331,7 @@ describe("R4 harness drift: colocated tables agree with a real run", () => {
 
    // Last: it writes a marker row into the `#@ persist` tables, so the
    // marker shows that each side reads its table and not the warehouse.
-   it("answers a colocated #@ persist source from its table as the harness does", async () => {
+   it("answers a database #@ persist source from its table as the harness does", async () => {
       const query =
          "run: by_cat_v1 -> { group_by: cat; aggregate: t is total.sum(); order_by: cat }";
       const marker = "INSERT INTO %t VALUES ('zz', 99.0)";
@@ -386,208 +357,3 @@ describe("R4 harness drift: colocated tables agree with a real run", () => {
       expect(rowDifference(harness.served, served)).toBeUndefined();
    });
 });
-
-describe.skipIf(process.platform === "win32")(
-   // Skipped on Windows: the catalog file is opened by several in-process
-   // DuckDB instances at once, which Windows' mandatory file locks refuse.
-   "R4 harness drift: a storage= table agrees with a real run",
-   () => {
-      let restore: () => void;
-      let f: ServiceFixture | undefined;
-      let r4: R4Fixture;
-      let run: Materialization;
-      let lakeDir: string;
-      let serve: MalloyDuckDBConnection | undefined;
-      let opened = 0;
-      const spies: { mockRestore(): void }[] = [];
-      const catalogFile = () => path.join(lakeDir, "catalog.ducklake");
-
-      async function attachFileLake(
-         session: MalloyDuckDBConnection,
-         dbName: string,
-         readOnly: boolean,
-      ): Promise<void> {
-         await session.runSQL("INSTALL ducklake");
-         await session.runSQL("LOAD ducklake");
-         await session.runSQL(
-            `ATTACH 'ducklake:${catalogFile()}' AS ${dbName} ` +
-               `(DATA_PATH '${path.join(lakeDir, "data")}/'` +
-               `${readOnly ? ", READ_ONLY" : ""})`,
-         );
-      }
-
-      /** A fresh instance with the catalog attached read-only. */
-      async function inspect<T>(
-         fn: (c: MalloyDuckDBConnection) => Promise<T>,
-      ): Promise<T> {
-         const c = new MalloyDuckDBConnection(
-            "inspect",
-            path.join(lakeDir, `inspect_${++opened}.duckdb`),
-         );
-         try {
-            await attachFileLake(c, LAKE, true);
-            try {
-               return await fn(c);
-            } finally {
-               await c.runSQL(`DETACH ${LAKE}`);
-            }
-         } finally {
-            await c.close();
-         }
-      }
-
-      /** Point the package's serve destination at a fresh read-only attach. */
-      async function reopenServe(pkg: Package): Promise<void> {
-         await serve?.close().catch(() => undefined);
-         serve = undefined;
-         const config = new MalloyConfig({ connections: {} });
-         config.wrapConnections(() => ({
-            lookupConnection: async (name?: string) => {
-               if (name !== undefined && name !== LAKE) {
-                  throw new Error(`no destination ${name}`);
-               }
-               if (!serve) {
-                  const c = new MalloyDuckDBConnection(
-                     LAKE,
-                     path.join(lakeDir, `serve_${++opened}.duckdb`),
-                  );
-                  await attachFileLake(c, LAKE, true);
-                  serve = c;
-               }
-               return serve;
-            },
-         }));
-         pkg.materialization().setServeDestinationConfig(() => config);
-      }
-
-      beforeAll(async () => {
-         restore = installSettings({ env: SETTINGS }).restore;
-         await freshLoadPool();
-         lakeDir = fs.realpathSync(
-            fs.mkdtempSync(path.join(os.tmpdir(), "r4-harness-drift-lake-")),
-         );
-         fs.mkdirSync(path.join(lakeDir, "data"), { recursive: true });
-         spies.push(
-            spyOn(connection, "attachDuckLakeReadWrite").mockImplementation(
-               async (session, dbName) => {
-                  await attachFileLake(session as never, dbName, false);
-               },
-            ),
-            spyOn(connection, "attachDuckLakeReadOnly").mockImplementation(
-               async (session, dbName) => {
-                  await attachFileLake(session as never, dbName, true);
-               },
-            ),
-            spyOn(
-               connection,
-               "attachDuckLakeReadOnlyIfPresent",
-            ).mockImplementation(async (session, dbName) => {
-               if (!fs.existsSync(catalogFile())) return false;
-               await attachFileLake(session as never, dbName, true);
-               return true;
-            }),
-            spyOn(
-               connection,
-               "federateSourceForPassthrough",
-            ).mockImplementation(async (session, sourceType) => {
-               await session.runSQL(
-                  "CREATE OR REPLACE TEMP MACRO postgres_query(alias, q) AS TABLE SELECT * FROM query(q)",
-               );
-               return { handle: "warehouse", sourceType };
-            }),
-            // The plan reads the warehouse's recorded type, so it is reported
-            // as Postgres there too, or its storage= source is refused.
-            {
-               mockRestore: recordConnectionsAsForTests({
-                  warehouse: "postgres",
-               }),
-            },
-         );
-         f = await serviceFixture(
-            STORAGE,
-            [
-               {
-                  name: LAKE,
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: {
-                           host: "h",
-                           databaseName: "d",
-                           userName: "u",
-                        },
-                     },
-                     storage: { bucketUrl: lakeDir },
-                  },
-               },
-            ],
-            (env) => {
-               const apiConnection = env.getApiConnection.bind(env);
-               spies.push(
-                  spyOn(env, "getApiConnection").mockImplementation((name) =>
-                     name === "warehouse"
-                        ? ({
-                             name: "warehouse",
-                             type: "postgres",
-                             postgresConnection: {
-                                host: "h",
-                                databaseName: "d",
-                                userName: "u",
-                             },
-                          } as never)
-                        : apiConnection(name),
-                  ),
-               );
-            },
-         );
-         await reopenServe(f.pkg);
-         run = await build(f);
-         await reopenServe(f.pkg);
-         r4 = await buildScenario({
-            files: { "m.malloy": asR4(STORAGE) },
-            seedSql: [],
-         });
-      }, 120_000);
-
-      afterAll(async () => {
-         for (const spy of spies) spy.mockRestore();
-         await serve?.close().catch(() => undefined);
-         await disposeServiceFixture(f);
-         await disposeScenarios();
-         if (lakeDir) fs.rmSync(lakeDir, { recursive: true, force: true });
-         restore();
-         await freshLoadPool();
-      });
-
-      it("the run builds the table", () => {
-         expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
-         expect(entries(run).map((e) => e.sourceName)).toEqual(["by_region"]);
-      });
-
-      it("stores the source's rows as the harness does", async () => {
-         const [entry] = entries(run);
-         const stored = await inspect(
-            async (c) =>
-               (
-                  await c.runSQL(
-                     `SELECT * FROM ${LAKE}.main."${entry.physicalTableName}"`,
-                  )
-               ).rows as Row[],
-         );
-         const harness = await r4.storedSQL(
-            (t) => `SELECT * FROM ${t("by_region")}`,
-         );
-         expect(tuples(stored)).toEqual(tuples(harness));
-      });
-
-      it("answers from the stored table as the harness does", async () => {
-         const query =
-            "run: by_region -> { group_by: region; aggregate: t is total.sum(); order_by: region }";
-         const harness = await r4.run({ name: "storage", malloy: query });
-         expect(harness.servedFrom).toBe("storage");
-         const served = await ask(f!, query);
-         expect(rowDifference(harness.served, served)).toBeUndefined();
-         expect(rowDifference(harness.live, served)).toBeUndefined();
-      });
-   },
-);

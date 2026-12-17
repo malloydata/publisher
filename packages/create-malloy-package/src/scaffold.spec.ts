@@ -8,14 +8,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
    SERVER_VALUE_FLAGS,
+   findParentAgentWorkspace,
+   portOverrideCommandFor,
+   resetPortOverrideCommandFor,
    scaffold,
+   scriptReadsDerivedFlags,
    shellTokens,
    type ScaffoldOptions,
    type ScaffoldResult,
 } from "./scaffold";
 import { REQUIRED_NODE_RANGE } from "./node_version";
 import { countSkills, skillsDir } from "@malloy-publisher/skills";
-import { flagsTakingAValue } from "../../server/src/settings/settings";
+import { flagsTakingAValue, namesOf } from "../../server/src/settings/settings";
+import { REGISTRY } from "../../server/src/settings/registry";
 
 /**
  * Derived from the payload, never hardcoded: a count in here would fail the
@@ -67,7 +72,7 @@ function workspaceScripts(): Record<string, string> {
 
 /** A Publisher start script of the shape this tool writes, for a fixture. */
 const OUR_START =
-   `npx -y @malloy-publisher/server --server_root . ` +
+   `npx -y @malloy-publisher/server --root . ` +
    `--config ./publisher.config.json --host 127.0.0.1 --watch-env default`;
 
 function writePackageJson(scripts: Record<string, string>): void {
@@ -123,19 +128,21 @@ function resolveCommand(command: string, scripts: Record<string, string>) {
  * The value of the last --host Publisher would actually read off a command line,
  * quotes stripped, and undefined when it would read none.
  *
- * Whitespace only, never `--host=<addr>`. This is the second opinion on
- * scaffold.ts's own parser, so it is written from the server's source rather
- * than from what the line looks like it means: the flag reader in
- * packages/server/src/settings/settings.ts matches `--host` as a whole argument
- * and takes the next one.
- * The joined form matches no flag it knows, is dropped in silence, and the bind
- * falls back to `PUBLISHER_HOST || "0.0.0.0"`. A helper that accepted `=` here
- * agreed with the bug it was supposed to catch, and the whole matrix below went
- * green over a workspace serving the LAN.
+ * `--host <addr>`, and `--host=<addr>` when `joined`: the flag reader in
+ * packages/server/src/settings/settings.ts reads the joined form from 0.27.0, and
+ * before that it is the name of no flag, so it is dropped in silence and the bind
+ * falls back to `PUBLISHER_HOST || "0.0.0.0"`. A helper that accepted `=` for the
+ * pinned server agreed with the bug it was supposed to catch. This is the second
+ * opinion on scaffold.ts's own parser, so it is written from the server's source
+ * rather than from what the line looks like it means.
  */
-function lastHostFlag(command: string): string | undefined {
+function lastHostFlag(command: string, joined = false): string | undefined {
    let value: string | undefined;
-   for (const match of command.matchAll(/--host\s+("[^"]*"|'[^']*'|\S+)/g)) {
+   for (const match of command.matchAll(
+      joined
+         ? /--host(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g
+         : /--host\s+("[^"]*"|'[^']*'|\S+)/g,
+   )) {
       value = match[1].replace(/^["']|["']$/g, "");
    }
    return value;
@@ -156,7 +163,7 @@ function isLoopback(host: string | undefined): boolean {
  * ours fails here rather than reading as a Publisher boot because the file said
  * so. Nothing in here matches on prose.
  */
-function expectEveryBootIsPrivatePublisher(): void {
+function expectEveryBootIsPrivatePublisher(joined = false): void {
    const agents = agentsFile();
    expect(agents).not.toContain("{{");
    const scripts = workspaceScripts();
@@ -179,10 +186,10 @@ function expectEveryBootIsPrivatePublisher(): void {
                `"${resolved}" and does not boot Publisher`,
          );
       }
-      if (!isLoopback(lastHostFlag(resolved))) {
+      if (!isLoopback(lastHostFlag(resolved, joined))) {
          throw new Error(
             `AGENTS.md says to run "${command}", which in this workspace runs ` +
-               `"${resolved}" and binds ${lastHostFlag(resolved) ?? "no --host"} ` +
+               `"${resolved}" and binds ${lastHostFlag(resolved, joined) ?? "no --host"} ` +
                `rather than a loopback address, so the unauthenticated REST and ` +
                `MCP endpoints are on the network`,
          );
@@ -267,6 +274,42 @@ describe("scaffold: default package", () => {
       expect(pkg.scripts.start).toContain("--config ./publisher.config.json");
       expect(pkg.scripts.start).toContain("--watch-env default");
       expect(pkg.scripts.start).not.toContain("--init");
+   });
+
+   test("start and reset simulate materialization beside watch mode", () => {
+      const result = run();
+      const pkg = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      for (const script of [pkg.scripts.start, pkg.scripts.reset]) {
+         const tokens = script.split(/\s+/);
+         expect(tokens).toContain("--materialize-simulate");
+         // The server refuses simulation with no watched environment.
+         expect(tokens).toContain("--watch-env");
+      }
+      expect(result.startCommand).toContain("--materialize-simulate");
+   });
+
+   test("start and reset let the author's Console read the files the package hides", () => {
+      const result = run();
+      const pkg = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      for (const script of [pkg.scripts.start, pkg.scripts.reset]) {
+         expect(script.split(/\s+/)).toContain(
+            "--rest-include-hidden-files-and-sources",
+         );
+      }
+      expect(result.startCommand).toContain(
+         "--rest-include-hidden-files-and-sources",
+      );
+   });
+
+   test("a start script written before simulation is still adopted", () => {
+      writePackageJson({ start: OUR_START });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.declinedStartScript).toBeUndefined();
    });
 
    test("generated package.json records the Node floor Publisher needs", () => {
@@ -719,6 +762,178 @@ describe("scaffold: cursor host", () => {
    });
 });
 
+describe("scaffold: --client none", () => {
+   test("writes the package and what runs it, and no agent file", () => {
+      const result = run({ host: "none" });
+      expect(exists("sales/publisher.json")).toBe(true);
+      expect(exists("publisher.config.json")).toBe(true);
+      expect(exists(".gitignore")).toBe(true);
+      expect(workspaceScripts().start).toBe(result.startCommand);
+      expect(result.hasStartScript).toBe(true);
+      for (const agentFile of [
+         ".mcp.json",
+         ".cursor",
+         "AGENTS.md",
+         "AGENTS.malloy.md",
+         "CLAUDE.md",
+         ".claude",
+      ]) {
+         expect(exists(agentFile)).toBe(false);
+      }
+      expect(result.mcpWired).toBe(false);
+      expect(result.skillsInstalled).toBe(0);
+      expect(result.written).toEqual([
+         "sales/",
+         "publisher.config.json",
+         "package.json",
+         ".gitignore",
+      ]);
+   });
+
+   test("leaves an AGENTS.md and a .claude/skills/ already here untouched", () => {
+      fs.writeFileSync(path.join(tmp, "AGENTS.md"), "# The repo's own\n");
+      fs.mkdirSync(path.join(tmp, ".claude", "skills"), { recursive: true });
+      const result = run({ host: "none" });
+      expect(agentsFile()).toBe("# The repo's own\n");
+      expect(fs.readdirSync(path.join(tmp, ".claude", "skills"))).toEqual([]);
+      expect(result.skipped).not.toContain("AGENTS.md");
+   });
+
+   test("does not look for a parent agent setup it would not conflict with", () => {
+      const outer = path.join(tmp, "outer");
+      fs.mkdirSync(path.join(outer, ".claude", "skills"), { recursive: true });
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work);
+      expect(run({ cwd: work, host: "none" }).parentAgentWorkspace).toBe(
+         undefined,
+      );
+      expect(
+         run({ cwd: work, host: "claude-code", name: "orders" })
+            .parentAgentWorkspace,
+      ).toEqual({ dir: outer, found: [".claude/skills/"] });
+   });
+});
+
+describe("findParentAgentWorkspace", () => {
+   // An explicit home, so a real ~/.claude/skills on the test machine cannot
+   // decide any of these.
+   const home = () => path.join(tmp, "home");
+
+   test("names the nearest folder above with .claude/skills/ or AGENTS.md", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "a", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(outer, ".claude", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(outer, "AGENTS.md"), "# outer\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: outer,
+         found: ["AGENTS.md", ".claude/skills/"],
+      });
+
+      fs.writeFileSync(path.join(outer, "a", "AGENTS.md"), "# nearer\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: path.join(outer, "a"),
+         found: ["AGENTS.md"],
+      });
+   });
+
+   test("finds nothing when no folder above sets agents up", () => {
+      const work = path.join(tmp, "plain", "work");
+      fs.mkdirSync(work, { recursive: true });
+      // The working folder's own files are this run's business, not a parent's.
+      fs.writeFileSync(path.join(work, "AGENTS.md"), "# here\n");
+      fs.mkdirSync(path.join(work, ".claude", "skills"), { recursive: true });
+      // A .claude/ with no skills/ in it is settings, not an agent setup.
+      fs.mkdirSync(path.join(tmp, "plain", ".claude"));
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("checks the git root and stops there", () => {
+      const repo = path.join(tmp, "repo");
+      const work = path.join(repo, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(repo, ".git"));
+      // Above the git root: outside this repository, so not counted.
+      fs.writeFileSync(path.join(tmp, "AGENTS.md"), "# above the repo\n");
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+
+      fs.writeFileSync(path.join(repo, "AGENTS.md"), "# the repo's\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: repo,
+         found: ["AGENTS.md"],
+      });
+   });
+
+   test("a working folder that is itself the git root has no parent to check", () => {
+      const repo = path.join(tmp, "repo");
+      fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "AGENTS.md"), "# above the repo\n");
+      expect(findParentAgentWorkspace(repo, home())).toBe(undefined);
+   });
+
+   test("does not count the user's own ~/.claude/skills/", () => {
+      const work = path.join(home(), "projects", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(home(), ".claude", "skills"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("names a CLAUDE.md above, which a session below also loads", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "a", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      fs.writeFileSync(path.join(outer, "a", "CLAUDE.md"), "# nearer\n");
+      expect(findParentAgentWorkspace(work, home())).toEqual({
+         dir: path.join(outer, "a"),
+         found: ["CLAUDE.md"],
+      });
+   });
+
+   test("does not count a .mcp.json above: a session reads one only where it starts", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      fs.writeFileSync(path.join(outer, ".mcp.json"), "{}\n");
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("does not count a CLAUDE.md in the home folder", () => {
+      const work = path.join(home(), "projects", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.writeFileSync(path.join(home(), "CLAUDE.md"), "# mine\n");
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("knows the home folder through a symlink to it", () => {
+      // HOME names a link; the folder walked up from is the real path.
+      const real = path.join(tmp, "real-home");
+      const work = path.join(real, "projects", "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(real, ".claude", "skills"), { recursive: true });
+      fs.writeFileSync(path.join(real, "CLAUDE.md"), "# mine\n");
+      fs.symlinkSync(real, home());
+      fs.mkdirSync(path.join(tmp, ".git"));
+      expect(findParentAgentWorkspace(work, home())).toBe(undefined);
+   });
+
+   test("with no home folder, counts every folder above", () => {
+      const outer = path.join(tmp, "outer");
+      const work = path.join(outer, "work");
+      fs.mkdirSync(work, { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".git"));
+      fs.writeFileSync(path.join(outer, "CLAUDE.md"), "# outer\n");
+      expect(findParentAgentWorkspace(work, undefined)).toEqual({
+         dir: outer,
+         found: ["CLAUDE.md"],
+      });
+   });
+});
+
 describe("scaffold: reserved-word names", () => {
    test("a package named a Malloy keyword gets a safe source name", () => {
       const result = run({ name: "count" });
@@ -812,7 +1027,7 @@ describe("scaffold: unservable workspace path", () => {
       // in the server's path_safety.ts tests an environment path against
       // /^(?:\/|[A-Za-z]:[\\/])[\x20-\x7E]*$/, so a package under a non-ASCII
       // path never mounts. Measured against 0.0.244 and still the same regex in
-      // 0.0.250, which is what SERVER_VERSION now pins: the server answers
+      // 0.0.250, which SERVER_VERSION pinned then: the server answers
       // `serving` with environments [], /environments/default/packages 400s,
       // and the only explanation is in status.loadErrors. Refusing here, before
       // anything is written, is what turns that into a message.
@@ -1013,7 +1228,7 @@ describe("scaffold: binding host", () => {
 
 describe("scaffold: a runner word is not a package runner", () => {
    const TAIL =
-      "--server_root . --config ./publisher.config.json " +
+      "--root . --config ./publisher.config.json " +
       "--host 127.0.0.1 --watch-env default";
 
    function declines(start: string): boolean {
@@ -1118,11 +1333,7 @@ describe("shellTokens splits the way sh does", () => {
       // A falsy argv entry, which is why the server drops the flag before it.
       ["a quoted empty string is its own entry", '--host ""', ["--host", ""]],
       ["quotes inside a word", '--config=a"b"c', ["--config=abc"]],
-      [
-         "a quoted value keeps its spaces",
-         '--server_root "a b"',
-         ["--server_root", "a b"],
-      ],
+      ["a quoted value keeps its spaces", '--root "a b"', ["--root", "a b"]],
       ["the other quote nests", '--x "it\'s"', ["--x", "it's"]],
       ["adjacent quote pairs collapse", `--x ""''`, ["--x", ""]],
       // sh separates on its own IFS and nothing else. JavaScript's \s counts
@@ -1156,6 +1367,33 @@ describe("SERVER_VALUE_FLAGS drift against packages/server", () => {
    });
 });
 
+describe("--materialize-simulate against packages/server", () => {
+   test("is a switch the server's settings registry reads, with its --no- form", () => {
+      // The generated start passes it and the documented opt-out passes the
+      // --no- form, so both must be names of the one boolean setting.
+      const entry = REGISTRY.find((e) => e.key === "materialize.simulate");
+      expect(entry).toBeDefined();
+      const flags = namesOf(entry!).flags.map((flag) => flag.name);
+      expect(flags).toContain("--materialize-simulate");
+      expect(flags).toContain("--no-materialize-simulate");
+      expect(flagsTakingAValue()).not.toContain("--materialize-simulate");
+   });
+});
+
+describe("--rest-include-hidden-files-and-sources against packages/server", () => {
+   test("is a switch the server's settings registry reads", () => {
+      const entry = REGISTRY.find(
+         (e) => e.key === "rest.includeHiddenFilesAndSources",
+      );
+      expect(entry).toBeDefined();
+      const flags = namesOf(entry!).flags.map((flag) => flag.name);
+      expect(flags).toContain("--rest-include-hidden-files-and-sources");
+      expect(flagsTakingAValue()).not.toContain(
+         "--rest-include-hidden-files-and-sources",
+      );
+   });
+});
+
 describe("scaffold: reset script", () => {
    test("reset carries --init and start does not", () => {
       const result = run();
@@ -1181,6 +1419,29 @@ describe("scaffold: reset script", () => {
       };
       expect(pkg.scripts.build).toBe("tsc");
       expect(pkg.scripts.reset).toContain("--init");
+   });
+
+   test("a --client none workspace boots without writing a .mcp.json of its own", () => {
+      run({ host: "none" });
+      const none = readJson("package.json") as {
+         scripts: { start: string; reset: string };
+      };
+      expect(none.scripts.start).toEndWith(" --no-mcp-config-file-enabled");
+      expect(none.scripts.reset).toEndWith(
+         " --no-mcp-config-file-enabled --init",
+      );
+      // A second run reads the scripts as its own, not someone else's.
+      const again = run({ host: "none", force: true });
+      expect(again.replaced.filter((e) => e.includes("script"))).toEqual([]);
+      expect(again.hasStartScript).toBe(true);
+   });
+
+   test("a default workspace leaves the server's .mcp.json writing on", () => {
+      run();
+      const scripts = (
+         readJson("package.json") as { scripts: { start: string } }
+      ).scripts;
+      expect(scripts.start).not.toContain("mcp-config-file");
    });
 
    test("re-running does not report our own reset script as overwritten", () => {
@@ -1509,9 +1770,9 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
       );
       expect(override).toBeDefined();
       // The failure this replaces: a hardcoded `npm start -- --port 4100
-      // --mcp_port 4140` in the template, which here ran vite.
+      // --mcp-port 4140` in the template, which here ran vite.
       expect(override).toContain("@malloy-publisher/server");
-      expect(override).toContain("--mcp_port");
+      expect(override).toContain("--mcp-port");
       // npm's argument separator belongs only on the `npm start` form.
       expect(override).not.toContain(" -- ");
    });
@@ -1524,62 +1785,77 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
  * the package name alone put the unauthenticated REST and MCP endpoints on the
  * LAN while AGENTS.md said the opposite in the same file.
  *
- * The `--host=<addr>` rows are the second round of the same defect, and they are
- * why this table is judged against Publisher's parser rather than against what a
- * command line looks like it means. Publisher matches `--host` as a whole
- * argument and reads the address out of the next one
- * (the flag reader in packages/server/src/settings/settings.ts), so the
- * joined form matches nothing it knows, is dropped without a word, and the bind
- * falls back to 0.0.0.0. Reading it as loopback was exactly backwards: it
- * suppressed the exposure warning on the one shape that looks safest and serves
- * the whole network. tests/e2e/scaffold.e2e.spec.ts boots a real server with the
- * joined form and asks the network what it bound, which is the only thing that
- * keeps this table honest if that parser ever changes.
+ * The `--host=<addr>` rows are why this table is judged against Publisher's
+ * parser rather than against what a command line looks like it means. A
+ * script runs the server it names, and before 0.27.0 that server's flag reader
+ * matches `--host` as a whole argument and takes the next one: the joined form is
+ * dropped without a word and the bind is 0.0.0.0. From 0.27.0 the server reads
+ * both spellings (packages/server/src/settings/settings.ts), so each joined row
+ * has a verdict per side of that gate. The server that counts is the one the
+ * script itself names (`@malloy-publisher/server@<version>`), whatever version
+ * the scaffolder pins for the scripts it writes.
+ * tests/e2e/scaffold.e2e.spec.ts boots this tree's server with the joined form
+ * and asks the network what it bound, which is the only thing that keeps the
+ * 0.27.0 side honest.
  */
 describe("scaffold: which existing start script counts as ours", () => {
-   const cases: { host: string; adopted: boolean }[] = [
-      { host: "--host 127.0.0.1", adopted: true },
-      { host: "--host ::1", adopted: true },
-      { host: "--host [::1]", adopted: true },
-      { host: "--host 127.5.5.5", adopted: true },
-      { host: '--host "127.0.0.1"', adopted: true },
-      // The last flag wins, as it does on a real command line.
-      { host: "--host 0.0.0.0 --host 127.0.0.1", adopted: true },
-      { host: "--host 127.0.0.1 --host 0.0.0.0", adopted: false },
-      { host: "--host 0.0.0.0", adopted: false },
-      { host: "--host 192.168.1.9", adopted: false },
-      // A different flag that merely starts with the same letters.
-      { host: "--hostname 127.0.0.1", adopted: false },
-      // The joined form. Publisher drops it and binds 0.0.0.0, so this is the
-      // same exposure as carrying no --host at all.
-      { host: "--host=127.0.0.1", adopted: false },
-      { host: "--host=localhost", adopted: false },
-      { host: "--host=0.0.0.0", adopted: false },
-      // And a joined form cannot rescue a real one, in either order.
-      { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
-      { host: "--host 0.0.0.0 --host=127.0.0.1", adopted: false },
-      { host: "", adopted: false },
-   ];
+   /** `adopted` for the pinned server; `adoptedJoined` for one that reads `--flag=value`, when it differs. */
+   const cases: { host: string; adopted: boolean; adoptedJoined?: boolean }[] =
+      [
+         { host: "--host 127.0.0.1", adopted: true },
+         { host: "--host ::1", adopted: true },
+         { host: "--host [::1]", adopted: true },
+         { host: "--host 127.5.5.5", adopted: true },
+         { host: '--host "127.0.0.1"', adopted: true },
+         // The last flag wins, as it does on a real command line.
+         { host: "--host 0.0.0.0 --host 127.0.0.1", adopted: true },
+         { host: "--host 127.0.0.1 --host 0.0.0.0", adopted: false },
+         { host: "--host 0.0.0.0", adopted: false },
+         { host: "--host 192.168.1.9", adopted: false },
+         // A different flag that merely starts with the same letters.
+         { host: "--hostname 127.0.0.1", adopted: false },
+         // The joined form: dropped by the pinned server, so it is the same
+         // exposure as carrying no --host at all; read as loopback from 0.27.0.
+         { host: "--host=127.0.0.1", adopted: false, adoptedJoined: true },
+         { host: "--host=localhost", adopted: false, adoptedJoined: true },
+         { host: "--host=0.0.0.0", adopted: false },
+         // An empty joined value is ignored, so the bind is the default.
+         { host: "--host=", adopted: false },
+         // And a joined form cannot rescue a real one, in either order; the last
+         // one wins from 0.27.0.
+         { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
+         {
+            host: "--host 0.0.0.0 --host=127.0.0.1",
+            adopted: false,
+            adoptedJoined: true,
+         },
+         { host: "", adopted: false },
+      ];
 
-   for (const { host, adopted } of cases) {
+   for (const { host, adopted, adoptedJoined = adopted } of cases) {
       const label = host === "" ? "no --host at all" : host;
-      test(`${label} is ${adopted ? "adopted" : "not adopted"}`, () => {
-         const script =
-            `npx -y @malloy-publisher/server --server_root . ` +
-            `--config ./publisher.config.json ${host} --watch-env default`;
-         writePackageJson({ start: script });
-         const result = run();
+      for (const [version, expected] of [
+         ["0.25.5", adopted],
+         ["0.27.0", adoptedJoined],
+      ] as const) {
+         test(`${label} is ${expected ? "adopted" : "not adopted"} by a script pinning server ${version}`, () => {
+            const script =
+               `npx -y @malloy-publisher/server@${version} --root . ` +
+               `--config ./publisher.config.json ${host} --watch-env default`;
+            writePackageJson({ start: script });
+            const result = run();
 
-         expect(result.hasStartScript).toBe(adopted);
-         // Adopted or not, the script is the user's and stays as it is.
-         expect(workspaceScripts().start).toBe(script);
-         if (!adopted) {
-            expect(agentsFile()).not.toContain("npm start");
-         }
-         // The invariant either way: nothing this run wrote tells anyone to
-         // boot a server that is not private.
-         expectEveryBootIsPrivatePublisher();
-      });
+            expect(result.hasStartScript).toBe(expected);
+            // Adopted or not, the script is the user's and stays as it is.
+            expect(workspaceScripts().start).toBe(script);
+            if (!expected) {
+               expect(agentsFile()).not.toContain("npm start");
+            }
+            // The invariant either way: nothing this run wrote tells anyone to
+            // boot a server that is not private.
+            expectEveryBootIsPrivatePublisher(version === "0.27.0");
+         });
+      }
    }
 
    /**
@@ -1622,7 +1898,7 @@ describe("scaffold: which existing start script counts as ours", () => {
    for (const { label, prefix, ok } of runnerPrefixCases) {
       test(`runner prefix ${label} is ${ok ? "adopted" : "not adopted"}`, () => {
          const script =
-            `npx ${prefix} @malloy-publisher/server --server_root . ` +
+            `npx ${prefix} @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host 127.0.0.1 ` +
             `--watch-env default`.replace(/\s+/g, " ");
          writePackageJson({ start: script });
@@ -1643,24 +1919,99 @@ describe("scaffold: which existing start script counts as ours", () => {
 
    /**
     * The declined script has to reach the caller with a reason, because the
-    * caller is what prints the warning. A `--host=` script that is merely not
-    * adopted, with nothing recorded, is silently identical to a script that has
-    * nothing to do with Publisher, and that is the case the CLI prints nothing
-    * for. index.spec.ts checks the printed half.
+    * caller is what prints the warning. A `--host=0.0.0.0` script that is merely
+    * not adopted, with nothing recorded, is silently identical to a script that
+    * has nothing to do with Publisher, and that is the case the CLI prints
+    * nothing for. index.spec.ts checks the printed half.
     */
-   test("a joined --host is reported as a declined Publisher script", () => {
+   test.each([
+      ["@0.25.5", false],
+      ["@0.26.0", false],
+      ["@0.26.5", false],
+      ["@0.27.0", true],
+      ["@0.27.0-rc.1", false],
+      ["@0.27.1", true],
+      ["@1.0.0", true],
+      ["@latest", false],
+      ["@^0.27.0", false],
+      ["", false],
+   ])(
+      "a script naming server%s reads --host=127.0.0.1 as loopback: %p",
+      (pin, adopted) => {
+         writePackageJson({
+            start:
+               `npx -y @malloy-publisher/server${pin} --root . ` +
+               `--config ./publisher.config.json --host=127.0.0.1 ` +
+               `--watch-env default`,
+         });
+         const result = run();
+         expect(result.hasStartScript).toBe(adopted);
+         if (!adopted) {
+            // The exposure is named: this is Publisher on 0.0.0.0. A range is
+            // declined earlier, as a shape this tool does not read.
+            expect(result.declinedStartScript).toMatchObject(
+               pin === "@^0.27.0"
+                  ? { reason: "unrecognised-shape" }
+                  : { reason: "no-host-flag", joinedHostFlag: "127.0.0.1" },
+            );
+         }
+      },
+   );
+
+   test("a joined --host is reported as a declined Publisher script, as the dropped form it is for a script that names no version", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server --server_root . ` +
+            `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host=127.0.0.1 ` +
             `--watch-env default`,
       });
       const result = run();
       expect(result.hasStartScript).toBe(false);
-      expect(result.declinedStartScript).toBeDefined();
       // Not "nothing to do with Publisher": it is Publisher, on 0.0.0.0.
-      expect(result.declinedStartScript?.reason).not.toBe("not-publisher");
+      expect(result.declinedStartScript).toMatchObject({
+         reason: "no-host-flag",
+         joinedHostFlag: "127.0.0.1",
+      });
    });
+
+   test("a joined non-loopback --host is a non-loopback host for a server that reads it", () => {
+      writePackageJson({
+         start:
+            `npx -y @malloy-publisher/server@0.27.0 --root . ` +
+            `--config ./publisher.config.json --host=0.0.0.0 ` +
+            `--watch-env default`,
+      });
+      const result = run();
+      expect(result.hasStartScript).toBe(false);
+      expect(result.declinedStartScript).toMatchObject({
+         reason: "non-loopback-host",
+         host: "0.0.0.0",
+      });
+      expect(result.declinedStartScript?.joinedHostFlag).toBeUndefined();
+   });
+
+   /**
+    * A retired flag that took a value still consumes the argument after it on
+    * the server, so a --host right after one is that flag's value and the bind
+    * is 0.0.0.0. Read as loopback, the decline would be reported as a merely
+    * different invocation and the exposure warning suppressed.
+    */
+   for (const retired of [
+      "--retrieval-egress-preset",
+      "--persist-storage-mode",
+   ]) {
+      test(`a --host swallowed by the retired ${retired} is no host at all`, () => {
+         writePackageJson({
+            start:
+               `npx -y @malloy-publisher/server --root . ` +
+               `--config ./publisher.config.json ${retired} --host 127.0.0.1 ` +
+               `--watch-env default`,
+         });
+         const result = run();
+         expect(result.hasStartScript).toBe(false);
+         expect(result.declinedStartScript?.reason).toBe("no-host-flag");
+      });
+   }
 
    /**
     * The workspace's own briefing must not assert a bind address for a script
@@ -1672,7 +2023,7 @@ describe("scaffold: which existing start script counts as ours", () => {
    test("AGENTS.md claims no loopback bind over a foreign start script", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server --server_root . ` +
+            `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host=127.0.0.1 ` +
             `--watch-env default`,
       });
@@ -1696,8 +2047,8 @@ describe("scaffold: which existing start script counts as ours", () => {
             throw new Error(
                `AGENTS.md tells this workspace it is bound to loopback: ` +
                   `"${sentence.trim()}". Its package.json start script is a ` +
-                  `Publisher boot carrying --host=127.0.0.1, which Publisher ` +
-                  `drops, so npm start here serves 0.0.0.0.`,
+                  `Publisher boot carrying --host=127.0.0.1, which the pinned ` +
+                  `server drops, so npm start here serves 0.0.0.0.`,
             );
          }
       }
@@ -2433,7 +2784,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
    const shellTest = process.platform === "win32" ? test.skip : test;
 
    const PUBLISHER_BOOT =
-      `npx -y @malloy-publisher/server --server_root . ` +
+      `npx -y @malloy-publisher/server --root . ` +
       `--config ./publisher.config.json --host 127.0.0.1 --watch-env default`;
 
    /**
@@ -2588,7 +2939,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
  * and all three were constants: PUBLISHER_PORT/MCP_PORT copied onto the result
  * and interpolated into AGENTS.md, .mcp.json and every printed curl, while the
  * adoption check read only the server name, the shell metacharacters, the
- * runner tokens and --host. A script carrying `--port 4100 --mcp_port 4140`
+ * runner tokens and --host. A script carrying `--port 4100 --mcp-port 4140`
  * (which is exactly what AGENTS.md tells the reader to add, and to keep adding
  * on every later boot) was adopted as `npm start` and then described as serving
  * 4000 and 4040. Every check the tool prints then answers connection-refused, or
@@ -2616,9 +2967,9 @@ describe("scaffold: what the run asserts about the boot it names", () => {
     *
     * Written from the server's argv walk rather than from what the line looks
     * like it means: it matches `--port` as a whole argument, so the flag is a
-    * whole argument and its value is the next one. A joined `--port=4100`
-    * matches no flag, is dropped in silence, and the bind falls back to the
-    * default, which is why the `=` form is deliberately not read here.
+    * whole argument and its value is the next one. A script carrying the joined
+    * `--port=4100` is declined (the generated boot writes no --port), so it
+    * never reaches this reader and the `=` form is not read here.
     */
    function lastFlagValue(command: string, flag: string): string | undefined {
       let value: string | undefined;
@@ -2640,7 +2991,8 @@ describe("scaffold: what the run asserts about the boot it names", () => {
       };
       return {
          publisher: read("--port", DEFAULT_PUBLISHER_PORT),
-         mcp: read("--mcp_port", DEFAULT_MCP_PORT),
+         // A workspace an earlier scaffolder wrote spells it --mcp_port.
+         mcp: read("--mcp-port", read("--mcp_port", DEFAULT_MCP_PORT)),
       };
    }
 
@@ -2728,7 +3080,7 @@ describe("scaffold: what the run asserts about the boot it names", () => {
 
    /**
     * The briefing describes the workspace it sits in, so the boot it names has
-    * to be pointed at that workspace. A `--server_root` or `--config` outside it
+    * to be pointed at that workspace. A `--root` or `--config` outside it
     * serves someone else's packages and someone else's data under a file that
     * says "this workspace's packages", and the status response an agent is told
     * to trust looks identical.
@@ -2737,7 +3089,7 @@ describe("scaffold: what the run asserts about the boot it names", () => {
       const { command, resolved } = startBoot();
       // realpath, because macOS hands out /var/... and resolves to /private/var.
       const root = fs.realpathSync(tmp);
-      for (const flag of ["--server_root", "--config"]) {
+      for (const flag of ["--root", "--server_root", "--config"]) {
          const value = lastFlagValue(resolved, flag);
          if (value === undefined) {
             // No flag is the server's own default, which is this directory:
@@ -2787,11 +3139,11 @@ describe("scaffold: what the run asserts about the boot it names", () => {
          // collision, offers the two flags, and says every later boot needs them
          // spelled out again, so the reader puts them in the start script.
          label: "the port pair the briefing itself hands the reader",
-         start: `${OUR_START} --port 4100 --mcp_port 4140`,
+         start: `${OUR_START} --port 4100 --mcp-port 4140`,
       },
       {
          label: "a port pair nothing in this tool would guess",
-         start: `${OUR_START} --port 5311 --mcp_port 5312`,
+         start: `${OUR_START} --port 5311 --mcp-port 5312`,
       },
       {
          label: "only the REST port moved",
@@ -2799,14 +3151,14 @@ describe("scaffold: what the run asserts about the boot it names", () => {
       },
       {
          label: "only the MCP port moved",
-         start: `${OUR_START} --mcp_port 4140`,
+         start: `${OUR_START} --mcp-port 4140`,
       },
       {
          label: "a boot pointed at another workspace entirely",
          start:
-            `npx -y @malloy-publisher/server@0.0.228 --server_root ${elsewhere} ` +
+            `npx -y @malloy-publisher/server@0.0.228 --root ${elsewhere} ` +
             `--config ${elsewhere}/publisher.config.json --host 127.0.0.1 ` +
-            `--port 5555 --mcp_port 5556 --watch-env other`,
+            `--port 5555 --mcp-port 5556 --watch-env other`,
       },
       {
          label: "a boot that mounts nothing in watch mode",
@@ -2865,7 +3217,7 @@ describe("scaffold: what the run asserts about the boot it names", () => {
       writePackageJson({ start: OUR_START });
       const result = run();
       expect(result.hasStartScript).toBe(true);
-      writePackageJson({ start: `${OUR_START} --port 4100 --mcp_port 4140` });
+      writePackageJson({ start: `${OUR_START} --port 4100 --mcp-port 4140` });
       expect(() => expectEveryPortClaimMatchesTheBoot(result)).toThrow();
    });
 
@@ -2874,10 +3226,7 @@ describe("scaffold: what the run asserts about the boot it names", () => {
       const result = run();
       expect(result.hasStartScript).toBe(true);
       writePackageJson({
-         start: OUR_START.replace(
-            "--server_root .",
-            `--server_root ${elsewhere}`,
-         ),
+         start: OUR_START.replace("--root .", `--root ${elsewhere}`),
       });
       expect(() => expectTheBootServesThisWorkspace()).toThrow();
    });
@@ -2915,7 +3264,7 @@ describe("scaffold: a start script whose server spec is not a version", () => {
    for (const spec of specs) {
       test(`@${spec} is not adopted as npm start`, () => {
          const script =
-            `npx -y @malloy-publisher/server@${spec} --server_root . ` +
+            `npx -y @malloy-publisher/server@${spec} --root . ` +
             `--config ./publisher.config.json --host 127.0.0.1 ` +
             `--watch-env default`;
          writePackageJson({ start: script });
@@ -2939,5 +3288,87 @@ describe("scaffold: a start script whose server spec is not a version", () => {
       const result = run();
       expect(result.declinedStartScript?.reason).not.toBe("not-publisher");
       expectEveryBootIsPrivatePublisher();
+   });
+
+   /**
+    * A workspace an earlier scaffolder generated spells the root flag
+    * `--server_root`, which the server still reads. It is still our boot.
+    */
+   test("an earlier scaffolder's --server_root boot is still adopted", () => {
+      writePackageJson({
+         start: OUR_START.replace("--root .", "--server_root ."),
+      });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.declinedStartScript).toBeUndefined();
+   });
+});
+
+/**
+ * The alternate-port boot adds a flag to whatever script `npm start` runs, so
+ * it has to be spelled for that script's server. A server before 0.15.0 reads
+ * only `--mcp_port` and ignores `--mcp-port`, which would boot it on the very
+ * MCP port the hint exists to move off.
+ */
+describe("scaffold: the alternate-port flag matches the server it boots", () => {
+   const pinned = (version: string) =>
+      `npx -y @malloy-publisher/server@${version} --root . ` +
+      `--config ./publisher.config.json --host 127.0.0.1 --watch-env default`;
+
+   test("scriptReadsDerivedFlags reads the pin and the root flag", () => {
+      expect(scriptReadsDerivedFlags(undefined)).toBe(true);
+      expect(scriptReadsDerivedFlags(OUR_START)).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("latest"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.15.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.18.7"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("1.0.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.14.9"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.0.228"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("^0.14.2"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("~0.14.0"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("=0.14.2"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("v0.14.2"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("^0.18.7"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned(">=0.14.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.14"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.14.x"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.15"))).toBe(true);
+      expect(
+         scriptReadsDerivedFlags(OUR_START.replace("--root", "--server_root")),
+      ).toBe(false);
+   });
+
+   test("a fresh workspace's hint says --mcp-port", () => {
+      const result = run();
+      expect(result.startScriptReadsDerivedFlags).toBe(true);
+      expect(portOverrideCommandFor(result)).toContain("--mcp-port 4140");
+      expect(resetPortOverrideCommandFor(result)).toContain("--mcp-port 4140");
+      expect(agentsFile()).toContain("--mcp-port 4140");
+      expect(agentsFile()).not.toContain("--mcp_port");
+   });
+
+   test("an adopted script pinning a server before 0.15.0 keeps --mcp_port", () => {
+      writePackageJson({ start: pinned("0.14.2") });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.startScriptReadsDerivedFlags).toBe(false);
+      expect(portOverrideCommandFor(result)).toBe(
+         "npm start -- --port 4100 --mcp_port 4140",
+      );
+      expect(agentsFile()).toContain("--mcp_port 4140");
+      expect(agentsFile()).not.toContain("--mcp-port");
+   });
+
+   test("an adopted script still spelling --server_root keeps --mcp_port", () => {
+      writePackageJson({
+         start: OUR_START.replace("--root .", "--server_root ."),
+      });
+      const result = run();
+      expect(result.hasStartScript).toBe(true);
+      expect(result.startScriptReadsDerivedFlags).toBe(false);
+      expect(portOverrideCommandFor(result)).toBe(
+         "npm start -- --port 4100 --mcp_port 4140",
+      );
+      expect(agentsFile()).not.toContain("--mcp-port");
    });
 });

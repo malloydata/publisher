@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { now } from "../../utils/clock";
 import { parseResourceUri } from "../../utils/formatting";
-import { ApiErrorDisplay } from "../ApiErrorDisplay";
+import { ApiErrorDisplay, RefreshFailedAlert } from "../ApiErrorDisplay";
 import type { NavigationClick } from "../click_helper";
 import { DashboardView } from "../Dashboard/DashboardView";
 import type { RowsActions } from "../Dashboard/RowsDialog";
@@ -14,6 +14,7 @@ import type { TileChrome } from "../Dashboard/TileCard";
 import type { DrillNavigation } from "../drill";
 import { Loading, LOADING_COPY } from "../Loading";
 import { useServer } from "../ServerProvider";
+import { MalloynbReport } from "./malloynb/MalloynbReport";
 import { reportQueryOptions } from "./reportQuery";
 import {
    failureCategory,
@@ -28,9 +29,9 @@ export interface ReportProps {
    resourceUri: string;
    /**
     * The report's package path, including `.malloy`, exactly as
-    * `GET …/reports` lists it: `sales/q3.malloy`. Its identity. A `.malloynb`
-    * the listing also has is rendered by the deprecated `Notebook`, which runs
-    * its cells through the only routes that can.
+    * `GET …/reports` lists it: `sales/q3.malloy`. Its identity. A legacy
+    * `.malloynb` the listing also has is rendered cell by cell, each code cell
+    * run through the same query endpoint as a tile.
     */
    path: string;
    /**
@@ -66,7 +67,10 @@ export interface ReportProps {
     * router. Omitted, links are plain anchors.
     */
    onLinkNavigate?: (to: string, event?: NavigationClick) => void;
-   /** Height cap for a grid tile's result panel; see `Dashboard`. */
+   /**
+    * Height cap for a grid tile's result panel; see `DashboardView`. A linear
+    * report's tiles, and a `.malloynb`'s cells, take the layout's own.
+    */
    height?: number;
    maxResultSize?: number;
    /**
@@ -74,7 +78,10 @@ export interface ReportProps {
     * shown, a drill — for the host to log or count; see `ReportEvent`.
     */
    onEvent?: ReportEventHandler;
-   /** Ignored: kept so existing callers compile. Both layouts draw the same cards. */
+   /**
+    * Ignored: kept so existing callers compile. Both layouts draw the same
+    * cards, and a `.malloynb` draws its cells the same way.
+    */
    chrome?: TileChrome;
    /**
     * How long a read of the report is reused without asking the server again,
@@ -88,12 +95,16 @@ export interface ReportProps {
    /**
     * The host's actions for the report (a download, its own menu), drawn at
     * the end of the title's line rather than on a row of their own above it.
+    * A `.malloynb` has no title line, since its title is its own first
+    * markdown cell, so there they are drawn on a row of their own above the
+    * cells.
     */
    actions?: ReactNode;
    /**
     * The host's actions for the rows behind a clicked value (a download),
     * drawn in the rows dialog's title row. Omitted, the dialog offers its own
-    * Download CSV; return `null` for none.
+    * Download CSV; return `null` for none. A `.malloynb`'s cells open no rows
+    * dialog, so there it is unused.
     */
    rowsActions?: RowsActions;
 }
@@ -101,10 +112,11 @@ export interface ReportProps {
 /**
  * A report of either layout, from `GET …/reports/{path}`: a grid drawn as a
  * dashboard, or a linear report top to bottom (a legacy `.malloynb` among
- * them, read-only), each tile run through the governed query endpoint.
+ * them, read-only, cell by cell), each tile or cell run through the governed
+ * query endpoint.
  *
- * Host-agnostic, like `Dashboard`: it takes props rather than reading a
- * router, and hands navigation and URL state back to whoever mounted it.
+ * Host-agnostic: it takes props rather than reading a router, and hands
+ * navigation and URL state back to whoever mounted it.
  */
 export function Report({
    resourceUri,
@@ -130,8 +142,8 @@ export function Report({
 
    const {
       data: manifest,
-      isSuccess,
-      isError,
+      isLoadingError,
+      isRefetchError,
       error,
    } = useQueryWithApiError({
       ...reportQueryOptions(
@@ -167,32 +179,31 @@ export function Report({
             surface: "view",
             category: "invalid",
          });
-      } else if (isError) {
+      } else if (isLoadingError) {
+         // A failed refetch keeps the report on screen, so it is not a failed load.
          reported.current = reportKey;
          events.emit({
             type: "report.load_failed",
             surface: "view",
             category: failureCategory(error),
          });
-      } else if (manifest?.notebook?.format === "malloynb") {
-         // Report does not run one; the host renders it with `Notebook`.
-         reported.current = reportKey;
-         events.emit({
-            type: "report.load_failed",
-            surface: "view",
-            category: "unsupported",
-         });
-      } else if (isSuccess && manifest) {
+      } else if (manifest) {
          reported.current = reportKey;
          events.emit({
             type: "report.opened",
             surface: "view",
             from: "package",
-            tiles: manifest.tiles?.length ?? 0,
+            // A `.malloynb` has cells instead of tiles: count the ones it runs.
+            tiles:
+               manifest.tiles?.length ??
+               manifest.notebook?.notebookCells?.filter(
+                  (cell) => cell.type === "code" && cell.runQuery !== undefined,
+               ).length ??
+               0,
             durationMs: now() - started.current.at,
          });
       }
-   }, [reportKey, uriNamesBoth, isError, error, isSuccess, manifest, events]);
+   }, [reportKey, uriNamesBoth, isLoadingError, error, manifest, events]);
    // The host resolves a drill to another report; it says what that came to.
    const navigate = useCallback(
       (target: DrillNavigation, event?: MouseEvent) => {
@@ -212,7 +223,10 @@ export function Report({
          </Alert>
       );
    }
-   if (isError) {
+   // Only a failure with nothing to show replaces the report. A failed
+   // background refetch leaves the last manifest in the cache, and swapping a
+   // report the reader is looking at for an error card throws that away.
+   if (isLoadingError) {
       return (
          <ApiErrorDisplay
             context={`${environmentName} > ${packageName} > ${path}`}
@@ -220,39 +234,55 @@ export function Report({
          />
       );
    }
-   if (!isSuccess || !manifest) {
+   if (!manifest) {
       return <Loading text={LOADING_COPY.opening("report")} />;
    }
 
-   if (manifest.notebook?.format === "malloynb") {
-      return (
-         <Alert severity="info">
-            {path} is a .malloynb notebook, which Report does not run: render it
-            with Notebook.
-         </Alert>
+   // Either layout: the same view, arranged as the manifest's layout says. A
+   // legacy `.malloynb` is cells, each code cell run as its own query, under
+   // no header: its own markdown is its title, as it always was.
+   const body =
+      manifest.notebook?.format === "malloynb" ? (
+         <MalloynbReport
+            environmentName={environmentName}
+            packageName={packageName}
+            versionId={versionId}
+            path={path}
+            notebook={manifest.notebook}
+            givens={givens}
+            onGivensChange={onGivensChange}
+            onNavigate={onLinkNavigate}
+            onDrillNavigate={drillNavigate}
+            maxResultSize={maxResultSize}
+            {...(actions !== undefined ? { actions } : {})}
+         />
+      ) : (
+         <DashboardView
+            manifest={manifest}
+            environmentName={environmentName}
+            packageName={packageName}
+            versionId={versionId}
+            documentName={path}
+            givens={givens}
+            onGivensChange={onGivensChange}
+            onNavigate={drillNavigate}
+            {...(onLinkNavigate ? { onLinkNavigate } : {})}
+            height={height}
+            maxResultSize={maxResultSize}
+            chrome={chrome}
+            {...(actions !== undefined ? { actions } : {})}
+            {...(rowsActions !== undefined ? { rowsActions } : {})}
+         />
       );
-   }
-   // Either layout: the same view, arranged as the manifest's layout says.
-   const body = (
-      <DashboardView
-         manifest={manifest}
-         environmentName={environmentName}
-         packageName={packageName}
-         versionId={versionId}
-         documentName={path}
-         givens={givens}
-         onGivensChange={onGivensChange}
-         onNavigate={drillNavigate}
-         {...(onLinkNavigate ? { onLinkNavigate } : {})}
-         height={height}
-         maxResultSize={maxResultSize}
-         chrome={chrome}
-         {...(actions !== undefined ? { actions } : {})}
-         {...(rowsActions !== undefined ? { rowsActions } : {})}
-      />
-   );
    return (
       <ReportEventsContext.Provider value={events}>
+         {isRefetchError && (
+            <RefreshFailedAlert
+               what="this report"
+               error={error}
+               consequence="Showing the version loaded earlier."
+            />
+         )}
          {body}
       </ReportEventsContext.Provider>
    );

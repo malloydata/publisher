@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The measure grammar for `#(preaggregate)` (A2):
+ * The measure grammar for `#(rollup)`:
  * whether a measure's partials can be stored per grain group and merged, read
  * from the measure's own text rather than from the compiled IR.
  *
@@ -10,7 +10,8 @@
  * arithmetic over them:
  *
  *  - an aggregate leaf: `count()`, `x.sum()` or `sum(x)`, `x.min()`/`min(x)`,
- *    `x.max()`/`max(x)`, `j.count()` through a join, each optionally filtered
+ *    `x.max()`/`max(x)`, `j.count()` through a join, and a distinct count
+ *    of a field (`count(x)`, `count(j.x)`), each optionally filtered
  *    (`amount.sum() { where: paid, region = 'x' }`);
  *  - a reference to another measure of the source, read through its own text
  *    (a filter on a reference applies to every aggregate inside it, as Malloy
@@ -25,9 +26,15 @@
  * ratio of totals and `coalesce(x.max(), 0)` applies after the merge, exactly
  * as live computes it.
  *
+ * A distinct count `count(x)` merges only when `x` is in the rollup's grain:
+ * the grain column then holds each value of `x`, and the merge counts that
+ * column's distinct values over the rows whose partial counted one. Whether
+ * `x` is in the grain is the planner's question (`rollup_plan.ts`), since one
+ * measure may be rolled up at several grains; the grammar records the field.
+ *
  * A measure that cannot be merged is refused (`not_mergeable`): `avg`, a
- * distinct count (`count(x)`), an ungrouped aggregate (`all`, `exclude`), or
- * any other aggregate of a row-level field. Text outside this grammar
+ * distinct count of an expression, an ungrouped aggregate (`all`,
+ * `exclude`), or any other aggregate of a row-level field. Text outside this grammar
  * (`pick`, a cast, a date literal, a `?` or `|` condition) is `unreadable`: it
  * may well be mergeable, but nothing here can prove it, so it is not stored.
  *
@@ -45,11 +52,11 @@
  * compiled expression's aggregates (`governance/ir/measure_aggregates.ts`)
  * and stores nothing on any disagreement. Where the text is outside what is
  * read here, the measure is `unreadable` (served live), never refused at
- * publish; only a reading that is certain (`avg`, `count(x)`, `all`) is
+ * publish; only a reading that is certain (`avg`, `count(upper(x))`, `all`) is
  * `not_mergeable`.
  */
 
-import { lexAll, type Token as LexToken } from "../text/malloy_lexer";
+import { lexAll, type Token as LexToken } from "../../malloy_lexer_core";
 import type {
    AggregateLeaf,
    MeasureExpr,
@@ -60,18 +67,21 @@ import type {
 /** A measure, decomposed into partials and the merge that recombines them. */
 export interface DecomposedMeasure {
    leaves: AggregateLeaf[];
-   /** The measure with leaf `i` replaced by `{kind: "partial", column: columns[i]}`. */
-   merged(columns: readonly string[]): MeasureExpr;
+   /**
+    * The measure with leaf `i` replaced by its partial `columns[i]`, merged.
+    * A `distinct` leaf's merge counts `counted[i]`, the stored grain column
+    * that holds its field.
+    */
+   merged(
+      columns: readonly string[],
+      counted?: readonly (string | undefined)[],
+   ): MeasureExpr;
 }
 
 /** Why a measure cannot be pre-aggregated. */
 export type MeasureRefusal =
    | { kind: "not_mergeable"; detail: string }
    | { kind: "unreadable"; detail: string };
-
-// ---------------------------------------------------------------------------
-// Tokens
-// ---------------------------------------------------------------------------
 
 type Token =
    | { t: "ident"; v: string }
@@ -108,11 +118,8 @@ const OPERATORS = new Set([
 const NUMBER = /^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/;
 
 /**
- * The grammar's tokens, read with the materialization lexer
- * (`malloy_lexer.ts`), the one lexer every Malloy-text reader here shares: it
- * splits words, brackets and quoted text, and skips comments; this joins its
- * one-character tokens back into numbers and two-character operators by
- * position, and decodes quoted text. Anything else is {@link Unreadable}.
+ * The grammar's tokens, read with the shared materialization lexer
+ * (`malloy_lexer.ts`). Anything else is {@link Unreadable}.
  */
 function tokenize(text: string): Token[] {
    const lexed = lexAll(text);
@@ -367,7 +374,6 @@ class Parser {
          return { kind: "literal", value: word };
       }
       if (KEYWORDS.has(word)) throw new Unreadable(`\`${t.v}\``);
-      // A call: `f(…)`.
       if (this.isOp("(", 1)) {
          this.i++;
          return { kind: "call", name: t.v, args: this.args() };
@@ -398,10 +404,6 @@ function parse(text: string): MeasureExpr {
    return new Parser(tokenize(text)).parseAll();
 }
 
-// ---------------------------------------------------------------------------
-// Decomposition
-// ---------------------------------------------------------------------------
-
 /** Aggregate functions Malloy has that do not merge from partials. */
 const NOT_MERGEABLE_AGGREGATES = new Set([
    "avg",
@@ -415,7 +417,10 @@ const NOT_MERGEABLE_AGGREGATES = new Set([
    "median",
 ]);
 
-const REAGGREGATE: Record<MergeableAggregate, Reaggregate> = {
+const REAGGREGATE: Record<
+   Exclude<MergeableAggregate, "distinct">,
+   Reaggregate
+> = {
    sum: "sum",
    count: "sum",
    min: "min",
@@ -426,7 +431,6 @@ const REAGGREGATE: Record<MergeableAggregate, Reaggregate> = {
 interface MeasureScope {
    /** The source's measures, by name, with their text (the compiler's `code`). */
    measureCode(name: string): string | undefined;
-   /** Whether a name is one of the source's joins. */
    isJoin?(name: string): boolean;
 }
 
@@ -472,7 +476,12 @@ function aggregateOf(
    e: MeasureExpr,
    isJoin: (name: string) => boolean = () => false,
 ):
-   | { mergeable: MergeableAggregate; joinPath: string[]; arg?: MeasureExpr }
+   | {
+        mergeable: MergeableAggregate;
+        joinPath: string[];
+        arg?: MeasureExpr;
+        counted?: string[];
+     }
    | { notMergeable: string }
    | undefined {
    if (e.kind === "method") {
@@ -505,9 +514,16 @@ function aggregateOf(
    if (e.kind === "call") {
       const fn = e.name.toLowerCase();
       if (fn === "count") {
-         return e.args.length === 0
-            ? { mergeable: "count", joinPath: [] }
-            : { notMergeable: "a distinct count (`count(x)`)" };
+         if (e.args.length === 0) return { mergeable: "count", joinPath: [] };
+         const arg = e.args.length === 1 ? e.args[0] : undefined;
+         // `count(x)` of a field: stored when `x` is in the grain, which the
+         // planner judges. Of anything else, nothing a grain can hold.
+         return arg?.kind === "path"
+            ? { mergeable: "distinct", joinPath: [], counted: arg.path }
+            : {
+                 notMergeable:
+                    "a distinct count of an expression (`count(…)`); define it as a dimension, put the dimension in the grain, and count that",
+              };
       }
       if (fn === "sum" || fn === "min" || fn === "max") {
          if (e.args.length !== 1) throw new Unreadable(`\`${e.name}(…)\``);
@@ -596,6 +612,7 @@ export function decomposeMeasure(
                   expr: leafExpr,
                   reads: pathsOf(leafExpr),
                   joinPath: agg.joinPath,
+                  ...(agg.counted ? { counted: agg.counted } : {}),
                });
                const slot: MeasureExpr = { kind: "literal", value: "null" };
                leafSlots.set(slot, leaves.length - 1);
@@ -604,7 +621,6 @@ export function decomposeMeasure(
             if (e.kind === "method") {
                throw new Unreadable(`\`.${e.fn}()\``);
             }
-            // A scalar function over the measure's values.
             return {
                kind: "call",
                name: e.name,
@@ -622,6 +638,7 @@ export function decomposeMeasure(
                right: walk(e.right, filters, expanding),
             };
          case "partial":
+         case "distinct_partial":
             throw new Unreadable("a partial");
       }
    };
@@ -647,11 +664,24 @@ export function decomposeMeasure(
    }
    return {
       leaves,
-      merged(columns) {
+      merged(columns, counted = []) {
          const fill = (e: MeasureExpr): MeasureExpr => {
             const slot = leafSlots.get(e);
             if (slot !== undefined) {
                const leaf = leaves[slot] as AggregateLeaf;
+               if (leaf.aggregate === "distinct") {
+                  const column = counted[slot];
+                  if (column === undefined) {
+                     throw new Error(
+                        "a distinct count's merge needs the grain column that holds its field",
+                     );
+                  }
+                  return {
+                     kind: "distinct_partial",
+                     column: columns[slot] as string,
+                     counted: column,
+                  };
+               }
                return {
                   kind: "partial",
                   column: columns[slot] as string,
@@ -675,7 +705,6 @@ export function decomposeMeasure(
    };
 }
 
-/** Whether `e` contains an aggregate call anywhere. */
 function containsAggregate(e: MeasureExpr): boolean {
    switch (e.kind) {
       case "call":
@@ -694,7 +723,6 @@ function containsAggregate(e: MeasureExpr): boolean {
    }
 }
 
-/** Whether `d` is a refusal rather than a decomposition. */
 export function isMeasureRefusal(
    d: DecomposedMeasure | MeasureRefusal,
 ): d is MeasureRefusal {

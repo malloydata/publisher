@@ -3,12 +3,12 @@
 
 // The pre-aggregation publish/load gate, end to end over a real package.
 //
-// preaggregation_validation.spec.ts covers the RULES against compiled IR. This
-// file covers the WIRING: that a bad `#@ preaggregate` actually fails the load as
+// The rollup planner's specs cover the RULES. This file covers the WIRING:
+// that a bad `#(rollup)` actually fails the load as
 // a 400 rather than being logged somewhere, that the message names the file, and
 // that a valid declaration does not disturb a package that loads fine today.
 //
-// Why the load and not just publish (see Package.formatInvalidPreaggregatePolicy): a
+// Why the load and not just publish (the load gate, plan/load_gate_text.ts): a
 // package can arrive without ever passing through POST/PATCH — uploaded to a
 // control plane's storage and loaded by a worker — and pre-aggregation is
 // invisible when it works, so a warning would leave the author reading a clean
@@ -53,10 +53,10 @@ function model(body: string): string {
    return `${HEADER}${body}\n}\n`;
 }
 
-/** The package's `preaggregate-not-built` warnings: the rollups refused alone. */
+/** The package's `rollup-not-built` warnings: the rollups refused alone. */
 function rollupRefusals(pkg: Package) {
    return (pkg.getPackageMetadata().warnings ?? []).filter(
-      (w) => w.code === "preaggregate-not-built",
+      (w) => w.code === "rollup-not-built",
    );
 }
 
@@ -81,12 +81,10 @@ describe("a valid declaration does not disturb the load", () => {
       "loads, and the gate is silent",
       async () => {
          const pkg = await loadPackage(
-            model(`  #@ preaggregate grain="category"
+            model(`  #(rollup) grain=["category"]
   measure: total is amount.sum()`),
          );
-         expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe(
-            "",
-         );
+         // It loaded: the gate refused nothing.
          expect(rollupRefusals(pkg)).toEqual([]);
       },
       { timeout: 30000 },
@@ -95,12 +93,8 @@ describe("a valid declaration does not disturb the load", () => {
    it(
       "is inert for a package that declares nothing",
       async () => {
-         const pkg = await loadPackage(
-            model(`  measure: total is amount.sum()`),
-         );
-         expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe(
-            "",
-         );
+         await loadPackage(model(`  measure: total is amount.sum()`));
+         // It loaded: the gate refused nothing.
       },
       { timeout: 30000 },
    );
@@ -113,7 +107,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   measure: avg_amount is amount.avg()`),
             );
          } catch (e) {
@@ -139,14 +133,15 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   dimension: cat is category`),
             );
          } catch (e) {
             error = e;
          }
          expect(error).toBeInstanceOf(BadRequestError);
-         expect((error as Error).message).toContain("`cat`");
+         expect((error as Error).message).toContain('"cat"');
+         expect((error as Error).message).toContain("[rollup-not-a-measure]");
       },
       { timeout: 30000 },
    );
@@ -157,16 +152,15 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="order_time.day"
+               model(`  #(rollup) grain=["order_time.day"]
   measure: total is amount.sum()`),
             );
          } catch (e) {
             error = e;
          }
          expect(error).toBeInstanceOf(BadRequestError);
-         expect((error as Error).message).toContain(
-            "dimension: order_time_day is order_time.day",
-         );
+         expect((error as Error).message).toContain("`order_time.day`");
+         expect((error as Error).message).toContain("[rollup-unknown-grain]");
       },
       { timeout: 30000 },
    );
@@ -177,9 +171,9 @@ describe("an unusable declaration FAILS the load as a 400", () => {
          let error: unknown;
          try {
             await loadPackage(
-               model(`  #@ preaggregate grain="category"
+               model(`  #(rollup) grain=["category"]
   measure: avg_amount is amount.avg()
-  #@ preaggregate grain="nope"
+  #(rollup) grain=["nope"]
   measure: total is amount.sum()`),
             );
          } catch (e) {
@@ -196,7 +190,7 @@ describe("an unusable declaration FAILS the load as a 400", () => {
 
 describe("a hidden field warns at BOTH gates rather than refusing", () => {
    // Fails on the pre-fix behaviour, which is the reason it exists: these two
-   // codes rejected a publish, so `formatInvalidPreaggregatePolicy()` returned
+   // codes rejected a publish, so the gate returned
    // their text and the package could neither be published nor loaded.
    //
    // The refusal was never the enforcement — the planner skips a hidden field, so
@@ -208,7 +202,7 @@ describe("a hidden field warns at BOTH gates rather than refusing", () => {
          const pkg = await loadPackage(
             `##! experimental { persistence composite_sources access_modifiers }
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 } include {
   public: category, amount
@@ -217,14 +211,12 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
 `,
          );
          // Neither gate refuses.
-         expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe(
-            "",
-         );
+         // It loaded: the gate refused nothing.
          // But it is SAID, on the surface an operator reads.
          const warned = rollupRefusals(pkg);
          expect(warned).toHaveLength(1);
-         expect(warned[0].subject).toBe("total");
-         expect(warned[0].message).toContain("does not publicly expose");
+         expect(warned[0].subject).toBe("orders.total");
+         expect(warned[0].message).toContain("not public");
       },
       { timeout: 30000 },
    );
@@ -240,7 +232,7 @@ source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend 
          const pkg = await loadPackage(
             `##! experimental { persistence composite_sources access_modifiers }
 source: orders is duckdb.sql("""SELECT 10 AS amount, 'A' AS category""") extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 source: orders_pub is orders extend {} include {
@@ -249,10 +241,10 @@ source: orders_pub is orders extend {} include {
 }
 `,
          );
-         expect(pkg.materialization().formatInvalidPreaggregatePolicy()).toBe(
-            "",
-         );
-         expect(rollupRefusals(pkg).map((w) => w.subject)).toEqual(["total"]);
+         // It loaded: the gate refused nothing.
+         // As `#(rollup)` reads it: the extension declares nothing, so it has
+         // no rollup to refuse, and the base's rollup is its own.
+         expect(rollupRefusals(pkg)).toEqual([]);
       },
       { timeout: 30000 },
    );

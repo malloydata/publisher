@@ -43,9 +43,9 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'a')) AS t(k, who)")`,
-   // Valid, but DuckDB cannot refresh incrementally: refused alone.
+   // Valid, but a window field cannot be refreshed incrementally: refused alone.
    '#@ persist refresh="incremental" watermark="k"',
-   "source: inc is base -> { group_by: k, who }",
+   "source: inc is base -> { group_by: k, who; calculate: prev is lag(k) }",
    "#@ persist",
    "source: summary is base -> { group_by: who; aggregate: n is count() }",
    "",
@@ -134,7 +134,7 @@ describe("a run beside a source refused alone", () => {
    it("loads, builds the others, and answers the refused source live", async () => {
       const pkg = await env.getPackage(parsePackageName("pa"), false);
       const refused = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "persist-not-built",
+         (w) => w.code === "materialize-not-built",
       );
       expect(refused.map((w) => w.subject)).toEqual(["inc"]);
 
@@ -144,7 +144,7 @@ describe("a run beside a source refused alone", () => {
          autoRunTableName(ENV, "pa", "summary", { modelPath: "model.malloy" }),
       ]);
       expect(await rows("run: inc -> { select: k, who; order_by: k }")).toEqual(
-         await rows("run: base -> { select: k, who; order_by: k }"),
+         await rows("run: base -> { group_by: k, who; order_by: k }"),
       );
    });
 
@@ -176,59 +176,7 @@ describe("a run beside a source refused alone", () => {
       const run = await build();
       expect(run.status).toBe("FAILED");
       expect(run.error).toContain("no watermark=");
-      expect(run.error).toContain("[persist-invalid]");
+      expect(run.error).toContain("[materialize-invalid]");
       expect(await tables()).toEqual([]);
-   });
-
-   it("under PERSIST_COLLISION_ENFORCE=false, builds neither source an author's name= puts on one table, and the rest", async () => {
-      const { restore } = installSettings({
-         env: {
-            PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_COLLISION_ENFORCE: "false",
-         },
-      });
-      try {
-         fs.writeFileSync(
-            path.join(envPath, "pa", "model.malloy"),
-            [
-               "##! experimental.persistence",
-               `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(k, who)")`,
-               '#@ persist name="dup"',
-               "source: one is base -> { group_by: who }",
-               '#@ persist name="dup"',
-               "source: two is base -> { group_by: k }",
-               "#@ persist",
-               "source: summary is base -> { group_by: who; aggregate: n is count() }",
-               "",
-            ].join("\n"),
-         );
-         await env.getPackage(parsePackageName("pa"), true);
-         const run = await build();
-         expect(run.status).toBe("MANIFEST_FILE_READY");
-         // Nothing at dup: neither overwrote the other.
-         expect(await tables()).toEqual([
-            autoRunTableName(ENV, "pa", "summary", {
-               modelPath: "model.malloy",
-            }),
-         ]);
-         const refused = Object.values(
-            (
-               run.metadata as {
-                  refusedSources?: Record<
-                     string,
-                     { name: string; reason: string }
-                  >;
-               }
-            )?.refusedSources ?? {},
-         )
-            .map((r) => [r.name, r.reason])
-            .sort();
-         expect(refused).toEqual([
-            ["one", "table_name_collision"],
-            ["two", "table_name_collision"],
-         ]);
-      } finally {
-         restore();
-      }
    });
 });

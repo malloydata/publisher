@@ -66,6 +66,21 @@ function run(over: Partial<StormResult> = {}): StormResult {
          entitiesBuilds: 0,
          entitiesMs: 0,
       },
+      largeIndexedLoad: {
+         ok: true,
+         fixture: "gen-index-large",
+         indexedDimensions: 576,
+         loads: 3,
+         blockedMsOver50PerLoad: 300,
+         mainThreadCpuMsPerLoad: 1300,
+         maxBlockMs: 250,
+      },
+      persistedIndexLoad: {
+         ok: true,
+         fixture: "mat-index",
+         builds: 4,
+         byCaller: { getDatabaseInfo: 4 },
+      },
       maxRssBytes: 1e9,
       ...over,
    };
@@ -199,7 +214,109 @@ describe("judge at the limits", () => {
          rebindCompiles: 0,
          statusLoads: 0,
          indexedLoadQueryModelBuilds: 20,
+         largeIndexedBlockedRatio: 1.4,
+         largeIndexedBlockedFloorMs: 200,
+         persistedIndexMainThreadReach: 0,
       });
+   });
+
+   it("passes both index checks as not applicable against the anchor, whose storm leaves their fixtures out", () => {
+      const without = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+         persistedIndexLoad: {
+            ok: false,
+            fixture: "",
+            builds: 0,
+            byCaller: {},
+         },
+      });
+      const range = {
+         baselineRange: {
+            statusP90Ms: [100, 400] as [number, number],
+            maxBlockMs: [100, 800] as [number, number],
+         },
+      };
+      const v = judge([without], [without], DEFAULT_LIMITS, range);
+      for (const name of [
+         "event-loop blocking per large indexed load vs baseline",
+         "main-thread index-reach compiles on a persisted indexed load",
+      ]) {
+         const c = v.checks.find((k) => k.name === name);
+         expect(c?.outcome).toBe("pass");
+         expect(c?.value).toBe("not run against the anchor release");
+      }
+      expect(v.outcome).toBe("pass");
+   });
+
+   it("fails a persisted indexed load whose index reach compiled on the main thread", () => {
+      const name =
+         "main-thread index-reach compiles on a persisted indexed load";
+      const fellBack = run({
+         persistedIndexLoad: {
+            ...run().persistedIndexLoad,
+            builds: 12,
+            byCaller: { getDatabaseInfo: 4, buildIdOf: 8 },
+         },
+      });
+      expect(outcomeOf(judge([run()], [fellBack]), name)).toBe("fail");
+      expect(outcomeOf(judge([run()], [run()]), name)).toBe("pass");
+      // A load the hook counted nothing in proves nothing.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  persistedIndexLoad: {
+                     ...run().persistedIndexLoad,
+                     builds: 0,
+                     byCaller: {},
+                  },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
+   });
+
+   it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {
+      const name = "event-loop blocking per large indexed load vs baseline";
+      const blocked = (ms: number) =>
+         run({
+            largeIndexedLoad: {
+               ...run().largeIndexedLoad,
+               blockedMsOver50PerLoad: ms,
+            },
+         });
+      // 0.18.11's main-thread reach walk: about 500 ms against 0.18.10's 300.
+      expect(outcomeOf(judge([run()], [blocked(500)]), name)).toBe("fail");
+      expect(outcomeOf(judge([run()], [blocked(420)]), name)).toBe("pass");
+      // Below the floor, any ratio passes.
+      expect(outcomeOf(judge([blocked(50)], [blocked(200)]), name)).toBe(
+         "pass",
+      );
+      // A side that did not load it is judged on the other checks alone.
+      const none = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+      });
+      expect(outcomeOf(judge([none], [blocked(900)]), name)).toBeUndefined();
+      // A failed quiet load of the fixture is an invalid run.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  largeIndexedLoad: { ...run().largeIndexedLoad, ok: false },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
    });
 
    it("passes exactly 1.3x CPU and fails just over", () => {

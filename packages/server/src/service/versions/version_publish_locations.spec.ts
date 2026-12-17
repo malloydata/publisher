@@ -1,11 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { RestError } from "@azure/storage-blob";
 import { Mutex } from "async-mutex";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { Readable } from "stream";
 import { PackageVersionError } from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
@@ -22,11 +24,11 @@ import { VersionStore } from "./version_store";
 
 /**
  * Publishing a version again, for every kind of location a publish fetches
- * from: a local folder, a local `.zip`, a `gs://` or `s3://` `.zip` (how
- * those stores hold packages), and a Git repository. Each is staged as a
+ * from: a local folder, a local `.zip`, a `gs://`, `s3://` or Azure Blob
+ * Storage `.zip` (how those stores hold packages), and a Git repository. Each is staged as a
  * plain folder by the real
  * downloader (EnvironmentStore.downloadPackageInto) and hashed; only the
- * network is faked (the GCS and S3 clients, and the clone).
+ * network is faked (the GCS, S3 and Azure clients, and the clone).
  *
  * The rule, the same for every kind: the same content under a published
  * version is placement (200, nothing replaced or written), even when the
@@ -163,6 +165,35 @@ const fakeS3 = {
    },
 };
 
+/**
+ * An Azure Blob service over the fake bucket, shaped as the store calls it:
+ * a container is a bucket, whatever the account.
+ */
+const fakeAzure = () => ({
+   getContainerClient: (container: string) => ({
+      listBlobsFlat: ({ prefix = "" }: { prefix?: string }) =>
+         (async function* () {
+            for (const name of keysUnder(container, prefix)) yield { name };
+         })(),
+      getBlobClient: (name: string) => ({
+         download: async () => {
+            const body = objects.get(`${container}/${name}`);
+            if (!body) {
+               throw new RestError("The specified blob does not exist.", {
+                  statusCode: 404,
+               });
+            }
+            return { readableStreamBody: Readable.from([body]) };
+         },
+      }),
+   }),
+});
+
+/** The fake bucket's `zips/<name>` as an Azure location names it. */
+const AZURE_ZIP_FORMS = [
+   (name: string) => `https://acct.blob.core.windows.net/bucket/zips/${name}`,
+];
+
 function host(): VersionHost<Loaded> {
    const packageLock = new Mutex();
    return {
@@ -184,20 +215,6 @@ function host(): VersionHost<Loaded> {
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            manifestPath: "",
-            description: description ?? undefined,
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    };
 }
 
@@ -219,6 +236,12 @@ const modelFile = () => path.join(envPath, PKG, "1.0.0", "model.malloy");
  * placement that leaves the placed files as they were, and `changed` is 409
  * with the first publish's content still in place.
  */
+/** What is left in the environment's `.staging/`: none once a publish ends. */
+function stagingLeft(): string[] {
+   const staging = path.join(envPath, ".staging");
+   return fs.existsSync(staging) ? fs.readdirSync(staging) : [];
+}
+
 async function expectTheRule(
    first: string,
    same: string[],
@@ -246,6 +269,8 @@ async function expectTheRule(
    expect(conflict).toBeInstanceOf(PackageVersionError);
    expect((conflict as PackageVersionError).reason).toBe("VERSION_CONFLICT");
    expect(fs.readFileSync(modelFile(), "utf8")).toBe("source: s is x");
+   // Published, placed again and refused: none leaves a download behind.
+   expect(stagingLeft()).toEqual([]);
 }
 
 beforeEach(async () => {
@@ -284,6 +309,7 @@ beforeEach(async () => {
       simpleGit: fakeSimpleGit,
       gcsClient: fakeGcs as never,
       s3Client: fakeS3 as never,
+      azureBlobService: fakeAzure as never,
    });
    objects = new Map();
    repoFiles = {};
@@ -370,6 +396,45 @@ describe("publishing a version again, by location kind", () => {
          );
       },
    );
+
+   for (const location of [
+      "gs://bucket/zips/broken.zip",
+      "s3://bucket/zips/broken.zip",
+      ...AZURE_ZIP_FORMS.map((form) => form("broken.zip")),
+   ]) {
+      it(`${location} that does not extract: refused, leaving no archive behind`, async () => {
+         objects.set("bucket/zips/broken.zip", Buffer.from("not a zip"));
+         await expect(publish(location)).rejects.toThrow();
+         await expectNothingPublished();
+      });
+   }
+
+   for (const form of AZURE_ZIP_FORMS) {
+      it.skipIf(!hasZip)(
+         `${form("<name>")}: the same files packed again are placement; a changed file is 409`,
+         async () => {
+            objects.set(
+               "bucket/zips/first.zip",
+               fs.readFileSync(zipOf("first", FIRST)),
+            );
+            objects.set(
+               "bucket/zips/repacked.zip",
+               fs.readFileSync(
+                  zipOf("repacked", FIRST, new Date("2026-02-02T00:00:00Z")),
+               ),
+            );
+            objects.set(
+               "bucket/zips/changed.zip",
+               fs.readFileSync(zipOf("changed", CHANGED)),
+            );
+            await expectTheRule(
+               form("first.zip"),
+               [form("repacked.zip")],
+               form("changed.zip"),
+            );
+         },
+      );
+   }
 
    it("a Git repository: a fresh clone of the same files is placement; a changed file is 409", async () => {
       // A repository-root location keeps the clone's .git in the staged tree,
@@ -458,6 +523,17 @@ const LOCATION_KINDS: {
          return "s3://bucket/zips/sales.zip";
       },
    },
+   ...AZURE_ZIP_FORMS.map((form) => ({
+      kind: `an Azure .zip (${form("<name>").split(":")[0]})`,
+      needsZip: true,
+      setUp: (files: Record<string, string>) => {
+         objects.set(
+            "bucket/zips/sales.zip",
+            fs.readFileSync(zipOf("azure", files)),
+         );
+         return form("sales.zip");
+      },
+   })),
    {
       kind: "a Git repository",
       setUp: (files) => {
@@ -515,57 +591,49 @@ describe("what a publish fetches, by location kind", () => {
 
 /**
  * What a publish leaves behind when it refuses a tree: nothing at the
- * package's path, no staged folder, and no version recorded. (A bucket `.zip`
- * download also leaves its archive beside the staged folder, as it does on
- * every publish on main; the boot sweep of `.staging/` removes it. #1390
- * removes it at once, after which this can check `.staging/` is empty.)
+ * package's path, nothing in `.staging/` (no staged folder, and no bucket
+ * `.zip` archive beside one), and no version recorded.
  */
 async function expectNothingPublished(): Promise<void> {
    expect(fs.existsSync(path.join(envPath, PKG))).toBe(false);
-   const staging = path.join(envPath, ".staging");
-   const stagedFolders = fs.existsSync(staging)
-      ? fs
-           .readdirSync(staging, { withFileTypes: true })
-           .filter((entry) => entry.isDirectory())
-      : [];
-   expect(stagedFolders).toEqual([]);
+   expect(stagingLeft()).toEqual([]);
    expect(await svc.isVersioned(PKG)).toBe(false);
 }
 
 describe("a tree that declares no semantic version, by location kind", () => {
    for (const { kind, needsZip, setUp } of LOCATION_KINDS) {
       it.skipIf(needsZip === true && !hasZip)(
-         `${kind}: refused with 400 MANIFEST_VERSION_MISSING, leaving nothing behind`,
+         `${kind}: refused with 400 PACKAGE_VERSION_MISSING, leaving nothing behind`,
          async () => {
             const error = await publish(setUp(NO_VERSION)).catch((e) => e);
             expect(error).toBeInstanceOf(PackageVersionError);
             expect((error as PackageVersionError).reason).toBe(
-               "MANIFEST_VERSION_MISSING",
+               "PACKAGE_VERSION_MISSING",
             );
             await expectNothingPublished();
          },
       );
    }
 
-   it("a version that is not semver: 400 MANIFEST_VERSION_INVALID", async () => {
+   it("a version that is not semver: 400 PACKAGE_VERSION_INVALID", async () => {
       const location = sourceFolder("not-semver", {
          ...FIRST,
          "publisher.json": JSON.stringify({ name: PKG, version: "1.0" }),
       });
       const error = await publish(location).catch((e) => e);
       expect((error as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectNothingPublished();
    });
 
-   it("a location that fetches no publisher.json: 400 MANIFEST_VERSION_MISSING", async () => {
+   it("a location that fetches no publisher.json: 400 PACKAGE_VERSION_MISSING", async () => {
       const location = sourceFolder("no-manifest", {
          "model.malloy": "source: s is x",
       });
       const error = await publish(location).catch((e) => e);
       expect((error as PackageVersionError).reason).toBe(
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectNothingPublished();
    });

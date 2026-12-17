@@ -14,6 +14,10 @@ import {
    MATERIALIZATION_HISTORY_ALLOWLIST,
    MATERIALIZATION_IMPORT_ALLOWLIST,
 } from "./materialization_allowlists.mjs";
+import {
+   DRIVELESS_FILE_URL_BASELINE,
+   isDrivelessFileURL,
+} from "./driveless_file_url_baseline.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,78 +27,31 @@ const compat = new FlatCompat({
    allConfig: js.configs.all,
 });
 
-// `@malloydata/malloy-interfaces` writes a string value into Malloy text
-// unescaped: its `escapeString` is a TODO, so a value holding a double quote
-// closes the literal and the rest is read as Malloy. `ASTQuery.toMalloy()` and
-// `queryToMalloy` both go through it, and the Explorer is built on them, so a
-// drilled `27" Monitor` is a compile error and a crafted value widens the
-// filter it is drilled into. `filterToMalloy` goes through the same function,
-// and `@malloydata/malloy-query-builder`'s `ASTQuery` writes through them, so
-// nothing new may load that package. The two writers are refused where they
-// are imported, aliased or re-exported, and where they are called; the SDK
-// reads `@malloydata/malloy-interfaces` for its types alone, through `import
-// type`. The Explorer's own files are exempt by name (EXPLORER_FILES, below)
-// while `PUBLISHER_MODEL_PAGE=explorer` still shows it. Lift these once a
-// `@malloydata/*` bump carries the upstream fix.
-const UNESCAPED_MALLOY_MESSAGE =
-   "writes string values into Malloy unescaped (escapeString in @malloydata/malloy-interfaces is a TODO), so a value holding a double quote rewrites the query. Run a named query, or write the text with malloyLiteral / escapeMalloyString.";
-const UNESCAPED_MALLOY_IMPORTS = [
+// The Explorer package itself. Only a page that has checked
+// `useServer().modelPage` may show it, so only its own files may import it
+// (EXPLORER_FILES, below), statically or lazily; the rest reach it through the
+// SDK's Explorer modules (EXPLORER_MODULE_IMPORTS). Its stylesheet is the one
+// exception (EXPLORER_STYLESHEET_FILES).
+const EXPLORER_PACKAGE_MESSAGE =
+   "The Explorer is shown only where useServer().modelPage allows it (PUBLISHER_MODEL_PAGE=viewer hides it): reach it through the SDK's SourcesExplorer, ModelExplorer or ExplorerPage.";
+const EXPLORER_PACKAGE_IMPORTS = [
    {
       group: ["@malloydata/malloy-explorer", "@malloydata/malloy-explorer/**"],
-      message: `The Explorer ${UNESCAPED_MALLOY_MESSAGE}`,
-   },
-   {
-      group: [
-         "@malloydata/malloy-query-builder",
-         "@malloydata/malloy-query-builder/**",
-      ],
-      message: `The query builder's ASTQuery ${UNESCAPED_MALLOY_MESSAGE}`,
+      message: EXPLORER_PACKAGE_MESSAGE,
    },
 ];
-// typescript-eslint's rule, so a type-only namespace import (`import type * as
-// Malloy`) stays allowed: the core rule refuses every namespace import of a
-// module with a restricted name in it.
-const UNESCAPED_MALLOY_IMPORT_NAMES = [
+const EXPLORER_PACKAGE_LAZY_IMPORT = [
    "error",
    {
-      paths: [
-         {
-            name: "@malloydata/malloy-interfaces",
-            importNames: ["queryToMalloy", "filterToMalloy"],
-            allowTypeImports: true,
-            message: `queryToMalloy or filterToMalloy ${UNESCAPED_MALLOY_MESSAGE}`,
-         },
-      ],
-   },
-];
-const UNESCAPED_MALLOY_CALLS = [
-   "error",
-   {
-      // Any reach for the member, called or not: `q.toMalloy()`,
-      // `q.toMalloy.call(q)`, `const f = q.toMalloy`, `q["toMalloy"]()`, and
-      // `const { toMalloy } = q`.
-      selector:
-         "MemberExpression[property.name=/^(toMalloy|queryToMalloy|filterToMalloy)$/], MemberExpression[computed=true][property.value=/^(toMalloy|queryToMalloy|filterToMalloy)$/], ObjectPattern > Property[key.name=/^(toMalloy|queryToMalloy|filterToMalloy)$/]",
-      message: `ASTQuery.toMalloy(), queryToMalloy or filterToMalloy ${UNESCAPED_MALLOY_MESSAGE}`,
-   },
-   {
-      selector:
-         "CallExpression[callee.name=/^(queryToMalloy|filterToMalloy)$/]",
-      message: `queryToMalloy or filterToMalloy ${UNESCAPED_MALLOY_MESSAGE}`,
-   },
-   {
-      // The Explorer was loaded lazily, which no-restricted-imports does not see.
-      // esquery ends a regex at its first slash, escaped or not.
-      selector:
-         "ImportExpression[source.value=/malloy-explorer|malloy-query-builder/]",
-      message: `The Explorer or the query builder ${UNESCAPED_MALLOY_MESSAGE}`,
+      // no-restricted-imports does not see a lazy import.
+      selector: "ImportExpression[source.value=/malloy-explorer/]",
+      message: EXPLORER_PACKAGE_MESSAGE,
    },
 ];
 // The Explorer itself. A server shows it unless `PUBLISHER_MODEL_PAGE=viewer`,
 // and the Console keeps both pages, so it is exempt from every rule above.
 // Named one by one, so a new file that reaches for the Explorer is still
-// refused. The query builder's loader, `loadQueryBuilder` in the shared
-// `loadMalloy.ts`, disables the one rule its dynamic import needs, inline.
+// refused.
 const EXPLORER_FILES = [
    "packages/sdk/src/components/Model/SourcesExplorer.tsx",
 ];
@@ -133,7 +90,6 @@ const EXPLORER_IMPORT_NAMES = [
    "error",
    {
       paths: [
-         ...UNESCAPED_MALLOY_IMPORT_NAMES[1].paths,
          {
             name: "@malloy-publisher/sdk",
             importNames: [
@@ -155,40 +111,34 @@ const EXPLORER_CALLERS = [
    "packages/sdk/src/components/Model/ExplorerPage.tsx",
    "packages/sdk/src/components/Model/ModelExplorer.tsx",
    "packages/sdk/src/components/Model/ModelExplorerDialog.tsx",
-   "packages/sdk/src/components/legacy/malloynb/NotebookCell.tsx",
+   "packages/sdk/src/components/Report/malloynb/NotebookCell.tsx",
    "packages/sdk/src/**/*.spec.{ts,tsx}",
 ];
 // Files that load only the Explorer's stylesheet: that one import is allowed,
-// and every other ban, the unescaped writers' among them, still holds.
+// and every other ban still holds.
 const EXPLORER_STYLESHEET_FILES = [
    "packages/app/src/App.tsx",
    "packages/sdk/src/components/Model/ExplorerPage.tsx",
-   "packages/sdk/src/components/legacy/malloynb/CellRunnerView.tsx",
+   "packages/sdk/src/components/Report/malloynb/CellRunnerView.tsx",
 ];
 // The bare package goes in `paths`: a negated pattern cannot re-include
 // `styles.css` once a pattern matching its parent has excluded it.
-const UNESCAPED_MALLOY_IMPORTS_BUT_STYLESHEET = {
+const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
    paths: [
       {
          name: "@malloydata/malloy-explorer",
-         message: UNESCAPED_MALLOY_IMPORTS[0].message,
+         message: EXPLORER_PACKAGE_MESSAGE,
       },
    ],
    patterns: [
       {
-         ...UNESCAPED_MALLOY_IMPORTS[0],
+         ...EXPLORER_PACKAGE_IMPORTS[0],
          group: [
             "@malloydata/malloy-explorer/**",
             "!@malloydata/malloy-explorer/styles.css",
          ],
       },
-      UNESCAPED_MALLOY_IMPORTS[1],
    ],
-};
-const LEGACY_MALLOYNB_IMPORT = {
-   group: ["**/legacy/malloynb", "**/legacy/malloynb/**"],
-   message:
-      "legacy/malloynb is the deprecated .malloynb renderer: only legacy/ may import it. A .malloy report is tiles, drawn by DashboardView.",
 };
 
 // ---------------------------------------------------------------------------
@@ -204,6 +154,19 @@ const LEGACY_MALLOYNB_IMPORT = {
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
 //       service/package_retrieval_settings.ts, which retrieval imports.
+//   R5-R11  materialization's layers (service/materialization/README.md).
+//   R12 service/extracts and materialization: extracts enter materialization
+//       as everyone else does (R10), and read the declaration reader
+//       (plan/declaration.ts) besides, R10's one exception: through index.ts
+//       it is an import cycle (index.ts loads modules that load
+//       service/extracts, which would read index.ts before it initializes).
+//       Materialization imports only the extract modules a build or a served
+//       copy reads (MZ_MAY_IMPORT_EXTRACTS).
+//   R13 controller/** and routes/** never import storage/** but its mappers
+//       (storage/mappers/**), where a record becomes its wire shape
+//       (docs/publisher-v1.md, step 3).
+//   R14 storage/** never imports api.ts but in storage/mappers/**: a record
+//       is the storage's own shape, never the API's.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -227,9 +190,38 @@ const MZ_TEXT = /^service\/materialization\/text(\/|$)/;
 const MZ_PLAN = /^service\/materialization\/plan(\/|$)/;
 const MZ_RUN = /^service\/materialization\/run(\/|$)/;
 const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
+const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
+const MZ_DECLARATION = "service/materialization/plan/declaration";
+// The names of the declaration reader service/extracts may import (R10's
+// exception): the extract scan and the storage= rewrite read a declaration
+// with them.
+const EXTRACTS_DECLARATION_NAMES = new Set([
+   "readRoute",
+   "declares",
+   "storageOf",
+]);
+const EXTRACTS = /^service\/extracts(\/|$)/;
+// The extract modules materialization reads: the described column types and
+// the staged origin rows a build loads, DuckDB's, Databricks' and Trino's
+// type grammars (each build's exact read walks its nested types), the address
+// rename a chained build applies, the rerooter a served copy compiles
+// under, the query pin a bind's background work steps out of, and the
+// join of an extract to its stored upstreams the plan lifecycle makes.
+const MZ_MAY_IMPORT_EXTRACTS = new Set([
+   "service/extracts/extract_types",
+   "service/extracts/staged_origin_read",
+   "service/extracts/duckdb_type",
+   "service/extracts/databricks_type",
+   "service/extracts/trino_type",
+   "service/extracts/extract_rename",
+   "service/extracts/extract_rerooter",
+   "service/extracts/extract_pin",
+   "service/extracts/extract_stored_upstreams",
+]);
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
+   "service/materialization/binding_lifecycle.ts",
    "service/materialization/package_materialization.ts",
    "service/materialization/package_warnings.ts",
    "service/materialization/plan_lifecycle.ts",
@@ -252,7 +244,23 @@ const TEXT_MAY_IMPORT = (m) =>
    // The Compiler port's factory: text/generated_files.ts compiles through it.
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core";
+   m === "service/malloy_lexer_core" ||
+   // The one sourceID reader, a leaf that imports nothing.
+   m === "service/source_identity" ||
+   // Inspection compiles (rule K-1): pure, they compile and read facts and
+   // run nothing; never SQL text.
+   m === "service/compile_facts";
+// What the read walkers lean on besides domain/ and governance/ir: the
+// authorize grammar's routes, the gate classifier, and the query-text and
+// Malloy-text readers.
+const READS_MAY_IMPORT = (m) =>
+   MZ_DOMAIN.test(m) ||
+   /^service\/governance\/ir(\/|$)/.test(m) ||
+   m === "service/authorize_routes" ||
+   m === "service/gate_classification" ||
+   m === "service/query_text" ||
+   m === "service/malloy_lexer_core" ||
+   m === "service/malloy_text";
 const IMPORT_DIRECTION_RULES = [
    {
       id: "R1",
@@ -292,10 +300,11 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R5",
       from: (f) => MZ_DOMAIN.test(f),
-      to: (m) => !MZ_DOMAIN.test(m) && m !== "api",
+      to: (m) =>
+         !MZ_DOMAIN.test(m) && m !== "api" && m !== "service/source_identity",
       allowTypeImports: false,
       message:
-         "materialization/domain/ is the shared vocabulary: it imports only itself and api.ts types",
+         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types and source_identity.ts (the one sourceID reader, a leaf)",
    },
    {
       id: "R6",
@@ -303,7 +312,15 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory) and malloy_lexer_core.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
+   },
+   {
+      id: "R11",
+      from: (f) => MZ_READS.test(f),
+      to: (m) => !MZ_READS.test(m) && !READS_MAY_IMPORT(m),
+      allowTypeImports: false,
+      message:
+         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts and malloy_text.ts",
    },
    {
       id: "R7",
@@ -335,10 +352,27 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R10",
       from: (f) => !MZ.test(f),
-      to: (m) => MZ.test(m) && !MZ_DOMAIN.test(m) && m !== MZ_ENTRY,
+      to: (m, f, names) =>
+         MZ.test(m) &&
+         !MZ_DOMAIN.test(m) &&
+         m !== MZ_ENTRY &&
+         !(
+            EXTRACTS.test(f) &&
+            m === MZ_DECLARATION &&
+            names !== undefined &&
+            names.every((n) => EXTRACTS_DECLARATION_NAMES.has(n))
+         ),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts)",
+   },
+   {
+      id: "R12",
+      from: (f) => MZ.test(f),
+      to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
+      allowTypeImports: false,
+      message:
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
    },
    {
       id: "H5",
@@ -347,6 +381,43 @@ const IMPORT_DIRECTION_RULES = [
       allowTypeImports: true,
       message:
          "telemetry is emitted from run/, the facade and the query pipeline only: return a value and let the shell log or count it",
+   },
+   {
+      id: "H7",
+      from: (f) =>
+         MZ_RUN.test(f) && f !== "service/materialization/run/run_telemetry.ts",
+      to: (m) => m === "materialization_metrics",
+      allowTypeImports: true,
+      message:
+         "run/ counts through run/run_telemetry.ts alone: import the recorder from there",
+   },
+   {
+      id: "H6",
+      from: (f) =>
+         MZ_PLAN.test(f) ||
+         MZ_SERVE.test(f) ||
+         MZ_DOMAIN.test(f) ||
+         MZ_TEXT.test(f),
+      to: (m) => m === "config",
+      allowTypeImports: true,
+      message:
+         "plan/, serve/, domain/ and text/ read no setting: the shell reads each setting once and passes it down",
+   },
+   {
+      id: "R13",
+      from: (f) => /^(controller|routes)\//.test(f),
+      to: (m) => /^storage(\/|$)/.test(m) && !/^storage\/mappers(\/|$)/.test(m),
+      allowTypeImports: false,
+      message:
+         "a controller or route reads the storage through the domain, and a record's wire shape through storage/mappers/**",
+   },
+   {
+      id: "R14",
+      from: (f) => /^storage\//.test(f) && !/^storage\/mappers\//.test(f),
+      to: (m) => m === "api",
+      allowTypeImports: false,
+      message:
+         "a record is the storage's own shape: only storage/mappers/** turns one into the API's",
    },
 ];
 export const IMPORT_DIRECTION_ALLOWLIST = {
@@ -373,7 +444,10 @@ const importDirectionRule = {
       if (from.startsWith("..") || path.isAbsolute(from)) return {};
       const rules = IMPORT_DIRECTION_RULES.filter((r) => r.from(from));
       if (rules.length === 0) return {};
-      const check = (node, specifier, typeOnly) => {
+      // `names`: the names an import statement imports by name; undefined
+      // for any other form (a namespace or default import, a re-export, a
+      // dynamic import), which no name-limited exception admits.
+      const check = (node, specifier, typeOnly, names) => {
          if (typeof specifier !== "string" || !specifier.startsWith("."))
             return;
          const target = path.posix
@@ -381,7 +455,7 @@ const importDirectionRule = {
             .replace(/\.(ts|js|mjs|cjs)$/, "")
             .replace(/\/index$/, "");
          for (const r of rules) {
-            if (!r.to(target, from)) continue;
+            if (!r.to(target, from, names)) continue;
             if (typeOnly && r.allowTypeImports) continue;
             const key = `${from} -> ${target}`;
             if (Object.hasOwn(allow, key)) continue;
@@ -397,10 +471,20 @@ const importDirectionRule = {
             node.specifiers.every((s) => s[kindKey] === "type"));
       return {
          ImportDeclaration(node) {
+            const named = node.specifiers.every(
+               (s) => s.type === "ImportSpecifier",
+            );
             check(
                node,
                node.source.value,
                allTypeSpecifiers(node, "importKind"),
+               named
+                  ? node.specifiers.map((s) =>
+                       s.imported.type === "Identifier"
+                          ? s.imported.name
+                          : s.imported.value,
+                    )
+                  : undefined,
             );
          },
          ExportNamedDeclaration(node) {
@@ -432,8 +516,11 @@ const importDirectionRule = {
 //   H1  every non-spec module under materialization/ opens, after the
 //       license, with a block comment saying what it is responsible for.
 //   H2  no history in a comment there: no ticket number, `phase N`, `step N`
-//       or `pull request N` label, or date. History belongs in the commit
-//       message.
+//       or `pull request N` label, or date, and no plan or review label
+//       standing for a concept (`P10`, `G3`, `known limitation 29`,
+//       `question 14`, `g-mixed`, `option A`, `Evidence 8`, `rows 1 and 21`,
+//       `rule R12`, `case 2`, `decision 6`): spell the concept. History belongs
+//       in the commit message.
 //
 // Both allow no exceptions: their lists in materialization_allowlists.mjs are
 // empty, and src/service/materialization/layer_rules.spec.ts fails on any
@@ -478,11 +565,29 @@ const moduleHeaderRule = {
    },
 };
 /**
- * A ticket number, a `phase N`, `step N` or `pull request N` label, or a
- * date, in a comment.
+ * A ticket number, a `phase N`, `step N` or `pull request N` label, a
+ * numbered decision, divergence, fact, table or limitation of a plan or
+ * design doc (`Decision 6`, `known limitation 29`, also across a line
+ * break), or a date, in a comment.
  */
 export const HISTORY_IN_COMMENT =
-   /#\d{3,}\b|\bphase \d|\bstep \d+[a-z]?\b|\bpull request \d|\b20\d\d-\d\d-\d\d\b/gi;
+   /#\d{3,}\b|\bphase \d|\bstep \d+[a-z]?\b|\bpull request \d|\b20\d\d-\d\d-\d\d\b|\blimitation\s+\d|\bdecision\s+\d|\bdivergence\s+\d|\bfact\s+\d|\btable\s+\d+\b|\bquestion \d|\bg-mixed\b|\bPR \d|\b\w+\/\w+#\d/gi;
+/**
+ * A plan or review label standing for a concept, from the plan's own
+ * series: the plan audit's P1–P14, the gate findings G1–G8, the architecture
+ * audit's A1–A7, D1–D3, H1–H6 and R3–R10, a finding id (`P2-41`, `F-08`).
+ * Labels that collide with ordinary words (R1/R2, the leaks L1–L3, a
+ * question Qn) count only in parentheses, as the plan cites them (`(R2)`);
+ * a percentile (`P95`), a quarter (`Q1`) or a cache level (`L2`) do not.
+ * Also a numbered entry of a plan's or review's list: an option letter
+ * (`option A`, `option (b)`), `Evidence N`, `row N` or `rows N and M`,
+ * `rule RN` and `case N` (a `decision N` is HISTORY_IN_COMMENT's). Not a
+ * module's own numbered list (incremental_policy.ts's `Rule 6`, which its
+ * spec's test names cite).
+ * Case-sensitive, so a duration (`2d`) or a directory (`r4`) is not one.
+ */
+export const LABEL_IN_COMMENT =
+   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b|\boption (?:[A-Z]\b|\([a-z]\))|\bEvidence \d+\b|\b[Rr]ows? \d+\b|\b[Rr]ules? R\d+\b|\b[Cc]ases? \d+\b/g;
 const noHistoryCommentsRule = {
    meta: {
       type: "suggestion",
@@ -505,24 +610,168 @@ const noHistoryCommentsRule = {
             let count = 0;
             for (const c of source.getAllComments()) {
                count += (c.value.match(HISTORY_IN_COMMENT) ?? []).length;
+               count += (c.value.match(LABEL_IN_COMMENT) ?? []).length;
             }
             if (count > allowed) {
                context.report({
                   node,
-                  message: `History in comments H2: ${file} has ${count} ticket numbers, phase or step labels or dates in comments, ${allowed} allowed. Move them to the commit message.`,
+                  message: `History in comments H2: ${file} has ${count} ticket numbers, phase, step or plan labels or dates in comments, ${allowed} allowed. Move them to the commit message.`,
                });
             }
          },
       };
    },
 };
+// ---------------------------------------------------------------------------
+// No drive-less file URL in a spec or test helper, at the start of a string
+// or inside one (a source ID, `m@file:///pkg/m.malloy`). On Windows
+// `file:///m.malloy` names no path: `fileURLToPath` throws and a cache keyed
+// by path misses, so a spec that turns one into a path fails there alone.
+// Build it with src/test_helpers/test_file_url.ts. The files that spelled one
+// when the rule was added are listed in driveless_file_url_baseline.mjs, and
+// src/driveless_file_urls.spec.ts keeps that list shrinking.
+// ---------------------------------------------------------------------------
+const REPO_DIR = path.resolve(__dirname, "../..");
+const DRIVELESS_FILE_URL_MESSAGE =
+   "A drive-less file:/// URL names no path on Windows: fileURLToPath throws and a path-keyed cache misses, so the spec fails there alone. Build the URL with testFileURL(...), or a source ID with testSourceID(name, ...), from src/test_helpers/test_file_url.ts.";
+const noDrivelessFileUrlRule = {
+   meta: {
+      type: "problem",
+      docs: { description: "No drive-less file:/// URL in a spec" },
+      schema: [
+         {
+            type: "object",
+            properties: { allow: { type: "array", items: { type: "string" } } },
+            additionalProperties: false,
+         },
+      ],
+   },
+   create(context) {
+      const filename = context.filename ?? context.getFilename();
+      const file = toPosix(path.relative(REPO_DIR, filename));
+      if ((context.options[0]?.allow ?? []).includes(file)) return {};
+      return {
+         Literal(node) {
+            if (
+               typeof node.value === "string" &&
+               isDrivelessFileURL(node.value, false)
+            )
+               context.report({ node, message: DRIVELESS_FILE_URL_MESSAGE });
+         },
+         TemplateLiteral(node) {
+            const last = node.quasis.length - 1;
+            if (
+               node.quasis.some((q, i) =>
+                  isDrivelessFileURL(q.value.cooked ?? q.value.raw, i < last),
+               )
+            )
+               context.report({ node, message: DRIVELESS_FILE_URL_MESSAGE });
+         },
+      };
+   },
+};
+
 const publisherPlugin = {
    rules: {
       "import-direction": importDirectionRule,
       "module-header": moduleHeaderRule,
       "no-history-comments": noHistoryCommentsRule,
+      "no-driveless-file-url": noDrivelessFileUrlRule,
    },
 };
+
+// A `runSQL` call whose result is used must name its `rowLimit`: with none,
+// DuckDB and BigQuery return their first 10 rows, without error. Prefer
+// runSQLBounded, which refuses anything but one read (a limit wraps a
+// statement in a SELECT on Trino and Presto).
+//
+// Exempt: a bare statement, or one that only `.catch`es, whose rows nobody
+// reads; and SQL written as one literal, of one statement, that starts with
+// a DDL keyword (`SET`, `DROP`, `COMMENT`, …): `SET …; SELECT …` is two
+// statements, and must be split. Options passed as a parameter named
+// `options`, or spread from one, are a caller's own, forwarded; any other
+// options variable or spread must sit beside a `rowLimit` written out, and a
+// spread after `rowLimit` (which could override it) is refused.
+//
+// Caught as well: `x["runSQL"](…)`, `x.runSQL` or `x["runSQL"]` with
+// `.call/apply/bind`, a destructured `runSQL` (renamed or not: calls through
+// the new name cannot be checked, so a legitimate one takes a disable), and
+// `rowLimit: undefined` or `void 0`. Not caught statically: a `runSQL`
+// assigned to another name (`const run = x.runSQL`) or reached through
+// `any`; a computed `[key]: …` that is `rowLimit` at run time; a wrapper that
+// forwards a parameter named `options` whose caller set no `rowLimit`; a
+// `rowLimit` held in a variable that is undefined at run time; and SQL in a
+// variable, which runSQLBounded checks at run time instead.
+const RUN_SQL_CALLEE =
+   ":matches(CallExpression[callee.property.name='runSQL'], CallExpression[callee.property.value='runSQL'])";
+const NO_ROWS_KEYWORD =
+   "(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK)";
+const RUN_SQL_RESULT_USED =
+   RUN_SQL_CALLEE +
+   ":not(ExpressionStatement > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression)" +
+   ":not(ExpressionStatement > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   ":not(ExpressionStatement > AwaitExpression > CallExpression[callee.property.name='catch'] > MemberExpression > CallExpression)" +
+   `:not([arguments.0.value=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])` +
+   `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
+const ROW_LIMIT_KEY =
+   ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+// A file URL spelled by hand keeps `#`, `%` and `?` as written, so it never
+// equals the `pathToFileURL` spelling Malloy and the package compile record.
+const HAND_BUILT_FILE_URL_MESSAGE =
+   'Spell a file URL with pathToFileURL (node:url), never by concatenating "file://" with a path.';
+const HAND_BUILT_FILE_URL = [
+   {
+      selector:
+         "BinaryExpression[operator='+'][left.type='Literal'][left.value=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+   {
+      selector:
+         "TemplateLiteral[expressions.length>0][quasis.0.value.raw=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+];
+
+const UNBOUNDED_RUN_SQL_MESSAGE =
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+const UNBOUNDED_RUN_SQL = [
+   {
+      selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // An options object with no `rowLimit`, unless it spreads `options`.
+      selector:
+         `${RUN_SQL_RESULT_USED}[arguments.1.type='ObjectExpression']` +
+         `:not(:has(${ROW_LIMIT_KEY}))` +
+         ":not(:has(SpreadElement[argument.name='options']))",
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      // A spread after `rowLimit` can override it.
+      selector: `${RUN_SQL_CALLEE} > ObjectExpression > ${ROW_LIMIT_KEY} ~ SpreadElement`,
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (put the spread before rowLimit)`,
+   },
+   {
+      // Options in a variable, unless the caller's own `options`.
+      selector: `${RUN_SQL_RESULT_USED}[arguments.1.type='Identifier']:not([arguments.1.name='options'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector: `${ROW_LIMIT_KEY}:matches([value.type='Identifier'][value.name='undefined'], [value.type='UnaryExpression'][value.operator='void'])`,
+      message: UNBOUNDED_RUN_SQL_MESSAGE,
+   },
+   {
+      selector:
+         "MemberExpression:matches([object.property.name='runSQL'], [object.property.value='runSQL'])[property.name=/^(call|apply|bind)$/]",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it directly, so its options can be checked)`,
+   },
+   {
+      selector: "ObjectPattern > Property[key.name='runSQL']",
+      message: `${UNBOUNDED_RUN_SQL_MESSAGE} (call it on its connection, so its options can be checked)`,
+   },
+];
 
 export default [
    {
@@ -591,10 +840,10 @@ export default [
       rules: {
          "no-restricted-imports": [
             "error",
-            { patterns: UNESCAPED_MALLOY_IMPORTS },
+            { patterns: EXPLORER_PACKAGE_IMPORTS },
          ],
          "@typescript-eslint/no-restricted-imports": EXPLORER_IMPORT_NAMES,
-         "no-restricted-syntax": UNESCAPED_MALLOY_CALLS,
+         "no-restricted-syntax": EXPLORER_PACKAGE_LAZY_IMPORT,
       },
    },
    {
@@ -612,40 +861,18 @@ export default [
       },
    },
    {
-      // The Explorer's callers (see EXPLORER_CALLERS): the unescaped writers'
-      // names stay refused.
+      // The Explorer's callers (see EXPLORER_CALLERS).
       files: EXPLORER_CALLERS,
       rules: {
-         "@typescript-eslint/no-restricted-imports":
-            UNESCAPED_MALLOY_IMPORT_NAMES,
-      },
-   },
-   {
-      // `.malloynb` is deprecated and fenced off: its renderer lives in
-      // `legacy/malloynb/` and nothing outside `legacy/` may import it, so the
-      // format is deleted by deleting that folder and the legacy exports.
-      // Restates the unescaped-Malloy imports: a later block's rule replaces an
-      // earlier one's for the files both match, rather than adding to it.
-      files: ["packages/sdk/src/**/*.{ts,tsx}"],
-      ignores: ["packages/sdk/src/components/legacy/**"],
-      rules: {
-         "no-restricted-imports": [
-            "error",
-            {
-               patterns: [LEGACY_MALLOYNB_IMPORT, ...UNESCAPED_MALLOY_IMPORTS],
-            },
-         ],
+         "@typescript-eslint/no-restricted-imports": "off",
       },
    },
    {
       // The Explorer's own files (see EXPLORER_FILES). Last, so it replaces the
-      // blocks above for them; the legacy fence still holds.
+      // blocks above for them.
       files: EXPLORER_FILES,
       rules: {
-         "no-restricted-imports": [
-            "error",
-            { patterns: [LEGACY_MALLOYNB_IMPORT] },
-         ],
+         "no-restricted-imports": "off",
          "@typescript-eslint/no-restricted-imports": "off",
          "no-restricted-syntax": "off",
       },
@@ -659,11 +886,8 @@ export default [
          "no-restricted-imports": [
             "error",
             {
-               paths: UNESCAPED_MALLOY_IMPORTS_BUT_STYLESHEET.paths,
-               patterns: [
-                  LEGACY_MALLOYNB_IMPORT,
-                  ...UNESCAPED_MALLOY_IMPORTS_BUT_STYLESHEET.patterns,
-               ],
+               paths: EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET.paths,
+               patterns: EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET.patterns,
             },
          ],
       },
@@ -702,6 +926,26 @@ export default [
       },
    },
    {
+      // A `runSQL` whose rows are used names its `rowLimit` (see
+      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // their first 10 rows, without error. Selected by
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
+      files: ["src/**/*.ts"],
+      ignores: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**",
+         "src/package_load/test_fixtures/**",
+      ],
+      rules: {
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+         ],
+      },
+   },
+   {
       // Every setting is read through the registry (src/settings), never from
       // process.env, so no read can bypass its names, types and precedence.
       // Specs and test helpers set up processes and are exempt.
@@ -721,6 +965,25 @@ export default [
                message:
                   'Read a setting with settings.get("<key>"), a variable Publisher does not own with externalEnv(), or a ${VAR} with referencedVariable(); see src/settings.',
             },
+         ],
+      },
+   },
+   {
+      // No drive-less file URL in a spec or test helper (see
+      // noDrivelessFileUrlRule): the server's, run from packages/server, and
+      // the SDK's, run from the repository root.
+      files: [
+         "src/**/*.spec.ts",
+         "src/test_helpers/**/*.ts",
+         "tests/**/*.ts",
+         "packages/sdk/src/**/*.spec.{ts,tsx}",
+         "packages/sdk/test/**/*.{ts,tsx}",
+      ],
+      plugins: { publisher: publisherPlugin },
+      rules: {
+         "publisher/no-driveless-file-url": [
+            "error",
+            { allow: DRIVELESS_FILE_URL_BASELINE },
          ],
       },
    },

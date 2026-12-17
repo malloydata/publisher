@@ -1,0 +1,85 @@
+{
+  "extracts": [
+    {
+      "target": "credible.cart_rows",
+      "targetKind": "source",
+      "queryName": "cart_rows",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "g",
+          "type": "string"
+        },
+        {
+          "name": "items",
+          "type": "array",
+          "elementType": "record_element"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.cart_totals",
+      "targetKind": "source",
+      "queryName": "cart_totals",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "g",
+          "type": "string"
+        },
+        {
+          "name": "t",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a stored array-query result",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "g": "a",
+            "total": 3.5
+          },
+          {
+            "g": "b",
+            "total": 4
+          }
+        ]
+      },
+      {
+        "query": "a caller's array query over a stored array",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "1n",
+            "s": 3.5
+          },
+          {
+            "id": "2n",
+            "s": 4
+          },
+          {
+            "id": "3n",
+            "s": 0
+          }
+        ]
+      }
+    ]
+  ]
+}

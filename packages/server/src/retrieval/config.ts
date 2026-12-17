@@ -3,10 +3,12 @@
 
 /**
  * The `retrieval` block of publisher.config.json: the server operator's
- * settings for `get_context` (credentials live in environment variables, not
- * here). The package author's side is `publisher.json`; see
+ * settings for `get_context` (keys live in environment variables or in a
+ * credential file, never here). The package author's side is `publisher.json`; see
  * ../service/package_retrieval_settings.ts.
  */
+
+import path from "path";
 
 import {
    EMBEDDING_PROVIDER_NAMES,
@@ -20,8 +22,6 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
-   type EgressPreset,
 } from "./defaults";
 
 export {
@@ -30,8 +30,6 @@ export {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
-   type EgressPreset,
 };
 
 export type RetrievalLlmConfig = {
@@ -51,6 +49,8 @@ export type RetrievalLlmConfig = {
     * fails with an error that names this setting.
     */
    maxCallsPerRequest: number;
+   /** A JSON file whose key, base URL and headers win, read again when it changes (llm/credential_file.ts). */
+   credentialFile?: string;
 };
 
 export type RetrievalEmbeddingConfig = {
@@ -65,33 +65,21 @@ export type RetrievalEmbeddingConfig = {
    queryPrefix: string;
    /** Text put before indexed text; a change re-embeds. Default ''. */
    documentPrefix: string;
+   /** A JSON file whose key, base URL and headers win, read again when it changes (llm/credential_file.ts). */
+   credentialFile?: string;
+   /** Deadline of one index-build embedding request, in ms. Default 30000. */
+   timeoutMs?: number;
 };
 
 /**
- * The `retrieval` block of publisher.config.json. Keys not listed here are
- * ignored at this level so the block can grow; inside `llm`, `embedding` and
- * `egress` an unknown key is an error naming the valid ones.
+ * The `retrieval` block of publisher.config.json. An unknown key, here or in
+ * a nested block, is an error naming the valid ones. The retired `indexing`
+ * and `egress` blocks are the exception: see {@link RETIRED_BLOCKS}.
  */
 export type RetrievalConfig = {
-   indexing?: {
-      /**
-       * Most entities a package may have and still be embedded. A package
-       * over this is not embedded, and `get_context` answers it with an error
-       * that names this setting. See {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
-       */
-      maxEntities?: number;
-   };
    /** Present only when `provider` is set; otherwise every LLM feature is off. */
    llm?: RetrievalLlmConfig;
    embedding?: RetrievalEmbeddingConfig;
-   /**
-    * What may be sent to the LLM. `default`: entity names, doc text (`#(doc)`,
-    * `#"`, and the database's descriptions on a connection with `dbmeta` on)
-    * and schema context. `full`: also code and dimension values. Access
-    * predicates (`#(access_filter)`, `#(authorize)`) never leave, whatever
-    * this says; there is no switch for that.
-    */
-   egress?: { preset: EgressPreset };
    /**
     * Value search: how `get_context` answers a `dimensional_value` target.
     * Every key is optional; see {@link DIMENSION_VALUE_DEFAULTS}.
@@ -107,18 +95,35 @@ export type DimensionValuesConfig = {
     * the "No index" warning.
     */
    enabled?: boolean;
+   /**
+    * For local development against a large model: per package, the givens
+    * the value index reads with, each one value or a list. A source gated by
+    * `column = $GIVEN` is then read only for the listed values, up to the cap
+    * for each, instead of once across every value; any other source that
+    * reads a listed given is read with it. Lives in the local server's config
+    * so publishing a package never carries it.
+    */
+   givens?: Readonly<
+      Record<string, Readonly<Record<string, readonly GivenValue[]>>>
+   >;
 };
 
+/** A value `retrieval.dimensionValues.givens` may name. */
+export type GivenValue = string | number | boolean;
+
 /**
- * Default for `retrieval.indexing.maxEntities`. A package past this is not
- * embedded: its first index would take minutes of provider calls and rate
- * limit.
- *
- * Counted in ENTITIES, not embedding rows (a documented entity embeds a name
- * row plus doc rows), because the check runs before faceting and it is the
- * figure an operator can reason about from their model.
+ * Most reads one dimension may take under `retrieval.dimensionValues.givens`:
+ * each combination of the listed values is one read.
  */
-export const DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES = 5_000;
+export const MAX_GIVEN_COMBINATIONS = 50;
+
+/**
+ * Blocks whose only setting was removed (`indexing.maxEntities`,
+ * `egress.preset`). Whatever they hold is accepted and not read, so a config
+ * that still carries one starts; the settings layer warns once about a block
+ * that holds anything (settings/registry/retired.ts).
+ */
+const RETIRED_BLOCKS = ["indexing", "egress"] as const;
 
 function describe(value: unknown): string {
    return value === undefined ? "nothing" : JSON.stringify(value);
@@ -191,6 +196,16 @@ function url(value: unknown, key: string, fix: string): string | undefined {
    return text.replace(/\/+$/, "");
 }
 
+/** A path, resolved against the working directory as every other path setting is. */
+function filePath(value: unknown, key: string): string | undefined {
+   const text = nonEmptyString(
+      value,
+      key,
+      `"credentialFile": "/run/secrets/retrieval.json"`,
+   );
+   return text === undefined ? undefined : path.resolve(text);
+}
+
 function block(
    raw: unknown,
    key: string,
@@ -239,6 +254,7 @@ function parseLlm(raw: unknown): RetrievalLlmConfig | undefined {
       "concurrency",
       "maxCallsPerSync",
       "maxCallsPerRequest",
+      "credentialFile",
       // Read by the settings registry (retrieval.llm.apiKey), not here.
       "apiKey",
    ];
@@ -295,12 +311,17 @@ function parseLlm(raw: unknown): RetrievalLlmConfig | undefined {
             `Fix: "llm": { "provider": "vertex", "model": "<model>", "projectId": "my-project", "location": "us-central1" }`,
       );
    }
+   const credentialFile = filePath(
+      obj.credentialFile,
+      "retrieval.llm.credentialFile",
+   );
    return {
       provider,
       model,
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectId ? { projectId } : {}),
       ...(location ? { location } : {}),
+      ...(credentialFile ? { credentialFile } : {}),
       timeoutMs:
          positiveInt(
             obj.timeoutMs,
@@ -338,6 +359,8 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "location",
       "queryPrefix",
       "documentPrefix",
+      "timeoutMs",
+      "credentialFile",
       // Read by the settings registry (retrieval.embedding.*), not here.
       "apiKey",
       "minSimilarity",
@@ -403,10 +426,20 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "retrieval.embedding.dimensions",
       "set it to e.g. 512",
    );
+   const timeoutMs = positiveInt(
+      obj.timeoutMs,
+      "retrieval.embedding.timeoutMs",
+      "set it to milliseconds, e.g. 120000",
+   );
+   const credentialFile = filePath(
+      obj.credentialFile,
+      "retrieval.embedding.credentialFile",
+   );
    return {
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       ...(dimensions !== undefined ? { dimensions } : {}),
+      ...(credentialFile ? { credentialFile } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectId ? { projectId } : {}),
       ...(location ? { location } : {}),
@@ -422,30 +455,57 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
             "retrieval.embedding.documentPrefix",
             `"documentPrefix": "search_document: "`,
          ) ?? "",
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
    };
 }
 
-function parseEgress(raw: unknown): { preset: EgressPreset } | undefined {
-   const obj = block(
-      raw,
-      "retrieval.egress",
-      ["preset"],
-      `"egress": { "preset": "default" }`,
-   );
-   if (obj.preset === undefined || obj.preset === null) return undefined;
-   if (
-      typeof obj.preset !== "string" ||
-      !EGRESS_PRESETS.includes(obj.preset as EgressPreset)
-   ) {
+const DIMENSION_VALUE_KEYS = ["enabled", "givens"] as const;
+
+const GIVENS_FIX = `"givens": { "<package>": { "REPORT_ID": [123, 456] } }`;
+
+function parseValueGivens(
+   raw: unknown,
+): Record<string, Record<string, GivenValue[]>> {
+   const isObject = (v: unknown): v is Record<string, unknown> =>
+      typeof v === "object" && v !== null && !Array.isArray(v);
+   const isValue = (v: unknown): v is GivenValue =>
+      typeof v === "string" ||
+      typeof v === "boolean" ||
+      (typeof v === "number" && Number.isFinite(v));
+   if (!isObject(raw)) {
       throw new Error(
-         `Invalid retrieval.egress.preset: expected one of ${EGRESS_PRESETS.join(", ")}, got ${describe(obj.preset)}. ` +
-            `Fix: "preset": "default" (names, doc text and schema context) or "full" (also code and dimension values).`,
+         `Invalid retrieval.dimensionValues.givens: expected an object of packages, got ${describe(raw)}. Fix: ${GIVENS_FIX}`,
       );
    }
-   return { preset: obj.preset as EgressPreset };
+   const out: Record<string, Record<string, GivenValue[]>> = {};
+   for (const [pkg, givens] of Object.entries(raw)) {
+      const at = `retrieval.dimensionValues.givens.${pkg}`;
+      if (!isObject(givens)) {
+         throw new Error(
+            `Invalid ${at}: expected an object of givens, got ${describe(givens)}. Fix: ${GIVENS_FIX}`,
+         );
+      }
+      const parsed: Record<string, GivenValue[]> = {};
+      let combinations = 1;
+      for (const [name, value] of Object.entries(givens)) {
+         const list = Array.isArray(value) ? value : [value];
+         if (list.length === 0 || !list.every(isValue)) {
+            throw new Error(
+               `Invalid ${at}.${name}: expected a string, number or boolean, or a non-empty list of them, got ${describe(value)}. Fix: ${GIVENS_FIX}`,
+            );
+         }
+         parsed[name] = [...new Set(list)];
+         combinations *= parsed[name].length;
+      }
+      if (combinations > MAX_GIVEN_COMBINATIONS) {
+         throw new Error(
+            `Invalid ${at}: its lists make ${combinations} combinations, and each is one read per indexed dimension; at most ${MAX_GIVEN_COMBINATIONS}. Fix: list fewer values`,
+         );
+      }
+      out[pkg] = parsed;
+   }
+   return out;
 }
-
-const DIMENSION_VALUE_KEYS = ["enabled"] as const;
 
 function parseDimensionValues(raw: unknown): DimensionValuesConfig {
    const fields = block(
@@ -463,6 +523,9 @@ function parseDimensionValues(raw: unknown): DimensionValuesConfig {
       }
       out.enabled = fields.enabled;
    }
+   if (fields.givens !== undefined && fields.givens !== null) {
+      out.givens = parseValueGivens(fields.givens);
+   }
    return out;
 }
 
@@ -478,34 +541,23 @@ export function parseRetrievalConfig(
    if (typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error(
          `Invalid retrieval: expected an object, got ${JSON.stringify(raw)}. ` +
-            `Fix: "retrieval": { "indexing": { "maxEntities": 20000 } }`,
+            `Fix: "retrieval": { "dimensionValues": { "enabled": false } }`,
       );
    }
    // Unknown keys are refused here and in every nested block, so a typo
    // ("embeding") fails loudly instead of leaving a setting at its default.
+   const live = Object.fromEntries(
+      Object.entries(raw).filter(
+         ([key]) => !(RETIRED_BLOCKS as readonly string[]).includes(key),
+      ),
+   );
    const input = block(
-      raw,
+      live,
       "retrieval",
-      ["indexing", "llm", "embedding", "egress", "dimensionValues"],
-      `"retrieval": { "indexing": { "maxEntities": 20000 } }`,
+      ["llm", "embedding", "dimensionValues"],
+      `"retrieval": { "dimensionValues": { "enabled": false } }`,
    );
    const out: RetrievalConfig = {};
-
-   const indexing = input.indexing;
-   if (indexing !== undefined && indexing !== null) {
-      const fields = block(
-         indexing,
-         "retrieval.indexing",
-         ["maxEntities"],
-         `"indexing": { "maxEntities": 20000 }`,
-      );
-      const maxEntities = positiveInt(
-         fields.maxEntities,
-         "retrieval.indexing.maxEntities",
-         "set it to e.g. 20000",
-      );
-      out.indexing = maxEntities === undefined ? {} : { maxEntities };
-   }
 
    if (input.llm !== undefined && input.llm !== null) {
       const llm = parseLlm(input.llm);
@@ -514,10 +566,6 @@ export function parseRetrievalConfig(
    if (input.embedding !== undefined && input.embedding !== null) {
       const embedding = parseEmbedding(input.embedding);
       if (embedding) out.embedding = embedding;
-   }
-   if (input.egress !== undefined && input.egress !== null) {
-      const egress = parseEgress(input.egress);
-      if (egress) out.egress = egress;
    }
    if (input.dimensionValues !== undefined && input.dimensionValues !== null) {
       out.dimensionValues = parseDimensionValues(input.dimensionValues);
@@ -539,9 +587,4 @@ export function loadedRetrievalConfig(): RetrievalConfig | undefined {
 /** The `retrieval.dimensionValues` settings in force, defaults filled in. */
 export function getDimensionValueSettings(): Required<DimensionValuesConfig> {
    return { ...DIMENSION_VALUE_DEFAULTS, ...loaded?.dimensionValues };
-}
-
-/** The egress preset in force: `default` unless the operator chose `full`. */
-export function getEgressPreset(): EgressPreset {
-   return loaded?.egress?.preset ?? "default";
 }

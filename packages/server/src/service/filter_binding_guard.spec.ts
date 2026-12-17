@@ -186,3 +186,161 @@ describe("filter_binding_guard — activeName alias resolution", () => {
       expect(fieldPathIdentical(declaring, executed, ["tenant"])).toBe(false);
    });
 });
+
+describe("filter_binding_guard — a condition the executed compile declares (P2-22)", () => {
+   const url = "file:///pkg/other.malloy";
+   const span = {
+      url,
+      range: {
+         start: { line: 2, character: 0 },
+         end: { line: 2, character: 60 },
+      },
+   };
+   const condition = {
+      code: "dur > 3600",
+      expressionType: "scalar",
+      e: { node: ">", kids: { left: { node: "field", path: ["dur"] } } },
+      refSummary: {
+         fieldUsage: [
+            {
+               path: ["dur"],
+               at: {
+                  url,
+                  range: {
+                     start: { line: 2, character: 40 },
+                     end: { line: 2, character: 43 },
+                  },
+               },
+            },
+         ],
+      },
+   };
+   const source = (dur: unknown): SourceDef =>
+      ({
+         type: "table",
+         name: "duckdb:trips.csv",
+         as: "long_other",
+         sourceID: `long_other@${url}`,
+         dialect: "duckdb",
+         connection: "duckdb",
+         tablePath: "trips.csv",
+         location: span,
+         fields: [dur],
+         filterList: [condition],
+      }) as unknown as SourceDef;
+   // The served copy reads the stored BIGINT through its native type: a
+   // redefinition of `dur`, unlike the author's warehouse column.
+   const nativeRead = {
+      name: "dur",
+      type: "number",
+      numberType: "bigint",
+      e: { node: "field", path: ["dur__stored"] },
+   };
+   const warehouseColumn = {
+      name: "dur",
+      type: "number",
+      numberType: "bigint",
+   };
+   const served = source(nativeRead);
+   const servedModel = { contents: { long_other: served } } as never;
+   // The author's compile of the same file, which the sibling resolver reads.
+   const authorModel = {
+      contents: { long_other: source(warehouseColumn) },
+   } as never;
+   const resolveSibling = () => authorModel;
+
+   it("admits the served source's own where:, checked against the served compile", () => {
+      expect(() =>
+         assertInheritedSourceFiltersBind(
+            served,
+            servedModel,
+            {},
+            resolveSibling,
+         ),
+      ).not.toThrow();
+   });
+
+   it("still denies a struct derived from it that rebinds the column", () => {
+      const rebound = {
+         ...(served as unknown as Record<string, unknown>),
+         fields: [
+            {
+               name: "dur",
+               type: "number",
+               e: { node: "field", path: ["amt"] },
+            },
+         ],
+      } as unknown as SourceDef;
+      expect(() =>
+         assertInheritedSourceFiltersBind(
+            rebound,
+            servedModel,
+            {},
+            resolveSibling,
+         ),
+      ).toThrow(/resolves to a different field/);
+   });
+});
+
+describe("filter_binding_guard — a row filter's writer in another file's compile", () => {
+   const file = "file:///pkg/base.malloy";
+   const at = (line: number) => ({
+      url: file,
+      range: {
+         start: { line, character: 0 },
+         end: { line, character: 30 },
+      },
+   });
+   const source = (
+      name: string,
+      line: number,
+      notes: { text: string; at: ReturnType<typeof at> }[],
+   ): SourceDef =>
+      ({
+         type: "table",
+         name,
+         as: name,
+         dialect: "duckdb",
+         tablePath: name,
+         connection: "duckdb",
+         fields: [],
+         sourceID: `${name}@${file}`,
+         location: at(line),
+         annotations: { blockNotes: notes },
+      }) as unknown as SourceDef;
+   const condition = {
+      code: "true",
+      refSummary: { fieldUsage: [] },
+   } as unknown as FilterCondition;
+
+   it("never takes an unrelated note at the same position in that compile for the filter", () => {
+      // The importer holds `entry`, carrying a row filter written at line 4.
+      const entry = source("entry", 10, [
+         { text: "#(access_filter) org_id in $GROUPS\n", at: at(4) },
+      ]);
+      const importer = {
+         modelID: "file:///pkg/importer.malloy",
+         contents: { entry },
+         sourceRegistry: {},
+      } as unknown as ModelDef;
+      // That file's own compile, of another layout: an unrelated note sits at
+      // the same position, and nothing there declares `entry`.
+      const unrelated = source("unrelated", 5, [
+         { text: "#(doc) not a filter\n", at: at(4) },
+      ]);
+      const fileCompile = {
+         modelID: file,
+         contents: { unrelated },
+         sourceRegistry: {},
+      } as unknown as ModelDef;
+      expect(() =>
+         assertGraftedGateBindsToDeclaringSource(
+            entry,
+            entry,
+            condition,
+            importer,
+            (url) => (url === file ? fileCompile : undefined),
+         ),
+      ).toThrow(/declaring source could not be resolved/);
+   });
+});

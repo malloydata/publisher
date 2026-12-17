@@ -22,11 +22,11 @@ import {
 
 setDefaultTimeout(150_000);
 
-/** The harness's own variables, by today's names, which a case replaces. */
-const TODAYS_NAMES = {
-   SERVER_ROOT: undefined,
-   MCP_PORT: undefined,
-   PUBLISHER_NO_MCP_CONFIG: undefined,
+/** The harness's own variables, which a case replaces. */
+const HARNESS_NAMES = {
+   PUBLISHER_ROOT: undefined,
+   PUBLISHER_MCP_PORT: undefined,
+   PUBLISHER_MCP_CONFIG_FILE_ENABLED: undefined,
 };
 
 describe("settings by their derived names", () => {
@@ -70,7 +70,7 @@ describe("settings by their derived names", () => {
          serverRoot,
          mcpPort,
          env: {
-            ...TODAYS_NAMES,
+            ...HARNESS_NAMES,
             PUBLISHER_ROOT: serverRoot,
             PUBLISHER_MCP_PORT: String(mcpPort),
             PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
@@ -85,7 +85,7 @@ describe("settings by their derived names", () => {
       const mcpPort = await getFreePort();
       const server = await boot({
          serverRoot,
-         env: { ...TODAYS_NAMES, PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false" },
+         env: { ...HARNESS_NAMES, PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false" },
          args: [
             "--root",
             serverRoot,
@@ -124,8 +124,21 @@ describe("settings by their derived names", () => {
    });
 
    it("still reads today's names, warns about each and counts it", async () => {
-      // The harness starts servers by today's names (MCP_PORT, SERVER_ROOT).
-      const server = await boot();
+      // The harness starts servers by the derived names; this case gives the
+      // same three by the names they shipped under.
+      const serverRoot = root();
+      const mcpPort = await getFreePort();
+      const server = await boot({
+         serverRoot,
+         mcpPort,
+         env: {
+            ...HARNESS_NAMES,
+            SERVER_ROOT: serverRoot,
+            MCP_PORT: String(mcpPort),
+            PUBLISHER_NO_MCP_CONFIG: "true",
+         },
+      });
+      expect(server.stderr()).toContain(`mcp=http://127.0.0.1:${mcpPort} `);
       expect(server.output()).toContain(
          "MCP_PORT is deprecated: set PUBLISHER_MCP_PORT instead (mcp.port). A later release stops reading it.",
       );
@@ -156,10 +169,10 @@ describe("settings by their derived names", () => {
    });
 
    it("refuses a launch setting's conflict with PUBLISHER_INIT_FAILED, not a crash", async () => {
-      // The harness gives the root as SERVER_ROOT; this gives a different one
-      // under the new name, as `docker run -e PUBLISHER_ROOT=…` does against
-      // a CMD that passes the root.
-      const stderr = await refused({ env: { PUBLISHER_ROOT: root() } });
+      // The harness gives the root as PUBLISHER_ROOT; this gives a different
+      // one under the old name, as a deployment still setting SERVER_ROOT does
+      // against an image that passes the root.
+      const stderr = await refused({ env: { SERVER_ROOT: root() } });
       expect(stderr).toContain(
          "root is given different values under its old and new names: SERVER_ROOT",
       );

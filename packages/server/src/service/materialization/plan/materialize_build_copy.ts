@@ -8,19 +8,20 @@
  * field lift), and an extension's materialized parent re-rooted on the
  * parent's generated build source.
  *
- * Read by the companion compiler (`materialize_compile.ts`) and the stored
- * chain (`materialize_stored_chain.ts`).
+ * Read by the companion compiler (`materialize_compile.ts`).
  *
  * Pure: text in, text out.
  */
 
-import type { MaterializePlan } from "../domain/table_plans";
+import { type MaterializePlan } from "../domain/table_plans";
 import {
    applyEdits,
    afterModelHeader,
    declarationSpans,
    accessLiftEdits,
    dropDimensions,
+   dropExceptItems,
+   importRewrites,
    inverseRenameBlocks,
    type TextEdit,
 } from "../text/declaration_text";
@@ -34,20 +35,12 @@ import {
 } from "./materialize_read_time";
 import { identifier, stringLiteral } from "../../malloy_text";
 import type { TermUse } from "../domain/read_time_terms";
+import { storesOwnOutput } from "../domain/identity_build";
 import { givenReadTerms, type SourceDefLike } from "./build_file_generator";
 import { leftOutWindowTerms } from "./rolling_window";
-import {
-   dropJoinDefinition,
-   intoFirstExtend,
-   inlinedJoinStatements,
-   inlinedJoinRenames,
-   type InlinedJoinText,
-} from "../text/inlined_join_text";
+import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
+import { dropJoinDefinition } from "../text/inlined_join_text";
 
-/**
- * Ends the name of a build copy: the author's file with one materialized
- * source's given-reading `where:` terms taken out (P2).
- */
 const MATERIALIZE_BUILD_COPY_SUFFIX = ".materialize-build.malloy";
 
 /**
@@ -61,12 +54,12 @@ export function buildCopyName(modelFileName: string, index: number): string {
 
 /**
  * The build copy of one planned source's declaring file: `text` with that
- * source's left-out read-time terms replaced by `true` (P2, and a current-time
+ * source's left-out read-time terms replaced by `true` (and a current-time
  * upper bound), so a query over the
  * copy's source applies every `where:` but those, or why a term cannot be
  * placed (see {@link termSpans}), which refuses the source rather than guess.
  *
- * With `liftAccess` (P3), the source's own access modifiers are lifted too
+ * With `liftAccess`, the source's own access modifiers are lifted too
  * ({@link accessLiftEdits}) and the declaration is wrapped in
  * `include { public: * }`, which lifts the `internal` fields it inherits, so
  * the build can select its hidden fields. A field private on a source it
@@ -78,33 +71,66 @@ export function buildCopyName(modelFileName: string, index: number): string {
  * query over it) without that other's term, and store its rows for every
  * caller. In a copy of its own, a source that reads another such source still
  * reads that one's given, and the eligibility gate refuses its build
- * (`given_in_persisted_query`).
+ * (`reads_given`).
  *
- * For an extension table (P10), `chain` names its parent's plan and the file
+ * For an extension table, `chain` names its parent's plan and the file
  * the parent's build source is imported from: the copy also re-roots the
  * parent's declaration on that build source ({@link rerootOnBuildSource}) and
  * imports it, so the extension, as written, reads the parent's table.
+ * `options.joined` does the same for each planned source the build reaches
+ * through a join (`joinedStored`), so the build reads that side's table.
  */
 export function buildCopyText(
    text: string,
    plan: MaterializePlan,
    chain?: { parent: MaterializePlan; importFrom: string },
-   options: { liftAccess?: boolean } = {},
+   options: CopyOptions = {},
 ): { copy: string } | { reason: string } {
    const parts = buildCopyParts(text, plan, chain, options);
    return "reason" in parts ? parts : { copy: parts.copy };
 }
 
 /**
+ * A joined stored side as a build copy re-roots it: its plan as finally
+ * kept, its declaration in the copied file, and the level file its build
+ * source is imported from.
+ */
+export interface JoinedCopySide {
+   plan: MaterializePlan;
+   declaration: TermUse;
+   importFrom: string;
+}
+
+/** What a build copy does beyond taking the plan's own terms out. */
+interface CopyOptions {
+   /** Lift the plan's access modifiers (see {@link buildCopyText}). */
+   liftAccess?: boolean;
+   joined?: readonly JoinedCopySide[];
+   /**
+    * The joined stored sides declared in files this one imports
+    * (`joinedStored` with `crossFile`): each such file's `import` is pointed
+    * at its copy, which re-roots the side ({@link storedSourcesCopyText}).
+    * `importOf` answers, for an import's path as written, the path to write
+    * in its place, or undefined to keep it; `files` is how many distinct
+    * files must be rewritten, so a side whose file this one does not import
+    * directly fails the copy rather than reading its origin unsaid.
+    */
+   crossFileJoined?: {
+      importOf: (written: string) => string | undefined;
+      files: number;
+   };
+}
+
+/**
  * {@link buildCopyText}, with the edits it made to `text` and where it put
- * the parent's import line, so a place in the copy can be traced back to the
+ * the parent's and joined sides' import lines, so a place in the copy can be traced back to the
  * author's text ({@link buildCopyDeclarationAt}).
  */
 function buildCopyParts(
    text: string,
    plan: MaterializePlan,
    chain?: { parent: MaterializePlan; importFrom: string },
-   options: { liftAccess?: boolean } = {},
+   options: CopyOptions = {},
 ):
    | {
         copy: string;
@@ -112,7 +138,17 @@ function buildCopyParts(
         imported?: { at: number; length: number };
      }
    | { reason: string } {
-   const found = copyEdits(text, plan, chain?.parent, options.liftAccess);
+   const joined = options.joined ?? [];
+   const rewritten = crossFileJoinedImports(text, options.crossFileJoined);
+   if ("reason" in rewritten) return rewritten;
+   const found = copyEdits(
+      text,
+      plan,
+      chain?.parent,
+      options.liftAccess,
+      joined,
+      rewritten.edits,
+   );
    if ("reason" in found) return found;
    const edits = [...found.edits];
    if (chain) {
@@ -129,11 +165,26 @@ function buildCopyParts(
    }
    let copy = applyEdits(text, edits);
    if (copy === undefined) return { reason: NOT_FOUND };
-   if (!chain) return { copy, edits };
+   const imports = [
+      ...(chain ? [chain.parent] : []).map((p) => ({
+         name: p.buildSourceName,
+         from: chain?.importFrom as string,
+      })),
+      ...joined.map((j) => ({
+         name: j.plan.buildSourceName,
+         from: j.importFrom,
+      })),
+   ];
+   if (imports.length === 0) return { copy, edits };
    const at = afterModelHeader(copy);
-   const line = `import { ${identifier(chain.parent.buildSourceName)} } from ${stringLiteral(chain.importFrom)}\n`;
-   copy = `${copy.slice(0, at)}${line}${copy.slice(at)}`;
-   return { copy, edits, imported: { at, length: line.length } };
+   const lines = imports
+      .map(
+         ({ name, from }) =>
+            `import { ${identifier(name)} } from ${stringLiteral(from)}\n`,
+      )
+      .join("");
+   copy = `${copy.slice(0, at)}${lines}${copy.slice(at)}`;
+   return { copy, edits, imported: { at, length: lines.length } };
 }
 
 /**
@@ -165,8 +216,8 @@ function emptySourceOver(
 export function buildCopyDeclarationAt(
    text: string,
    plan: MaterializePlan,
-   chain: { parent: MaterializePlan; importFrom: string },
-   options: { liftAccess?: boolean },
+   chain: { parent: MaterializePlan; importFrom: string } | undefined,
+   options: CopyOptions,
    contents: Record<string, unknown>,
    at: { line: number; character: number },
 ): { sourceID: string; declaration: TermUse } | undefined {
@@ -177,9 +228,12 @@ export function buildCopyDeclarationAt(
       ...(own ? [own] : []),
       ...(plan.buildsOver ? [plan.buildsOver.declaration] : []),
       ...(plan.buildsOver?.path ?? []),
+      ...(options.joined ?? []).map((j) => j.declaration),
    ];
-   // The chain is all in one file (see chainExtensionTables).
-   const chainURL = plan.buildsOver?.declaration.url;
+   // The chain and the joined sides are all in one file (see
+   // chainExtensionTables and recordJoinedStored).
+   const chainURL =
+      plan.buildsOver?.declaration.url ?? options.joined?.[0]?.declaration.url;
    const same = (a: TermUse, b: TermUse) =>
       a.url === b.url &&
       a.range.start.line === b.range.start.line &&
@@ -221,36 +275,88 @@ export function buildCopyDeclarationAt(
    return undefined;
 }
 
-/** Lifts the `internal` fields a build copy's source inherits (P3). */
+/** Lifts the `internal` fields a build copy's source inherits. */
 const LIFT_INHERITED = " include { public: * }";
 
 /** The compiler flag `include { … }` needs, as the build copy's first line. */
-export const ACCESS_FLAG = "##! experimental.access_modifiers";
+const ACCESS_FLAG = "##! experimental.access_modifiers";
 
 const ACCESS_NOT_LIFTED =
    "the source's declaration could not be read to lift its access " +
    "modifiers for the build";
 
 /**
- * The edits {@link buildCopyText} makes to `text`: the plan's given-reading
- * terms (P2) and its current-time terms that hold an upper bound (Rolling
- * windows), its own or inherited, replaced by `true`; with `parent`, the parent's declaration
- * re-rooted on its build source (P10); and with `liftAccess`, the plan's own
- * declaration's access modifiers lifted and the declaration wrapped in
- * `include { public: * }` (P3), with the flag `include` needs as the copy's
- * first line. The lift edits only the plan's own declaration, so a chained
- * extension's build sees its hidden fields lifted over its parent's re-root
- * exactly as over the raw chain.
+ * The edits {@link buildCopyText} makes to `text`. The lift edits only the
+ * plan's own declaration, so a chained extension's build sees its hidden
+ * fields lifted over its parent's re-root exactly as over the raw chain.
  */
-export function copyEdits(
+function copyEdits(
    text: string,
    plan: MaterializePlan,
    parent?: MaterializePlan,
    liftAccess = false,
-   joinRecords = false,
+   joined: readonly JoinedCopySide[] = [],
+   /** Import rewrites, which no other edit may overlap. */
+   imports: readonly TextEdit[] = [],
+): { edits: TextEdit[] } | { reason: string } {
+   const found = ownAndParentEdits(text, plan, parent, liftAccess, joined);
+   if ("reason" in found) return found;
+   if (
+      imports.some((i) =>
+         found.edits.some((e) => e.start < i.end && i.start < e.end),
+      )
+   ) {
+      return { reason: JOINED_IMPORT_NOT_REWRITTEN };
+   }
+   const edits = [...found.edits, ...imports];
+   if (edits.length === 0) return { reason: NOT_FOUND };
+   return { edits };
+}
+
+/**
+ * The edits pointing `text`'s imports of the files that declare its
+ * cross-file joined sides at their copies ({@link CopyOptions}), or why
+ * they cannot be: an import the lexer cannot read, one written with an
+ * escape, or a file `text` does not import itself.
+ */
+function crossFileJoinedImports(
+   text: string,
+   joined: CopyOptions["crossFileJoined"],
+): { edits: TextEdit[] } | { reason: string } {
+   if (!joined || joined.files === 0) return { edits: [] };
+   const to = new Set<string>();
+   const edits = importRewrites(text, (written) => {
+      const copy = joined.importOf(written);
+      if (copy !== undefined) to.add(copy);
+      return copy;
+   });
+   if (edits === undefined || to.size < joined.files) {
+      return { reason: JOINED_IMPORT_NOT_REWRITTEN };
+   }
+   return { edits };
+}
+
+const JOINED_IMPORT_NOT_REWRITTEN =
+   "a joined stored source is declared in a file this one does not import " +
+   "in a way its build copy can point at that file's re-rooted copy";
+
+/** {@link copyEdits}, which may be none. */
+function ownAndParentEdits(
+   text: string,
+   plan: MaterializePlan,
+   parent?: MaterializePlan,
+   liftAccess = false,
+   joined: readonly JoinedCopySide[] = [],
 ): { edits: TextEdit[] } | { reason: string } {
    const edits: TextEdit[] = [];
    const given = givenReadTerms(plan);
+   const range = parent ? plan.buildsOver?.declaration.range : undefined;
+   const parentFrom = range ? offsetOf(text, range.start) : -1;
+   const parentTo = range ? offsetOf(text, range.end) : -1;
+   // A window the parent writes is left out of its re-root instead
+   // (`leftOutParentTerms`).
+   const inParent = (span: { start: number; end: number }) =>
+      parentFrom >= 0 && span.start >= parentFrom && span.end <= parentTo;
    if (given.length > 0) {
       const found = termSpans(text, plan, given);
       if ("reason" in found) return found;
@@ -258,6 +364,7 @@ export function copyEdits(
    }
    for (const term of leftOutWindowTerms(plan.readTimeTerms)) {
       const span = writtenSpan(text, term);
+      if (span !== undefined && inParent(span)) continue;
       if (
          span === undefined ||
          edits.some((e) => e.start < span.end && span.start < e.end)
@@ -267,22 +374,24 @@ export function copyEdits(
       edits.push({ ...span, insert: "true" });
    }
    if (parent) {
-      const range = plan.buildsOver?.declaration.range;
-      const from = range ? offsetOf(text, range.start) : -1;
-      const to = range ? offsetOf(text, range.end) : -1;
-      const rerooted =
-         from >= 0 && to >= from
-            ? rerootOnBuildSource(text.slice(from, to), parent, {
-                 joinRecords,
-              })
-            : undefined;
+      const reroot = parentRerootEdit(text, plan, parent);
       if (
-         rerooted === undefined ||
-         edits.some((e) => e.start < to && from < e.end)
+         reroot === undefined ||
+         edits.some((e) => e.start < reroot.end && reroot.start < e.end)
       ) {
          return { reason: PARENT_NOT_REROOTED };
       }
-      edits.push({ start: from, end: to, insert: rerooted });
+      edits.push(reroot);
+   }
+   for (const side of joined) {
+      const reroot = joinedRerootEdit(text, side);
+      if (
+         reroot === undefined ||
+         edits.some((e) => e.start < reroot.end && reroot.start < e.end)
+      ) {
+         return { reason: JOINED_NOT_REROOTED };
+      }
+      edits.push(reroot);
    }
    if (liftAccess) {
       const from = plan.declaration
@@ -306,64 +415,267 @@ export function copyEdits(
          { start: 0, end: 0, insert: `${ACCESS_FLAG}\n` },
       );
    }
-   if (edits.length === 0) return { reason: NOT_FOUND };
    return { edits };
 }
+
+/**
+ * The edit that re-roots `plan`'s parent's declaration in `text`, the file
+ * that declares it, on the parent's build source ({@link rerootOnBuildSource});
+ * undefined when it is not where the plan says or does not re-root.
+ */
+function parentRerootEdit(
+   text: string,
+   plan: MaterializePlan,
+   parent: MaterializePlan,
+): TextEdit | undefined {
+   const over = plan.buildsOver;
+   const range = over?.declaration.range;
+   const from = range ? offsetOf(text, range.start) : -1;
+   const to = range ? offsetOf(text, range.end) : -1;
+   if (from < 0 || to < from) return undefined;
+   // The terms the parent's build leaves out, left out of its re-root too,
+   // so the extension's table holds every caller's and window's rows; one
+   // a base of the parent writes is not in the declaration, nor the re-root.
+   const leftOut: TextEdit[] = [];
+   for (const term of over?.mode.leftOutParentTerms ?? []) {
+      const span = writtenSpan(text, term);
+      if (span === undefined) return undefined;
+      if (span.start < from || span.end > to) continue;
+      leftOut.push({
+         start: span.start - from,
+         end: span.end - from,
+         insert: "true",
+      });
+   }
+   const declaration = applyEdits(text.slice(from, to), leftOut);
+   if (declaration === undefined) return undefined;
+   // A pair parent is re-rooted on its join put back, so the extension
+   // reads one row per parent, as a view over it does.
+   const pair = parent.pair !== undefined || parent.pairBlocks !== undefined;
+   const pairBase = pair ? pairRerootBase(parent) : undefined;
+   if (pair && pairBase === undefined) return undefined;
+   const rerooted = rerootOnBuildSource(
+      declaration,
+      parent,
+      pairBase === undefined
+         ? {}
+         : { base: pairBase, dropJoinManys: pairRerootJoins(parent) },
+   );
+   return rerooted === undefined
+      ? undefined
+      : { start: from, end: to, insert: rerooted };
+}
+
+/**
+ * The edit that re-roots a joined stored side's declaration in `text` on its
+ * build source ({@link rerootOnBuildSource}), as a parent is re-rooted;
+ * undefined when it is not where the plan says or does not re-root.
+ */
+function joinedRerootEdit(
+   text: string,
+   side: JoinedCopySide,
+): TextEdit | undefined {
+   const from = offsetOf(text, side.declaration.range.start);
+   const to = offsetOf(text, side.declaration.range.end);
+   if (from < 0 || to < from) return undefined;
+   const rerooted = rerootOnBuildSource(text.slice(from, to), side.plan);
+   return rerooted === undefined
+      ? undefined
+      : { start: from, end: to, insert: rerooted };
+}
+
+const JOINED_NOT_REROOTED =
+   "a joined stored source's declaration could not be re-rooted on its " +
+   "build source";
+
+const CHAIN_COPY_SUFFIX = ".materialize-chain.malloy";
+
+/**
+ * The name of the `index`th copy of a parent's file (`parentFileName`) that a
+ * build copy of `modelFileName` imports in its place, beside the parent's
+ * file so the copy's own imports resolve as the file's do.
+ */
+export function chainCopyName(
+   parentFileName: string,
+   modelFileName: string,
+   index: number,
+): string {
+   return `${parentFileName}.${modelFileName}.${index}${CHAIN_COPY_SUFFIX}`;
+}
+
+/**
+ * The build copy of an extension table whose parent is declared in another
+ * file (across files), as two texts:
+ *
+ *  - `parentCopy`, the parent's file with the parent re-rooted on its build
+ *    source ({@link rerootOnBuildSource}), which it imports from
+ *    `buildSourceFrom` (the parent's generated file, by its path from the
+ *    parent's file);
+ *  - `copy`, the extension's file with its own edits ({@link copyEdits}: its
+ *    given-reading and left-out current-time terms, its lifted access) and
+ *    every `import` of the parent's file pointed at `parentCopy` instead
+ *    (`importOf` answers, for an import's path as written, the path to write
+ *    in its place, or undefined to keep it);
+ *  - `betweenCopies`, for a chain that passes through files between the
+ *    extension's and the parent's (`between`, the extension's side first),
+ *    each such file unedited but for its `import`s of the next file on the
+ *    chain, pointed at that file's copy by its own `importOf`; the
+ *    extension's `importOf` points at the first of them.
+ *
+ * So the extension, as written, reads the parent's table. Why not, when an
+ * edit cannot be placed, the parent does not re-root, or no `import` of the
+ * parent's file can be rewritten (an import the lexer cannot read, a path
+ * with an escape in it): the compile then never sees a half-rewritten file.
+ */
+export function crossFileCopyTexts(args: {
+   text: string;
+   parentText: string;
+   plan: MaterializePlan;
+   parent: MaterializePlan;
+   buildSourceFrom: string;
+   importOf: (written: string) => string | undefined;
+   between?: {
+      text: string;
+      importOf: (written: string) => string | undefined;
+   }[];
+   liftAccess?: boolean;
+}):
+   | { copy: string; parentCopy: string; betweenCopies: string[] }
+   | { reason: string } {
+   const { plan, parent } = args;
+   const reroot = parentRerootEdit(args.parentText, plan, parent);
+   if (reroot === undefined) return { reason: PARENT_NOT_REROOTED };
+   let parentCopy = applyEdits(args.parentText, [reroot]);
+   if (parentCopy === undefined) return { reason: PARENT_NOT_REROOTED };
+   const at = afterModelHeader(parentCopy);
+   const line = `import { ${identifier(parent.buildSourceName)} } from ${stringLiteral(args.buildSourceFrom)}\n`;
+   parentCopy = `${parentCopy.slice(0, at)}${line}${parentCopy.slice(at)}`;
+   const own = ownAndParentEdits(
+      args.text,
+      plan,
+      undefined,
+      args.liftAccess ?? false,
+   );
+   if ("reason" in own) return own;
+   const imports = importRewrites(args.text, args.importOf);
+   if (imports === undefined || imports.length === 0) {
+      return { reason: PARENT_IMPORT_NOT_REWRITTEN };
+   }
+   if (
+      imports.some((i) =>
+         own.edits.some((e) => e.start < i.end && i.start < e.end),
+      )
+   ) {
+      return { reason: PARENT_IMPORT_NOT_REWRITTEN };
+   }
+   const copy = applyEdits(args.text, [...own.edits, ...imports]);
+   if (copy === undefined) return { reason: NOT_FOUND };
+   const betweenCopies: string[] = [];
+   for (const file of args.between ?? []) {
+      const rewrites = importRewrites(file.text, file.importOf);
+      if (rewrites === undefined || rewrites.length === 0) {
+         return { reason: PARENT_IMPORT_NOT_REWRITTEN };
+      }
+      const rewritten = applyEdits(file.text, rewrites);
+      if (rewritten === undefined) return { reason: NOT_FOUND };
+      betweenCopies.push(rewritten);
+   }
+   return { copy, parentCopy, betweenCopies };
+}
+
+const PARENT_IMPORT_NOT_REWRITTEN =
+   "a file on the chain does not import the next one in a way its build " +
+   "copy can point at that file's copy, which reaches the parent re-rooted";
 
 const PARENT_NOT_REROOTED =
    "the parent's declaration could not be re-rooted on its build source";
 
 /**
- * `text`, the file that declares `plan`'s source, with that declaration
+ * `text`, the file that declares each base's source, with each declaration
  * (`declaration`, a range in `text`) re-rooted on the source's own generated
  * build source as an extension's build copy re-roots its parent
- * ({@link rerootOnBuildSource}), and the build source imported from
+ * ({@link rerootOnBuildSource}), and each build source imported from
  * `importFrom`: a query over the source in the copy reads its stored table
  * through a run's build manifest. Read by the rollup companion, so a
- * colocated rollup over a colocated `#(materialize)` base builds from the
- * base's table (rollup_compile.ts). Undefined when the declaration is not
- * where `declaration` says or does not re-root.
+ * database rollup over a database `#(materialize)` base builds from the
+ * base's table (rollup_compile.ts). A pair table's source is re-rooted on
+ * its join put back ({@link pairRerootBase}), its inlined join_manys' own
+ * definitions taken out. Undefined when the declaration is not
+ * where `declaration` says or does not re-root, or an edit (`extra` holds
+ * edits elsewhere in `text`) overlaps another.
  */
-export function storedSourceCopyText(
+export function storedSourcesCopyText(
    text: string,
-   plan: MaterializePlan,
-   declaration: TermUse,
-   importFrom: string,
+   bases: readonly {
+      plan: MaterializePlan;
+      declaration: TermUse;
+      importFrom: string;
+   }[],
+   extra: readonly TextEdit[] = [],
 ): string | undefined {
-   const from = offsetOf(text, declaration.range.start);
-   const to = offsetOf(text, declaration.range.end);
-   if (from < 0 || to < from) return undefined;
-   const rerooted = rerootOnBuildSource(text.slice(from, to), plan);
-   if (rerooted === undefined) return undefined;
-   const copy = applyEdits(text, [{ start: from, end: to, insert: rerooted }]);
+   const edits: TextEdit[] = [...extra];
+   for (const { plan, declaration } of bases) {
+      const from = offsetOf(text, declaration.range.start);
+      const to = offsetOf(text, declaration.range.end);
+      if (from < 0 || to < from) return undefined;
+      const pairBase =
+         plan.pair || plan.pairBlocks ? pairRerootBase(plan) : undefined;
+      if ((plan.pair || plan.pairBlocks) && pairBase === undefined) {
+         return undefined;
+      }
+      const rerooted = rerootOnBuildSource(
+         text.slice(from, to),
+         plan,
+         pairBase === undefined
+            ? {}
+            : { base: pairBase, dropJoinManys: pairRerootJoins(plan) },
+      );
+      if (rerooted === undefined) return undefined;
+      edits.push({ start: from, end: to, insert: rerooted });
+   }
+   const copy = applyEdits(text, edits);
    if (copy === undefined) return undefined;
    const at = afterModelHeader(copy);
-   const line = `import { ${identifier(plan.buildSourceName)} } from ${stringLiteral(importFrom)}\n`;
-   return `${copy.slice(0, at)}${line}${copy.slice(at)}`;
+   const lines = [
+      ...new Set(
+         bases.map(
+            ({ plan, importFrom }) =>
+               `import { ${identifier(plan.buildSourceName)} } from ${stringLiteral(importFrom)}\n`,
+         ),
+      ),
+   ].join("");
+   return `${copy.slice(0, at)}${lines}${copy.slice(at)}`;
 }
 
 /**
- * A parent's declaration in an extension's build copy (P10): `<name> is
+ * A parent's declaration in an extension's build copy: `<name> is
  * <build source>`, then the blocks that undo its renames
  * ({@link inverseRenameBlocks}), then its own trailing `extend` run less each
  * computed dimension its table stores, so the stored column stands in for it,
  * as the served copy re-roots a source on its table. Its measures, joins,
  * views, its fields computed at read and its `where:` are kept as written, so
- * the extension reads every field it read from the parent. With
- * `joinRecords` (the build in a `storage=` destination, {@link storedChainText}),
- * each join_one the parent inlines is replaced by the record of its stored
- * columns ({@link inlinedJoinStatements}), since the destination holds no
- * joined source. Undefined when the declaration does not parse, or a join to
- * replace is declared there by another kind of join.
+ * the extension reads every field it read from the parent. Undefined when
+ * the declaration does not parse, or a join_many to drop is declared there by
+ * another kind of join.
  */
 function rerootOnBuildSource(
    declaration: string,
    parent: MaterializePlan,
-   options: { joinRecords?: boolean } = {},
+   options: {
+      /** The source expression to re-root on, in place of the build source. */
+      base?: string;
+      /** The join_manys the base declares, whose own definitions go. */
+      dropJoinManys?: readonly string[];
+   } = {},
 ): string | undefined {
    const spans = declarationSpans(declaration);
    if (!spans) return undefined;
    const name = declaration.slice(0, spans.nameEnd).trimEnd();
+   // A build source that is the source itself already carries its `extend`
+   // run, which it computes at read.
+   if (storesOwnOutput(parent) && options.base === undefined) {
+      return `${name} is ${identifier(parent.buildSourceName)}`;
+   }
    const run =
       spans.extendStart === undefined
          ? ""
@@ -374,57 +686,29 @@ function rerootOnBuildSource(
       new Set(stored.filter((c) => c.computed).map((c) => c.dimension)),
    );
    if (!kept) return undefined;
-   const renames = inverseRenameBlocks(
+   // An `except:` naming a column the table does not store has nothing to
+   // exclude from the build source, as on the served copy's re-root.
+   const storedNames = new Set(
+      stored.flatMap((c) =>
+         [c.column, c.dimension].map((n) => n.toLowerCase()),
+      ),
+   );
+   const excepted = dropExceptItems(
       kept.text,
+      (n) => !storedNames.has(n.toLowerCase()),
+   );
+   if (excepted === undefined) return undefined;
+   const renames = inverseRenameBlocks(
+      excepted.text,
       new Set(stored.map((c) => c.column)),
    );
    if (renames === undefined) return undefined;
-   let text = kept.text;
-   if (options.joinRecords) {
-      const records = parentJoinRecords(parent);
-      for (const j of records) {
-         const dropped = dropJoinDefinition(text, j.join);
-         if (dropped === undefined) return undefined;
-         text = dropped;
-      }
-      if (records.length > 0) {
-         const opened = intoFirstExtend(
-            text,
-            inlinedJoinStatements(
-               records,
-               inlinedJoinRenames(
-                  records,
-                  parent.columns.map((c) => c.column),
-               ),
-               true,
-            ),
-         );
-         if (opened === undefined) return undefined;
-         text = opened;
-      }
+   let text = excepted.text;
+   for (const join of options.dropJoinManys ?? []) {
+      const dropped = dropJoinDefinition(text, join, "join_many");
+      if (dropped === undefined) return undefined;
+      text = dropped;
    }
-   const base = identifier(parent.buildSourceName);
+   const base = options.base ?? identifier(parent.buildSourceName);
    return `${name} is ${base}${renames}${text ? ` ${text}` : ""}`;
-}
-
-/**
- * The join_ones a parent's table stores inline (`inline=`), each with its
- * stored columns and the join's modifier, as {@link inlinedJoinStatements}
- * writes their records. A pair table's join_many is not one: its table is
- * a row per pair, never chained on as the parent's rows.
- */
-function parentJoinRecords(parent: MaterializePlan): InlinedJoinText[] {
-   const out: InlinedJoinText[] = [];
-   for (const join of parent.inline ?? []) {
-      if (join === parent.pair?.join) continue;
-      const columns = parent.columns.filter((c) => c.join === join);
-      if (columns.length === 0) continue;
-      const access = columns[0].access;
-      out.push({
-         join,
-         columns: columns.map((c) => ({ name: c.dimension, column: c.column })),
-         ...(access ? { access } : {}),
-      });
-   }
-   return out;
 }

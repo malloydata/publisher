@@ -8,7 +8,7 @@ import {
    getLlmSettings,
    parseRetrievalConfig,
 } from "../config";
-import { getEgressPreset, setRetrievalConfig } from "./config";
+import { setRetrievalConfig } from "./config";
 import {
    _clearEmbeddingProviderForTests,
    embeddingConfigured,
@@ -114,7 +114,7 @@ describe("retrieval.llm validation", () => {
             llm: { provider: "ollama", model: "m", maxCalls: 5 },
          }),
       ).toThrow(
-         "Invalid retrieval.llm: unknown key 'maxCalls'. Valid keys: provider, model, baseUrl, projectId, location, timeoutMs, concurrency, maxCallsPerSync, maxCallsPerRequest, apiKey",
+         "Invalid retrieval.llm: unknown key 'maxCalls'. Valid keys: provider, model, baseUrl, projectId, location, timeoutMs, concurrency, maxCallsPerSync, maxCallsPerRequest, credentialFile, apiKey",
       );
    });
 
@@ -135,7 +135,7 @@ describe("retrieval.llm validation", () => {
    });
 });
 
-describe("retrieval.embedding and retrieval.egress validation", () => {
+describe("retrieval.embedding validation, and the retired blocks", () => {
    it("accepts provider, model, dimensions and both prefixes", () => {
       expect(
          parseRetrievalConfig({
@@ -154,6 +154,27 @@ describe("retrieval.embedding and retrieval.egress validation", () => {
          queryPrefix: "search_query: ",
          documentPrefix: "search_document: ",
       });
+   });
+
+   it("timeoutMs is optional and must be a positive integer", () => {
+      const embedding = { provider: "ollama", model: "bge-m3" };
+      expect(
+         parseRetrievalConfig({ embedding })?.embedding?.timeoutMs,
+      ).toBeUndefined();
+      expect(
+         parseRetrievalConfig({
+            embedding: { ...embedding, timeoutMs: "120000" },
+         })?.embedding?.timeoutMs,
+      ).toBe(120_000);
+      for (const bad of [0, -1, 2.5, "soon"]) {
+         expect(() =>
+            parseRetrievalConfig({
+               embedding: { ...embedding, timeoutMs: bad },
+            }),
+         ).toThrow(
+            `Invalid retrieval.embedding.timeoutMs: expected a positive integer, got ${JSON.stringify(bad)}.`,
+         );
+      }
    });
 
    it("prefixes default to empty strings", () => {
@@ -182,26 +203,26 @@ describe("retrieval.embedding and retrieval.egress validation", () => {
       ).not.toThrow();
    });
 
-   it("egress preset is default or full", () => {
+   it("a retired indexing or egress block, whatever it says, loads and is not read", () => {
+      // The settings layer warns about the retired key (settings.spec.ts).
+      for (const retired of [
+         { egress: { preset: "full" } },
+         { egress: { preset: "wide", code: true } },
+         { egress: null },
+         { indexing: { maxEntities: 20000 } },
+         { indexing: { maxEntities: "lots" } },
+         { indexing: 5 },
+      ]) {
+         expect(parseRetrievalConfig(retired)).toEqual({});
+      }
       expect(
-         parseRetrievalConfig({ egress: { preset: "full" } })?.egress,
-      ).toEqual({ preset: "full" });
-      expect(() =>
-         parseRetrievalConfig({ egress: { preset: "wide" } }),
-      ).toThrow(
-         'Invalid retrieval.egress.preset: expected one of default, full, got "wide". Fix:',
-      );
-      expect(() =>
-         parseRetrievalConfig({ egress: { preset: "full", code: true } }),
-      ).toThrow("unknown key 'code'. Valid keys: preset");
-   });
-
-   it("egress defaults to default", () => {
-      setRetrievalConfig(undefined);
-      expect(getEgressPreset()).toBe("default");
-      setRetrievalConfig({ egress: { preset: "full" } });
-      expect(getEgressPreset()).toBe("full");
-      setRetrievalConfig(undefined);
+         parseRetrievalConfig({
+            indexing: { maxEntities: 20000 },
+            embedding: { dimensions: 512 },
+         }),
+      ).toEqual({
+         embedding: { dimensions: 512, queryPrefix: "", documentPrefix: "" },
+      });
    });
 });
 

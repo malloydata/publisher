@@ -4,10 +4,13 @@ import {
    createCloudStorageClient,
    parseS3Endpoint,
    resolveCloudStorageCredentials,
+   DEFAULT_AZURE_CREDENTIAL_CHAIN,
    DEFAULT_S3_CREDENTIAL_CHAIN,
    s3ConnectionToCredentials,
+   validateAzureStorageShape,
    validateS3ProviderShape,
 } from "./gcs_s3_utils";
+import { BadRequestError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
 
 // The SDK's default chain reads the environment first, so seeding it keeps these
@@ -277,5 +280,173 @@ describe("S3_CREDENTIAL_CHAIN_POLICY", () => {
       expect(() => validateS3ProviderShape(chainConn(), "c")).toThrow(
          'allow.s3CredentialChain from S3_CREDENTIAL_CHAIN_POLICY: expected one of "any", "destinations-only" or "off", got "destinations_only"',
       );
+   });
+});
+
+describe("validateS3ProviderShape's refusals are 400s", () => {
+   it.each([
+      ["a provider that is not one of the list", { provider: "nope" }],
+      ["a chain that is not a string", { chain: 1 }],
+      ["a chain under key-based auth", { chain: "env" }],
+      [
+         "static keys beside credential_chain",
+         { provider: "credential_chain", accessKeyId: "AK" },
+      ],
+   ])("answers %s as a BadRequestError", (_label, s3) => {
+      installEnv({});
+      expect(() => validateS3ProviderShape(s3 as never, "c")).toThrow(
+         BadRequestError,
+      );
+   });
+
+   it("answers a policy refusal of credential_chain as a BadRequestError", () => {
+      installEnv({ S3_CREDENTIAL_CHAIN_POLICY: "off" });
+      expect(() =>
+         validateS3ProviderShape(
+            { provider: "credential_chain" } as never,
+            "c",
+         ),
+      ).toThrow(BadRequestError);
+   });
+});
+
+describe("Azure storage for a DuckLake catalog", () => {
+   const chainConn = (extra: Record<string, unknown> = {}) =>
+      ({
+         provider: "credential_chain",
+         accountName: "credibledevlake",
+         ...extra,
+      }) as never;
+   const resolve = (
+      azureStorageConnection: unknown,
+      origin?: "connection" | "storage-destination",
+   ) =>
+      resolveCloudStorageCredentials(
+         {
+            name: "lake_storage",
+            type: "azure_storage",
+            azureStorageConnection: azureStorageConnection as never,
+         },
+         origin,
+      );
+
+   it("resolves a credential chain to the account and chain, with no secret", () => {
+      installEnv({});
+      expect(resolve(chainConn({ chain: "workload_identity" }))).toEqual({
+         type: "azure",
+         accessKeyId: "",
+         secretAccessKey: "",
+         provider: "credential_chain",
+         chain: "workload_identity",
+         accountName: "credibledevlake",
+         tenantId: undefined,
+         clientId: undefined,
+         clientSecret: undefined,
+      });
+   });
+
+   it("defaults to a chain that reaches an AKS pod's workload identity, and neither a workstation sign-in nor a managed identity", () => {
+      const sources = DEFAULT_AZURE_CREDENTIAL_CHAIN.split(";");
+      expect(sources).toContain("workload_identity");
+      expect(sources).not.toContain("cli");
+      expect(sources).not.toContain("default");
+      // On a host without one, DuckDB waits about five minutes for this link
+      // to fail, on every read.
+      expect(sources).not.toContain("managed_identity");
+   });
+
+   it("needs a service principal's three fields", () => {
+      installEnv({});
+      expect(() =>
+         resolve({
+            provider: "service_principal",
+            accountName: "acct",
+            tenantId: "t",
+            clientId: "c",
+         }),
+      ).toThrow(/tenantId, clientId and clientSecret are required/);
+      expect(
+         resolve({
+            provider: "service_principal",
+            accountName: "acct",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "s",
+         }).clientSecret,
+      ).toBe("s");
+   });
+
+   it.each([
+      ["no provider", { accountName: "acct" }],
+      ["no account", { provider: "credential_chain" }],
+      [
+         "an account name Azure refuses",
+         { provider: "credential_chain", accountName: "Credible-Dev" },
+      ],
+   ])(
+      "loads %s, and refuses it as a BadRequestError when the storage is used",
+      (_label, azure) => {
+         installEnv({});
+         // An environment loads its connections through the shape check, so a
+         // throw there would fail every connection in it.
+         expect(() =>
+            validateAzureStorageShape(azure as never, "c"),
+         ).not.toThrow();
+         expect(() => resolve(azure)).toThrow(BadRequestError);
+      },
+   );
+
+   it.each([
+      ["an unknown provider", { provider: "sas_token", accountName: "acct" }],
+      [
+         "a chain source DuckDB does not take",
+         {
+            provider: "credential_chain",
+            accountName: "acct",
+            chain: "env;msi",
+         },
+      ],
+      [
+         "a chain under a service principal",
+         {
+            provider: "service_principal",
+            accountName: "acct",
+            chain: "cli",
+         },
+      ],
+      [
+         "a secret beside the credential chain",
+         {
+            provider: "credential_chain",
+            accountName: "acct",
+            clientSecret: "s",
+         },
+      ],
+   ])("answers %s as a BadRequestError", (_label, azure) => {
+      installEnv({});
+      expect(() => validateAzureStorageShape(azure as never, "c")).toThrow(
+         BadRequestError,
+      );
+   });
+
+   it("gates the credential chain by allow.azureCredentialChain, as S3's by its policy", () => {
+      installEnv({});
+      expect(() => validateAzureStorageShape(chainConn(), "c")).not.toThrow();
+      installEnv({
+         PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "destinations-only",
+      });
+      expect(() => validateAzureStorageShape(chainConn(), "c")).toThrow(
+         /not permitted.*destinations-only/s,
+      );
+      expect(() =>
+         validateAzureStorageShape(chainConn(), "c", "storage-destination"),
+      ).not.toThrow();
+      installEnv({ PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "off" });
+      expect(() =>
+         validateAzureStorageShape(chainConn(), "c", "storage-destination"),
+      ).toThrow(/not permitted/);
+      // The S3 policy does not govern Azure.
+      installEnv({ S3_CREDENTIAL_CHAIN_POLICY: "off" });
+      expect(() => validateAzureStorageShape(chainConn(), "c")).not.toThrow();
    });
 });

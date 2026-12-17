@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for flip_table's gates: the retriever pair, the stable near_match
-list, and the calibration block a band has to be quoted against."""
+"""Tests for flip_table's gates: the retriever pair and the calibration
+block a band has to be quoted against."""
 import contextlib
 import io
 import json
@@ -15,7 +15,8 @@ import flip_table as ft  # noqa: E402
 
 
 def write_run(root: pathlib.Path, name: str, scores: dict[str, str],
-              **cfg) -> pathlib.Path:
+              revisions: dict[str, int] | None = None,
+              shas: dict[str, str] | None = None, **cfg) -> pathlib.Path:
     d = root / name
     d.mkdir(parents=True)
     base = {"runId": name, "target": "publisher", "answererModel": "sonnet",
@@ -25,12 +26,14 @@ def write_run(root: pathlib.Path, name: str, scores: dict[str, str],
     base.update(cfg)
     (d / "run.json").write_text(json.dumps(base))
     lines = [json.dumps({"kind": "score", "qid": q, "sample": None,
-                         "phase": "baseline", "verdict": v, "reason": ""})
+                         "phase": "baseline", "verdict": v, "reason": "",
+                         "golden_revision": (revisions or {}).get(q)})
              for q, v in scores.items()]
     lines += [json.dumps({"kind": "attempt", "qid": q, "sample": None,
                           "phase": "baseline", "cost_usd": 0.1,
                           "submitted": True, "final_query": "run: x",
-                          "answer_text": "a", "transcriptPath": "t"})
+                          "answer_text": "a", "transcriptPath": "t",
+                          "question_sha": (shas or {}).get(q)})
               for q in scores]
     (d / "events.jsonl").write_text("\n".join(lines) + "\n")
     return d
@@ -107,6 +110,37 @@ class Gate(unittest.TestCase):
                                            "a", "b", True), 0)
 
 
+class RetrievalPinsGate(unittest.TestCase):
+    PINS = {"retrievalModel": "e@512", "retrievalJudgeModel": "openai/m",
+            "target": "local"}
+
+    def gate(self, a, b, allow=False):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ft.retrieval_pins_gate(a, b, "a", "b", allow)
+
+    def test_the_same_retriever_passes(self):
+        self.assertEqual(self.gate(self.PINS, dict(self.PINS)), 0)
+
+    def test_a_difference_in_any_pin_is_refused(self):
+        for key, other in (("retrievalModel", "e@256"),
+                           ("retrievalJudgeModel", "off"),
+                           ("target", "platform")):
+            with self.subTest(key=key):
+                self.assertEqual(
+                    self.gate(self.PINS, {**self.PINS, key: other}), 2)
+
+    def test_a_run_whose_calls_disagreed_is_refused_even_against_itself(self):
+        mixed = {**self.PINS, "retrievalModel": ["e@256", "e@512"]}
+        self.assertEqual(self.gate(mixed, dict(mixed)), 2)
+
+    def test_an_unrecorded_pin_is_reported_not_refused(self):
+        self.assertEqual(self.gate({}, self.PINS), 0)
+
+    def test_override_reports_instead_of_failing(self):
+        self.assertEqual(
+            self.gate(self.PINS, {**self.PINS, "target": "platform"}, True), 0)
+
+
 class Main(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -128,10 +162,50 @@ class Main(unittest.TestCase):
         b = write_run(self.tmp, "aa-2", s)
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 0)
 
+    def test_two_query_replays_set_aside_a_query_whose_data_moved_as_the_replay_does(self):
+        from query_replay_test import result
+
+        def replay(name, rows, counts, compare=None):
+            d = self.tmp / name
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "latencyBand": 0.2}))
+            (d / "results.jsonl").write_text("".join(json.dumps({"served_from": ["none"], **r}) + "\n" for r in rows))
+            (d / "summary.json").write_text(json.dumps({"source_rows": counts,
+                                                         **({"compare": compare} if compare else {})}))
+            return d
+        a = replay("p-1", [result("q1", 100, "s1", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 500, "users": 9})
+        b = replay("p-2", [result("q1", 100, "s2", source="orders"), result("q2", 100, "s1", source="users")],
+                   {"orders": 520, "users": 9})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(b))
+        # orders moved, so q1's other rows are set aside, not a changed answer.
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("source's data moved between the two replays", out.getvalue())
+        # A replay compared with this one as it ran: its recorded comparison is the one shown.
+        c = replay("p-3", [], {}, compare={"baseline": "p-1", "compared": 0, "rows_changed": [], "broke": [],
+                                           "unstable": [], "query_changed": [], "faster": [], "slower": [],
+                                           "within_band": 0, "band": 0.2, "min_delta_ms": 10.0,
+                                           "blocked": True})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main("--a", str(a), "--b", str(c))
+        self.assertEqual(rc, 1)
+        self.assertIn("the comparison recorded when the newer replay ran", out.getvalue())
+
     def test_a_retrieval_mismatch_exits_two(self):
         s = {"q1": "match"}
         a = write_run(self.tmp, "r-1", s)
         b = write_run(self.tmp, "r-2", s, retrievalMode="lexical")
+        self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 2)
+
+    def test_a_retrieval_model_mismatch_exits_two(self):
+        s = {"q1": "match"}
+        a = write_run(self.tmp, "m-1", s, retrievalModel="e@512",
+                      retrievalJudgeModel="off")
+        b = write_run(self.tmp, "m-2", s, retrievalModel="e@256",
+                      retrievalJudgeModel="off")
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 2)
 
     def test_case_set_mismatch_still_exits_one(self):
@@ -140,24 +214,95 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 1)
 
 
+class Slice(unittest.TestCase):
+    """A targeted run compared against the same cases of a stored full run."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        self.set.mkdir()
+        cases = [{"qid": "q1", "tags": ["join"]}, {"qid": "q2", "tags": ["join"]},
+                 {"qid": "q3", "tags": ["time"]}]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        (self.set / "slices.json").write_text('{"joins": {"tags": ["join"]}}')
+        self.full = write_run(self.tmp, "full", {"q1": "no_match", "q2": "match", "q3": "match"})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_main(self, *args: str) -> tuple[int, str]:
+        argv, out = sys.argv, io.StringIO()
+        sys.argv = ["flip_table.py", *args]
+        try:
+            with contextlib.redirect_stdout(out):
+                return ft.main(), out.getvalue()
+        finally:
+            sys.argv = argv
+
+    def test_without_a_slice_a_subset_run_is_refused(self):
+        part = write_run(self.tmp, "part", {"q1": "match", "q2": "match"})
+        self.assertEqual(self.run_main("--a", str(self.full), "--b", str(part))[0], 1)
+
+    def test_a_slice_limits_both_runs_to_its_cases(self):
+        part = write_run(self.tmp, "part", {"q1": "match", "q2": "match"})
+        code, out = self.run_main("--a", str(self.full), "--b", str(part),
+                                  "--set", str(self.set), "--slice", "joins")
+        self.assertEqual(code, 0)
+        self.assertIn("limited to joins: 2 case(s)", out)
+        self.assertIn("2 cases, 2 scored in both", out)
+        self.assertIn("flipped                  1", out)
+
+    def test_a_run_missing_part_of_the_slice_is_refused(self):
+        part = write_run(self.tmp, "part", {"q1": "match"})
+        code, out = self.run_main("--a", str(self.full), "--b", str(part),
+                                  "--set", str(self.set), "--tag", "join")
+        self.assertEqual(code, 1)
+        self.assertIn("part: q2", out)
+
+    def test_a_slice_needs_the_set(self):
+        self.assertEqual(self.run_main("--a", str(self.full), "--b", str(self.full),
+                                       "--slice", "joins")[0], 2)
+
+    def test_a_case_whose_key_moved_is_set_aside_not_flipped(self):
+        a = write_run(self.tmp, "ra", {"q1": "no_match", "q2": "match"},
+                      revisions={"q1": 1, "q2": 1}, shas={"q1": "x", "q2": "y"})
+        b = write_run(self.tmp, "rb", {"q1": "match", "q2": "match"},
+                      revisions={"q1": 2, "q2": 1}, shas={"q1": "x", "q2": "y"})
+        code, out = self.run_main("--a", str(a), "--b", str(b))
+        self.assertEqual(code, 0)
+        self.assertIn("q1: golden revision 1 -> 2", out)
+        self.assertIn("1 cases, 1 scored in both", out)
+        self.assertIn("flipped                  0", out)
+
+    def test_a_slice_band_says_it_is_only_for_that_slice(self):
+        part = write_run(self.tmp, "part", {"q1": "match", "q2": "match"})
+        _, out = self.run_main("--a", str(self.full), "--b", str(part), "--set", str(self.set),
+                               "--slice", "joins", "--calibration")
+        self.assertIn("Slice: `joins`, 2 cases. Quote this band only for runs of this same slice", out)
+
+    def test_an_unrecorded_field_is_not_a_difference(self):
+        self.assertEqual(ft.incomparable({"q": {"question_sha": "x", "golden_revision": None}},
+                                         {"q": {"question_sha": None, "golden_revision": 3}}), {})
+        self.assertEqual(ft.incomparable({"q": {"question_sha": "x"}}, {"q": {"question_sha": "z"}}),
+                         {"q": "question x -> z"})
+
+
 class Calibration(unittest.TestCase):
     def test_block_names_every_pin_and_the_flip_count(self):
         cfg = {"datasetVersion": 13, "judgeVersion": 4, "rubricSha": "abc",
                "answererModel": "sonnet", "judgeModel": "sonnet",
                "answererManifest": "analysis-plugin", "datasetSha": "d1",
                "retrievalMode": "semantic"}
-        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2,
-                                     ["q9"])
+        block = ft.calibration_block(cfg, cfg, "aa-1", "aa-2", 45, 46, 47, 2)
         for pin in ft.COMPARABLE:
             self.assertIn(pin, block)
         self.assertIn("Flips: 2", block)
         self.assertIn("47 cases", block)
-        self.assertIn("q9", block)
 
     def test_a_differing_pin_shows_both_values(self):
         block = ft.calibration_block({"judgeModel": "sonnet"},
                                      {"judgeModel": "opus"},
-                                     "a", "b", 1, 1, 1, 0, [])
+                                     "a", "b", 1, 1, 1, 0)
         self.assertIn("sonnet / opus", block)
 
 
@@ -217,6 +362,25 @@ class CompletenessNote(unittest.TestCase):
         # The caveat that is actually true: the dropped cases are the long ones.
         self.assertIn("BECAUSE it ran long", body)
 
+    def test_a_failed_answer_is_named_as_failed(self):
+        # The third void (measure_rules.voided_in_run), not "unscored".
+        A = self.verdicts(q1=("match", True), q2=(None, None))
+        B = self.verdicts(q1=("match", True), q2=("no_match", False))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ft.completeness_note({"failed": ["q2"]}, {}, "arm-a", "arm-b", A, B)
+        self.assertIn("(1 failed): q2", out.getvalue())
+
+    def test_an_unsure_answer_is_named_and_not_blamed_on_truncation(self):
+        A = self.verdicts(q1=("match", True), q2=("needs_human", None))
+        B = self.verdicts(q1=("match", True), q2=("match", True))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ft.completeness_note({}, {}, "arm-a", "arm-b", A, B)
+        body = out.getvalue()
+        self.assertIn("(1 needs_human): q2", body)
+        self.assertNotIn("truncates", body)
+
     def test_the_answerer_model_is_already_a_pin(self):
         # Not this note's job, and worth pinning so nobody adds a second
         # mechanism: an arm on one model against another is already reported
@@ -226,8 +390,8 @@ class CompletenessNote(unittest.TestCase):
 
 
 class Outcome(unittest.TestCase):
-    def test_near_match_is_neither(self):
-        self.assertEqual(ft.outcome("near_match"), "neither")
+    def test_unsure_is_neither(self):
+        self.assertEqual(ft.outcome("needs_human"), "neither")
 
     def test_an_unknown_verdict_is_never_a_fail(self):
         self.assertEqual(ft.outcome("invented"), "neither")
@@ -237,23 +401,23 @@ class CountsTowardScore(unittest.TestCase):
 
     `run_baseline.py` dropped a `verified_wrong` golden before counting and
     `eval_run.malloy` did not, while the package's own doc comment on
-    `gold_status` said it did. On a real 13-case run with one such golden the
+    `judge_doubt` said it did. On a real 13-case run with one such golden the
     printed rate read 91.67% and the notebook's `pass_rate` read 92.31%, off
     the same rows, with nothing to say which was right.
     """
 
     def test_a_verified_wrong_golden_leaves_the_aggregates(self):
-        self.assertFalse(ft.counts_toward_score("verified_wrong"))
+        self.assertFalse(ft.counts({"judge_doubt": "verified_wrong"}))
 
     def test_every_other_status_counts(self):
         for s in ("verified", "verified_benign", "suspect", "provisional",
                   "ambiguous", "invalid"):
             with self.subTest(status=s):
-                self.assertTrue(ft.counts_toward_score(s))
+                self.assertTrue(ft.counts({"judge_doubt": s}))
 
     def test_an_absent_status_counts(self):
-        # A run predating gold_status must not silently lose every case.
-        self.assertTrue(ft.counts_toward_score(None))
+        # A run predating judge_doubt must not silently lose every case.
+        self.assertTrue(ft.counts({"judge_doubt": None}))
 
     def test_run_baseline_reads_this_rule_rather_than_restating_it(self):
         src = (pathlib.Path(__file__).resolve().parent
@@ -262,23 +426,23 @@ class CountsTowardScore(unittest.TestCase):
         # test in that file is a different question -- whether a case is
         # scorable at all, from the golden's own status, before an attempt --
         # and is correctly separate.
-        self.assertIn('counts_toward_score(v.get("gold_status"))', src)
-        self.assertNotIn('v.get("gold_status") == "verified_wrong"', src)
+        # Now score_rules.tally, which reads score_rules.counts.
+        self.assertIn("score_rules.tally(", src)
+        self.assertNotIn('v.get("judge_doubt") == "verified_wrong"', src)
 
     def test_the_flattener_writes_it_as_a_column(self):
         src = (pathlib.Path(__file__).resolve().parent
                / "build_run_package.py").read_text()
-        self.assertIn('"counts": counts_toward_score(', src)
+        self.assertIn('"counts": counts(s)', src)
         self.assertIn('"counts", "reason"', src)
 
     def test_the_malloy_measures_filter_on_that_column(self):
         malloy = (pathlib.Path(__file__).resolve().parent.parent
-                  / "templates" / "eval-run-package" / "eval_run.malloy").read_text()
-        for m in ("confident_count", "passed", "failed", "near_matches",
-                  "needs_human"):
+                  / "templates" / "eval-run-package" / "eval_run.malloy.tmpl").read_text()
+        for m in ("confident_count", "passed", "failed", "needs_human"):
             line = next(l for l in malloy.splitlines()
                         if l.strip().startswith(f"{m} is count()"))
-            self.assertIn("counts = 'true'", line, f"{m} does not exclude it")
+            self.assertIn("counts::string = 'true'", line, f"{m} does not exclude it")
         # Written as a string because flatten() serialises a bool that way.
         self.assertIn("public: counts", malloy)
 
@@ -347,3 +511,31 @@ class DisagreementSet(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PinReport(unittest.TestCase):
+    def test_a_model_edit_with_its_version_bump_is_one_change(self):
+        a = {"modelGitSha": "aaa", "packageVersion": {"baseVersion": "1.0.0"}}
+        b = {"modelGitSha": "bbb", "packageVersion": {"baseVersion": "1.1.0"}}
+        text = "\n".join(ft.pin_report(a, b))
+        self.assertIn("Only the model changed", text)
+        self.assertNotIn("More than one", text)
+
+    def test_one_other_pin_is_named(self):
+        text = "\n".join(ft.pin_report({"judgeModel": "sonnet"}, {"judgeModel": "opus"}))
+        self.assertIn("Only judgeModel changed", text)
+
+    def test_the_model_and_another_pin_together_cannot_be_attributed(self):
+        text = "\n".join(ft.pin_report({"modelGitSha": "a", "judgeModel": "sonnet"},
+                                        {"modelGitSha": "b", "judgeModel": "opus"}))
+        self.assertIn("More than one thing changed", text)
+
+    def test_a_set_edit_is_compared_case_by_case_not_a_second_change(self):
+        text = "\n".join(ft.pin_report({"modelGitSha": "a", "datasetSha": "s1"},
+                                        {"modelGitSha": "b", "datasetSha": "s2"}))
+        self.assertIn("Only the model changed", text)
+        self.assertIn("set aside", text)
+        self.assertNotIn("More than one", text)
+
+    def test_identical_arms_say_nothing(self):
+        self.assertEqual(ft.pin_report({"modelGitSha": "a"}, {"modelGitSha": "a"}), [])

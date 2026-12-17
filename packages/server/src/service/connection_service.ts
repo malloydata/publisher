@@ -1,11 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertEnvironmentWritable } from "./logs/builtin_environment";
 import { components } from "../api";
-import { ConnectionNotFoundError, FrozenConfigError } from "../errors";
+import { ConnectionNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { mergeConnectionUpdate } from "./connection_public_view";
+import { refuseListedDestinationSchema } from "./destination_overlap";
+import { connectionDialectOf } from "./dialects";
+import type {
+   ConnectionRecord,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
 import type { ConnectionAdmin } from "./environment_ports";
 import { parseEnvironmentName } from "./identity";
 
@@ -19,8 +26,9 @@ type ConnectionUpdateEnvironment = {
       afterPreviousRelease?: ReleaseCallback,
    ) => void;
    deleteConnection?: (connectionName: string) => Promise<void>;
-   deleteDuckDBConnection?: (connectionName: string) => Promise<void>;
-   deleteDuckLakeConnection?: (connectionName: string) => Promise<void>;
+   retireDuckDBConnectionFile?: (
+      connectionName: string,
+   ) => Promise<ReleaseCallback>;
 };
 
 async function runEnvironmentConnectionUpdate<T>(
@@ -45,23 +53,19 @@ function updateEnvironmentConnections(
    );
 }
 
-function buildDeletedConnectionCleanup(
+/**
+ * Retire a deleted connection's local file now, under the connection lock, by
+ * the type's own method when the environment has it; returns what removes the
+ * retired file once the previous generation's connections are released.
+ */
+async function retireDeletedConnectionFile(
    environment: ConnectionUpdateEnvironment,
    deletedConnection: ApiConnection,
    connectionName: string,
-): ReleaseCallback | undefined {
-   if (
-      deletedConnection.type === "duckdb" &&
-      typeof environment.deleteDuckDBConnection === "function"
-   ) {
-      return () => environment.deleteDuckDBConnection!(connectionName);
-   }
-
-   if (
-      deletedConnection.type === "ducklake" &&
-      typeof environment.deleteDuckLakeConnection === "function"
-   ) {
-      return () => environment.deleteDuckLakeConnection!(connectionName);
+): Promise<ReleaseCallback | undefined> {
+   const retire = connectionDialectOf(deletedConnection.type)?.fileCleanup;
+   if (retire !== undefined && typeof environment[retire] === "function") {
+      return environment[retire]!(connectionName);
    }
 
    return undefined;
@@ -74,85 +78,113 @@ export class ConnectionService {
       this.environmentStore = environmentStore;
    }
 
-   public async getConnection(environmentName: string, connectionName: string) {
-      await this.environmentStore.finishedInitialization;
-
+   /**
+    * The loaded environment and its catalog row's id, from memory: a write of
+    * one connection reads no other resource's row. An environment not yet
+    * bound to its row (none that is served) is looked up by name.
+    */
+   private async environmentRow(environmentName: string) {
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
       const repository = this.environmentStore.storageManager.getRepository();
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-
-      if (!dbEnvironment) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
+      let environmentId = environment.catalogId?.() ?? null;
+      if (!environmentId) {
+         const row = await repository.getEnvironmentByName(environmentName);
+         if (!row) {
+            throw new Error(
+               `Environment "${environmentName}" not found in database`,
+            );
+         }
+         environmentId = row.id;
       }
+      return { environment, environmentId, repository };
+   }
 
-      const dbConnection = await repository.getConnectionByName(
-         dbEnvironment.id,
+   /** The connection's own row, or ConnectionNotFoundError. */
+   private async connectionRow(
+      repository: ResourceRepository,
+      environmentId: string,
+      environmentName: string,
+      connectionName: string,
+   ) {
+      const row = await repository.getConnectionByName(
+         environmentId,
          connectionName,
       );
-
-      if (!dbConnection) {
+      if (!row) {
          throw new ConnectionNotFoundError(
             `Connection "${connectionName}" not found in environment "${environmentName}"`,
          );
       }
-
-      return { dbEnvironment, dbConnection, repository };
+      return row;
    }
 
    public async addConnection(
       environmentName: string,
       connectionName: string,
-      connection: ApiConnection,
+      payload: ApiConnection,
    ): Promise<void> {
+      // Stored under the name the caller addressed (the controller refuses a
+      // body naming another).
+      const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "adding a connection",
+      );
 
       logger.info(
          `Adding connection "${connectionName}" to environment "${environmentName}"`,
       );
 
-      const repository = this.environmentStore.storageManager.getRepository();
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-
-      if (!dbEnvironment) {
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
-
-      const existingDbConn = await repository.getConnectionByName(
-         dbEnvironment.id,
-         connectionName!,
-      );
-
-      if (existingDbConn) {
-         throw new Error(
-            `Connection "${connectionName}" already exists in environment "${environmentName}".`,
-         );
-      }
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
+      const duplicate = new Error(
+         `Connection "${connectionName}" already exists in environment "${environmentName}".`,
       );
       await runEnvironmentConnectionUpdate(environment, async () => {
          const existingConnections = environment.listApiConnections();
+         // Checked under the lock, against what the environment holds; the
+         // row's unique key backs it up.
+         if (existingConnections.some((c) => c.name === connectionName)) {
+            throw duplicate;
+         }
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             [...existingConnections, connection],
             environment.metadata.location || "",
+            false,
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
-
-         await this.environmentStore.addConnection(
-            connection,
-            dbEnvironment.id,
-            repository,
-         );
+         await releasedOnFailure(nextMalloyConfig, async () => {
+            refuseListedDestinationSchema(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+            );
+            try {
+               await repository.createConnection({
+                  environmentId,
+                  name: connectionName,
+                  type: connection.type as ConnectionRecord["type"],
+                  config: connection,
+               });
+            } catch (err) {
+               if (
+                  this.environmentStore.storageManager
+                     .getCatalogDriver()
+                     .isUniqueViolation(err)
+               ) {
+                  throw duplicate;
+               }
+               throw err;
+            }
+         });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
@@ -169,22 +201,28 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "updating a connection",
+      );
 
       logger.info(
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
       );
 
-      const { dbEnvironment, dbConnection, repository } =
-         await this.getConnection(environmentName, connectionName);
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
-      );
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
       await runEnvironmentConnectionUpdate(environment, async () => {
+         // The stored row is read under the connection lock, so a
+         // concurrent update's change, stored since, is merged rather than
+         // overwritten with the row as it was before.
+         const dbConnection = await this.connectionRow(
+            repository,
+            environmentId,
+            environmentName,
+            connectionName,
+         );
          const existingConnections = environment.listApiConnections();
 
          // A caller cannot echo back a credential the response withheld, so an
@@ -210,13 +248,21 @@ export class ConnectionService {
             updatedConnections,
             environment.metadata.location || "",
             true,
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
-
-         await this.environmentStore.updateConnection(
-            updatedConnection,
-            dbEnvironment.id,
-            repository,
-         );
+         await releasedOnFailure(nextMalloyConfig, async () => {
+            refuseListedDestinationSchema(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+            );
+            await repository.updateConnection(dbConnection.id, {
+               type: updatedConnection.type as ConnectionRecord["type"],
+               config: updatedConnection,
+            });
+         });
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
@@ -232,22 +278,23 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
-      if (this.environmentStore.publisherConfigIsFrozen) {
-         throw new FrozenConfigError();
-      }
+      await assertEnvironmentWritable(
+         this.environmentStore,
+         environmentName,
+         "deleting a connection",
+      );
 
       logger.info(
          `Deleting connection "${connectionName}" from environment "${environmentName}"`,
       );
 
-      const { dbConnection, repository } = await this.getConnection(
+      const { environment, environmentId, repository } =
+         await this.environmentRow(environmentName);
+      const dbConnection = await this.connectionRow(
+         repository,
+         environmentId,
          environmentName,
          connectionName,
-      );
-
-      const environment = await this.environmentStore.getEnvironment(
-         parseEnvironmentName(environmentName),
-         false,
       );
       await runEnvironmentConnectionUpdate(environment, async () => {
          if (typeof environment.listApiConnections !== "function") {
@@ -272,15 +319,22 @@ export class ConnectionService {
          const nextMalloyConfig = buildEnvironmentMalloyConfig(
             updatedConnections,
             environment.metadata.location || "",
+            false,
+            {
+               destinations: environment.listStorageDestinations(),
+               environmentName: parseEnvironmentName(environmentName),
+            },
          );
+         await releasedOnFailure(nextMalloyConfig, () =>
+            repository.deleteConnection(dbConnection.id),
+         );
+         // Once the row is gone, so a failed delete leaves the file in place.
          const deleteConnectionFilesAfterRelease =
-            buildDeletedConnectionCleanup(
+            await retireDeletedConnectionFile(
                environment,
                deletedConnection,
                connectionName,
             );
-
-         await repository.deleteConnection(dbConnection.id);
 
          updateEnvironmentConnections(
             environment,
@@ -292,5 +346,22 @@ export class ConnectionService {
       logger.info(
          `Successfully deleted connection "${connectionName}" from environment "${environmentName}"`,
       );
+   }
+}
+
+/**
+ * Run the steps that adopt `config` (validation, persistence); when one
+ * fails the candidate is released, so its connections (registered with the
+ * session broker at build, a sessionLimit among them) leave with it.
+ */
+async function releasedOnFailure<T>(
+   config: { releaseConnections: () => Promise<void> },
+   steps: () => Promise<T>,
+): Promise<T> {
+   try {
+      return await steps();
+   } catch (error) {
+      await config.releaseConnections().catch(() => undefined);
+      throw error;
    }
 }

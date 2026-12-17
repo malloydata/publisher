@@ -1,0 +1,13 @@
+/* Copyright (c) Credible Data Inc. SPDX-License-Identifier: MIT */
+/* The season strip: the one filter every page shares, as buttons under the page's title. Colours are the kit's. */
+.seasons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0 6px; }
+.seasons__k { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-right: 6px; }
+.seasons__b { height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--rule); background: var(--paper); color: var(--body); font: 500 13px var(--sans); cursor: pointer; }
+.seasons__b:hover { background: var(--hover); color: var(--ink); }
+.seasons__b[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+.site-note { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+/* The figures row: every headline number the same size, wrapping on a phone. */
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 18px 24px; }
+.figs__one { display: flex; flex-direction: column; gap: 4px; border-left: 1px solid var(--rule); padding-left: 14px; }
+.figs__label { font-size: 13px; color: var(--muted); }
+.figs .figure { font-size: clamp(32px, 4vw, 48px); }

@@ -16,16 +16,17 @@
  * Pure: a reader that cannot place a declaration returns undefined.
  */
 
-import { identifier } from "../../malloy_text";
+import { ParseUtil } from "@malloydata/malloy-tag";
+import { identifier, stringLiteral } from "../../malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
-   isName,
    lexAll,
-   offsetOf,
+   noteEnd,
    statementHead,
    statementStarts,
    type Token,
-} from "./malloy_lexer";
+} from "../../malloy_lexer_core";
+import { isName, offsetOf } from "./malloy_lexer";
 
 /** A zero-based Malloy range, as a compiled source's `location.range` carries. */
 interface DeclarationRange {
@@ -156,7 +157,7 @@ const LIFTED_LABELS: ReadonlySet<string> = new Set(["private", "internal"]);
 
 /**
  * The edits that lift a source declaration's own access modifiers, so a query
- * over the source can select the fields they hide (P3: the build stores the
+ * over the source can select the fields they hide (the build stores the
  * source's private and internal fields). Offsets are into `declaration`.
  *
  * - A statement's label (`private dimension:`, `internal rename:`) is deleted.
@@ -269,7 +270,7 @@ export function rewriteDimensions(
    if (!tokens) return undefined;
    const dropped = new Set<string>();
    const rewritten = new Set<string>();
-   const cuts: { start: number; end: number; insert?: string }[] = [];
+   const cuts: TextEdit[] = [];
    // A block's statements are its depth-1 tokens; its closing brace is not one.
    const level = tokens.filter((t) => t.depth === 1 && t.kind !== "close");
    const closes = tokens.filter((t) => t.kind === "close" && t.depth === 0);
@@ -347,6 +348,7 @@ export function rewriteDimensions(
          cuts.push({
             start: from,
             end: defs[defs.length - 1].exprEnd as number,
+            insert: "",
          });
          continue;
       }
@@ -363,15 +365,12 @@ export function rewriteDimensions(
             continue;
          }
          const end = keptBefore ? exprEnd : (def.afterComma ?? exprEnd);
-         cuts.push({ start: anchor, end });
+         cuts.push({ start: anchor, end, insert: "" });
          anchor = end;
       }
    }
-   let out = text;
-   for (const c of cuts.sort((a, b) => b.start - a.start)) {
-      out = out.slice(0, c.start) + (c.insert ?? "") + out.slice(c.end);
-   }
-   return { text: out, dropped, rewritten };
+   const out = applyEdits(text, cuts);
+   return out === undefined ? undefined : { text: out, dropped, rewritten };
 }
 
 /**
@@ -510,37 +509,31 @@ export function inverseRenameBlocks(
 }
 
 /**
- * Where a model file's statements begin: past its leading model annotations
- * (`##` lines), blank lines and comments, so text inserted there separates no
- * statement from its own annotations (`#@ persist`, `#(authorize)`).
+ * Where a model file's statements begin, at the start of a line: past its
+ * leading model annotations (`##` notes, a `##|` block whole), blank lines
+ * and comments, so text inserted there separates no statement from its own
+ * annotations (`#@ persist`, `#(authorize)`) and lands in no note's body.
  */
 export function afterModelHeader(text: string): number {
-   const lines = text.split("\n");
-   let offset = 0;
-   for (const line of lines) {
+   let at = 0;
+   while (at < text.length) {
+      const eol = text.indexOf("\n", at);
+      const next = eol === -1 ? text.length : eol + 1;
+      const line = text.slice(at, next);
       const t = line.trim();
-      if (
-         t === "" ||
-         t.startsWith("##") ||
-         t.startsWith("--") ||
-         t.startsWith("//")
-      ) {
-         offset += line.length + 1;
+      if (t.startsWith("##")) {
+         const end = noteEnd(text, at + line.indexOf("#"));
+         if (end < 0) break;
+         at = end;
+         continue;
+      }
+      if (t === "" || t.startsWith("--") || t.startsWith("//")) {
+         at = next;
          continue;
       }
       break;
    }
-   return Math.min(offset, text.length);
-}
-
-/** The `##!` lines of an author file, in order, trimmed. */
-export function documentFlagLines(text: string): string[] {
-   // Block comments first, so a `##!` quoted inside one is not a flag.
-   return text
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("##!"));
+   return Math.min(at, text.length);
 }
 
 /** The statements of a source's blocks that define fields by name. */
@@ -617,9 +610,8 @@ export function hiddenIncludeNames(run: string): string[] | undefined {
  * In a run of `extend { … }` blocks, delete each `except:` item of a
  * top-level block's own statement that `removable` accepts, and an `except:`
  * statement left with no item. For a
- * stored table that never held an excluded column (a v1 `storage=` table
- * does not store one), `except: region` names nothing the re-rooted
- * source has, which Malloy refuses; with nothing to exclude, deleting it
+ * stored table that never held an excluded column, `except: region` names
+ * nothing the re-rooted source has, which Malloy refuses; with nothing to exclude, deleting it
  * leaves the surface as it was. An item whose name appears anywhere else in
  * the text (a field the text itself defines) is kept: it may hide something.
  * Returns the names it deleted, or undefined when the text does not lex.
@@ -768,4 +760,59 @@ export function termSpans(
       spans.push(span);
    }
    return { spans };
+}
+
+/**
+ * The edits that point each top-level `import` of `text` at another path:
+ * the path string of every `import` statement whose path `importOf` answers
+ * for, its path read with Malloy's string escapes. Undefined when the text
+ * does not lex, a path's escapes do not read, or an import that needs a
+ * rewrite is written with an escape, which is never guessed at.
+ */
+export function importRewrites(
+   text: string,
+   importOf: (written: string) => string | undefined,
+): TextEdit[] | undefined {
+   const tokens = lexAll(text);
+   if (!tokens) return undefined;
+   const edits: TextEdit[] = [];
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "import" || t.depth !== 0) continue;
+      // The path is the statement's first string at the top level: right
+      // after `import`, or after `{ … } from`.
+      let j = k + 1;
+      while (
+         j < tokens.length &&
+         !(tokens[j].depth === 0 && /^["']/.test(tokens[j].text))
+      ) {
+         if (tokens[j].depth === 0 && tokens[j].kind === "word") {
+            if (tokens[j].text !== "from") break;
+         }
+         j++;
+      }
+      const literal = tokens[j];
+      if (!literal || literal.depth !== 0 || !/^["']/.test(literal.text)) {
+         continue;
+      }
+      // The path as the compiler reads it, escapes and all
+      // (`"other\u002emalloy"` is `other.malloy`), so an import that needs
+      // no rewrite is left as written whatever it spells. One that does is
+      // refused when written with an escape: its rewrite is never guessed at.
+      let body: string;
+      try {
+         body = ParseUtil.parseString(literal.text, literal.text[0]);
+      } catch {
+         return undefined;
+      }
+      const to = importOf(body);
+      if (to === undefined) continue;
+      if (literal.text.includes("\\")) return undefined;
+      edits.push({
+         start: literal.start,
+         end: literal.end,
+         insert: stringLiteral(to),
+      });
+   }
+   return edits;
 }

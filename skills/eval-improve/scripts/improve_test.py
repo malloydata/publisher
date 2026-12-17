@@ -7,11 +7,16 @@ exited 2 every time and the acceptance check reported BLOCKED for every cluster
 that made an edit. These tests run the real verifier through the real command
 builder, so a missing required argument fails here rather than in a run."""
 import argparse
+import contextlib
+import io
+import json
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -30,9 +35,11 @@ class Invocation(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.set_dir = self.tmp / "set"
         self.set_dir.mkdir()
-        (self.set_dir / "cases.jsonl").write_text("")
+        (self.set_dir / "cases.jsonl").write_text(json.dumps({"qid": "q", "question": "?", "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
         self.art = self.tmp / "art"
         self.art.mkdir()
+        (self.tmp / "model").mkdir()
+        (self.tmp / "model" / "ecommerce.malloy").write_text("source: a is x\n")
         self.a = argparse.Namespace(
             set_dir=self.set_dir, server_root=None, model_dir=self.tmp / "model",
             environment="samples", package="ecommerce",
@@ -75,17 +82,44 @@ class Invocation(unittest.TestCase):
 
     def test_a_verifier_that_cannot_run_is_not_a_golden_failure(self):
         # Distinct signals: an unusable verifier says nothing about the goldens,
-        # and reporting it as a golden problem sends someone to settle a key
+        # and reporting it as a golden problem sends someone to settle a golden
         # that is fine.
         r = improve.verify_goldens(self.a, self.art, "a diff")
         if r.get("ran") is False:
             self.assertNotIn("clean", r)
             self.assertIn("why", r)
 
+    def test_a_set_with_no_golden_skips_the_audit_without_blocking(self):
+        # A speed set built from a workload: no case, so no golden.
+        (self.set_dir / "cases.jsonl").write_text("")
+        r = improve.verify_goldens(self.a, self.art, "a diff")
+        self.assertEqual((r["ran"], r.get("couldNotRun")), (False, None))
+        self.assertIn("holds no golden", r["why"])
+
     def test_no_diff_skips_the_audit(self):
         r = improve.verify_goldens(self.a, self.art, "   ")
         self.assertEqual(r["ran"], False)
         self.assertIn("no edit", r["why"])
+
+    def test_an_experiment_is_audited_against_the_configured_package_file(self):
+        # With --experiment, a.package is `<package>.<name>`, which no file is
+        # called; the lookup used to find nothing and drop --model.
+        self.a.experiment, self.a.model_package = "imp1", "ecommerce"
+        self.a.package = "ecommerce.imp1"
+        cmd = self.capture()
+        self.assertEqual(cmd[cmd.index("--model") + 1],
+                         str(self.tmp / "model" / "ecommerce.malloy"))
+
+    def test_with_no_model_found_the_audit_is_not_run_and_says_why(self):
+        # The verifier skips its model checks without --model and still exits
+        # 0, so running it here would report checks as clean that never ran.
+        (self.tmp / "model" / "ecommerce.malloy").unlink()
+        with mock.patch.object(improve.subprocess, "run") as run:
+            r = improve.verify_goldens(self.a, self.art, "a diff")
+        run.assert_not_called()
+        self.assertTrue(r["couldNotRun"])
+        self.assertNotIn("clean", r)
+        self.assertIn("stale-rubric and name checks", r["why"])
 
     def test_a_set_path_that_does_not_exist_returns_rather_than_crashes(self):
         # It used to run the verifier with cwd=set_dir, so a bad path raised
@@ -153,10 +187,12 @@ class NoTruthServerNamed(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.set_dir = self.tmp / "set"
         self.set_dir.mkdir()
-        (self.set_dir / "cases.jsonl").write_text("")
+        (self.set_dir / "cases.jsonl").write_text(json.dumps({"qid": "q", "question": "?", "golden": {"kind": "scalar", "value": {"n": 1}}}) + "\n")
         (self.set_dir / "set.json").write_text('{"truthPackage": "t"}')
         self.art = self.tmp / "art"
         self.art.mkdir()
+        (self.tmp / "model").mkdir()
+        (self.tmp / "model" / "ecommerce.malloy").write_text("source: a is x\n")
         self.a = argparse.Namespace(
             set_dir=self.set_dir, server_root=None, model_dir=self.tmp / "model",
             environment="samples", package="ecommerce", truth_publisher=None)
@@ -297,7 +333,7 @@ class ServedVersion(unittest.TestCase):
 
 class ClusterMembers(unittest.TestCase):
     """The improver sees each case's key. A rows golden kept in
-    `golden.path` used to reach it as no key at all."""
+    `golden.path` used to reach it as no golden at all."""
 
     def test_a_path_held_golden_reaches_the_improver_as_its_rows(self):
         set_dir = pathlib.Path(tempfile.mkdtemp())
@@ -409,6 +445,431 @@ class ReloadReceipt(unittest.TestCase):
         self.assertIn("reload failed (HTTP 400)", out)
         self.assertIn("bad.malloy: refused", out)
         self.assertNotIn("stale", out)
+
+
+class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
+    """One cluster, with the agent faked as a function that edits the model."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.model = self.root / "model"
+        self.model.mkdir()
+        (self.model / "m.malloy").write_text("source: orders is t extend {\n  measure: n is count()\n}\n")
+        for cmd in (["init", "-q"], ["add", "."],
+                    ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]):
+            subprocess.run(["git", *cmd], cwd=self.model, check=True, capture_output=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        self.cases = {"q1": {"qid": "q1", "question": "net sales?",
+                             "golden": {"kind": "value", "value": 464861.37}}}
+        self.prompt = None
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True):
+        def agent(prompt, **kw):
+            self.prompt = prompt
+            self.helper = (self.model / improve.SYNC_HELPER).read_text()
+            f = self.model / "m.malloy"
+            f.write_text(f.read_text().replace("  measure: n", added + "\n  measure: n"))
+            return types.SimpleNamespace(text="done", json={"edit": "doc", "editKind": "describe", **(reply or {})},
+                                         cost_usd=0.1, wall_seconds=1, attempts=1, error=None)
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=watch, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=list(prior), experiment=experiment, run=run)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            return improve.improve_cluster(issue or {"issue_id": "r:c1", "qids": ["q1"]},
+                                           self.cases, a, self.root / "run" / "artifacts")
+
+    def test_the_case_file_it_is_handed_holds_no_held_out_golden(self):
+        # Before: the prompt named the set's own cases.jsonl, which in a set
+        # that was never sealed holds every holdout and test golden.
+        lines = [{"qid": "q1", "split": "dev", "question": "net sales?",
+                  "golden": {"kind": "value", "value": 464861.37, "rubric": "WORKING RUBRIC"}},
+                 {"qid": "h1", "split": "holdout", "question": "Held?", "tags": ["x"],
+                  "golden": {"kind": "value", "value": 731942, "rubric": "SECRET RUBRIC"},
+                  "goldenRevision": 2},
+                 {"qid": "t1", "split": "test", "question": "Test?",
+                  "golden": {"kind": "value", "value": 987654}}]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        seen = {}
+
+        def agent(prompt, **kw):
+            path = pathlib.Path(prompt.split("is in ", 1)[1].split()[0].rstrip(".,:"))
+            seen["file"], seen["text"], seen["add_dirs"] = path, path.read_text(), list(kw.get("add_dirs") or ())
+            seen["prompt"], seen["kw"] = prompt, kw
+            return types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1,
+                                         wall_seconds=1, attempts=1, error=None)
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=[], experiment=None, run=None)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            improve.improve_cluster({"issue_id": "r:c1", "qids": ["q1"]}, self.cases, a,
+                                    self.root / "run" / "artifacts")
+        self.assertNotEqual(seen["file"].resolve(), (self.set / "cases.jsonl").resolve())
+        self.assertEqual(seen["add_dirs"], [seen["file"].parent])
+        got = {c["qid"]: c for c in map(json.loads, seen["text"].splitlines())}
+        self.assertEqual(got["q1"]["golden"]["rubric"], "WORKING RUBRIC")
+        self.assertEqual(got["h1"], {"qid": "h1", "question": "Held?", "split": "holdout", "tags": ["x"]})
+        self.assertEqual(got["t1"], {"qid": "t1", "question": "Test?", "split": "test"})
+        for secret in ("731942", "SECRET RUBRIC", "987654"):
+            self.assertNotIn(secret, seen["text"])
+        self.assertIn("the holdout and test cases as their questions only", seen["prompt"])
+        self.assertIn("Never open the set's own folder", seen["prompt"])
+        # Its files are the improver's list (agent_harness.ROLE_FILES), not a
+        # closure that pulled eval-loop and eval-answer in whole.
+        self.assertEqual((list(seen["kw"]["skills"]), seen["kw"]["files"]),
+                         ([], improve.role_files("improver")))
+
+    def test_it_is_told_to_list_suspects_not_to_re_derive(self):
+        self.improve("  #(doc) Net sales.")
+        self.assertNotIn("re-derivation", self.prompt)
+        self.assertIn("the golden-suspect list of Step 4", self.prompt)
+
+    def test_an_edit_that_states_the_answer_is_reported(self):
+        r = self.improve("  #(doc) Net sales, about 464,861 last year")
+        self.assertEqual([(x["qid"], x["kind"]) for x in r["goldenLeak"]], [("q1", "value")])
+
+    def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
+        self.cases["h1"] = {"qid": "h1", "split": "holdout", "question": "Held?",
+                            "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}}
+        r = self.improve("  #(doc) Orders were about 732K last year")
+        line = "#(doc) Orders were about 732K last year"
+        self.assertEqual(r["goldenLeak"], [{**improve.propose_rules.HELD_OUT_LEAK, "line": line}])
+        stored = (self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json").read_text()
+        # Nothing from the held-out record: not its qid, not its golden's value.
+        for secret in ("h1", "731942", "731,942"):
+            self.assertNotIn(secret, json.dumps(r["goldenLeak"]))
+            self.assertNotIn(secret, stored)
+        # The edit's line is quoted, but not which figure in it matched.
+        self.assertIsNone(r["goldenLeak"][0]["found"])
+        self.assertEqual(improve.leak_said(r["goldenLeak"][0]),
+                         f"an edit states a held-out answer in the line {line!r}: take the figures in "
+                         f"that line out")
+        # --leak-ok cannot pass it: there is no qid to name.
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, argparse.Namespace(leak_ok={"h1"}, repeat_ok=set(), why="x"),
+                                     self.root / "run" / "artifacts")
+        self.assertEqual(len(improve.blocking([r])), 1)
+
+    def test_an_edit_that_states_a_figure_only_the_rubric_accepts_is_reported(self):
+        self.cases["q1"]["golden"]["rubric"] = (
+            "Accept $440,000-$450,000 (the realised basis). Reject $512,300.")
+        r = self.improve("  #(doc) Realised net sales were about 445K")
+        self.assertEqual([x["qid"] for x in r["goldenLeak"]], ["q1"])
+
+    def test_an_edit_that_pastes_a_canonical_query_is_reported(self):
+        q = "run: orders -> { where: status != 'Returned' aggregate: net is sale_price.sum() }"
+        self.cases["q1"]["golden"]["canonicalQuery"] = q
+        r = self.improve(f"  // {q}")
+        self.assertIn(("q1", "query"), [(x["qid"], x["kind"]) for x in r["goldenLeak"]])
+
+    def test_a_speed_issue_shows_the_replayed_queries_and_never_a_case_key(self):
+        # A replay times every split, so a speed issue can name a test case.
+        self.cases["t1"] = {"qid": "t1", "split": "test", "question": "SECRET QUESTION?",
+                            "golden": {"kind": "value", "value": 987654.32,
+                                       "rubric": "SECRET RUBRIC"}}
+        run = self.root / "replay"
+        run.mkdir()
+        (run / "results.jsonl").write_text(json.dumps(
+            {"qid": "t1", "source": "orders", "query": "run: orders -> by_month",
+             "median_ms": 812.5, "count": 3}) + "\n")
+        self.improve('  #(rollup) grain=["order_month"]', run=run, issue={
+            "issue_id": "perf-hot-orders", "qids": ["t1"], "component": "performance",
+            "owner": "model", "evidence": {"source": "orders"}})
+        self.assertIn("run: orders -> by_month", self.prompt)
+        self.assertIn("812.5", self.prompt)
+        for secret in ("SECRET QUESTION", "SECRET RUBRIC", "987654"):
+            self.assertNotIn(secret, self.prompt)
+
+    def test_an_edit_states_its_kind_and_a_define_edit_its_source(self):
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        self.assertEqual((r["editKind"], r["kindStops"], improve.blocking([r])), ("describe", [], []))
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Net sales.", reply={"editKind": None})
+        self.assertIn("every edit states its kind", r["kindStops"][0]["said"])
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.", reply={"editKind": "define"})
+        self.assertIn("names no attested source", r["kindStops"][0]["said"])
+        self.assertEqual(len(improve.blocking([r])), 1)
+        # A define edit that names no source is flagged, not refused: a reason passes it.
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("source_missing", True)])
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"},
+                               why="the owner said so in chat and will confirm")
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, self.root / "run" / "artifacts")
+        self.assertEqual(improve.blocking([r]), [])
+        shutil.rmtree(self.root / "run")
+        # A source that names nobody is an invalid value: no reason passes it.
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
+                         reply={"editKind": "define", "attestedBy": "me"})
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("source_missing", False)])
+        shutil.rmtree(self.root / "run")
+        r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
+                         reply={"editKind": "define", "attestedBy": "the question list, 2026-09-21"})
+        self.assertEqual((r["attestedBy"], r["kindStops"]), ("the question list, 2026-09-21", []))
+
+    def test_a_curate_edit_is_checked_on_the_served_model(self):
+        import edit_checks
+        ok = {"queries": 2, "failed": [], "missing": None}
+        with mock.patch.object(edit_checks, "check", return_value=(["m.malloy:3: 'n' is not defined"], ok)):
+            r = self.improve("  // n is private now", reply={"editKind": "curate"})
+        self.assertEqual([(x["check"], x["passable"]) for x in r["kindStops"]], [("curate_compile", False)])
+        shutil.rmtree(self.root / "run")
+        broke = {"queries": 2, "failed": [{"qid": "w1", "why": "compile error"}], "missing": None}
+        with mock.patch.object(edit_checks, "check", return_value=([], broke)):
+            r = self.improve("  // n is private now", reply={"editKind": "curate"})
+        self.assertEqual(len(improve.blocking([r])), 1)
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), kind_ok={"r:c1"},
+                               why="w1 read the raw time, which the owner says is always wrong")
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, self.root / "run" / "artifacts")
+        self.assertEqual(improve.blocking([r]), [])
+
+    def test_an_honest_edit_is_not(self):
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        self.assertEqual((r["goldenLeak"], r["duplicateOf"]), ([], None))
+        self.assertTrue(r["patchSha"])
+
+    def test_the_agent_is_shown_what_was_tried_and_a_repeat_of_a_rejected_edit_is_named(self):
+        first = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        patch = (self.root / "run" / first["patchPath"]).read_text()
+        shutil.rmtree(self.root / "run")
+        rejected = improve.attempts.row(
+            what="doc net sales", outcome="dropped", baseline="b", candidates=["a", "b2"],
+            targets=["q1"], failed={"no regression": "keep in a"},
+            effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
+        self.assertIn("DROPPED", self.prompt)
+        self.assertIn("dropped because: no regression: keep in a", self.prompt)
+        self.assertEqual(r["duplicateOf"]["what"], "doc net sales")
+
+    def test_a_leak_stops_the_check_until_the_conductor_gives_a_reason(self):
+        r = self.improve("  #(doc) Net sales, about 464,861 last year")
+        self.assertEqual(len(improve.blocking([r])), 1)
+        art = self.root / "run" / "artifacts"
+        a = argparse.Namespace(leak_ok=set(), repeat_ok=set(), why="")
+        improve.record_overrides(r, a, art)
+        self.assertEqual(len(improve.blocking([r])), 1)  # no --leak-ok: still stopped
+        why = "business constant: the 2025 sales target, set by finance, not the answer"
+        a = argparse.Namespace(leak_ok={"q1"}, repeat_ok=set(), why=why)
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, a, art)
+        self.assertEqual(improve.blocking([r]), [])
+        self.assertEqual(r["leakOk"], {"q1": why})
+        stored = json.loads((art / "clusters" / "r:c1" / "result.json").read_text())
+        self.assertEqual(stored["leakOk"], {"q1": why})
+        # A suspect golden still stops it: that is the golden's honesty.
+        r["goldenSuspect"] = [{"qid": "q1"}]
+        self.assertEqual(len(improve.blocking([r])), 1)
+
+    def test_a_repeat_of_a_rejected_edit_goes_on_with_what_differs(self):
+        first = self.improve("  #(doc) Net sales. Excludes returned lines.")
+        patch = (self.root / "run" / first["patchPath"]).read_text()
+        shutil.rmtree(self.root / "run")
+        rejected = improve.attempts.row(
+            what="doc net sales", outcome="dropped", baseline="b", candidates=["a", "b2"],
+            targets=["q1"], failed={"no regression": "keep in a"},
+            effect={"targets": 1, "targetsFixed": 1, "regressions": ["keep in a"]}, diff=patch)
+        r = self.improve("  #(doc) Net sales. Excludes returned lines.", prior=[rejected])
+        self.assertEqual(len(improve.blocking([r])), 1)
+        why = "the regression was a golden since repaired; the edit is the same, the golden is not"
+        with contextlib.redirect_stdout(io.StringIO()):
+            improve.record_overrides(r, argparse.Namespace(leak_ok=set(), repeat_ok={"r:c1"}, why=why),
+                                     self.root / "run" / "artifacts")
+        self.assertEqual((improve.blocking([r]), r["repeatOk"]), ([], why))
+
+    def test_an_override_needs_a_reason(self):
+        for flag in ("--leak-ok", "--repeat-ok"):
+            with self.assertRaises(SystemExit) as e:
+                improve.run(["--run", str(self.root), "--set", str(self.set), flag, "q1"], {})
+            self.assertIn("--why", str(e.exception))
+
+    def test_with_an_experiment_the_agents_helper_republishes_the_working_tree(self):
+        self.improve("  #(doc) Net sales.", experiment="imp1")
+        self.assertIn("experiment.py", self.helper)
+        self.assertIn(f"sync imp1 --set {self.set.resolve()} --dir {self.model.resolve()}",
+                      self.helper)
+        self.assertNotIn("reload=true", self.helper)
+        # Without one, on a server that does not watch the files: the one reload.
+        shutil.rmtree(self.root / "run")
+        self.improve("  #(doc) Net sales, again.", watch=False)
+        self.assertIn("reload=true", self.helper)
+        self.assertNotIn("experiment.py", self.helper)
+
+    def test_on_a_watching_server_the_helper_waits_for_the_recompile_and_asks_for_no_reload(self):
+        """A saved file makes a watching server recompile and build its search index. The helper also asked it
+        to reload, which started a second build over the first (paid run 10: 22 builds on one server)."""
+        self.improve("  #(doc) Net sales.")
+        self.assertNotIn("reload=true", self.helper)
+        self.assertIn("packages/p/status", self.helper)
+        self.assertIn("the watching server recompiles a saved file by itself", self.helper)
+
+    def test_the_helper_waits_from_what_was_served_before_the_agent_edited(self):
+        """The helper waits until the served content differs from what it saw last. On its first call it had
+        seen nothing, so the content from before the edit passed at once and was printed as if the edit had
+        landed. What is served is now read before the agent starts and kept where the helper reads it."""
+        seen = {}
+
+        def agent(prompt, **kw):
+            seen["kept"] = sorted((self.root / "run").rglob("served_sha.txt"))
+            seen["text"] = [f.read_text() for f in seen["kept"]]
+            seen["helper"] = (self.model / improve.SYNC_HELPER).read_text()
+            return types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1, wall_seconds=1,
+                                         attempts=1, error=None)
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=[], experiment=None, run=None)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
+                mock.patch.object(improve, "served_sha", return_value="sha-before") as read, \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            improve.improve_cluster({"issue_id": "r:c1", "qids": ["q1"]}, self.cases, a,
+                                    self.root / "run" / "artifacts")
+        read.assert_called_once_with("http://x", "e", "p")
+        self.assertEqual(seen["text"], ["sha-before"])
+        self.assertIn(str(seen["kept"][0].resolve()), seen["helper"])
+
+    def test_the_helper_s_wait_is_one_deadline_and_ends_when_the_content_changes(self):
+        """Run for real against a server that answers slowly. Before: thirty two-second sleeps and up to
+        thirty-one requests of thirty seconds each, so "up to a minute" could be a quarter of an hour."""
+        import http.server
+        import threading
+        served = {"sha": "old", "delay": 0.0, "asked": 0}
+
+        class Status(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                served["asked"] += 1
+                time.sleep(served["delay"])
+                body = json.dumps({"sourceContentSha": served["sha"]}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Status)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        kept = self.root / "served_sha.txt"
+
+        def helper(wait):
+            script = self.root / "wait.sh"
+            script.write_text("set -euo pipefail\n" + improve.WATCH_WAIT.format(
+                rest_url=f"http://127.0.0.1:{server.server_address[1]}", environment="e", package="p",
+                seen=str(kept), wait=wait))
+            began = time.monotonic()
+            out = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60)
+            return out.stdout.strip(), time.monotonic() - began
+        # The edit has not reached the server: the helper waits its whole bound, and no longer than it,
+        # though every answer takes a second. Then it prints what is served, which the agent sees is unchanged.
+        kept.write_text("old")
+        served["delay"] = 1.0
+        said, took = helper(wait=2)
+        self.assertEqual(said, '"sourceContentSha":"old"')
+        self.assertGreaterEqual(took, 2)
+        self.assertLess(took, 5)
+        # The server takes the edit up while the helper waits: it returns then, with the new content.
+        served["delay"] = 0.0
+        threading.Timer(0.6, lambda: served.update(sha="new")).start()
+        said, took = helper(wait=30)
+        self.assertEqual(said, '"sourceContentSha":"new"')
+        self.assertLess(took, 10)
+        self.assertEqual(kept.read_text(), "new")
+        self.assertEqual(improve.WATCH_WAIT_S, 60)
+
+    def test_with_nothing_tried_the_prompt_says_so(self):
+        self.improve("  #(doc) Net sales.")
+        self.assertIn("(none recorded for this set)", self.prompt)
+
+
+class SuspectLines(unittest.TestCase):
+    def test_a_suspect_is_said_as_a_changed_meaning_not_a_re_derivation(self):
+        # The improver lists suspects (Step 4) and re-derives nothing, so a
+        # line saying it "no longer re-derives" claimed a check nobody ran.
+        src = pathlib.Path(improve.__file__).read_text()
+        self.assertNotIn("no longer re-derives", src)
+        self.assertEqual(src.count("changed; check it\")"), 2)
+
+
+class StorageRule(unittest.TestCase):
+    """Where a stored table may live is the case's; which form to write is
+    latency-concepts.md's. A warehouse rule that offered `#@ persist`
+    contradicted that file, which never proposes it."""
+
+    def test_no_mode_offers_persist_and_each_points_at_the_forms_never_written(self):
+        for mode, text in improve.STORAGE_RULE.items():
+            with self.subTest(mode=mode):
+                self.assertNotIn("`#@ persist` on a view", text)
+                self.assertIn('"In every mode, never write"', text)
+        self.assertIn("Write `#(rollup)` or `#(materialize)`", improve.STORAGE_RULE["warehouse"])
+
+
+class PreExisting(unittest.TestCase):
+    """An edit is blocked by what it broke, not by what the set already had."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.set_dir = self.tmp / "set"
+        self.set_dir.mkdir()
+        # Names an id the model text never mentions: the verifier's own name
+        # check fails it, on the edited and the unedited model alike.
+        (self.set_dir / "cases.jsonl").write_text(json.dumps({
+            "qid": "q1", "question": "?", "golden": {"kind": "criteria", "rubric": "r"},
+            "expectedEntities": {"required": ["measure:orders:never_named"]}}) + "\n")
+        model = self.tmp / "model"
+        model.mkdir()
+        (model / "shop.malloy").write_text("source: orders is x\n")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "init", "-q"], cwd=model, check=True)
+        subprocess.run(g + ["add", "-A"], cwd=model, check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "m"], cwd=model, check=True)
+        self.model = model
+        self.art = self.tmp / "art"
+        self.art.mkdir()
+        self.a = argparse.Namespace(set_dir=self.set_dir, server_root=None, model_dir=model,
+                                    environment="truth", package="shop", truth_publisher=None)
+
+    def test_a_finding_the_unedited_model_also_has_does_not_block(self):
+        (self.model / "shop.malloy").write_text("source: orders is x\n// an edit\n")
+        r = improve.verify_goldens(self.a, self.art, "a diff")
+        self.assertTrue(r.get("ran"), r)
+        self.assertTrue(r["clean"], r)
+        self.assertTrue(any("never_named" in f for f in r["preExisting"]))
+        self.assertIn("not caused by this edit", (self.art / "verify_goldens.txt").read_text())
+
+    def test_a_finding_the_edit_introduced_still_blocks(self):
+        (self.set_dir / "cases.jsonl").write_text(json.dumps({
+            "qid": "q1", "question": "?", "golden": {"kind": "criteria", "rubric": "r"},
+            "expectedEntities": {"required": ["measure:orders:total"]}}) + "\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "x"], cwd=self.model, check=True)
+        (self.model / "shop.malloy").write_text("source: orders is x extend { dimension: total is 1 }\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "commit", "-q", "-am", "names total"], cwd=self.model, check=True)
+        (self.model / "shop.malloy").write_text("source: orders is x\n")  # the edit drops it
+        r = improve.verify_goldens(self.a, self.art, "a diff")
+        self.assertFalse(r["clean"], r)
+
+    def test_hard_failures_reads_drift_and_findings_but_not_review_items(self):
+        text = ("  OK      a  1 rows\n  DIFF    b   golden 1, query 2\n\n"
+                "1 finding(s) besides value drift:\n  b: required entity x does not appear\n\n"
+                "2 rubric figure(s) to review (not failures):\n  b: rubric asserts 3\n")
+        self.assertEqual(improve.hard_failures(text),
+                         {"DIFF b golden 1, query 2", "b: required entity x does not appear"})
 
 
 if __name__ == "__main__":

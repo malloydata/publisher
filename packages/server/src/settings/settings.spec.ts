@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { PROBES } from "../test_helpers/settings_probes";
 import { withSettings } from "../test_helpers/settings_env";
@@ -13,6 +15,8 @@ import {
    Settings,
    type SettingKey,
 } from ".";
+import { RETIRED_SETTINGS } from "./registry/retired";
+import { flagsTakingAValue, namesOf } from "./settings";
 import {
    BooleanType,
    EnumType,
@@ -25,30 +29,41 @@ import {
 const KEY = { EMBEDDING_API_KEY: "sk-test" };
 
 /**
- * The variable the configuration design (docs/configuration-design.md, "The
+ * The variable the configuration design (docs/publisher-v1.md, Appendix C, "The
  * mapping") gives each setting, read from step 2. A row the design marks
  * "unchanged" keeps today's name, which the derivation must reproduce.
  */
 const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    frozenConfig: "PUBLISHER_FROZEN_CONFIG",
-   servingApiEnabled: "PUBLISHER_SERVING_API_ENABLED",
+   role: "PUBLISHER_ROLE",
    adminApiEnabled: "PUBLISHER_ADMIN_API_ENABLED",
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
+   contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   "rest.includeHiddenFilesAndSources":
+      "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
+   strictPublish: "PUBLISHER_STRICT_PUBLISH",
+   contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
    callerHeader: "PUBLISHER_CALLER_HEADER",
    packageInlineFields: "PUBLISHER_PACKAGE_INLINE_FIELDS",
    modelPage: "PUBLISHER_MODEL_PAGE",
-   packageVersioning: "PUBLISHER_PACKAGE_VERSIONING",
    versionPromotion: "PUBLISHER_VERSION_PROMOTION",
    root: "PUBLISHER_ROOT",
    config: "PUBLISHER_CONFIG",
    useBundledDefault: "PUBLISHER_USE_BUNDLED_DEFAULT",
    initializeStorage: "PUBLISHER_INITIALIZE_STORAGE",
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
+   check: "PUBLISHER_CHECK",
+   checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+   "logs.enabled": "PUBLISHER_LOGS_ENABLED",
+   "logs.package.enabled": "PUBLISHER_LOGS_PACKAGE_ENABLED",
+   "logs.retentionDays": "PUBLISHER_LOGS_RETENTION_DAYS",
+   "logs.toolArguments.enabled": "PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -59,59 +74,91 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "mcp.trace": "PUBLISHER_MCP_TRACE",
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
+   "admin.allowedHosts": "PUBLISHER_ADMIN_ALLOWED_HOSTS",
+   "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+   "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
+   "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
+   "admin.maxTempDirectorySize": "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
    "admin.catalogDatabase": "PUBLISHER_ADMIN_CATALOG_DATABASE",
    "admin.storage.provider": "PUBLISHER_ADMIN_STORAGE_PROVIDER",
    "admin.storage.keyId": "PUBLISHER_ADMIN_STORAGE_KEY_ID",
    "admin.storage.secret": "PUBLISHER_ADMIN_STORAGE_SECRET",
    "admin.storage.region": "PUBLISHER_ADMIN_STORAGE_REGION",
    "admin.storage.endpoint": "PUBLISHER_ADMIN_STORAGE_ENDPOINT",
+   "admin.storage.accountName": "PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME",
    "query.maxRows": "PUBLISHER_QUERY_MAX_ROWS",
    "query.maxResponseBytes": "PUBLISHER_QUERY_MAX_RESPONSE_BYTES",
    "query.defaultRowLimit": "PUBLISHER_QUERY_DEFAULT_ROW_LIMIT",
    "query.timeoutMs": "PUBLISHER_QUERY_TIMEOUT_MS",
+   "query.maxTimeoutMs": "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
-   "postgres.poolMax": "PUBLISHER_POSTGRES_POOL_MAX",
+   "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
    "memory.checkIntervalMs": "PUBLISHER_MEMORY_CHECK_INTERVAL_MS",
    "memory.backpressureEnabled": "PUBLISHER_MEMORY_BACKPRESSURE_ENABLED",
+   "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+   "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
+   "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
+   "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
+   "sessions.total": "PUBLISHER_SESSIONS_TOTAL",
+   "sessions.waitMs": "PUBLISHER_SESSIONS_WAIT_MS",
+   "sessions.queueMax": "PUBLISHER_SESSIONS_QUEUE_MAX",
+   "sessions.idleMs": "PUBLISHER_SESSIONS_IDLE_MS",
+   "sessions.maxLifetimeMs": "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
+   "sessions.loginsPerSecond": "PUBLISHER_SESSIONS_LOGINS_PER_SECOND",
+   "sessions.loginBurst": "PUBLISHER_SESSIONS_LOGIN_BURST",
+   "sessions.statementsPerDatabase":
+      "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
+   "sessions.breaker": "PUBLISHER_SESSIONS_BREAKER",
+   "sessions.queryStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+   "sessions.buildStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+   "sessions.metadataStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
+   "duckdb.memoryBudgetInstances": "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
+   "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+   "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+   "duckdb.destinationThreads": "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+   "duckdb.destinationCacheValidation":
+      "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
+   "duckdb.bulkDeallocationFlushThreshold":
+      "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
+   "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
+   "store.backend": "PUBLISHER_STORE_BACKEND",
+   "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.storageMode": "PUBLISHER_PERSIST_STORAGE_MODE",
-   "persist.addressIncludesDestination":
-      "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-   "persist.collisionEnforcementEnabled":
-      "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
-   "materialize.enabled": "PUBLISHER_MATERIALIZE_ENABLED",
-   "materialize.gatedSources": "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+   "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+   "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
+   "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
    "materialization.schedulerIntervalMs":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS",
-   "materialization.schedulerMaxFiresPerTick":
-      "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
    "allow.proxyConnections": "PUBLISHER_ALLOW_PROXY_CONNECTIONS",
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
+   "allow.azureCredentialChain": "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
+   "authorize.bypassSecretPrevious":
+      "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
    "logging.level": "PUBLISHER_LOGGING_LEVEL",
    "logging.responseBodiesEnabled": "PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED",
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
-   "workloadLog.store": "PUBLISHER_WORKLOAD_LOG_STORE",
-   "workloadLog.retentionDays": "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-   "workloadLog.maxRows": "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
    "retrieval.embedding.apiKey": "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
    "retrieval.embedding.model": "PUBLISHER_RETRIEVAL_EMBEDDING_MODEL",
    "retrieval.embedding.baseUrl": "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
@@ -141,7 +188,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
-   "retrieval.egress.preset": "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
+   "retrieval.embedding.timeoutMs": "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS",
+   "retrieval.embedding.credentialFile":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
+   "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",
    "retrieval.dimensionValues.enabled":
       "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };
@@ -154,10 +204,14 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    config: "--config",
    initializeStorage: "--initialize-storage",
    watchEnvironments: "--watch-environments",
+   check: "--check",
+   checkFailOnWarnings: "--check-fail-on-warnings",
    "mcp.port": "--mcp-port",
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
    "admin.port": "--admin-port",
+   "admin.allowedHosts": "--admin-allowed-hosts",
+   "admin.requestTimeoutMs": "--admin-request-timeout-ms",
    "admin.storage.keyId": "--admin-storage-key-id",
    "query.maxRows": "--query-max-rows",
    versionPromotion: "--version-promotion",
@@ -210,8 +264,9 @@ describe("the registry", () => {
          if (entry.secret || entry.noFlag) {
             expect(entry.aliases.flags ?? []).toEqual([]);
          }
-         if (entry.kind === "launch") {
+         if (entry.kind === "launch" || entry.fileForbidden) {
             expect(entry.aliases.file ?? []).toEqual([]);
+            expect(namesOf(entry).file, entry.key).toEqual([]);
          }
          if (entry.kind === "structured") {
             expect(entry.aliases.env ?? []).toEqual([]);
@@ -255,9 +310,8 @@ describe("the registry", () => {
             Settings.load({ env, cwd: "/nonexistent", registry: stripped }),
          );
       // The baseline is this process's own variables without today's names,
-      // so the comparison isolates them: a derived name the runner sets for
-      // every suite (bunfig.toml preloads PUBLISHER_PACKAGE_VERSIONING=on) is
-      // in both loads.
+      // so the comparison isolates them: a derived name the build process sets for
+      // every suite is in both loads.
       const previous = install(
          Object.fromEntries(
             Object.entries(process.env).filter(
@@ -285,8 +339,8 @@ describe("settings.get", () => {
       withSettings({}, () => {
          const port: number = settings.get("mcp.port");
          const adminPort: number | undefined = settings.get("admin.port");
-         const mode: "off" | "write-only" | "on" = settings.get(
-            "persist.storageMode",
+         const mode: "on-demand" | "local-only" = settings.get(
+            "duckdb.extensionFetchPolicy",
          );
          // @ts-expect-error an admin port may be unset
          const strict: number = settings.get("admin.port");
@@ -295,7 +349,7 @@ describe("settings.get", () => {
          expect([port, adminPort, mode, strict]).toEqual([
             4040,
             undefined,
-            "off",
+            "on-demand",
             undefined,
          ]);
       });
@@ -395,6 +449,60 @@ describe("flags", () => {
       });
    });
 
+   it("reads `--flag=value` for a live value flag, as `--flag value`", () => {
+      for (const role of ["admin", "build"] as const) {
+         withSettings({ argv: [`--role=${role}`] }, () => {
+            expect(settings.get("role")).toBe(role);
+            expect(settings.source("role")).toEqual({
+               kind: "flag",
+               name: "--role",
+            });
+         });
+      }
+      withSettings({ argv: ["--port=4001"] }, () => {
+         expect(settings.get("port")).toBe(4001);
+      });
+      const loaded = Settings.load({
+         argv: ["--role=admin", "--port="],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(loaded.errors().map((error) => error.message)).toEqual([
+         "--port has no value after it.",
+      ]);
+   });
+
+   it("refuses a flag that takes `--flag=value` as its value, as it does a bare flag", () => {
+      const errors = Settings.load({
+         argv: ["--root", "--role=admin"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual([
+         "--root is followed by --role, a flag, not a value. Write --root's value right after it.",
+      ]);
+   });
+
+   it("names an unknown `--flag=value` by its flag alone, so a secret written that way stays out of the log", () => {
+      // A secret has no flag, so this is unknown; its value must not be echoed.
+      const errors = Settings.load({
+         argv: ["--admin-storage-secret-access-key=hunter2", "--prot=4001"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message);
+      expect(errors).toEqual([
+         expect.stringMatching(
+            /^Unknown flag --admin-storage-secret-access-key\./,
+         ),
+         "Unknown flag --prot. Did you mean --port?",
+      ]);
+      expect(errors.join("\n")).not.toContain("hunter2");
+   });
+
    it("refuses a flag it does not know, naming the nearest", () => {
       const errors = Settings.load({
          argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],
@@ -407,6 +515,549 @@ describe("flags", () => {
          "Unknown flag --mcp_prot. Did you mean --mcp-port?",
          "Unknown flag --server-root.",
       ]);
+   });
+
+   it("warns that a removed setting is ignored, by each name still set, and not as unknown", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ materialize: { enabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: ["--no-materialize-enabled", "--materialize-enabled=false"],
+            env: { PUBLISHER_MATERIALIZE: "false" },
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         const why =
+            "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).";
+         expect(warnings).toEqual([
+            `PUBLISHER_MATERIALIZE ${why}`,
+            `--no-materialize-enabled ${why}`,
+            `--materialize-enabled=false ${why}`,
+            `"materialize.enabled" in ${path.join(dir, "publisher.config.json")} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   describe("servingApiEnabled, deprecated for role", () => {
+      const ignored = (name: string) =>
+         `${name} is ignored: servingApiEnabled is deprecated, replaced by \`role\`, and \`true\` is the default (\`role: serve\`), so remove the line (see the release notes).`;
+
+      const load = (input: Parameters<typeof Settings.load>[0]) => {
+         const loaded = Settings.load(input);
+         return {
+            role: loaded.errors().length ? undefined : loaded.get("role"),
+            errors: loaded.errors().map((error) => error.message),
+            warned: loaded.warnings.map((w) => w.message),
+         };
+      };
+
+      /** A config file of its own, removed after `run`. */
+      const withConfig = <T>(
+         config: unknown,
+         run: (dir: string, file: string) => T,
+      ): T => {
+         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+         try {
+            fs.writeFileSync(
+               path.join(dir, "publisher.config.json"),
+               JSON.stringify(config),
+            );
+            return run(dir, path.join(dir, "publisher.config.json"));
+         } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+         }
+      };
+
+      it("reads false as role admin, with a deprecation warning naming role, in each form", () => {
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "false" } }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+         for (const flag of [
+            "--no-serving-api-enabled",
+            "--serving-api-enabled=false",
+            "--no-serving-api-enabled=true",
+         ]) {
+            expect(load({ argv: [flag] })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `${flag} is deprecated: use --role admin instead (role). A later release stops reading it.`,
+               ],
+            });
+         }
+         withConfig({ servingApiEnabled: false }, (dir, file) => {
+            expect(load({ cwd: dir })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `"servingApiEnabled" in ${file} is deprecated: write "role": "admin" instead (role). A later release stops reading it.`,
+               ],
+            });
+         });
+      });
+
+      it("counts the name it was read under in the deprecated-usage list", () => {
+         expect(
+            Settings.load({
+               env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            }).deprecatedNames,
+         ).toEqual(["PUBLISHER_SERVING_API_ENABLED"]);
+      });
+
+      it("warns that true is ignored, in each form, and boots as serve", () => {
+         withConfig({ servingApiEnabled: true }, (dir, file) => {
+            expect(
+               load({
+                  argv: ["--serving-api-enabled", "--serving-api-enabled=yes"],
+                  env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+                  cwd: dir,
+               }),
+            ).toEqual({
+               role: "serve",
+               errors: [],
+               warned: [
+                  ignored("PUBLISHER_SERVING_API_ENABLED"),
+                  ignored("--serving-api-enabled"),
+                  ignored("--serving-api-enabled=yes"),
+                  ignored(`"servingApiEnabled" in ${file}`),
+               ],
+            });
+         });
+      });
+
+      it("fails when it and role disagree, naming both", () => {
+         const failed = load({
+            env: {
+               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "build",
+            },
+         });
+         expect(failed.errors).toEqual([
+            'role is given different values under its old and new names: PUBLISHER_SERVING_API_ENABLED ("false", so "admin") and PUBLISHER_ROLE ("build"). Remove the old one.',
+         ]);
+         withConfig(
+            { servingApiEnabled: false, role: "serve" },
+            (dir, file) => {
+               expect(load({ cwd: dir }).errors).toEqual([
+                  `role is given different values under its old and new names: "servingApiEnabled" in ${file} (false, so "admin") and "role" in ${file} ("serve"). Remove the old one.`,
+               ]);
+            },
+         );
+         // True says to serve, which role admin contradicts.
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is true, but role is admin (from PUBLISHER_ROLE): they disagree, so remove `servingApiEnabled`.",
+         ]);
+      });
+
+      it("accepts it beside a role that agrees, and a role beside a true that does", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toMatchObject({ role: "admin", errors: [] });
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "build",
+               },
+            }),
+         ).toMatchObject({ role: "build", errors: [] });
+      });
+
+      it("starts as admin with the one deprecation warning when the old and new names are both set, so a rollback image that reads only the old one still runs admin", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+      });
+
+      it("warns that an old switch takes no value when a script writes `--serving-api-enabled false` with a space", () => {
+         const loaded = load({ argv: ["--serving-api-enabled", "false"] });
+         // Read as the switch alone, which is true: serve. The warning says what the script should write.
+         expect(loaded.role).toBe("serve");
+         expect(loaded.errors).toEqual([]);
+         expect(loaded.warned).toContain(
+            '--serving-api-enabled takes no value, so the "false" after it is ignored. To say false, write --no-serving-api-enabled, or better --role admin: servingApiEnabled is deprecated.',
+         );
+         // A switch given alone, or before another flag, says nothing of the kind.
+         expect(
+            load({
+               argv: ["--serving-api-enabled", "--port", "4000"],
+            }).warned.some((message) => message.includes("takes no value")),
+         ).toBe(false);
+      });
+
+      it("reads a ${VAR} in the file as the config reads it, and refuses what is neither true nor false", () => {
+         withConfig({ servingApiEnabled: "${SERVE}" }, (dir, file) => {
+            const named = `"servingApiEnabled" in ${file}`;
+            expect(load({ env: { SERVE: "true" }, cwd: dir })).toMatchObject({
+               role: "serve",
+               warned: [ignored(named)],
+            });
+            expect(load({ env: { SERVE: "false" }, cwd: dir })).toMatchObject({
+               role: "admin",
+               errors: [],
+            });
+            // A variable that is not set cannot be read as either.
+            expect(load({ cwd: dir }).errors).toEqual([
+               `${named} is refused: \`servingApiEnabled\` is deprecated, replaced by \`role\`, and this value is neither true nor false (see the release notes).`,
+            ]);
+         });
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "maybe" } }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is refused: `servingApiEnabled` is deprecated, replaced by `role`, and this value is neither true nor false (see the release notes).",
+         ]);
+      });
+
+      it("reads the winning name by the registry's precedence: a flag over a variable over the file", () => {
+         // A flag that says true over a variable that says false: serve.
+         const flagTrue = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            argv: ["--serving-api-enabled"],
+         });
+         expect(flagTrue.role).toBe("serve");
+         expect(flagTrue.errors).toEqual([]);
+         // A flag that says false over a variable that says true: admin, and
+         // the overridden true is not a disagreement with the role it lost to.
+         const flagFalse = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            argv: ["--no-serving-api-enabled"],
+         });
+         expect(flagFalse.role).toBe("admin");
+         expect(flagFalse.errors).toEqual([]);
+         withConfig({ servingApiEnabled: false }, (dir) => {
+            const loaded = load({
+               cwd: dir,
+               env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            });
+            expect(loaded.role).toBe("serve");
+            expect(loaded.errors).toEqual([]);
+         });
+         withConfig({ servingApiEnabled: true }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }).role,
+            ).toBe("admin");
+         });
+      });
+
+      it("reads the last of the switches the winning source repeats, as every switch is read", () => {
+         const on = "--serving-api-enabled";
+         const off = "--no-serving-api-enabled";
+         expect(load({ argv: [off, on] })).toMatchObject({
+            role: "serve",
+            errors: [],
+         });
+         expect(load({ argv: [on, off] })).toMatchObject({
+            role: "admin",
+            errors: [],
+         });
+      });
+
+      it("leaves a file's unresolved ${VAR} alone when a flag or variable gives the setting, and refuses it when none does", () => {
+         withConfig({ servingApiEnabled: "${UNSET_SERVE}" }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(
+               load({ cwd: dir, argv: ["--no-serving-api-enabled"] }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(load({ cwd: dir }).errors).toHaveLength(1);
+         });
+      });
+
+      it("says nothing when it is unset or blank", () => {
+         expect(load({ env: { PUBLISHER_SERVING_API_ENABLED: "" } })).toEqual({
+            role: "serve",
+            errors: [],
+            warned: [],
+         });
+         expect(load({})).toEqual({ role: "serve", errors: [], warned: [] });
+      });
+   });
+
+   it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      try {
+         fs.writeFileSync(
+            path.join(dir, "publisher.config.json"),
+            JSON.stringify({ persist: { collisionEnforcementEnabled: false } }),
+         );
+         const warnings = Settings.load({
+            argv: [
+               "--persist-storage-mode",
+               "on",
+               "--materialize-gated-sources",
+            ],
+            // Set as the retired variables a deployment may still carry.
+            env: Object.fromEntries([
+               ["PERSIST_STORAGE_MODE", "on"],
+               ["PERSIST_COLLISION_ENFORCE", "false"],
+               ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION", "true"],
+            ]),
+            cwd: dir,
+         }).warnings.map((warning) => warning.message);
+         expect(warnings).toEqual([
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
+            `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
+            "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns once about a retired retrieval.egress or retrieval.indexing block that holds anything, and never about an unset one", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const egress =
+         "is ignored: retrieval.egress.preset was removed, and the #(index) tag alone decides whether a dimension's values reach the configured embedding provider and LLM; to keep them on this machine, set retrieval.dimensionValues.enabled to false (see the release notes).";
+      const indexing = `"retrieval.indexing" in ${file} is ignored: retrieval.indexing.maxEntities was removed, and the search index has no entity cap (see the release notes).`;
+      const load = (retrieval: unknown, env: Record<string, string> = {}) => {
+         fs.writeFileSync(file, JSON.stringify({ retrieval }));
+         return Settings.load({ argv: [], env, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               retrieval: {
+                  egress: { preset: "full" },
+                  indexing: { maxEntities: 20000 },
+               },
+            }),
+         );
+         expect(
+            Settings.load({
+               argv: ["--retrieval-egress-preset", "full"],
+               env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "default" },
+               cwd: dir,
+            }).warnings.map((warning) => warning.message),
+         ).toEqual([
+            `PUBLISHER_RETRIEVAL_EGRESS_PRESET ${egress}`,
+            `--retrieval-egress-preset ${egress}`,
+            `"retrieval.egress" in ${file} ${egress}`,
+            indexing,
+         ]);
+         // Whatever a block holds, one warning for it.
+         for (const held of [{ code: true }, "full", { preset: "wide" }]) {
+            expect(load({ egress: held })).toEqual([
+               `"retrieval.egress" in ${file} ${egress}`,
+            ]);
+         }
+         expect(load({ indexing: 5 })).toEqual([indexing]);
+         // Unset, as for every setting: null, blank, an empty block, and the
+         // example config's null leaves as an older copy carries them.
+         for (const unset of [
+            { egress: { preset: null }, indexing: { maxEntities: null } },
+            { egress: {}, indexing: {} },
+            { egress: null, indexing: { maxEntities: " " } },
+         ]) {
+            expect(load(unset)).toEqual([]);
+         }
+         expect(load({}, { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "" })).toEqual(
+            [],
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads a retired name as unset where a live one is: an empty list, and a blank flag value", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      const messages = (argv: string[], retrieval?: unknown) => {
+         fs.writeFileSync(
+            file,
+            JSON.stringify(retrieval === undefined ? {} : { retrieval }),
+         );
+         return Settings.load({ argv, env: {}, cwd: dir }).warnings.map(
+            (warning) => warning.message,
+         );
+      };
+      const ignored = (name: string) =>
+         `${name} is ignored: retrieval.egress.preset was removed`;
+      try {
+         // A list is set when anything in it is, as a block is.
+         expect(messages([], { egress: [] })).toEqual([]);
+         expect(messages([], { egress: [null, " "] })).toEqual([]);
+         expect(messages([], { egress: ["full"] })[0]).toStartWith(
+            ignored(`"retrieval.egress" in ${file}`),
+         );
+         // A blank value, joined or after the flag, is unset, as a blank
+         // variable is; the one after it is not consumed, by the rule every
+         // value flag follows, so the flag has no value.
+         expect(messages(["--retrieval-egress-preset="])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
+         // Nothing after it at all is still the retired name, ignored with
+         // its warning: a retired name never fails startup.
+         expect(messages(["--retrieval-egress-preset", ""])[0]).toStartWith(
+            ignored("--retrieval-egress-preset"),
+         );
+         expect(messages(["--retrieval-egress-preset"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset"),
+         );
+         expect(messages(["--retrieval-egress-preset", " "])).toEqual([]);
+         expect(messages(["--retrieval-egress-preset=full"])[0]).toStartWith(
+            ignored("--retrieval-egress-preset=full"),
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("refuses a value flag, live or retired, that takes a flag's name as its value, and parses it the same", () => {
+      const loaded = Settings.load({
+         argv: [
+            "--retrieval-egress-preset",
+            "--host",
+            "127.0.0.1",
+            "--config",
+            "--port",
+            "5000",
+         ],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      const messages = loaded.errors().map((error) => error.message);
+      expect(messages).toContain(
+         "--retrieval-egress-preset is followed by --host, a flag, not a value. Write --retrieval-egress-preset's value right after it.",
+      );
+      expect(messages).toContain(
+         "--config is followed by --port, a flag, not a value. Write --config's value right after it.",
+      );
+      // Parsing is unchanged: neither --host nor --port was read.
+      Settings.install(loaded);
+      try {
+         expect(settings.source("host").kind).toBe("default");
+         expect(settings.source("port").kind).toBe("default");
+      } finally {
+         Settings.install(undefined);
+      }
+   });
+
+   it("warns that the workload log store's settings are ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               workloadLog: { retentionDays: 7, maxRows: null },
+            }),
+         );
+         const loaded = Settings.load({
+            argv: ["--workload-log-max-rows", "5"],
+            env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
+            cwd: dir,
+         });
+         const why = (key: string) =>
+            `is ignored: ${key} was removed, and the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS (see the release notes).`;
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
+            `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
+            `--workload-log-max-rows ${why("workloadLog.maxRows")}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that packageVersioning is ignored, by each name, without failing", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+      const file = path.join(dir, "publisher.config.json");
+      try {
+         fs.writeFileSync(file, JSON.stringify({ packageVersioning: "off" }));
+         const loaded = Settings.load({
+            argv: [],
+            // Not a value it ever took: a retired name is not validated.
+            env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
+            cwd: dir,
+         });
+         const why =
+            "is ignored: packageVersioning was removed, and a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400) (see the release notes).";
+         expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+            `PUBLISHER_PACKAGE_VERSIONING ${why}`,
+            `"packageVersioning" in ${file} ${why}`,
+         ]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("warns that materialization.schedulerMaxFiresPerTick is ignored, by each name", () => {
+      const why =
+         "is ignored: materialization.schedulerMaxFiresPerTick was removed, and the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one (see the release notes).";
+      expect(
+         Settings.load({
+            argv: ["--materialization-scheduler-max-fires-per-tick", "3"],
+            env: {
+               PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
+            },
+            cwd: "/nonexistent",
+         }).warnings.map((warning) => warning.message),
+      ).toEqual([
+         `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK ${why}`,
+         `--materialization-scheduler-max-fires-per-tick ${why}`,
+      ]);
+   });
+
+   it("lets a retired flag that took a value consume the next argument, and lists it among the value flags", () => {
+      withSettings(
+         { argv: ["--retrieval-egress-preset", "--host", "127.0.0.1"] },
+         () => {
+            // --host was the retired flag's value, so no host was given.
+            expect(settings.source("host").kind).toBe("default");
+         },
+      );
+      const valueFlags = flagsTakingAValue();
+      for (const retired of RETIRED_SETTINGS) {
+         for (const flag of retired.flags) {
+            expect(valueFlags.includes(flag)).toBe(retired.takesValue === true);
+         }
+      }
    });
 
    it("refuses a flag given without its value", () => {
@@ -443,11 +1094,38 @@ describe("flags", () => {
 
    it("sets a boolean with its flag alone, and off with --no-", () => {
       withSettings(
-         { argv: ["--init", "--no-mcp-config", "--no-serving-api-enabled"] },
+         { argv: ["--init", "--no-mcp-config", "--no-admin-api-enabled"] },
          () => {
             expect(settings.get("initializeStorage")).toBe(true);
             expect(settings.get("mcp.configFileEnabled")).toBe(false);
-            expect(settings.get("servingApiEnabled")).toBe(false);
+            expect(settings.get("adminApiEnabled")).toBe(false);
+         },
+      );
+   });
+
+   it("lets a later --no- turn off a switch an earlier flag turned on", () => {
+      // A scaffolded workspace's `npm start` passes --materialize-simulate,
+      // and its documented opt-out is `npm start -- --no-materialize-simulate`,
+      // which npm appends after it: the last flag wins.
+      withSettings(
+         {
+            argv: [
+               "--watch-env",
+               "default",
+               "--materialize-simulate",
+               "--no-materialize-simulate",
+            ],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(false);
+         },
+      );
+      withSettings(
+         {
+            argv: ["--no-materialize-simulate", "--materialize-simulate"],
+         },
+         () => {
+            expect(settings.get("materialize.simulate")).toBe(true);
          },
       );
    });
@@ -561,10 +1239,75 @@ describe("step 1's rules, refused from step 3", () => {
       ]);
    });
 
+   it("refuses a flat dotted key at the top of the file, and says how to nest it", () => {
+      expect(errorsFor({ file: { "admin.allowedHosts": ["x"] } })).toEqual([
+         '"admin.allowedHosts" in <file> cannot be read: a dotted name is not a path; nest it as {"admin": {"allowedHosts": …}}',
+      ]);
+   });
+
+   it("keeps the unknown-key suggestion for a dotted name inside a section", () => {
+      const [message] = errorsFor({
+         file: { admin: { "allowed.hosts": ["x"] } },
+      });
+      expect(message).toEndWith(
+         'has "admin.allowed.hosts", which no setting reads. Did you mean "admin.allowedHosts"?',
+      );
+   });
+
+   it("keeps the variable-or-flag message for a flat dotted key the file must not carry", () => {
+      const [message] = errorsFor({ file: { "materialize.simulate": true } });
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
+   });
+
+   it("names a flat dotted key of a retired setting as retired, not as a nesting mistake", () => {
+      const [message] = warningsFor({ file: { "materialize.enabled": false } });
+      expect(message).toEndWith(
+         "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).",
+      );
+   });
+
+   it("reads the nested form with no warning", () => {
+      withSettings({ file: { admin: { allowedHosts: ["x"] } } }, () => {
+         expect(Settings.current().warnings).toEqual([]);
+         expect(settings.get("admin.allowedHosts")).toEqual(["x"]);
+      });
+   });
+   it("leaves `$schema` and other `$` keys to editors, at the top and in a section", () => {
+      expect(
+         errorsFor({
+            file: {
+               $schema: "./publisher.config.schema.json",
+               $comment: "for editors",
+               mcp: { $comment: "also here" },
+            },
+         }),
+      ).toEqual([]);
+      expect(
+         warningsFor({ file: { $schema: "./publisher.config.schema.json" } }),
+      ).toEqual([]);
+   });
+
    it("refuses a launch setting in the file, and says what to set instead", () => {
       expect(errorsFor({ file: { root: "/srv" } })).toEqual([
          '"root" in <file> cannot be set there: it decides which file is read, or must not come from one, so it is a variable or a flag only (PUBLISHER_ROOT, --root).',
       ]);
+   });
+
+   it("refuses a setting the file must not carry, says so, and reads it from a variable", () => {
+      const [message] = errorsFor({
+         file: { materialize: { simulate: true } },
+      });
+      expect(message).toEndWith(
+         "cannot be set there: it is never read from a config file, so it is a variable or a flag only (PUBLISHER_MATERIALIZE_SIMULATE, --materialize-simulate).",
+      );
+      withSettings({ env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" } }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
+      withSettings({ argv: ["--materialize-simulate"] }, () => {
+         expect(settings.get("materialize.simulate")).toBe(true);
+      });
    });
 
    it("leaves a structured setting's own keys to its parser", () => {
@@ -611,9 +1354,23 @@ describe("every setting, under each of its names", () => {
          const v = type.values[type.values.length - 1];
          return { good: v, value: v, bad: "no-such-value" };
       }
-      if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
-      // Any text is a string; a string has no sad case as a variable.
-      return { good: "x", value: "x" };
+      if (type instanceof ListType) {
+         // A list whose items take a pattern (`contractLocationRoots`) takes
+         // items it allows.
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return {
+            good: items.join(","),
+            value: items,
+            ...(type.item ? { bad: "a" } : {}),
+         };
+      }
+      // Any text is a string, so a string with no pattern has no sad case as
+      // a variable; one with a pattern takes a value the pattern allows, and
+      // refuses one it does not.
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return type.allows("x")
+         ? { good: text, value: text }
+         : { good: text, value: text, bad: "x" };
    }
 
    for (const entry of named) {
@@ -709,9 +1466,12 @@ describe("step 2: the derived names", () => {
          const v = type.values[type.values.length - 1];
          return { raw: v, json: v, value: v };
       }
-      if (type instanceof ListType)
-         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
-      return { raw: "x", json: "x", value: "x" };
+      if (type instanceof ListType) {
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return { raw: items.join(","), json: items, value: items };
+      }
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return { raw: text, json: text, value: text };
    }
    const named = REGISTRY.filter((entry) => entry.kind !== "structured");
 
@@ -763,8 +1523,7 @@ describe("step 2: the derived names", () => {
       // would derive is unknown, so startup fails and the setting keeps its
       // default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageVersioning", "--package-versioning", "off", "on"],
-         ["packageInlineFields", "--package-inline-fields", "off", "on"],
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {
@@ -785,7 +1544,9 @@ describe("step 2: the derived names", () => {
    });
 
    it("reads every setting but a launch setting from its key in the file", () => {
-      for (const entry of named.filter((entry) => entry.kind !== "launch")) {
+      for (const entry of named.filter(
+         (entry) => entry.kind !== "launch" && !entry.fileForbidden,
+      )) {
          const { json, value } = sample(entry);
          const file: Record<string, unknown> = {};
          let node = file;
@@ -839,7 +1600,9 @@ describe("step 2: the derived names", () => {
                });
             }
          }
-         if (entry.kind === "launch" || entry.secret) continue;
+         if (entry.kind === "launch" || entry.fileForbidden || entry.secret) {
+            continue;
+         }
          const file: Record<string, unknown> = {};
          let node = file;
          const parts = entry.key.split(".");
@@ -1092,6 +1855,37 @@ describe("step 2: the derived names", () => {
       });
    });
 
+   it("reads --switch=true and --switch=false for a live boolean switch, and refuses any other joined value", () => {
+      const load = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" });
+      const off = load(["--admin-api-enabled=false"]);
+      expect(off.errors()).toEqual([]);
+      expect(off.get("adminApiEnabled")).toBe(false);
+      expect(
+         off.warnings.filter((warning) => /Unknown flag/.test(warning.message)),
+      ).toEqual([]);
+      const on = load(["--no-admin-api-enabled", "--admin-api-enabled=true"]);
+      expect(on.errors()).toEqual([]);
+      expect(on.get("adminApiEnabled")).toBe(true);
+      // The last one wins, as it does for a switch written without a value.
+      expect(
+         load(["--admin-api-enabled=true", "--no-admin-api-enabled"]).get(
+            "adminApiEnabled",
+         ),
+      ).toBe(false);
+      for (const argv of [
+         ["--admin-api-enabled=yes"],
+         ["--admin-api-enabled="],
+         ["--no-admin-api-enabled=false"],
+      ]) {
+         const refused = load(argv)
+            .errors()
+            .map((error) => error.message);
+         expect(refused).toHaveLength(1);
+         expect(refused[0]).toContain(argv[0].split("=")[0]);
+         expect(refused[0]).toContain("true or false");
+      }
+   });
    it("refuses a value after a boolean flag, and names the flag that turns it off", () => {
       const loaded = Settings.load({
          argv: ["--allow-proxy-connections", "false"],

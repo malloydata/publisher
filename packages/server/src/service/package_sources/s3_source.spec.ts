@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as os from "os";
@@ -87,6 +87,42 @@ describe("S3PackageSource", () => {
       ).toContain("source: x");
    });
 
+   it("writes a body of many chunks whole, in order", async () => {
+      // 64 chunks of 64 KiB, each filled with its own index.
+      const chunks = Array.from({ length: 64 }, (_, i) =>
+         new Uint8Array(64 * 1024).fill(i),
+      );
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/data.bin" }],
+            }),
+            send: async () => ({
+               Body: {
+                  transformToWebStream: () => {
+                     let next = 0;
+                     return new ReadableStream<Uint8Array>({
+                        pull(controller) {
+                           if (next < chunks.length) {
+                              controller.enqueue(chunks[next++]);
+                           } else {
+                              controller.close();
+                           }
+                        },
+                     });
+                  },
+               },
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+      } as never);
+      expect(
+         new Uint8Array(fs.readFileSync(path.join(target, "data.bin"))),
+      ).toEqual(new Uint8Array(Buffer.concat(chunks)));
+   });
+
    it("rejects a directory download whose body errors mid-stream", async () => {
       const target = path.join(root, "pkg");
       await expect(
@@ -109,5 +145,224 @@ describe("S3PackageSource", () => {
       ).rejects.toThrow("connection reset mid-stream");
       await settle();
       expect(unhandled).toEqual([]);
+   });
+});
+
+describe("S3PackageSource cancellation", () => {
+   it("aborts each request with the load's signal", async () => {
+      const options: unknown[] = [];
+      const s3 = () =>
+         ({
+            listObjectsV2: async (_input: unknown, opts: unknown) => {
+               options.push(opts);
+               return { Contents: [{ Key: "pkg/model.malloy" }] };
+            },
+            send: async (_command: unknown, opts: unknown) => {
+               options.push(opts);
+               return {
+                  Body: body("source: x is duckdb.sql('select 1')\n", false),
+               };
+            },
+         }) as unknown as S3;
+      const controller = new AbortController();
+      await new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         {
+            environmentName: "env",
+            packageName: "pkg",
+            signal: controller.signal,
+         },
+      );
+      // The listing takes the load's signal; each object's request takes its
+      // group's, which aborts with the load's.
+      const [listing, object] = options as { abortSignal: AbortSignal }[];
+      expect(listing.abortSignal).toBe(controller.signal);
+      expect(object.abortSignal.aborted).toBe(false);
+   });
+
+   it("aborts every sibling request at the first object's failure, and answers it at once", async () => {
+      const failure = new Error("object read failed");
+      const siblings: AbortSignal[] = [];
+      // The bad object fails only once the slow one's request is in flight,
+      // however long its directory write took.
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/slow.malloy" },
+                  { Key: "pkg/bad.malloy" },
+               ],
+            }),
+            send: async (
+               command: { input: { Key: string } },
+               opts: { abortSignal: AbortSignal },
+            ) => {
+               if (command.input.Key === "pkg/bad.malloy") {
+                  await slowInFlight;
+                  throw failure;
+               }
+               // A transfer that ends only when its request is aborted.
+               siblings.push(opts.abortSignal);
+               slowStarted();
+               return new Promise(() => {});
+            },
+         }) as unknown as S3;
+      // No load signal: a configured mount's fetch carries none.
+      const fetching = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         { environmentName: "env", packageName: "pkg" },
+      );
+      const outcome = await Promise.race([
+         fetching.then(
+            () => "resolved",
+            (error: unknown) => error,
+         ),
+         new Promise((r) => setTimeout(() => r("still waiting"), 1_000)),
+      ]);
+      expect(outcome).toBe(failure);
+      expect(siblings.map((signal) => signal.aborted)).toEqual([true]);
+   });
+
+   it("stops waiting on a request that ignores the abort (credentials still resolving)", async () => {
+      const s3 = () =>
+         ({
+            // Never settles, whatever the signal says.
+            listObjectsV2: () => new Promise(() => {}),
+         }) as unknown as S3;
+      const controller = new AbortController();
+      const why = new Error("cancelled");
+      const fetching = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         {
+            environmentName: "env",
+            packageName: "pkg",
+            signal: controller.signal,
+         },
+      );
+      setTimeout(() => controller.abort(why), 20);
+      await expect(fetching).rejects.toBe(why);
+   });
+
+   it("does not start a fetch for a load already cancelled", async () => {
+      const controller = new AbortController();
+      const why = new Error("cancelled");
+      controller.abort(why);
+      let calls = 0;
+      const counted = () => {
+         calls += 1;
+         return client(false)();
+      };
+      await expect(
+         new S3PackageSource(counted).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            {
+               environmentName: "env",
+               packageName: "pkg",
+               signal: controller.signal,
+            },
+         ),
+      ).rejects.toBe(why);
+      // No client made, no listing sent.
+      expect(calls).toBe(0);
+   });
+
+   it("sends no object request once the load is cancelled during its directory work", async () => {
+      const controller = new AbortController();
+      const why = new Error("client disconnected");
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/model.malloy" }],
+            }),
+            send: async () => {
+               sent += 1;
+               return {
+                  Body: body("source: x is duckdb.sql('select 1')\n", false),
+               };
+            },
+         }) as unknown as S3;
+      // The cancel lands while the object's directory is made.
+      const realMkdir = fs.promises.mkdir;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         const made = await realMkdir(target, options);
+         controller.abort(why);
+         return made;
+      }) as typeof fs.promises.mkdir);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+      } finally {
+         mkdir.mockRestore();
+      }
+      expect(sent).toBe(0);
+   });
+
+   it("answers a cancel only once every file's directory work has settled", async () => {
+      const controller = new AbortController();
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/a.malloy" },
+                  { Key: "pkg/slow/b.malloy" },
+               ],
+            }),
+            send: async () => {
+               // The load is cancelled as the first object's request goes out.
+               controller.abort(new Error("client disconnected"));
+               throw controller.signal.reason;
+            },
+         }) as unknown as S3;
+      // The second object's directory is slow to make.
+      const realMkdir = fs.promises.mkdir;
+      let slowMade = false;
+      const mkdir = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         if (String(target).endsWith(`${path.sep}slow`)) {
+            await new Promise((r) => setTimeout(r, 200));
+            const made = await realMkdir(target, options);
+            slowMade = true;
+            return made;
+         }
+         return realMkdir(target, options);
+      }) as typeof fs.promises.mkdir);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toThrow("client disconnected");
+         // The caller removes the staging tree now: nothing still writes it.
+         expect(slowMade).toBe(true);
+      } finally {
+         mkdir.mockRestore();
+      }
    });
 });

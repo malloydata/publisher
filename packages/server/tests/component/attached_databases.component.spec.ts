@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterAll,
    afterEach,
@@ -10,7 +11,6 @@ import {
    describe,
    expect,
    it,
-   spyOn,
 } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
@@ -25,6 +25,26 @@ const TEST_DB_PATH = path.join(TEST_DB_DIR, "test.duckdb");
 
 describe("DuckDB Attached Databases", () => {
    let connection: DuckDBConnection;
+
+   /**
+    * `INSTALL '<ext>' FROM community`, as the connection layer runs it. An
+    * extension a build's bake already installed from another repository (on
+    * Credible's runners, their mirror of the community repository) fails this
+    * INSTALL with "the origin is different"; the installed copy is the one the
+    * LOAD after it uses, as `installAndLoadExtension` tolerates.
+    */
+   async function installFromCommunity(ext: string): Promise<void> {
+      try {
+         await connection.runSQL(`INSTALL '${ext}' FROM community;`);
+      } catch (error) {
+         if (
+            !(error instanceof Error) ||
+            !error.message.includes("the origin is different")
+         ) {
+            throw error;
+         }
+      }
+   }
 
    beforeAll(async () => {
       await fs.mkdir(TEST_DB_DIR, { recursive: true });
@@ -63,7 +83,7 @@ describe("DuckDB Attached Databases", () => {
 
       it("should load bigquery extension from community", async () => {
          try {
-            await connection.runSQL("INSTALL 'bigquery' FROM community;");
+            await installFromCommunity("bigquery");
             await connection.runSQL("LOAD bigquery;");
             const result = await connection.runSQL(
                "SELECT * FROM duckdb_extensions() WHERE extension_name = 'bigquery';",
@@ -86,7 +106,7 @@ describe("DuckDB Attached Databases", () => {
 
       it("should load snowflake extension from community", async () => {
          try {
-            await connection.runSQL("INSTALL 'snowflake' FROM community;");
+            await installFromCommunity("snowflake");
             await connection.runSQL("LOAD snowflake;");
             const result = await connection.runSQL(
                "SELECT * FROM duckdb_extensions() WHERE extension_name = 'snowflake';",
@@ -166,7 +186,7 @@ describe("DuckDB Attached Databases", () => {
 
          for (const ext of community) {
             try {
-               await connection.runSQL(`INSTALL '${ext}' FROM community;`);
+               await installFromCommunity(ext);
                await connection.runSQL(`LOAD ${ext};`);
             } catch (error) {
                const message =
@@ -662,24 +682,23 @@ describe("createEnvironmentConnections - DuckDB", () => {
          // are recorded and answered; everything else runs for real.
          const statements: string[] = [];
          const original = DuckDBConnection.prototype.runSQL;
-         const runSQL = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: unknown[]
-         ) {
-            if (/snowflake/i.test(sql)) {
-               statements.push(sql);
-               return { rows: [], totalRows: 0 };
-            }
-            return (original as (...a: unknown[]) => unknown).call(
-               this,
-               sql,
-               ...rest,
-            );
-         } as typeof original);
+         const runSQL = spyOnDuckDB("runSQL").mockImplementation(
+            async function (
+               this: DuckDBConnection,
+               sql: string,
+               ...rest: unknown[]
+            ) {
+               if (/snowflake/i.test(sql)) {
+                  statements.push(sql);
+                  return { rows: [], totalRows: 0 };
+               }
+               return (original as (...a: unknown[]) => unknown).call(
+                  this,
+                  sql,
+                  ...rest,
+               );
+            } as typeof original,
+         );
          try {
             await createEnvironmentConnections(
                [

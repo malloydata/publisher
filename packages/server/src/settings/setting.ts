@@ -17,10 +17,10 @@ export interface Resolving {
 }
 
 /**
- * How today's names are read where that differs from the setting's type. Step 1
- * of the configuration design kept these so no value changed meaning; from step
- * 3 a value this reading and the common reader disagree on fails startup, and a
- * value both read the same way still works. They go with today's names.
+ * How a setting's deprecated names are read where that differs from the
+ * setting's type. A value this reading and the common reader disagree on fails
+ * startup, so it cannot change meaning when the deprecated name goes; a value
+ * both read the same way still works.
  */
 export interface TodayReading {
    /**
@@ -41,8 +41,8 @@ export interface TodayReading {
 }
 
 /**
- * Today's names for a setting, read with a deprecation warning where the
- * design renamed them, and removed in the release after step 3's.
+ * A setting's deprecated names, ones that shipped before its derived names,
+ * each read with a deprecation warning.
  */
 export interface Aliases {
    env?: readonly string[];
@@ -81,13 +81,28 @@ export interface Setting<K extends string = string, T = unknown> {
    readonly shortFlags?: readonly string[];
    /** No flag; never logged, reported, or echoed in an error. */
    readonly secret: boolean;
-   /** No flag, though no secret: the design gives it none (`packageVersioning`). */
+   /** No flag, though no secret: the design gives it none (`modelPage`). */
    readonly noFlag?: true;
+   /**
+    * No file key: a variable and a flag only (a variable only, with
+    * `noFlag`). `materialize.simulate`, so a config file that travels
+    * between servers cannot carry it; `snowflake.applicationName`, because a
+    * C library in the process reads the variable too. Unlike a launch
+    * setting, it does not decide which file is read. One found in the file
+    * fails startup.
+    */
+   readonly fileForbidden?: true;
    /**
     * Not a secret, but too close to one to log: the startup line shows it as
     * `(set)`, as it does a secret. An access key id, say.
     */
    readonly masked?: true;
+   /**
+    * Transitional, removed with what it switches between: documented, but
+    * left out of the example file, so no configuration copied from it comes
+    * to depend on it.
+    */
+   readonly temporary?: true;
    readonly aliases: Aliases;
    /** Carries the value type for `settings.get`; never set. */
    readonly valueType?: { value: T };
@@ -103,7 +118,9 @@ interface Entry<K extends string, T> {
    shortFlags?: readonly string[];
    secret?: boolean;
    noFlag?: true;
+   fileForbidden?: true;
    masked?: true;
+   temporary?: true;
    aliases?: Aliases;
 }
 
@@ -132,12 +149,14 @@ export function setting<K extends string, T>(
          : {}),
       secret: entry.secret ?? false,
       ...(entry.noFlag ? { noFlag: true as const } : {}),
+      ...(entry.fileForbidden ? { fileForbidden: true as const } : {}),
       ...(entry.masked ? { masked: true as const } : {}),
+      ...(entry.temporary ? { temporary: true as const } : {}),
       aliases: entry.aliases ?? {},
    };
 }
 
-/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the variable step 2 reads. */
+/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the derived variable. */
 export function derivedEnvName(key: string): string {
    return `PUBLISHER_${key
       .replace(/\./g, "_")
@@ -145,7 +164,7 @@ export function derivedEnvName(key: string): string {
       .toUpperCase()}`;
 }
 
-/** `mcp.port` -> `--mcp-port`: the flag step 2 reads. */
+/** `mcp.port` -> `--mcp-port`: the derived flag. */
 export function derivedFlagName(key: string): string {
    return `--${key
       .replace(/\./g, "-")

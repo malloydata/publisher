@@ -10,6 +10,7 @@ import {
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { describe, expect, it } from "bun:test";
+import { ModelCompilationError } from "../errors";
 import { modelInfoOf } from "./model_info";
 
 const SOURCE = `source: s is duckdb.sql("select 'a' v, 1 n, true b, date '2020-01-01' d, timestamp '2020-01-01 00:00:00' ts, timestamptz '2020-01-01 00:00:00+00' tstz")`;
@@ -147,5 +148,50 @@ describe("modelInfoOf", () => {
          );
          expect(() => modelInfoOf(modelDef)).toThrow(/Given 'G' has no value/);
       }
+   });
+});
+
+describe("a parameter with a computed default", () => {
+   it("is a compile error naming the parameter, never a bare 500", async () => {
+      for (const def of ["concat('ac', 'me')", "$REG"]) {
+         const compiled = await compile(
+            `##! experimental { parameters givens }\ngiven: REG :: string is 'east'\n${SOURCE}\nsource: q(p::string is ${def}) is s -> { group_by: v }\n`,
+         );
+         let thrown: unknown;
+         try {
+            modelInfoOf(compiled);
+         } catch (err) {
+            thrown = err;
+         }
+         expect(thrown, def).toBeInstanceOf(ModelCompilationError);
+         expect((thrown as Error).message, def).toContain(
+            "Parameter 'p' of source 'q' has a computed default",
+         );
+      }
+   });
+
+   it("a negated number is named as one, never told to write the value itself", async () => {
+      const compiled = await compile(
+         `##! experimental.parameters\n${SOURCE}\nsource: q(p::number is -1.5) is s -> { group_by: v }\n`,
+      );
+      let thrown: unknown;
+      try {
+         modelInfoOf(compiled);
+      } catch (err) {
+         thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(ModelCompilationError);
+      const message = (thrown as Error).message;
+      expect(message).toContain(
+         "Parameter 'p' of source 'q' has the default -1.5, a negated number",
+      );
+      expect(message).not.toContain("write the value itself");
+   });
+
+   it("a literal default is described as before", async () => {
+      const compiled = await compile(
+         `##! experimental.parameters\n${SOURCE}\nsource: q(p::string is 'acme') is s -> { group_by: v }\n`,
+      );
+      expect(() => modelInfoOf(compiled)).not.toThrow();
    });
 });

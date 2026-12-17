@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "mzn_orders@<hammer>/mzn/mzn.malloy": "materialize"
     },
@@ -49,8 +47,7 @@
           }
         ],
         "persist": {
-          "name": "mzn_orders_t",
-          "storage": "lake"
+          "name": "mzn_orders_t"
         },
         "sourceID": "mzn_orders@<hammer>/mzn/mzn.malloy",
         "sourceName": "mzn_orders",
@@ -111,8 +108,7 @@
     "sources": {
       "mzn_orders@<hammer>/mzn/mzn.malloy": {
         "annotationFields": {
-          "name": "mzn_orders_t",
-          "storage": "lake"
+          "name": "mzn_orders_t"
         },
         "columns": [
           {
@@ -141,9 +137,15 @@
         "freshness": null,
         "modelPath": "mzn.malloy",
         "name": "mzn_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mzn_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "62a03346515f7c1bd0c7749571ae4aac5e2144815737b41cac465a4459e428ec",
         "sourceID": "mzn_orders@<hammer>/mzn/mzn.malloy",

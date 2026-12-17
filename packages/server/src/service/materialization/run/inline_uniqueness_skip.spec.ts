@@ -18,26 +18,21 @@ import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_ha
 import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import {
    makeMaterialization,
-   materializePlansIn,
    sourcesIn,
-   targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { useMaterializationOn } from "../../../test_helpers/settings_env";
-import { computeSourceEntityId } from "../plan/build_plan";
+import { planAddresses } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import {
    INLINE_UNIQUENESS_KEY,
    UniquenessLedger,
    uniquenessPassesIn,
-   withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild } from "./instructed_build";
-import type { BuildEnvironment } from "./materialization_run_support";
+import { type BuildEnvironment } from "./build_upstreams";
 import { buildSource } from "./source_build";
 
 const packages = tempBuildPlanPackages();
-useMaterializationOn({ each: true });
 afterEach(async () => {
    await packages.cleanup();
 });
@@ -45,6 +40,8 @@ afterEach(async () => {
 const SEED = [
    "CREATE OR REPLACE TABLE regions_src AS SELECT * FROM (VALUES ('east', 'East'), ('west', 'West')) AS t(code, label)",
    "CREATE OR REPLACE TABLE orders_src AS SELECT * FROM (VALUES (1, 'east', 10.0), (2, 'west', 20.0), (3, 'east', 5.0)) AS t(id, region, amount)",
+   "CREATE OR REPLACE TABLE regions2_src AS SELECT * FROM (VALUES ('east', 1, 'East'), ('east', 2, 'East two'), ('west', 1, 'West')) AS t(code, kind, label)",
+   "CREATE OR REPLACE TABLE orders2_src AS SELECT * FROM (VALUES (1, 'east', 1), (2, 'west', 1), (3, 'east', 2)) AS t(id, region, kind)",
 ];
 
 /** `regions` persisted, so `orders`' build reads its table. */
@@ -54,7 +51,7 @@ source: regions_raw is duckdb.table('regions_src')
 source: regions is regions_raw -> { select: code, label } extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions with region
 }
@@ -64,7 +61,7 @@ source: orders is duckdb.table('orders_src') extend {
 const RAW_JOIN = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions with region
 }
@@ -78,9 +75,9 @@ source: orders is duckdb.table('orders_src') extend {
 const MATERIALIZED_JOIN = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="regions_view"
+#(materialize) name="regions_view"
 source: regions_m is regions extend {}
-#(materialize) storage="lake" name="orders_t" inline=["regions_m"]
+#(materialize) name="orders_t" inline=["regions_m"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions_m with region
 }
@@ -90,7 +87,7 @@ source: orders is duckdb.table('orders_src') extend {
 const PAIR = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   primary_key: id
   join_many: regions on regions.code = region
@@ -106,59 +103,29 @@ async function scenario(model: string) {
    )) as unknown as MalloyConnection;
    for (const sql of SEED) await duckdb.runSQL(sql);
    const compiled = await compilePackageBuildPlan(pkg);
+   // The plan's addresses, folds included (foldDistinctTableNames).
+   const planned = planAddresses(compiled);
    const addresses = new Map(
       Object.entries(sourcesIn(compiled)).map(([id, s]) => [
          s.name,
-         computeSourceEntityId(
-            s,
-            compiled.connectionDigests,
-            targetsIn(compiled)?.[id],
-         ),
+         planned[id] as string,
       ]),
    );
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   // The storage tier, stood in for by the scenario's own database: the
-   // build SQL it is handed (the warehouse recompute a `storage=` build
-   // copies) is written to the table there, so the stored rows can be read.
-   const storage: Parameters<typeof buildSource>[1] = async (request) => {
-      const table = request.instruction.physicalTableName;
-      await duckdb.runSQL(
-         `CREATE OR REPLACE TABLE ${table} AS ${request.storedBuildSQL}`,
-      );
-      return {
-         sourceEntityId: request.contentSourceEntityId ?? "",
-         sourceName: request.persistSource.name,
-         physicalTableName: table,
-         connectionName: "duckdb",
-         storageDestinationName: "lake",
-      } as ManifestEntry;
-   };
    const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
+      buildOneSource: (options) => buildSource(options),
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
-   const sourceIdOf = (name: string) =>
-      Object.entries(sourcesIn(compiled)).find(
-         ([, s]) => s.name === name,
-      )?.[0] ?? "";
    const instruction = (name: string): BuildInstruction =>
       ({
          sourceEntityId: addresses.get(name),
          materializedTableId: `mt-${name}`,
          physicalTableName: `${name}_t`,
          realization: "COPY",
-         // A `#(materialize)` source is built only into a destination.
-         ...(materializePlansIn(compiled)?.[sourceIdOf(name)]
-            ? { destination: "lake" }
-            : {}),
       }) as BuildInstruction;
 
    let previous: {
@@ -198,10 +165,8 @@ async function scenario(model: string) {
          instructions: rebuild.map(instruction),
          seedEntries: carried,
          signal: new AbortController().signal,
-         strict: false,
          priorRefusals: [],
          hostInstructed: false,
-         warehouseReach: "recompute",
          uniqueness: ledger,
       });
       if (Object.keys(result.failures).length === 0) {
@@ -225,64 +190,6 @@ const outcomes = (m: Metadata | undefined) =>
    (m?.checks ?? []).map((c) => `${c.sourceName}.${c.join}:${c.outcome}`);
 
 describe("the inline uniqueness check, skipped only when its table is unchanged", () => {
-   it(
-      "skips over an unchanged persisted joined table, and catches a duplicate on its next generation",
-      async () => {
-         const s = await scenario(PERSISTED_JOIN);
-
-         // First build: no pass to rely on, so the check runs (over the
-         // stored regions table) and its pass is recorded.
-         const first = await s.run(["regions", "orders"]);
-         expect(first.failures).toEqual({});
-         expect(outcomes(first.uniquenessChecks)).toEqual([
-            "orders.regions:ran",
-         ]);
-         const [pass] = Object.values(first.uniquenessChecks?.passes ?? {});
-         expect(pass).toMatchObject({
-            joinedAddress: s.addresses.get("regions"),
-            checkedInRun: "run-1",
-         });
-
-         // `orders` rebuilt over the carried regions table: skipped, and the
-         // pass carried with the run that actually checked it.
-         const second = await s.run(["orders"]);
-         expect(second.failures).toEqual({});
-         expect(outcomes(second.uniquenessChecks)).toEqual([
-            "orders.regions:skipped",
-         ]);
-         expect(Object.values(second.uniquenessChecks?.passes ?? {})).toEqual([
-            pass,
-         ]);
-
-         // A duplicate in the warehouse does not reach the stored regions
-         // table until it is rebuilt, so the skip still holds and `orders`
-         // still stores each order once.
-         await s.duckdb.runSQL(
-            "INSERT INTO regions_src VALUES ('east', 'Also east')",
-         );
-         const third = await s.run(["orders"]);
-         expect(outcomes(third.uniquenessChecks)).toEqual([
-            "orders.regions:skipped",
-         ]);
-         expect(await s.ordersRows()).toEqual([
-            { id: 1, label: "East" },
-            { id: 2, label: "West" },
-            { id: 3, label: "East" },
-         ]);
-
-         // The next generation of regions holds the duplicate: the check
-         // runs and fails `orders` before it writes anything.
-         const fourth = await s.run(["regions", "orders"]);
-         const failed = Object.values(fourth.failures);
-         expect(failed).toHaveLength(1);
-         expect(failed[0].sourceName).toBe("orders");
-         expect(failed[0].reason).toMatch(/inlines the join_one 'regions'/);
-         expect(outcomes(fourth.uniquenessChecks)).toEqual([]);
-         expect(fourth.uniquenessChecks?.passes ?? {}).toEqual({});
-      },
-      { timeout: 60000 },
-   );
-
    it(
       "runs after a failed check, and when the run before cannot be relied on",
       async () => {
@@ -386,41 +293,6 @@ describe("the inline uniqueness check, skipped only when its table is unchanged"
          await expect(s.run(["orders"])).rejects.toThrow(
             /keys one row flag on 'id' of 'orders' itself/,
          );
-      },
-      { timeout: 60000 },
-   );
-
-   it(
-      "checks again once a newer run's record is deleted, rather than rely on the pass it hid",
-      async () => {
-         const s = await scenario(PERSISTED_JOIN);
-         const first = await s.run(["regions", "orders"]);
-         expect(outcomes(first.uniquenessChecks)).toEqual([
-            "orders.regions:ran",
-         ]);
-         // A later run rebuilds regions alone, over a duplicate: same
-         // address, same table, new rows. It reaches no check, so it records
-         // no pass.
-         await s.duckdb.runSQL(
-            "INSERT INTO regions_src VALUES ('east', 'Also east')",
-         );
-         const second = await s.run(["regions"]);
-         expect(second.uniquenessChecks).toBeUndefined();
-         // Its record deleted, the first run is the newest again. Relying on
-         // its pass would skip the check and store each east order twice;
-         // the delete forgets it, so the check runs and refuses orders.
-         const remaining = withoutUniquenessPasses({
-            mode: "auto",
-            [INLINE_UNIQUENESS_KEY]: first.uniquenessChecks,
-         });
-         expect(remaining?.[INLINE_UNIQUENESS_KEY]).toEqual({
-            passes: {},
-            checks: first.uniquenessChecks?.checks,
-         });
-         // (Its only source fails, so the run does.)
-         await expect(
-            s.run(["orders"], remaining?.[INLINE_UNIQUENESS_KEY] as Metadata),
-         ).rejects.toThrow(/inlines the join_one 'regions'/);
       },
       { timeout: 60000 },
    );

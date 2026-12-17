@@ -1,8 +1,47 @@
 {
-  "droppedPersistSources": [],
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"mid\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "other.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"chsh_other_mid\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "mid"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "report.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"chsh_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "report.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"chsh_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "mid@<hammer>/chsh/other.malloy": []
+        },
+        "order": [
+          "mid@<hammer>/chsh/other.malloy"
+        ]
+      },
       {
         "connectionName": "orders_pg",
         "dependsOn": {
@@ -17,15 +56,140 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/chsh/report.malloy": "persist",
-      "rollup@<hammer>/chsh/report.malloy": "persist"
+      "daily@<hammer>/chsh/report.malloy": "materialize",
+      "mid@<hammer>/chsh/other.malloy": "materialize",
+      "rollup@<hammer>/chsh/report.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/chsh/report.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "chsh_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/chsh/report.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "mid@<hammer>/chsh/other.malloy": {
+        "buildSourceName": "mid__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "v",
+            "computed": false,
+            "dimension": "v"
+          }
+        ],
+        "persist": {
+          "name": "chsh_other_mid"
+        },
+        "persistSynonym": true,
+        "sourceID": "mid@<hammer>/chsh/other.malloy",
+        "sourceName": "mid",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "v",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/chsh/report.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/chsh/report.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 13
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/chsh/report.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/chsh/report.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "chsh_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/chsh/report.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/chsh/report.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "mid@<hammer>/chsh/other.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
@@ -36,12 +200,24 @@
     },
     "sourceModelPaths": {
       "daily@<hammer>/chsh/report.malloy": "report.malloy",
+      "mid@<hammer>/chsh/other.malloy": "other.malloy",
       "rollup@<hammer>/chsh/report.malloy": "report.malloy"
     }
   },
   "rollupsKeepingGates": [],
   "wirePlan": {
     "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "mid@<hammer>/chsh/other.malloy"
+            }
+          ]
+        ]
+      },
       {
         "connectionName": "orders_pg",
         "nodes": [
@@ -66,8 +242,7 @@
     "sources": {
       "daily@<hammer>/chsh/report.malloy": {
         "annotationFields": {
-          "name": "chsh_daily",
-          "storage": "lake"
+          "name": "chsh_daily"
         },
         "columns": [
           {
@@ -84,18 +259,56 @@
         "freshness": null,
         "modelPath": "report.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.chsh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "14cd99945cf6383c589b20d1da469f2fb6dd934a468e023a6c8e0e821cbfc97e",
         "sourceID": "daily@<hammer>/chsh/report.malloy",
         "sql": "sha256:9d203a753d7632e0"
       },
+      "mid@<hammer>/chsh/other.malloy": {
+        "annotationFields": {
+          "name": "chsh_other_mid"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "v",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "other.malloy",
+        "name": "mid",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.chsh_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a",
+        "sourceID": "mid@<hammer>/chsh/other.malloy",
+        "sql": "sha256:b658c4e1ea3b11cf"
+      },
       "rollup@<hammer>/chsh/report.malloy": {
         "annotationFields": {
-          "name": "chsh_rollup",
-          "storage": "lake"
+          "name": "chsh_rollup"
         },
         "columns": [
           {
@@ -108,9 +321,15 @@
         "freshness": null,
         "modelPath": "report.malloy",
         "name": "rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.chsh_orders"
+          }
+        ],
         "refresh": null,
         "sourceEntityId": "baeb6cb10acd9d2b5f362b3a0c0bd0288018046d5aa7b6becf25ba279a848f1c",
         "sourceID": "rollup@<hammer>/chsh/report.malloy",

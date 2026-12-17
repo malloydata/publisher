@@ -28,7 +28,7 @@ import fsSync from "fs";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { CompileRefusedError } from "../errors";
+import { BadRequestError, CompileRefusedError } from "../errors";
 import { onlyParseFailures, renderTagRefusal } from "./compile_restriction";
 import { Environment } from "./environment";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -393,7 +393,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
    describe('scope "append" refuses render tags in text that is a document', () => {
       // The refusal is for document text, which other viewers run; a plain fragment is the caller's own compile.
-      const DOCUMENT = "## artifact { layout=linear tiles=[] }\n";
+      const DOCUMENT = '## artifact { layout="linear" tiles=[] }\n';
       const docRefusalFor = (source: string, scope: "append") =>
          refusalFor(DOCUMENT + source, scope);
       const docErrorsFor = (source: string, scope: "append") =>
@@ -530,7 +530,7 @@ source: published is duckdb.sql("select 1 as id") extend {
                "@env.",
             ],
             "an @env. value in the ## artifact tag": [
-               `## artifact { layout=grid title=@env.HOME tiles=["base_source -> v"] }\nrun: base_source -> { aggregate: c }`,
+               `## artifact { layout="grid" title=@env.HOME tiles=["base_source -> v"] }\nrun: base_source -> { aggregate: c }`,
                "@env.",
             ],
             "an @env. value in a tile string": [
@@ -545,10 +545,6 @@ source: published is duckdb.sql("select 1 as id") extend {
                grp("  # image {"),
                "does not parse",
             ],
-            "an annotation past the length bound": [
-               grp(`  # label="${"a".repeat(9000)}"`),
-               "exceeds",
-            ],
          };
          for (const [name, [source, message]] of Object.entries(unsafe)) {
             it(`refuses ${name}`, async () => {
@@ -557,6 +553,14 @@ source: published is duckdb.sql("select 1 as id") extend {
                expect(error.message).toContain(message);
             });
          }
+         it("refuses an annotation past the length bound before the render-tag check reads it", async () => {
+            const error = await docRefusalFor(
+               grp(`  # label="${"a".repeat(9000)}"`),
+               "append",
+            );
+            expect(error).toBeInstanceOf(BadRequestError);
+            expect(error.message).toContain("8192 characters");
+         });
       });
 
       describe("a fragment with more annotations than any document carries", () => {
@@ -571,7 +575,8 @@ source: published is duckdb.sql("select 1 as id") extend {
             const { error, ms } = await timed(
                `${"# a\n".repeat(250_000)}${run}`,
             );
-            expect(error.message).toContain("more annotations");
+            // The request's annotation total refuses it before this check reads it.
+            expect(error.message).toContain("add up to more than 65536");
             expect(ms).toBeLessThan(1500);
          });
 
@@ -583,7 +588,8 @@ source: published is duckdb.sql("select 1 as id") extend {
          it("refuses many long annotations, which cost parse time rather than count", async () => {
             const nested = `# ${"a{".repeat(2_700)}${"}".repeat(2_700)}\n`;
             const { error, ms } = await timed(`${nested.repeat(125)}${run}`);
-            expect(error.message).toContain("more annotations");
+            // The request's nesting bound refuses it before this check reads it.
+            expect(error.message).toContain("16 deep");
             expect(ms).toBeLessThan(1500);
          });
 
@@ -605,7 +611,10 @@ source: published is duckdb.sql("select 1 as id") extend {
          const roots = [
             path.resolve(__dirname, "../../tests/fixtures"),
             path.resolve(__dirname, "../../../../examples"),
-            path.resolve(__dirname, "../../../skills/skills"),
+            // The repo's own skills/, not packages/skills/skills: that is a
+            // build output copied from it, absent unless the skills package
+            // was built earlier in the same checkout.
+            path.resolve(__dirname, "../../../../skills"),
          ];
          const refused: string[] = [];
          const walk = (dir: string) => {
@@ -699,7 +708,7 @@ source: published is duckdb.sql("select 1 as id") extend {
          "a label that mentions a less-than sign": `run: base_source -> {\n  group_by:\n  # label="a < b"\n  id\n}`,
          "a label with an unclosed angle bracket in text": `run: base_source -> {\n  group_by:\n  # label="Actual<Target"\n  id\n}`,
          "a label that compares a<b": `run: base_source -> {\n  group_by:\n  # label="a<b"\n  id\n}`,
-         "a field-level artifact tag with a bare filter literal": `# artifact { autorun=false givens { REGION=f'US' } }\nquery: regions is base_source -> { group_by: id }`,
+         "a field-level artifact tag with a bare filter literal": `# artifact { autorun=@false givens { REGION=f'US' } }\nquery: regions is base_source -> { group_by: id }`,
       };
       for (const [name, source] of Object.entries(accepted)) {
          it(`accepts ${name}`, async () => {
@@ -733,7 +742,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
          it("is read as a document, so a render tag in it is refused", async () => {
             const error = await refusalFor(
-               `run: base_source -> { group_by: id } ## artifact { layout=linear }\n${LEAK_FIELD}`,
+               `run: base_source -> { group_by: id } ## artifact { layout="linear" }\n${LEAK_FIELD}`,
                "append",
             );
             expect(error.message).toContain(RENDER);
@@ -741,7 +750,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
          it("is not read as a document when the ## sits in a string", async () => {
             const outcome = await compile(
-               `run: base_source -> { group_by: x is '## artifact { layout=linear }' }\n${LEAK_FIELD}`,
+               `run: base_source -> { group_by: x is '## artifact { layout="linear" }' }\n${LEAK_FIELD}`,
                "append",
             ).then(
                () => undefined,

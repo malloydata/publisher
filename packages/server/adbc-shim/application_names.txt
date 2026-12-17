@@ -1,0 +1,26 @@
+# Snowflake client application names, and whether each is accepted.
+#
+# Read by two suites, so the shim's check and the server's cannot drift apart:
+#   - packages/server/src/service/snowflake_connection.spec.ts checks every
+#     line against snowflake-sdk's own createConnection (the rule the server's
+#     registry type copies) and against the server's setting;
+#   - selftest.c (run in the Dockerfile's adbc-driver stage) checks every line
+#     against the shim's is_application_name.
+#
+# One name per line: "+" accepted, "-" refused, then the name with nothing
+# trimmed. In a name, \n, \t and \\ are a newline, a tab and a backslash.
+# Whitespace-only values are not here: both sides read them as unset.
++Credible_Credible
++DagsterLabs_Dagster
++Ab
++a.b-c_d
++Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+-A
+-Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+-Credible Data
+-1Credible
+-_Credible
+-Credible/Data
+-Acme_Pub\n
+- Acme_Pub
+-Acme_Pub\t

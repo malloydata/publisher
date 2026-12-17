@@ -38,8 +38,19 @@ export interface QueryRequest {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the HTTP client disconnects: cancels the query with it. */
    clientSignal?: AbortSignal;
+   /** The request's own timeout, checked against query.maxTimeoutMs. */
+   timeoutMs?: number;
    /** The caller from the deployment's header and the trace id, for the access record. */
    identity: AccessIdentity;
+}
+
+/** `path` with its `servedBy.tableSql` left out: a compact response carries no SQL. */
+function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
+   path: P,
+): P {
+   if (path.servedBy.tableSql === undefined) return path;
+   const { tableSql: _sql, ...servedBy } = path.servedBy;
+   return { ...path, servedBy };
 }
 
 /**
@@ -61,7 +72,10 @@ export class QueryController {
     */
    public async getQuery(
       request: QueryRequest,
-      { querySlotLabel }: { querySlotLabel?: string } = {},
+      {
+         querySlotLabel,
+         surface,
+      }: { querySlotLabel?: string; surface?: "model" | "mcp" } = {},
    ): Promise<ApiQuery> {
       const { environmentName, packageName, modelPath } = request;
       return this.queryUseCase.run(
@@ -69,6 +83,7 @@ export class QueryController {
          {
             ...REST_QUERY_OPTIONS,
             ...(querySlotLabel !== undefined ? { querySlotLabel } : {}),
+            ...(surface !== undefined ? { surface } : {}),
             // Serialize and byte-cap exactly the shape this request receives.
             shape: request.compactJson === true ? "compact" : "full",
          },
@@ -98,12 +113,22 @@ export class QueryController {
                queryRowLimit: rowLimit,
                queryRowLimitSource: rowLimitSource,
                queryCorrelationId,
-               // Reports only the `storage=` tier: a colocated `#@ persist` hit and
-               // a declined transform both read `null`, like a live query. See the
-               // field's description in `api-doc.yaml`.
+               // The tier that answered (`servedFromOf`): `database` (a
+               // database `#@ persist` hit included), `extract`,
+               // `live_fallback`, or `null` for a live answer. See the field's description in
+               // `api-doc.yaml`.
                servedFrom,
-               // What answered and why, every tier included (D1).
-               ...(path ? { path } : {}),
+               // What answered and why, every tier included (D1). A compact
+               // response stays SQL-free, as it always was: the SQL that read
+               // the table rides only beside the full response's own `sql`.
+               ...(path
+                  ? {
+                       path:
+                          request.compactJson === true
+                             ? pathWithoutTableSql(path)
+                             : path,
+                    }
+                  : {}),
                executionTimeMs,
                queryCostBytes,
             }) as ApiQuery,

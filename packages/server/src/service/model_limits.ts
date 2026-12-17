@@ -3,8 +3,7 @@
 
 /**
  * Memory guards for the Malloy model-query path (`runnable.run`, used by
- * `runQuery` and notebook cell execution), in the order a caller runs
- * them:
+ * `runQuery`), in the order a caller runs them:
  *
  *   1. {@link resolveModelQueryRowLimit}: the `rowLimit` to push down. The
  *      query's own `LIMIT` wins, else the server default; either way clamped
@@ -87,7 +86,8 @@ export function assertWithinModelRowLimit(
       // swallow the error.
       recordQueryCapExceeded("rows", source);
       throw new PayloadTooLargeError(
-         `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+         `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
+         "rows",
       );
    }
 }
@@ -106,7 +106,8 @@ export function assertWithinModelByteLimit(
    if (serializedBytes > maxBytes) {
       recordQueryCapExceeded("bytes", source);
       throw new PayloadTooLargeError(
-         `Query response exceeded ${maxBytes} bytes (was ${serializedBytes}). Project fewer columns, add a LIMIT, or raise PUBLISHER_MAX_RESPONSE_BYTES.`,
+         `Query response exceeded ${maxBytes} bytes (was ${serializedBytes}). Project fewer columns, add a LIMIT, or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`,
+         "bytes",
       );
    }
 }

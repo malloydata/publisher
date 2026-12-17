@@ -15,7 +15,7 @@ describe("readForEditor", () => {
 
    it("refuses a file written as run: cells, naming the fix", async () => {
       const result = await readForEditor(
-         `## artifact { layout=linear }\nimport { o } from "../m.malloy"\n\nrun: o -> v\n`,
+         `## artifact { layout="linear" }\nimport { o } from "../m.malloy"\n\nrun: o -> v\n`,
       );
       // The reason, with no line: the server's finding names the tag's line.
       expect(result.ok === false && result.reason).toBe(CELLS_REMOVED_REASON);
@@ -23,7 +23,7 @@ describe("readForEditor", () => {
 
    it("names an unknown layout rather than the cell format", async () => {
       const result = await readForEditor(
-         `## artifact { layout=Grid }\nimport { o } from "../m.malloy"\n`,
+         `## artifact { layout="Grid" }\nimport { o } from "../m.malloy"\n`,
       );
       expect(result.ok === false && result.reason).toBe(
          unknownLayoutReason("Grid"),
@@ -44,9 +44,9 @@ describe("readForEditor", () => {
          expect(result.ok && result.document.layout).toBe("grid");
       });
 
-      it("opens it linear when layout=linear says so", async () => {
+      it('opens it linear when layout="linear" says so', async () => {
          const result = await readForEditor(
-            LAYOUT.replace("{ title", "{ layout=linear title"),
+            LAYOUT.replace("{ title", '{ layout="linear" title'),
          );
          expect(result.ok && result.document.layout).toBe("linear");
       });
@@ -60,7 +60,7 @@ describe("readForEditor", () => {
             "`kind=notebook` is no longer read",
          );
          expect(result.ok === false && result.reason).toContain(
-            "`layout=grid` or `layout=linear`",
+            '`layout="grid"` or `layout="linear"`',
          );
       });
    });

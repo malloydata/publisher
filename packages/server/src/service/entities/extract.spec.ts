@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import fs from "fs";
 import { Malloy, Model } from "@malloydata/malloy";
 import { readFile } from "node:fs/promises";
@@ -16,6 +16,9 @@ import {
    type Workspace,
    writeWorkspace,
 } from "./test_support";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 const ORDERS_CSV =
    "order_id,channel_name,region,rep_id,tenant_id\n1,web,us,1,t1\n2,store,eu,2,t2\n";
@@ -146,10 +149,11 @@ describe("extractPackageEntities", () => {
 #(filter) name=c1 dimension=nope type=equal required
 source: a is duckdb.table('orders.csv')
 `,
-         "b.malloy": `
-source: b is duckdb.table('orders.csv') extend {
-  #(index)
-  measure: n is count()
+         "b.malloy": `##! experimental.parameters
+source: b(report_id::number) is duckdb.table('orders.csv') extend {
+  dimension:
+    #(index)
+    r is region
 }
 `,
       });
@@ -160,7 +164,7 @@ source: b is duckdb.table('orders.csv') extend {
          );
       expect(findings.map((f) => [f.modelPath, f.reason])).toEqual([
          ["a.malloy", "required_filter_missing_dimension"],
-         ["b.malloy", "not_a_dimension"],
+         ["b.malloy", "parameterized_source"],
       ]);
       expect(findings[0]!.message).toContain("Fix:");
       expect(results.map((r) => r.compileStatus)).toEqual([
@@ -201,14 +205,12 @@ source: a is duckdb.table('orders.csv') extend {
 
    test("reports every finding within one file, not only the first", async () => {
       const { files, lookup } = await workspace({
-         "a.malloy": `
-source: a is duckdb.table('orders.csv') extend {
+         "a.malloy": `##! experimental.parameters
+source: a(report_id::number) is duckdb.table('orders.csv') extend {
   #(index)
-  measure: n is count()
-  #(index)
-  measure: m is count(region)
-  #(index) sharing=all
   dimension: r is region
+  #(index)
+  dimension: s is upper(region)
 }
 `,
       });
@@ -217,9 +219,8 @@ source: a is duckdb.table('orders.csv') extend {
          lookup,
       );
       expect(findings.map((f) => f.reason)).toEqual([
-         "not_a_dimension",
-         "not_a_dimension",
-         "sharing_not_allowed_on_dimension",
+         "parameterized_source",
+         "parameterized_source",
       ]);
    }, 60_000);
 
@@ -301,19 +302,15 @@ source: served is base extend {
 }
 `,
       });
-      const read = spyOn(fs, "readFileSync");
-      try {
-         await packageCompilationService.compilePackageModelFiles(
-            { modelFiles: files },
-            lookup,
-         );
-         const modelReads = read.mock.calls
-            .map(([file]) => String(file))
-            .filter((file) => file.endsWith(".malloy"));
-         expect(modelReads).toEqual([]);
-      } finally {
-         read.mockRestore();
-      }
+      const read = spied(fs, "readFileSync");
+      await packageCompilationService.compilePackageModelFiles(
+         { modelFiles: files },
+         lookup,
+      );
+      const modelReads = read.mock.calls
+         .map(([file]) => String(file))
+         .filter((file) => file.endsWith(".malloy"));
+      expect(modelReads).toEqual([]);
    }, 60_000);
 
    test("an #(index) fingerprint is the SHA-256 of the compiled scan query", async () => {

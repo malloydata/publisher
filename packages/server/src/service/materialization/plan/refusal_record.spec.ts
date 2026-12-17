@@ -5,7 +5,7 @@
  * The one refusal record: a planner's refusal finding moves into the plan's
  * `refusedSources` once, keeps its warning's code and subject as a notice,
  * and the package's not-built warnings come from the records alone, with the
- * `persist-source-refused` alias beside `persist-not-built` only.
+ * `persist-not-built` alone.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -15,7 +15,7 @@ import type { PackageAnnotationFinding } from "../../annotation_reader";
 import type { BuildPlan } from "../domain/types";
 import { persistRefusalWarnings } from "../package_warnings";
 import { projectRefusals } from "./build_plan";
-import { assertPersistNamesQuoted } from "./persist_annotation_validation";
+import { persistNameProblems } from "./persist_annotation_validation";
 import { measureRefusalKey } from "./rollup_plan";
 
 /** The model file's URL as a package load makes it, on this platform. */
@@ -28,10 +28,10 @@ function finding(
    o: Partial<PackageAnnotationFinding> = {},
 ): PackageAnnotationFinding {
    return {
-      route: "preaggregate",
-      tier: "unservable",
-      code: "preaggregate-not-built",
-      message: '#(preaggregate) on measure "total" is not built',
+      route: "rollup",
+      outcome: "unservable",
+      code: "rollup-not-built",
+      message: '#(rollup) on measure "total" is not built',
       subject: "orders.total",
       model: "m.malloy",
       refused: measureRefusalKey(
@@ -51,7 +51,8 @@ describe("measureRefusalKey", () => {
       ).toEqual({
          sourceID: `orders.total@${COMPANION}`,
          name: "orders.total",
-         tier: "preaggregate",
+         // A refusal of a measure names no table: the database's.
+         tier: "database",
          reason: "time_zone",
       });
    });
@@ -87,24 +88,25 @@ describe("measureRefusalKey", () => {
       ).toBe(`orders.total@${win("D:\\pkg\\m.malloy.preaggregate.malloy")}`);
    });
 
-   it("keys two declarations on one measure apart, by grain and destination", () => {
-      const key = (grain: string[], storage?: string) =>
+   it("keys two declarations on one measure apart, by grain", () => {
+      const key = (grain: string[]) =>
          measureRefusalKey(`orders@${URL}`, "orders", "total", "time_zone", {
             grain,
-            ...(storage !== undefined ? { storage } : {}),
          }).sourceID;
       expect(key(["region", "day"])).toBe(
          `orders.total[day,region]@${COMPANION}`,
       );
-      expect(key(["day"], "lake")).toBe(
-         `orders.total[day in lake]@${COMPANION}`,
-      );
+      expect(key(["day"])).toBe(`orders.total[day]@${COMPANION}`);
    });
 
    it("keys a refusal of every rollup on a base by the base alone", () => {
       expect(
-         measureRefusalKey(`orders@${URL}`, "orders", undefined, "join_level")
-            .name,
+         measureRefusalKey(
+            `orders@${URL}`,
+            "orders",
+            undefined,
+            "join_not_in_grain",
+         ).name,
       ).toBe("orders");
    });
 });
@@ -112,8 +114,8 @@ describe("measureRefusalKey", () => {
 describe("projectRefusals", () => {
    it("moves each refusal finding into refusedSources once, and keeps the rest", () => {
       const kept = finding({
-         tier: "malformed",
-         code: "preaggregate-invalid",
+         outcome: "malformed",
+         code: "rollup-invalid",
          refused: undefined,
       });
       const refusal = finding({ rewrite: "expose it" });
@@ -131,14 +133,14 @@ describe("projectRefusals", () => {
                name: "orders.total",
                sourceID: id,
                modelPath: "m.malloy",
-               tier: "preaggregate",
+               tier: "database",
                reason: "hidden_field",
                message: `${refusal.message}; expose it`,
             },
          },
       });
       expect(refusalNotices).toEqual({
-         [id]: { code: "preaggregate-not-built", subject: "orders.total" },
+         [id]: { code: "rollup-not-built", subject: "orders.total" },
       });
    });
 
@@ -151,7 +153,7 @@ describe("projectRefusals", () => {
 
    it("keeps a malformed finding that carries a key until it is relaxed", () => {
       const collision = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialization-table-collision",
       });
       const out = projectRefusals(null, [collision]);
@@ -169,7 +171,7 @@ describe("persistRefusalWarnings", () => {
          name: sourceID.split("@")[0],
          sourceID,
          modelPath: "m.malloy",
-         tier: "colocated" as const,
+         tier: "database" as const,
          reason: "authorize" as const,
          message: "refused",
          ...o,
@@ -182,24 +184,25 @@ describe("persistRefusalWarnings", () => {
          {
             graphs: [],
             sources: {},
-            refusedSources: record(id, { tier: "preaggregate" }),
+            refusedSources: record(id, { origin: "rollup" }),
          },
          {},
          {},
-         { [id]: { code: "preaggregate-not-built", subject: "orders.total" } },
+         { [id]: { code: "rollup-not-built", subject: "orders.total" } },
       );
       expect(warnings).toEqual([
          {
             model: "m.malloy",
             subject: "orders.total",
             message: "refused",
-            code: "preaggregate-not-built",
+            code: "rollup-not-built",
+            reason: "authorize",
             severity: "warn",
          },
       ]);
    });
 
-   it("repeats a #@ persist gate refusal under the alias, and no other mechanism's", () => {
+   it("codes each mechanism's refusal once, with no 0.14 alias", () => {
       const persist = `orders@${URL}`;
       const view = `orders__by_x__view@${URL}.persist-view.malloy`;
       const materialized = `mat@${URL}`;
@@ -213,7 +216,7 @@ describe("persistRefusalWarnings", () => {
                ...record(view),
                ...record(materialized),
                ...record(unsupported, {
-                  reason: "storage_source_unsupported",
+                  reason: "managed_author_sql",
                }),
             },
          },
@@ -222,31 +225,48 @@ describe("persistRefusalWarnings", () => {
       ).map((w) => [w.subject, w.code]);
       expect(codes).toEqual([
          ["orders", "persist-not-built"],
-         ["orders", "persist-source-refused"],
          ["orders__by_x__view", "persist-view-not-built"],
          ["mat", "materialize-not-built"],
          ["lake", "persist-not-built"],
       ]);
    });
+
+   it("wording (refused view or query under two names): names a persisted view or query the way its author does, never by its build source", () => {
+      const view = `orders__by_x__view@${URL}.persist-view.malloy`;
+      const query = `totals__query@${URL}.persist-view.malloy`;
+      const subjects = persistRefusalWarnings(
+         {
+            graphs: [],
+            sources: {},
+            refusedSources: { ...record(view), ...record(query) },
+         },
+         {},
+         {},
+         {},
+         {
+            persistedViews: {
+               [view]: { sourceName: "orders", viewName: "by_x" },
+            },
+         },
+      ).map((w) => [w.subject, w.code]);
+      expect(subjects).toEqual([
+         ["orders -> by_x", "persist-view-not-built"],
+         ["totals", "persist-query-not-built"],
+      ]);
+   });
 });
 
-describe("assertPersistNamesQuoted", () => {
-   it("fails with one coded line per offending annotation", () => {
-      let message = "";
-      try {
-         assertPersistNamesQuoted(
-            [
-               '#@ persist name="a b"',
-               "source: x is y",
-               "#@ persist name=bare",
-               "source: z is y",
-            ].join("\n"),
-            "m.malloy",
-         );
-      } catch (error) {
-         message = (error as Error).message;
-      }
-      const lines = message.split("\n");
+describe("persistNameProblems", () => {
+   it("reports one coded line per offending annotation", () => {
+      const lines = persistNameProblems(
+         [
+            '#@ persist name="a b"',
+            "source: x is y",
+            "#@ persist name=bare",
+            "source: z is y",
+         ].join("\n"),
+         "m.malloy",
+      ).map((p) => p.line);
       expect(lines).toHaveLength(2);
       // In the order the file writes them.
       expect(lines[0]).toContain("plain identifier path");

@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+   spyOn,
+} from "bun:test";
 import { capColumns, rankLexically } from "../retrieval/index/schema_index";
 import {
    columnsOfSchema,
@@ -86,10 +94,10 @@ describe("a DuckDB schema with STRUCT columns", () => {
    };
    beforeAll(async () => {
       await malloy.runSQL(
-         "create table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
+         "create or replace table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
       );
       await malloy.runSQL(
-         "create table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
+         "create or replace table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
       );
    });
    afterAll(() => malloy.close());
@@ -342,7 +350,10 @@ describe("a DuckDB schema with STRUCT columns", () => {
       }) as typeof real);
       const limits = { ...schemaReadLimits };
       schemaReadLimits.deadlineMs = 20;
-      schemaReadLimits.sharedReadMaxAgeMs = 200;
+      // The read's age is moved on the clock, not waited out: with a 200 ms
+      // age and real time, a runner that stalled between the first two
+      // listings saw the hung read as too old already (a macOS gate did).
+      schemaReadLimits.sharedReadMaxAgeMs = 60_000;
       try {
          const list = async () =>
             (
@@ -352,8 +363,14 @@ describe("a DuckDB schema with STRUCT columns", () => {
          // The hung read is recent: the next listing waits on it, not a new one.
          expect((await list()).membersUnread).toBe(true);
          expect(calls).toBe(1);
-         await Bun.sleep(250);
-         // Now too old to trust: this listing reads the table itself.
+         setSystemTime(
+            new Date(Date.now() + schemaReadLimits.sharedReadMaxAgeMs + 1),
+         );
+         // Now too old to trust: this listing reads the table itself. That
+         // read is real, and a cold DuckDB read can take longer than the
+         // short deadline the hung-read steps above need (it did on a loaded
+         // Windows runner), so give it room: only its age is under test.
+         schemaReadLimits.deadlineMs = 10_000;
          const table = await list();
          expect(calls).toBe(2);
          expect(table.membersUnread).toBeUndefined();
@@ -363,6 +380,7 @@ describe("a DuckDB schema with STRUCT columns", () => {
             "place.city",
          ]);
       } finally {
+         setSystemTime();
          Object.assign(schemaReadLimits, limits);
          reads.mockRestore();
          await malloy.runSQL(`drop table hung`);
@@ -391,8 +409,14 @@ describe("a DuckDB schema with STRUCT columns", () => {
    });
 
    it("ranks the table by a member's name, which matched nothing before", async () => {
+      // Only this block's tables: ":memory:" is one database per process, so
+      // another spec run earlier in the same `bun test` can have left its own
+      // tables in it.
       const tables = (
-         await listTablesForSchema(conn, "memory.main", malloy)
+         await listTablesForSchema(conn, "memory.main", malloy, [
+            "orders",
+            "shipments",
+         ])
       ).map((t) => ({
          connectionName: "duckdb",
          schemaName: "memory.main",

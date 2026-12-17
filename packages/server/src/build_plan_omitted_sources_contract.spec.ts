@@ -6,10 +6,8 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { parse } from "yaml";
 import type { components } from "./api";
-import {
-   deriveBuildPlan as wirePlanOf,
-   planAddresses,
-} from "./service/materialization/plan/build_plan";
+import { deriveBuildPlan as wirePlanOf } from "./service/materialization/plan/build_plan";
+import { planAddresses } from "./service/materialization/plan/addressing";
 
 /** {@link wirePlanOf} over a hand-made plan, its addresses computed. */
 function deriveBuildPlan(

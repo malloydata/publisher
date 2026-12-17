@@ -25,7 +25,7 @@ let restore: () => void;
 beforeEach(async () => {
    rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-pv-msg-"));
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
    await __setPackageLoadPoolForTests(new PackageLoadPool(1));
 });
@@ -38,7 +38,7 @@ afterEach(async () => {
 
 const MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT 1 AS amount, 'A' AS category""") extend {
-  #@ persist name="by_category_t" refresh="incremental"
+  #(materialize) name="by_category_t" refresh="incremental"
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `;
@@ -56,7 +56,7 @@ describe("a persisted view's incremental-policy rejection", () => {
          (e: unknown) => e as Error,
       );
       expect(error?.message).toContain(
-         '#@ persist on view "by_category" of source "orders" declares refresh="incremental" but no watermark=',
+         '#(materialize) on view "by_category" of source "orders" is invalid: a view\'s result is rebuilt whole, so it takes no incremental key (refresh="incremental")',
       );
       expect(error?.message).not.toContain("__view");
       expect(error?.message).not.toContain("orders__by_category");

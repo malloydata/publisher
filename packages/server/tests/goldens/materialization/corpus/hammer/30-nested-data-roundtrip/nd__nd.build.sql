@@ -34,3 +34,28 @@ SELECT
 FROM __stage0
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/nd/nd.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.nd_orders')
+
+                          
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+  nest: by_region is {
+    group_by: region
+    aggregate: region_total is amount.sum()
+    order_by: region asc
+  }
+}
+
+-- ==== <hammer>/nd/nd.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'nd.malloy'
+
+#@ persist name="nd_daily"
+source: daily__mat is daily__mat__base

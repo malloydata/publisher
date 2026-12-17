@@ -8,14 +8,54 @@ import {
 } from "@aws-sdk/client-s3";
 import { Connection } from "@malloydata/malloy";
 import { components } from "../api";
-import { ConnectionOrigin, getS3CredentialChainPolicy } from "../config";
+import {
+   ConnectionOrigin,
+   getAzureCredentialChainPolicy,
+   getS3CredentialChainPolicy,
+} from "../config";
+import { BadRequestError } from "../errors";
 import { logger } from "../logger";
-import { runIntrospectionSQL, sqlLiteral } from "./introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
-type CloudStorageType = "gcs" | "s3";
+type CloudStorageType = "gcs" | "s3" | "azure";
 type ApiS3Connection = components["schemas"]["S3Connection"];
 type ApiAttachedDatabase = components["schemas"]["AttachedDatabase"];
+type ApiAzureStorageConnection =
+   components["schemas"]["AzureStorageConnection"];
+
+/**
+ * A DuckLake catalog's Azure storage, as its storage attachment carries it:
+ * not an attached database a person declares (their `azure` entry reads one
+ * file URL through a SAS token or a service principal), so a type of its own.
+ */
+export interface AzureStorageAttachment {
+   name?: string;
+   type: "azure_storage";
+   azureStorageConnection?: ApiAzureStorageConnection;
+}
+
+/** What a storage secret is built from: an attached GCS or S3 database, or DuckLake's Azure storage. */
+export type StorageAttachment = ApiAttachedDatabase | AzureStorageAttachment;
+
+// The providers `AzureStorageConnection.provider` admits (mirrors api-doc.yaml).
+const AZURE_PROVIDERS = ["credential_chain", "service_principal"] as const;
+// The credential sources DuckDB's azure extension takes in a CHAIN.
+const AZURE_CHAIN_SOURCES = [
+   "env",
+   "workload_identity",
+   "managed_identity",
+   "cli",
+   "default",
+];
+// The chain an Azure `credential_chain` storage names when it names none: the
+// environment's service principal first, as `env` leads the S3 default, then
+// an AKS pod's workload identity. Excluded: `managed_identity`, which on a
+// host without one fails only after about five minutes, on every read, and an
+// interrupt does not end the wait (DuckDB 1.5.5's azure extension), so it is
+// named only where a managed identity exists; `cli` (a workstation sign-in);
+// and `default` (which includes both).
+export const DEFAULT_AZURE_CREDENTIAL_CHAIN = "env;workload_identity";
 
 // The providers `S3Connection.provider` admits (mirrors api-doc.yaml). Here
 // rather than in connection.ts, which imports this module, so config-load
@@ -109,14 +149,20 @@ export interface CloudStorageCredentials {
    region?: string;
    endpoint?: string;
    sessionToken?: string;
-   // S3 only (GCS is HMAC-only here). `credential_chain` means the host
+   // S3 and Azure (GCS is HMAC-only here). `credential_chain` means the host
    // supplies credentials, so the key pair is empty and must not be signed
-   // with; `chain` is the provider order to try.
-   provider?: "config" | "credential_chain";
+   // with; `chain` is the provider order to try. `service_principal` is
+   // Azure's: the Entra application below signs.
+   provider?: "config" | "credential_chain" | "service_principal";
    chain?: string;
-   // The URL prefix the secret is restricted to (`SCOPE`); unset keeps DuckDB's
+   // Azure only: the storage account, and a service principal's credentials.
+   accountName?: string;
+   tenantId?: string;
+   clientId?: string;
+   clientSecret?: string;
+   // The URL prefixes the secret is restricted to (`SCOPE`); unset keeps DuckDB's
    // default scope, the whole scheme.
-   scope?: string;
+   scope?: string[];
 }
 
 interface CloudStorageBucket {
@@ -185,14 +231,16 @@ export function validateS3ProviderShape(
          typeof provider !== "string" ||
          !S3_PROVIDERS.includes(provider as (typeof S3_PROVIDERS)[number])
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 provider must be one of ${S3_PROVIDERS.join(", ")} for: ${connectionName}`,
          );
       }
    }
    const chain = s3Connection.chain as unknown;
    if (chain !== undefined && typeof chain !== "string") {
-      throw new Error(`S3 chain must be a string for: ${connectionName}`);
+      throw new BadRequestError(
+         `S3 chain must be a string for: ${connectionName}`,
+      );
    }
 
    if (provider === "credential_chain") {
@@ -205,9 +253,9 @@ export function validateS3ProviderShape(
          policy === "off" ||
          (policy === "destinations-only" && origin === "connection")
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 provider 'credential_chain' is not permitted for: ${connectionName}` +
-               ` (S3_CREDENTIAL_CHAIN_POLICY=${policy}). It resolves the host's own` +
+               ` (PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN=${policy}). It resolves the host's own` +
                ` credentials; supply an accessKeyId and secretAccessKey instead.`,
          );
       }
@@ -219,14 +267,86 @@ export function validateS3ProviderShape(
          s3Connection.secretAccessKey ||
          s3Connection.sessionToken
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 accessKeyId, secretAccessKey, and sessionToken must not be set when provider is 'credential_chain' for: ${connectionName}`,
          );
       }
    } else if (s3Connection.chain) {
       // The mirror case: a chain under key-based auth misstates what grants access.
-      throw new Error(
+      throw new BadRequestError(
          `S3 chain is only valid when provider is 'credential_chain' for: ${connectionName}`,
+      );
+   }
+}
+
+/**
+ * Checks an Azure storage connection's shape, as validateS3ProviderShape does
+ * an S3 one's: the provider and chain, the account name, and the
+ * credential-chain policy, which refuses the host's identity where an author
+ * may have written the connection. The service principal's credentials are
+ * required by {@link resolveCloudStorageCredentials}, not here, as the S3 key
+ * pair is.
+ */
+export function validateAzureStorageShape(
+   azure: ApiAzureStorageConnection,
+   connectionName: string | undefined,
+   origin: ConnectionOrigin = "connection",
+): void {
+   // Only what is wrong on its face: an environment loads every connection
+   // through this, so a throw here fails all of them. A missing provider or
+   // account is refused when the storage is used (resolveCloudStorageCredentials),
+   // as a missing S3 key pair is.
+   const provider = azure.provider as unknown;
+   if (
+      provider !== undefined &&
+      (typeof provider !== "string" ||
+         !AZURE_PROVIDERS.includes(
+            provider as (typeof AZURE_PROVIDERS)[number],
+         ))
+   ) {
+      throw new BadRequestError(
+         `Azure storage provider must be one of ${AZURE_PROVIDERS.join(", ")} for: ${connectionName}`,
+      );
+   }
+   const chain = azure.chain as unknown;
+   if (chain !== undefined) {
+      if (typeof chain !== "string") {
+         throw new BadRequestError(
+            `Azure storage chain must be a string for: ${connectionName}`,
+         );
+      }
+      const unknown = chain
+         .split(";")
+         .map((s) => s.trim())
+         .filter((s) => !AZURE_CHAIN_SOURCES.includes(s));
+      if (unknown.length > 0) {
+         throw new BadRequestError(
+            `Azure storage chain names ${unknown.map((s) => `'${s}'`).join(", ")}, which is not one of ${AZURE_CHAIN_SOURCES.join(", ")}, for: ${connectionName}`,
+         );
+      }
+   }
+   if (provider === "credential_chain") {
+      const policy = getAzureCredentialChainPolicy();
+      if (
+         policy === "off" ||
+         (policy === "destinations-only" && origin === "connection")
+      ) {
+         throw new BadRequestError(
+            `Azure storage provider 'credential_chain' is not permitted for: ${connectionName}` +
+               ` (PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN=${policy}). It signs as the host's own` +
+               ` identity; use provider 'service_principal' instead.`,
+         );
+      }
+      // Rejected rather than ignored, as for S3: an unused credential would
+      // read as what grants access while something else does.
+      if (azure.tenantId || azure.clientId || azure.clientSecret) {
+         throw new BadRequestError(
+            `Azure storage tenantId, clientId and clientSecret must not be set when provider is 'credential_chain' for: ${connectionName}`,
+         );
+      }
+   } else if (azure.chain) {
+      throw new BadRequestError(
+         `Azure storage chain is only valid when provider is 'credential_chain' for: ${connectionName}`,
       );
    }
 }
@@ -238,10 +358,49 @@ export function validateS3ProviderShape(
  * without a live DuckDB session.
  */
 export function resolveCloudStorageCredentials(
-   attachedDb: ApiAttachedDatabase,
+   attachedDb: StorageAttachment,
    // Forwarded to validateS3ProviderShape; unstated means author-supplied.
    origin: ConnectionOrigin = "connection",
 ): CloudStorageCredentials {
+   if (attachedDb.type === "azure_storage") {
+      const azure = attachedDb.azureStorageConnection;
+      if (!azure) {
+         throw new Error(
+            `Azure storage connection configuration missing for: ${attachedDb.name}`,
+         );
+      }
+      validateAzureStorageShape(azure, attachedDb.name, origin);
+      if (azure.provider === undefined) {
+         throw new BadRequestError(
+            `Azure storage provider is required (${AZURE_PROVIDERS.join(" or ")}) for: ${attachedDb.name}`,
+         );
+      }
+      const account = azure.accountName as unknown;
+      if (typeof account !== "string" || !/^[a-z0-9]{3,24}$/.test(account)) {
+         throw new BadRequestError(
+            `Azure storage accountName must be a storage account name (3 to 24 lowercase letters and digits) for: ${attachedDb.name}`,
+         );
+      }
+      if (
+         azure.provider === "service_principal" &&
+         (!azure.tenantId || !azure.clientId || !azure.clientSecret)
+      ) {
+         throw new Error(
+            `Azure storage tenantId, clientId and clientSecret are required for provider 'service_principal' for: ${attachedDb.name}`,
+         );
+      }
+      return {
+         type: "azure",
+         accessKeyId: "",
+         secretAccessKey: "",
+         provider: azure.provider,
+         chain: azure.chain,
+         accountName: azure.accountName,
+         tenantId: azure.tenantId,
+         clientId: azure.clientId,
+         clientSecret: azure.clientSecret,
+      };
+   }
    if (attachedDb.type === "gcs") {
       if (!attachedDb.gcsConnection) {
          throw new Error(
@@ -485,16 +644,16 @@ async function getTableSchema(
 
       switch (fileType) {
          case "csv":
-            describeQuery = `DESCRIBE SELECT * FROM read_csv('${sqlLiteral(uri, "duckdb")}', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_csv(${sqlLiteralForType(uri, "duckdb")}, auto_detect=true) LIMIT 1`;
             break;
          case "parquet":
-            describeQuery = `DESCRIBE SELECT * FROM read_parquet('${sqlLiteral(uri, "duckdb")}') LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_parquet(${sqlLiteralForType(uri, "duckdb")}) LIMIT 1`;
             break;
          case "json":
-            describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(uri, "duckdb")}', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(uri, "duckdb")}, auto_detect=true) LIMIT 1`;
             break;
          case "jsonl":
-            describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(uri, "duckdb")}', format='newline_delimited', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(uri, "duckdb")}, format='newline_delimited', auto_detect=true) LIMIT 1`;
             break;
          default:
             logger.warn(`Unsupported file type for ${fileKey}`);
@@ -551,7 +710,7 @@ export async function getCloudTablesWithColumns(
 }
 
 export function parseCloudUri(uri: string): {
-   type: CloudStorageType;
+   type: "gcs" | "s3";
    bucket: string;
    path: string;
 } | null {

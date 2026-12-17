@@ -6,41 +6,137 @@ import type {
    IncrementalStrategy,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { MarkRule } from "../service/materialization/domain/watermark";
+import type { CatalogQueries } from "./catalog_driver";
+import type { RevisionedWrite } from "./revision";
+import type { ConnectionRecord } from "./records/connection";
+import type { EnvironmentRecord } from "./records/environment";
+import type { PackageRecord } from "./records/package";
+import type { StorageDestination } from "./records/storage_destination";
+import type {
+   NewVersion,
+   Version,
+   VersionRestoreStatus,
+} from "./records/version";
 
-// The materialization domain types moved to service/materialization/domain/types.ts;
-// re-exported here so the store and its repositories keep compiling unchanged.
+// The stored records live in storage/records/; re-exported for the store's
+// callers.
+export type { ConnectionRecord } from "./records/connection";
+export type { EnvironmentRecord } from "./records/environment";
+export type { PackageRecord } from "./records/package";
+export type { StorageDestination } from "./records/storage_destination";
 export type {
-   BuildInstruction,
-   BuildManifest,
-   BuildManifestEntry,
-   BuildManifestResult,
-   BuildPlan,
-   FreshnessAwareManifestEntry,
-   FreshnessManifest,
-   IncrementalStrategy,
-   LedgerEntry,
-   ManifestEntry,
-   ManifestReference,
-   MaterializationStatus,
-   Realization,
-   RefusedSource,
-   SourceFailure,
-} from "../service/materialization/domain/types";
-export { isLegacyFailedEntry } from "../service/materialization/domain/types";
+   NewVersion,
+   Version,
+   VersionOrigin,
+   VersionRestoreStatus,
+} from "./records/version";
 
-export interface ResourceRepository {
+// The materialization domain types live in service/materialization/domain/types.ts;
+// the ones the store's callers import from here are re-exported.
+export type {
+   BuildManifestResult,
+   IncrementalStrategy,
+   ManifestEntry,
+   MaterializationStatus,
+} from "../service/materialization/domain/types";
+
+/**
+ * A published version's input contract as `version_contracts` keeps it
+ * (docs/inputs.md, section 2): the contract a load captured, for the content
+ * it was captured from, and where the version's host keeps one.
+ */
+export interface StoredVersionContract {
+   contentHash: string | null;
+   /** The machine form, JSON. */
+   contract: string | null;
+   contractsMalloy: string | null;
+   capturedAt: string | null;
+   contractLocation: string | null;
+}
+
+/** A contract a version's publish load captured, as `version_contracts` keeps it. */
+export interface CapturedVersionContract {
+   /** The machine form, JSON. */
+   contract: string;
+   contractsMalloy: string;
+   capturedAt: string;
+}
+
+/** The version contract store; a repository without one keeps none. */
+export interface VersionContractStore {
+   getVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null>;
+   putCapturedVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      captured: {
+         contentHash: string | null;
+         contract: string;
+         contractsMalloy: string;
+         capturedAt: string;
+      },
+   ): Promise<void>;
+   setVersionContractLocation(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      location: string | null,
+      /** The version's content hash the location is for; null for any. */
+      contentHash: string | null,
+   ): Promise<void>;
+   deleteVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+}
+
+export interface ResourceRepository extends Partial<VersionContractStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
    getEnvironmentByName(name: string): Promise<EnvironmentRecord | null>;
    createEnvironment(
-      environment: Omit<EnvironmentRecord, "id" | "createdAt" | "updatedAt">,
+      environment: Omit<
+         EnvironmentRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<EnvironmentRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
       id: string,
       updates: Partial<EnvironmentRecord>,
+      options?: RevisionedWrite,
    ): Promise<EnvironmentRecord>;
-   deleteEnvironment(id: string): Promise<void>;
+   /**
+    * Deletes the environment and everything keyed by it. `within` runs on the
+    * transaction that deletes the rows keyed by it, so what it deletes commits
+    * or rolls back with them; the environment's own row goes after that
+    * transaction commits (DuckDB's foreign-key limitation).
+    */
+   deleteEnvironment(
+      id: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
+   ): Promise<void>;
+   /**
+    * What one environment request changed, in one transaction: its
+    * description, and each list it carried as that list's desired state
+    * (environment_change.ts). Nothing it did not carry is read or written.
+    */
+   applyEnvironmentChange(
+      environmentId: string,
+      change: EnvironmentChange,
+   ): Promise<void>;
+   /**
+    * A row for the package if it has none, and nothing otherwise: it never
+    * writes over a row, a versioned package's included.
+    */
+   ensurePackage(environmentId: string, name: string): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -50,20 +146,43 @@ export interface ResourceRepository {
       name: string,
    ): Promise<PackageRecord | null>;
    createPackage(
-      pkg: Omit<PackageRecord, "id" | "createdAt" | "updatedAt">,
+      pkg: Omit<PackageRecord, "id" | "createdAt" | "updatedAt" | "revision">,
    ): Promise<PackageRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updatePackage(
       id: string,
       updates: Partial<PackageRecord>,
+      options?: RevisionedWrite,
    ): Promise<PackageRecord>;
-   /** Deletes the package's row and everything keyed by it, versions included. */
-   deletePackage(id: string): Promise<void>;
    /**
-    * Remove only the package's own row, keeping what is keyed by its name
-    * (its runs, its incremental ledger, its versions): for undoing a row this
-    * server just created, which owns none of them.
+    * Deletes the package's row and everything keyed by it, versions included,
+    * in one transaction. Returns the ids of the versions it deleted (none when
+    * the package has no row), which their reclaim needs. `within` runs on that
+    * transaction when the package has a row, so what it deletes (retrieval's
+    * rows for the package) commits or rolls back with the package's row.
     */
-   deletePackageRecord(id: string): Promise<void>;
+   deletePackage(
+      id: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
+   ): Promise<string[]>;
+   /**
+    * Set a package's own description (null clears it) on its existing row,
+    * in one statement. Never creates the row: false when there is none (the
+    * package was deleted), so a write that raced a delete changes nothing.
+    */
+   setPackageDescription(
+      environmentId: string,
+      packageName: string,
+      description: string | null,
+   ): Promise<boolean>;
+   /**
+    * Whether a package holds run state a deletePackage would remove: a run
+    * record or an incremental-ledger boundary tagged with its name.
+    */
+   hasPackageRunState(
+      environmentId: string,
+      packageName: string,
+   ): Promise<boolean>;
 
    // Versions
    listVersions(environmentId: string, packageName: string): Promise<Version[]>;
@@ -78,12 +197,41 @@ export interface ResourceRepository {
     * Record a newly published version and, when `promote` says so, make it the
     * package's `latest`, in one transaction. `promote` is handed the current
     * `latest` read inside that transaction. Throws PackageVersionError
-    * VERSION_CONFLICT when the version already has a row.
+    * VERSION_CONFLICT when the version already has a row. A package with no
+    * row throws, writing nothing, unless `createPackage` is set: then the
+    * package's row is written in the same transaction, so a package's first
+    * version and its row commit together and a crash cannot leave one
+    * without the other. `packageDescription`, when given (null clears it),
+    * is written to the package's row in the same transaction, so a crash
+    * cannot keep the old description beside the new version; it never creates
+    * a row. `contractLocation`, when given, is recorded as where the
+    * version's host keeps its input contract, in the same transaction: a
+    * placement that names one never commits without it (docs/inputs.md, §2).
+    * `capturedContract`, when given, is the contract the publish's load
+    * captured, for the version's content, written in the same transaction:
+    * a version never serves with no baseline, which its next load would
+    * capture from the warehouse as it is then.
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
+      options?: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+         contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
+      },
    ): Promise<{ version: Version; promoted: boolean }>;
+   /**
+    * Whether a publish of `versionId` would clear run records: the settled
+    * `scope: version` runs a deleted version of that id left, which
+    * commitPublish deletes (their tables owed to its reclaim among them).
+    */
+   hasRunRecordsClearedByPublish(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<boolean>;
    /**
     * Make an existing, unarchived version the package's `latest`, stamping its
     * `promoted_at` and the outgoing version's `demoted_at`. With `onlyIf`, it
@@ -101,18 +249,40 @@ export interface ResourceRepository {
     * (VERSION_IS_LATEST) and its last unarchived version
     * (VERSION_IS_LAST_ACTIVE), checked in the same transaction as the write.
     */
-   setVersionArchiveStatus(
+   setVersionArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version>;
+   /**
+    * Record the version's manifest. Leaves `hostOwned` as it is, except on
+    * a row the backfill never reached (NULL), which takes whether it named
+    * a manifest before this write.
+    */
    setVersionManifestPath(
       environmentId: string,
       packageName: string,
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version>;
+   /**
+    * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
+    * manifest that bound, or built it. Never cleared. A version with no row
+    * (yet) is left alone.
+    */
+   markVersionHostOwned(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+   /** Record, or clear with null, why a version's folder is not fetched again. */
+   setVersionRestoreStatus(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      status: VersionRestoreStatus | null,
+   ): Promise<void>;
    /**
     * Delete a version's row. While other versions remain it refuses the
     * package's `latest` (VERSION_IS_LATEST) and its last version in service
@@ -125,15 +295,32 @@ export interface ResourceRepository {
       environmentId: string,
       packageName: string,
       versionId: string,
-   ): Promise<{ version: Version; wasLast: boolean }>;
+      /**
+       * Given, and the version is the package's only one: the package's own
+       * rows (as deletePackageIfNoVersions deletes them) go in this same
+       * transaction, then `within` runs on it, so a crash cannot leave a
+       * package row with no versions. `packageRemoved` then says so.
+       */
+      removePackageIfLast?: {
+         within?: (tx: CatalogQueries) => Promise<void>;
+         /**
+          * Asked right before the package's rows are deleted, inside the
+          * transaction: false leaves them (a publish of the package started).
+          */
+         allowed?: () => boolean;
+      },
+   ): Promise<{ version: Version; wasLast: boolean; packageRemoved?: boolean }>;
    /**
     * Delete a package left with no versions: its row, its ledger and its runs,
     * apart from its deleted versions' own `scope: version` auto-runs, which
     * their reclaim deletes. False, deleting nothing, when it has a version.
+    * `within` runs on the same transaction, after the deletes, only when the
+    * package was deleted.
     */
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections
@@ -144,13 +331,20 @@ export interface ResourceRepository {
       name: string,
    ): Promise<ConnectionRecord | null>;
    createConnection(
-      connection: Omit<ConnectionRecord, "id" | "createdAt" | "updatedAt">,
+      connection: Omit<
+         ConnectionRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<ConnectionRecord>;
+   /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateConnection(
       id: string,
       updates: Partial<ConnectionRecord>,
+      options?: RevisionedWrite,
    ): Promise<ConnectionRecord>;
    deleteConnection(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteConnections(ids: string[]): Promise<void>;
 
    // Storage destinations
    listStorageDestinations(
@@ -161,9 +355,14 @@ export interface ResourceRepository {
       name: string,
    ): Promise<StorageDestination | null>;
    upsertStorageDestination(
-      destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
+      destination: Omit<
+         StorageDestination,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<StorageDestination>;
    deleteStorageDestination(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteStorageDestinations(ids: string[]): Promise<void>;
    deleteStorageDestinationsByEnvironmentId(id: string): Promise<void>;
 
    // Materializations
@@ -171,6 +370,28 @@ export interface ResourceRepository {
       environmentId: string,
       packageName: string,
       options?: MaterializationListOptions,
+   ): Promise<Materialization[]>;
+   /**
+    * Drop any cached run history: for a writer outside this repository (the
+    * lease sweep and the open-time sweep write runs directly).
+    */
+   forgetRunHistory?(): void;
+   /**
+    * A slot's whole run history, newest first, for the callers that fold it
+    * (what a package serves, what a run owns, what a reclaim may drop). Kept
+    * in memory until a write that can change it, so a burst of loads, commits
+    * and scans reads the store once. `version` and `includeUnversioned` narrow
+    * it as in {@link listMaterializations}; there is no page. A store that
+    * keeps no such copy omits it, and callers read the whole list instead (see
+    * `readRunHistory`).
+    */
+   listRunHistory?(
+      environmentId: string,
+      packageName: string,
+      options?: Pick<
+         MaterializationListOptions,
+         "version" | "includeUnversioned"
+      >,
    ): Promise<Materialization[]>;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
@@ -213,6 +434,12 @@ export interface ResourceRepository {
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
    ): Promise<Materialization | null>;
+   /**
+    * Extend the lease of a run this process owns, while the run is still
+    * active: false when it is not (it was stopped, failed by a sweep, or is
+    * gone), so its owner knows to stop.
+    */
+   renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
 
    // Incremental ledger
@@ -229,79 +456,26 @@ export interface ResourceRepository {
    ): Promise<void>;
 }
 
-export interface EnvironmentRecord {
-   id: string;
+/** A named entry of a connection or destination list, as its row stores it. */
+export interface NamedSettings {
    name: string;
-   path: string;
+   type: string;
+   config: Record<string, unknown>;
+}
+
+/** What one environment request changed; an absent field was not carried. */
+export interface EnvironmentChange {
    description?: string;
-   createdAt: Date;
-   updatedAt: Date;
-   metadata?: Record<string, unknown>;
-}
-
-export interface PackageRecord {
-   id: string;
-   environmentId: string;
-   name: string;
-   /** Null when cleared; absent when never set. */
-   description?: string | null;
-   manifestPath: string;
-   createdAt: Date;
-   updatedAt: Date;
-   metadata?: Record<string, unknown>;
+   connections?: readonly NamedSettings[];
+   storageDestinations?: readonly NamedSettings[];
    /**
-    * The package's `latest` version, or null when it has none. Moved only by
-    * the version calls (`commitPublish`, `setLatestVersion`); `createPackage`
-    * and `updatePackage` never write it.
+    * Whether a list carried is its desired state, deleting the rows it does
+    * not hold (the default), or entries to write over rows of the same name
+    * and nothing more: a list known to be partial, such as the config
+    * standing in for a missing directory, must not delete what it lacks.
     */
-   latestVersion?: string | null;
+   prune?: { connections?: boolean; storageDestinations?: boolean };
 }
-
-export type VersionArchiveStatus = "archive" | "unarchive";
-
-/**
- * One published, immutable version of a package. Its files never change after
- * publish; its lifecycle state, `latest` stamps and manifest binding do.
- */
-export interface Version {
-   /** The semantic version, exactly as the version's publisher.json declared it. */
-   versionId: string;
-   environmentId: string;
-   packageName: string;
-   /** The version's folder under the package: the version with `+` as `_`. */
-   dirName: string;
-   /** SHA-256 (hex) over the version's files at publish. */
-   contentHash: string;
-   /** The location it was published from, exactly as given; re-fetched from. */
-   sourceLocation: string | null;
-   /** The build manifest the version is bound to; null serves live. */
-   manifestPath: string | null;
-   archiveStatus: VersionArchiveStatus;
-   archivedAt: Date | null;
-   /** When it last became the package's `latest`. */
-   promotedAt: Date | null;
-   /** When it last stopped being the package's `latest`. */
-   demotedAt: Date | null;
-   /** The description from the version's own publisher.json. */
-   description: string | null;
-   gitCommitSha: string | null;
-   gitRef: string | null;
-   createdAt: Date;
-   updatedAt: Date;
-}
-
-/** What a publish records; the rest of a Version is set by the registry. */
-export type NewVersion = Pick<
-   Version,
-   | "versionId"
-   | "environmentId"
-   | "packageName"
-   | "dirName"
-   | "contentHash"
-   | "sourceLocation"
-   | "manifestPath"
-   | "description"
->;
 
 /**
  * Decides, from the package's current `latest` (null when it has none),
@@ -309,35 +483,6 @@ export type NewVersion = Pick<
  * transaction, so the `latest` it sees is the one the write replaces.
  */
 export type PromoteRule = (currentLatest: string | null) => boolean;
-
-export interface ConnectionRecord {
-   id: string;
-   environmentId: string;
-   name: string;
-   type: "bigquery" | "postgres" | "duckdb" | "mysql" | "snowflake" | "trino";
-   config: Record<string, unknown>;
-   createdAt: Date;
-   updatedAt: Date;
-}
-
-/**
- * A warehouse materialization builds write to and materialized queries are
- * served from. Stored apart from {@link ConnectionRecord} because it is not one: it is
- * never resolvable by name from a model, and its name lives in its own namespace
- * (so a row here and a connection row may share a name and mean two different
- * warehouses). `type` is a plain string rather than a union because the set of
- * warehouses a destination may be is enforced where destinations are validated,
- * not by the store.
- */
-export interface StorageDestination {
-   id: string;
-   environmentId: string;
-   name: string;
-   type: string;
-   config: Record<string, unknown>;
-   createdAt: Date;
-   updatedAt: Date;
-}
 
 export interface Materialization {
    id: string;
@@ -358,6 +503,38 @@ export interface Materialization {
    version: string | null;
    createdAt: Date;
    updatedAt: Date;
+   /**
+    * Each change of the run adds 1 (a lease renewal is not one); v1's ETag.
+    */
+   revision: number;
+   /**
+    * The lease a non-terminal run holds, `<hostname>:<pid>:<bootId>` and
+    * when it lapses unless renewed. Null on a run written by a release
+    * without leases. Internal: no API response carries them.
+    */
+   leaseOwner?: string | null;
+   leaseExpiresAt?: Date | null;
+}
+
+/** The error a run the store's open sweep settles is FAILED with. */
+export const INTERRUPTED_RUN_ERROR =
+   "Interrupted: the server restarted during this run";
+
+/** The error a run the lease sweep settles is FAILED with. */
+export const LEASE_EXPIRED_RUN_ERROR =
+   "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
+
+/**
+ * Whether a sweep settled `m`: the open sweep (its process died mid-run) or
+ * the lease sweep (it stopped renewing its lease). Its tables are reclaimed
+ * the next time its package's build plan is derived
+ * (Reclaimer.reclaimSweptRunTables), never by the sweep.
+ */
+export function isSweptRun(m: Materialization): boolean {
+   return (
+      m.status === "FAILED" &&
+      (m.error === INTERRUPTED_RUN_ERROR || m.error === LEASE_EXPIRED_RUN_ERROR)
+   );
 }
 
 /** Narrows a materialization listing to one version's runs. */
@@ -404,6 +581,11 @@ export interface IncrementalLedgerEntry {
    coveredThroughValue: string;
    /** The watermark's Malloy type, which decides how the value is rendered. */
    coveredThroughType: string;
+   /**
+    * Which rule placed the boundary (domain/watermark.ts, `markRule`);
+    * absent, reported as `unknown`, for one an earlier release recorded.
+    */
+   markRule?: MarkRule;
    /** The `watermark=` dimension the boundary was computed over. */
    watermarkDimension: string;
    /** The `merge_key=` dimensions, in declared order; empty for range replace. */
@@ -417,13 +599,6 @@ export interface IncrementalLedgerEntry {
     */
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Part of the table's identity: a
-    * destination and a connection are separate namespaces that may share a name,
-    * and a source keeps its physical name when it moves between them.
-    */
-   storageDestinationName?: string;
    /** Audit: which run last advanced this boundary, and when. */
    advancedByMaterializationId: string | null;
    advancedAt: Date;
@@ -431,16 +606,12 @@ export interface IncrementalLedgerEntry {
 }
 
 /**
- * Which physical table a boundary belongs to. Three fields rather than two
- * because where a table LIVES is not implied by the connection that computes it:
- * a `storage=` source is read from its warehouse and materialized into a
- * destination, so the pair (connection, table) does not identify it.
+ * Which physical table a boundary belongs to: a stored table lives only in
+ * the warehouse of the connection that computes it.
  */
 export interface LedgerTableIdentity {
    /** The connection whose SQL computes the table's rows. */
    connectionName: string;
-   /** The storage destination holding it, absent when colocated. */
-   storageDestinationName?: string;
    /** The table's logical (unquoted) name, as the manifest reports it. */
    physicalTableName: string;
 }

@@ -30,6 +30,19 @@ describe("requiredFiltersBySource", () => {
    });
 });
 
+describe("requiredFiltersBySource reads #(filter) as the server does", () => {
+   it("folds the case of keys and flags, takes either quote, and drops a note with an unknown key", () => {
+      const out = requiredFiltersBySource([
+         sourceInfo("orders", [
+            "#(filter) Dimension=region type=equal Required\n",
+            "#(filter) name='tenant id' dimension=tenant type=equal required\n",
+            "#(filter) dimension=status type=equal required colour=red\n",
+         ]),
+      ]);
+      expect([...out]).toEqual([["orders", ["region", "tenant id"]]]);
+   });
+});
+
 describe("sourceNameSet", () => {
    it("names every source once", () => {
       const names = sourceNameSet([

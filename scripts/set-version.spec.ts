@@ -1,13 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Tests for scripts/set-version.mjs, the release workflow's version-stamping
-// step.
+// Tests for scripts/set-version.mjs, which gives each canary its version.
 //
-// Like release-notes.mjs, this runs on a release path that cannot be exercised
-// in CI: `prepare` calls it on the release branch before npm publishes. A bug
-// there is discovered by finding the OLD version published under the new tag,
-// which npm's immutability makes unfixable.
+// It runs on a publishing path that cannot be exercised in CI: `release.yml`'s
+// `prerelease` job calls it before npm publishes. A bug there is discovered by
+// finding the wrong version published, which npm's immutability makes
+// unfixable.
 //
 // The two cases that are not obvious are the two silent failures the shell
 // function it replaced actually had: a file whose "version" field the regex did
@@ -125,10 +124,7 @@ describe("setting the version", () => {
   });
 
   it("accepts a prerelease, because prereleases are a release shape here", () => {
-    // npm-sdk.yml routes a hyphenated version to the `next` dist-tag, so
-    // `-f version=0.2.0-rc.1` is a supported dispatch and must not be
-    // refused. release.yml's own guard is stricter on purpose: it guards
-    // arithmetic, and nothing is computed from the version here.
+    // Every canary is a prerelease version, so one must not be refused.
     const { "package.json": file } = workspace({ "package.json": MANIFEST });
 
     expect(run("0.2.0-rc.1", file)).toMatchObject({ code: 0 });
@@ -231,8 +227,8 @@ describe("refusing to write", () => {
 });
 
 describe("the real manifests it is pointed at", () => {
-  it("sets the version in copies of all three real manifests", () => {
-    // The workflow passes these three paths literally, so a rename or a reformat
+  it("sets the version in copies of all four real manifests", () => {
+    // The workflow passes these four paths literally, so a rename or a reformat
     // that moved the "version" field out of the script's reach would otherwise
     // be discovered by a release.
     //
@@ -242,7 +238,7 @@ describe("the real manifests it is pointed at", () => {
     // one — the exact drift it claims to catch. Copies, because the originals
     // must not be touched by a test.
     const repoRoot = path.join(import.meta.dir, "..");
-    const originals = ["sdk", "app", "server"].map((pkg) =>
+    const originals = ["sdk", "app", "server", "cli"].map((pkg) =>
       path.join(repoRoot, "packages", pkg, "package.json"),
     );
 
@@ -259,111 +255,5 @@ describe("the real manifests it is pointed at", () => {
     for (const file of Object.values(paths)) {
       expect(JSON.parse(readFileSync(file, "utf8")).version).toBe("9.9.9");
     }
-  });
-});
-
-// The Python SDK's pyproject.toml, which `prepare` stamps alongside the three
-// package.json files so the SDK releases in lockstep. A tool table carrying its
-// own `version` sits on either side of [project], which is what the table-scoped
-// match has to see past.
-const PYPROJECT = `[build-system]
-requires = ["hatchling"]
-
-[tool.before]
-version = "7.7.7"
-
-[project]
-name = "malloy-publisher-sdk"
-version = "0.10.2"
-classifiers = [
-    "Programming Language :: Python :: 3",
-]
-
-[tool.after]
-version = "8.8.8"
-`;
-
-describe("a pyproject.toml", () => {
-  it("rewrites the [project] version and nothing else", () => {
-    const { "pyproject.toml": file } = workspace({
-      "pyproject.toml": PYPROJECT,
-    });
-
-    const { code, stdout } = run("0.10.3", file);
-
-    expect(code).toBe(0);
-    expect(stdout).toBe("1");
-    expect(readFileSync(file, "utf8")).toBe(
-      PYPROJECT.replace('version = "0.10.2"', 'version = "0.10.3"'),
-    );
-  });
-
-  it("is set in the same call as the package.json files", () => {
-    const files = workspace({
-      "package.json": MANIFEST,
-      "pyproject.toml": PYPROJECT,
-    });
-
-    expect(run("0.10.3", ...Object.values(files))).toMatchObject({
-      code: 0,
-      stdout: "2",
-    });
-  });
-
-  it("fails when [project] has no version, rather than setting another table's", () => {
-    const { "pyproject.toml": file } = workspace({
-      "pyproject.toml": PYPROJECT.replace('version = "0.10.2"\n', ""),
-    });
-
-    const { code, stderr } = run("0.10.3", file);
-
-    expect(code).toBe(1);
-    expect(stderr).toContain("[project] table");
-    expect(readFileSync(file, "utf8")).toBe(
-      PYPROJECT.replace('version = "0.10.2"\n', ""),
-    );
-  });
-
-  it("fails on a file with no [project] table", () => {
-    const { "pyproject.toml": file } = workspace({
-      "pyproject.toml": '[tool.only]\nversion = "1.0.0"\n',
-    });
-
-    expect(run("0.10.3", file).code).toBe(1);
-  });
-
-  it("sets the version in a copy of the real pyproject.toml", () => {
-    // release.yml passes this path literally, so a reformat that moved the
-    // version out of [project]'s reach would otherwise be found by a release.
-    const repoRoot = path.join(import.meta.dir, "..");
-    const original = readFileSync(
-      path.join(repoRoot, "packages", "python-client", "pyproject.toml"),
-      "utf8",
-    );
-    const { "pyproject.toml": file } = workspace({
-      "pyproject.toml": original,
-    });
-
-    expect(run("9.9.9", file)).toMatchObject({ code: 0, stdout: "1" });
-    const after = readFileSync(file, "utf8");
-    // Split on /\r?\n/, because the Windows leg of cross-platform-tests checks
-    // this file out with CRLF line endings, which the script keeps. Exactly one
-    // line differs, and the line endings are the ones the file came with.
-    const originalLines = original.split(/\r?\n/);
-    const changed = after
-      .split(/\r?\n/)
-      .filter((line, i) => line !== originalLines[i]);
-    expect(changed).toEqual(['version = "9.9.9"']);
-    expect(after.split("\r\n").length).toBe(original.split("\r\n").length);
-  });
-
-  it("keeps CRLF line endings", () => {
-    const crlf = PYPROJECT.replaceAll("\n", "\r\n");
-    const { "pyproject.toml": file } = workspace({ "pyproject.toml": crlf });
-
-    expect(run("0.10.3", file)).toMatchObject({ code: 0, stdout: "1" });
-    expect(readFileSync(file, "utf8")).toBe(
-      crlf.replace('version = "0.10.2"', 'version = "0.10.3"'),
-    );
   });
 });

@@ -15,13 +15,15 @@ import { join } from "path";
 import * as sinon from "sinon";
 import tls from "tls";
 import type { components } from "../api";
+import { attachDuckLakeReadWrite } from "./connection";
+import { federateSourceForPassthrough as federateOnce } from "./dialects";
+import { FEDERATED_SOURCE_ALIAS_PREFIX } from "./dialects/postgres";
 import {
    ambientTrustBundlePath,
-   attachDuckLakeReadWrite,
-   federateSourceForPassthrough,
    buildProxiedPgAttachString,
+   pgAttachSecretName,
    pgConninfoPair,
-} from "./connection";
+} from "./postgres_conninfo";
 import { installSettings } from "../test_helpers/settings_env";
 
 /** A real in-memory DuckDB connection with runSQL stubbed to capture SQL. */
@@ -52,11 +54,40 @@ async function withCaBundle(
    }
 }
 
+/** A federated Postgres source's alias: the reserved prefix and 96 random bits. */
+const FEDERATED_ALIAS = new RegExp(
+   `^${FEDERATED_SOURCE_ALIAS_PREFIX}[0-9a-f]{24}$`,
+);
+
 const SERVICE_ACCOUNT = JSON.stringify({
    type: "service_account",
    project_id: "sa-project",
    private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
    client_email: "svc@sa-project.iam.gserviceaccount.com",
+});
+
+/**
+ * {@link federateOnce}, its handle closed after the case: a Postgres
+ * source's federation holds a reservation of its database's sessions until
+ * its handle is closed, as a build session closes it.
+ */
+const opened: { close?: () => Promise<void> }[] = [];
+async function federateSourceForPassthrough(
+   ...args: Parameters<typeof federateOnce>
+): ReturnType<typeof federateOnce> {
+   const handle = await federateOnce(...args);
+   opened.push(handle);
+   return handle;
+}
+afterEach(async () => {
+   // Every handle is closed, then a close that failed is reported.
+   const failures: unknown[] = [];
+   for (const handle of opened.splice(0)) {
+      await handle.close?.().catch((error: unknown) => failures.push(error));
+   }
+   if (failures.length > 0) {
+      throw new AggregateError(failures, "a federated handle did not close");
+   }
 });
 
 describe("federateSourceForPassthrough", () => {
@@ -212,7 +243,7 @@ describe("federateSourceForPassthrough", () => {
       ).rejects.toThrow(/privateKey or password is required/);
    });
 
-   it("postgres: ATTACHes READ_ONLY and returns the alias as handle", async () => {
+   it("postgres: ATTACHes READ_ONLY under a fresh reserved alias, never the connection's name", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "postgres", {
          name: "src_pg",
@@ -224,44 +255,98 @@ describe("federateSourceForPassthrough", () => {
             password: "pw",
          } as components["schemas"]["PostgresConnection"],
       });
-      expect(result).toEqual({ handle: "src_pg", sourceType: "postgres" });
+      expect(result.sourceType).toBe("postgres");
+      expect(result.handle).toMatch(FEDERATED_ALIAS);
+      expect(result.privateAlias).toBe(result.handle);
       const attach = sql.find((s) => s.startsWith("ATTACH"));
       expect(attach).toBeDefined();
-      // OR REPLACE for within-session idempotency (a re-attach of the identical
-      // source on one session is a no-op rebind). Cross-build/cross-tenant alias
-      // collisions are prevented upstream by each build running on its OWN
-      // private DuckDB instance (createIsolatedBuildSession); this is just
-      // belt-and-suspenders.
-      expect(attach).toStartWith("ATTACH OR REPLACE ");
-      // The ATTACH alias is dialect-quoted; the handle stays the raw name (it
-      // becomes the postgres_query string literal, which matches the catalog).
-      expect(attach).toContain('AS "src_pg" (TYPE postgres, READ_ONLY)');
+      // A plain ATTACH: under a fresh alias it has nothing to replace, and an
+      // ATTACH OR REPLACE could substitute itself for a same-named attach.
+      expect(attach).not.toContain("OR REPLACE");
+      expect(attach).toContain(
+         `AS "${result.handle}" (TYPE postgres, READ_ONLY, SECRET ${pgAttachSecretName(result.handle)})`,
+      );
+      expect(attach).not.toContain('"src_pg"');
+      // The credential is in the secret, not in the attach path.
+      expect(attach).not.toContain("pw");
+      expect(attach).not.toContain("user=");
+      expect(sql).toContain(
+         `CREATE OR REPLACE TEMPORARY SECRET ${pgAttachSecretName(result.handle)} (TYPE postgres, USER 'u', PASSWORD 'pw');`,
+      );
    });
 
-   it("postgres: re-federating the same source on one session is idempotent (no 'already exists')", async () => {
-      // Within one session, federating the same source twice must not throw:
-      // both attaches use OR REPLACE (a no-op rebind to the identical source).
-      // (A real DuckDB would raise "database ... already exists" on a plain
-      // re-ATTACH; here runSQL is stubbed, so we pin the SQL contract.)
-      const { conn, sql } = stubbedConnection();
-      const cfg = {
+   it("postgres: no federated alias equals a destination or connection name", async () => {
+      // Names a deployment could configure, including ones shaped like the
+      // alias itself.
+      const configured = [
+         "lake",
+         "LAKE",
+         "src_pg",
+         "my-pg",
+         "duckdb",
+         FEDERATED_SOURCE_ALIAS_PREFIX,
+         `${FEDERATED_SOURCE_ALIAS_PREFIX}0`,
+         `${FEDERATED_SOURCE_ALIAS_PREFIX}${"0".repeat(24)}`,
+      ];
+      const seen = new Set<string>();
+      for (const name of configured) {
+         for (let i = 0; i < 10; i++) {
+            const { conn } = stubbedConnection();
+            const federated = await federateSourceForPassthrough(
+               conn,
+               "postgres",
+               {
+                  name,
+                  postgresConnection: {
+                     host: "h",
+                     port: 5432,
+                     databaseName: "d",
+                  } as components["schemas"]["PostgresConnection"],
+               },
+            );
+            // One build at a time on a database: give its sessions back.
+            await federated.close?.();
+            const { handle } = federated;
+            expect(handle).toMatch(FEDERATED_ALIAS);
+            for (const other of configured) {
+               expect(handle.toLowerCase()).not.toBe(other.toLowerCase());
+               // Nor the credential secret a destination's catalog attach
+               // names from the destination's own name.
+               expect(pgAttachSecretName(handle)).not.toBe(
+                  pgAttachSecretName(other),
+               );
+            }
+            seen.add(handle);
+         }
+      }
+      // Fresh per federation, so two federations never share one.
+      expect(seen.size).toBe(configured.length * 10);
+   });
+
+   it("postgres: a failed attach names the connection, never the internal alias", async () => {
+      const conn = new DuckDBConnection("build", ":memory:");
+      sinon.stub(conn, "runSQL").callsFake(async (q: string) => {
+         if (q.startsWith("ATTACH")) {
+            const alias = /AS "([^"]+)"/.exec(q)![1];
+            throw new Error(`Binder Error: Database "${alias}" is unreachable`);
+         }
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         return { rows: [], totalRows: 0, runStats: {} } as any;
+      });
+      const err = await federateSourceForPassthrough(conn, "postgres", {
          name: "src_pg",
          postgresConnection: {
             host: "h",
             port: 5432,
             databaseName: "d",
-            userName: "u",
-            password: "pw",
          } as components["schemas"]["PostgresConnection"],
-      };
-      await federateSourceForPassthrough(conn, "postgres", cfg);
-      await federateSourceForPassthrough(conn, "postgres", cfg);
-      const attaches = sql.filter((s) => s.startsWith("ATTACH"));
-      expect(attaches).toHaveLength(2);
-      for (const a of attaches) expect(a).toStartWith("ATTACH OR REPLACE ");
+      }).catch((e: unknown) => e);
+      expect((err as Error).message).toBe(
+         'Binder Error: Database "src_pg" is unreachable',
+      );
    });
 
-   it("postgres: dialect-quotes an alias that needs quoting (e.g. a hyphen)", async () => {
+   it("postgres: dialect-quotes the alias whatever the connection's name (e.g. a hyphen)", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "postgres", {
          name: "my-pg",
@@ -273,9 +358,11 @@ describe("federateSourceForPassthrough", () => {
             password: "pw",
          } as components["schemas"]["PostgresConnection"],
       });
-      expect(result.handle).toBe("my-pg");
+      expect(result.handle).toMatch(FEDERATED_ALIAS);
       const attach = sql.find((s) => s.startsWith("ATTACH"));
-      expect(attach).toContain('AS "my-pg" (TYPE postgres, READ_ONLY)');
+      expect(attach).toContain(
+         `AS "${result.handle}" (TYPE postgres, READ_ONLY, SECRET ${pgAttachSecretName(result.handle)})`,
+      );
    });
 
    it("postgres: a proxied source is federated through its tunnel, not at its own host", async () => {
@@ -324,12 +411,15 @@ describe("federateSourceForPassthrough", () => {
          "host=db.internal.example hostaddr=127.0.0.1 port=54321",
       );
       expect(attach).not.toContain("host=127.0.0.1");
-      expect(attach).toContain("dbname=d user=u password=pw");
+      expect(attach).toContain("dbname=d");
+      expect(attach).not.toContain("password=");
       // Encrypt without verifying by default (a force-SSL target must not be
       // refused for plaintext; the query path defaults the same way).
       expect(attach).toContain("sslmode=require");
-      expect(attach).toContain('AS "src_pg" (TYPE postgres, READ_ONLY)');
-      expect(result.handle).toBe("src_pg");
+      expect(result.handle).toMatch(FEDERATED_ALIAS);
+      expect(attach).toContain(
+         `AS "${result.handle}" (TYPE postgres, READ_ONLY, SECRET ${pgAttachSecretName(result.handle)})`,
+      );
       // The handle carries the tunnel's close for the build session's finally.
       expect(result.close).toBeDefined();
       await result.close!();
@@ -411,7 +501,7 @@ describe("federateSourceForPassthrough", () => {
       expect(closed).toBe(1);
    });
 
-   it("postgres: an unproxied source still attaches at its own host, with no close", async () => {
+   it("postgres: an unproxied source still attaches at its own host, with no tunnel to close", async () => {
       const { conn, sql } = stubbedConnection();
       const result = await federateSourceForPassthrough(conn, "postgres", {
          name: "src_pg",
@@ -423,13 +513,15 @@ describe("federateSourceForPassthrough", () => {
       expect(sql.find((s) => s.startsWith("ATTACH"))).toContain(
          "host=h port=5432",
       );
-      expect(result.close).toBeUndefined();
+      // Its close gives back the session reservation, and opens nothing.
+      expect(typeof result.close).toBe("function");
+      await result.close?.();
    });
 
    it("rejects a source type with no native passthrough", async () => {
       const { conn } = stubbedConnection();
       await expect(
-         federateSourceForPassthrough(conn, "mysql" as unknown as "postgres", {
+         federateSourceForPassthrough(conn, "trino" as unknown as "postgres", {
             name: "x",
          }),
       ).rejects.toThrow(/no native query-passthrough/i);
@@ -440,6 +532,55 @@ describe("federateSourceForPassthrough", () => {
       await expect(
          federateSourceForPassthrough(conn, "bigquery", { name: "x" }),
       ).rejects.toThrow(/BigQuery connection configuration missing/i);
+   });
+
+   describe("mysql", () => {
+      /** A stubbed connection whose session reports `sqlMode`. */
+      const mysqlConnection = (sqlMode: string) => {
+         const conn = new DuckDBConnection("build", ":memory:");
+         const sql: string[] = [];
+         sinon.stub(conn, "runSQL").callsFake(async (q: string) => {
+            sql.push(q);
+            const rows = q.includes("@@SESSION.sql_mode")
+               ? [{ sql_mode: sqlMode }]
+               : [];
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            return { rows, totalRows: rows.length, runStats: {} } as any;
+         });
+         return { conn, sql };
+      };
+      const config = {
+         name: "src_my",
+         mysqlConnection: { host: "my.example", user: "u", password: "p" },
+      };
+
+      it("attaches READ_ONLY under a fresh alias, pins the read's session, and asks its sql_mode before any read", async () => {
+         const { conn, sql } = mysqlConnection("STRICT_TRANS_TABLES");
+         const result = await federateSourceForPassthrough(
+            conn,
+            "mysql",
+            config,
+         );
+         expect(result.sourceType).toBe("mysql");
+         expect(result.handle).toMatch(FEDERATED_ALIAS);
+         expect(sql).toContain(
+            "SET mysql_session_time_zone = '+00:00'; SET mysql_tinyint1_as_boolean = false; SET mysql_bit1_as_boolean = true; SET mysql_query_timeout_enabled = false;",
+         );
+         expect(sql.at(-1)).toBe(
+            `SELECT * FROM mysql_query('${result.handle}', 'SELECT @@SESSION.sql_mode AS sql_mode')`,
+         );
+      });
+
+      it("refuses a session that reads \\ in a string literal as itself, naming the connection", async () => {
+         const { conn } = mysqlConnection(
+            "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES",
+         );
+         await expect(
+            federateSourceForPassthrough(conn, "mysql", config),
+         ).rejects.toThrow(
+            "MySQL reads \\ in a string literal as itself on src_my (sql_mode NO_BACKSLASH_ESCAPES), where an extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode",
+         );
+      });
    });
 });
 

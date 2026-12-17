@@ -12,8 +12,13 @@ It cannot just be dropped: `--init` is also what makes the server read
 `publisher.config.json` rather than the database, so a config edit does not
 take without it. Both halves are pinned here.
 """
+import io
+import contextlib
+import itertools
 import json
+import os
 import pathlib
+import signal
 import sys
 import tempfile
 import unittest
@@ -114,28 +119,6 @@ class WarmArguments(unittest.TestCase):
             self.assertNotIn(key, self.args()["scopes"][0])
 
 
-class IndexStatus(unittest.TestCase):
-    def test_it_reads_the_status(self):
-        self.assertEqual(
-            serve.index_status({"embeddingIndex": {"status": "ready"}}), "ready")
-
-    def test_a_package_without_an_index_is_not_indexing(self):
-        # No provider configured is a different fact from "still working", and
-        # waiting on it would hang until the deadline for no reason.
-        self.assertIsNone(serve.index_status({}))
-        self.assertIsNone(serve.index_status({"embeddingIndex": None}))
-
-    def test_only_indexing_is_non_terminal(self):
-        self.assertEqual(serve.TERMINAL_INDEX_STATES,
-                         frozenset({"ready", "lexical", "error"}))
-        self.assertNotIn("indexing", serve.TERMINAL_INDEX_STATES)
-
-    def test_the_retired_values_are_not_terminal_states_any_more(self):
-        # They are now `error` reasons, not statuses.
-        for old in ("cooldown", "oversize", "too-many-entities"):
-            self.assertNotIn(old, serve.TERMINAL_INDEX_STATES)
-
-
 class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
     """A transport failure is not a verdict on the server's capability.
 
@@ -183,22 +166,25 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
                                                    None, None)
             return Resp(r)
 
+        # The clock moves ten seconds a read, so a build that stops moving
+        # meets pin_rules' stall window in a few reads, not two real minutes.
         with mock.patch.object(serve, "_mcp_call", lambda *a, **k: None), \
              mock.patch.object(serve.urllib.request, "urlopen", urlopen), \
-             mock.patch.object(serve.time, "sleep", lambda _s: None):
-            return serve.warm_retrieval(4811, 4040, "e", "p", wait=wait)
+             mock.patch.object(serve.time, "sleep", lambda _s: None), \
+             mock.patch.object(serve.time, "monotonic", side_effect=itertools.count(0, 10)):
+            return serve.warm_retrieval(47915, 47912, "e", "p")
 
     def test_an_early_failure_is_retried_rather_than_ending_the_warm_up(self):
         # The expected case at startup, not the exotic one: a 503, then the
         # server answers. Returning on the first one ended the warm-up.
         status, line = self.warm([OSError("connection refused"),
+                                  {"embeddingIndex": {"status": "ready"}},
                                   {"embeddingIndex": {"status": "ready"}}])
         self.assertEqual(status, "ready")
         self.assertIn("semantic", line)
 
     def test_a_failure_that_never_clears_is_not_a_capability_verdict(self):
-        status, line = self.warm([OSError("HTTP Error 404: Not Found")] * 4000,
-                                 wait=0.2)
+        status, line = self.warm([OSError("HTTP Error 404: Not Found")] * 4000)
         self.assertIsNone(status)
         self.assertNotIn("no embedding provider", line)
         self.assertIn("could not read", line)
@@ -206,15 +192,17 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         self.assertIn("environment and package names", line)
 
     def test_a_parsed_payload_with_no_index_still_reports_absence(self):
-        # An older server: no `embeddingIndex` field at all. Not waited on.
+        # An older server: no `embeddingIndex` field at all. Not waited on:
+        # no embedding provider, ready as lexical (pin_rules' one meaning).
         status, line = self.warm([{"someOtherField": 1}])
-        self.assertIsNone(status)
+        self.assertEqual(status, "lexical")
         self.assertIn("no embedding provider or predates the status field",
                       line)
         self.assertIn("LEXICAL", line)
 
     def test_ready_is_the_only_state_that_licenses_semantic_findings(self):
-        status, line = self.warm([{"embeddingIndex": {"status": "ready"}}])
+        # Two ready reads in a row (pin_rules.CONFIRMATIONS).
+        status, line = self.warm([{"embeddingIndex": {"status": "ready"}}] * 2)
         self.assertEqual(status, "ready")
         self.assertEqual(line, "retrieval index ready: rankings are semantic")
 
@@ -222,6 +210,7 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         status, line = self.warm([
             {"embeddingIndex": {"status": "indexing"}},
             {"embeddingIndex": {"status": "indexing"}},
+            {"embeddingIndex": {"status": "ready"}},
             {"embeddingIndex": {"status": "ready"}}])
         self.assertEqual(status, "ready")
         self.assertIn("semantic", line)
@@ -234,6 +223,24 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         self.assertIn("no embedding provider is configured", line)
         self.assertIn("do not report discoverability findings", line)
         self.assertNotIn("semantic index", line)
+
+    def test_lexical_with_a_withheld_key_is_not_called_a_missing_provider(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "credential-withheld"}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("holds no key for now", line)
+        self.assertIn("re-run", line)
+
+    def test_lexical_after_a_failed_rebuild_names_the_failure_and_the_retry(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "cooldown",
+            "lastError": {"message": "429 from provider",
+                          "retryAt": "2026-12-06T10:00:00Z"}}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("429 from provider", line)
+        self.assertIn("2026-12-06T10:00:00Z", line)
 
     def test_error_is_terminal_and_prints_the_reason_and_the_message(self):
         status, line = self.warm([{"embeddingIndex": {
@@ -259,13 +266,44 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
 
     def test_indexing_that_never_settles_is_reported_as_not_an_answer(self):
         status, line = self.warm(
-            [{"embeddingIndex": {"status": "indexing"}}] * 4000, wait=0.2)
+            [{"embeddingIndex": {"status": "indexing"}}] * 4000)
         self.assertEqual(status, "indexing")
-        self.assertIn("still indexing after", line)
+        self.assertIn("still indexing: no progress for 120s", line)
         self.assertIn("nothing measured now is semantic", line)
 
 
 class ServerCmd(unittest.TestCase):
+    def test_simulate_adds_the_flag_and_only_then(self):
+        on = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False,
+                              simulate=True)
+        off = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False)
+        self.assertIn("--materialize-simulate", on)
+        self.assertNotIn("--materialize-simulate", off)
+
+    def test_simulate_without_watch_env_is_refused_before_anything_starts(self):
+        with self.assertRaises(SystemExit) as e:
+            serve.main(["--publisher-dir", "/nowhere", "--server-root", "/tmp/x",
+                        "--materialize-simulate"])
+        self.assertIn("needs --watch-env", str(e.exception))
+
+    def test_a_model_query_is_not_cut_at_the_default_1000_rows(self):
+        # The flag is query.defaultRowLimit's derived name, and the value is
+        # query.maxRows's default, past which the server refuses the query.
+        src = pathlib.Path(__file__).resolve().parents[3] / "packages" / "server" / "src"
+        if not (src / "constants.ts").is_file():
+            self.skipTest("not in a clone of the Publisher repository")
+        import re
+        consts = (src / "constants.ts").read_text()
+        max_rows = int(re.search(r"DEFAULT_MAX_QUERY_ROWS = ([\d_]+)", consts)[1].replace("_", ""))
+        self.assertIn('key: "query.defaultRowLimit"', (src / "settings" / "registry" / "query.ts").read_text())
+        self.assertEqual(serve.HARNESS_ROW_LIMIT, max_rows)
+        cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040, seed=False)
+        self.assertEqual(cmd[cmd.index("--query-default-row-limit") + 1], str(max_rows))
+        # An older release is given the variable every release reads instead.
+        old = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertNotIn("--query-default-row-limit", old)
+
     def test_seeding_passes_init(self):
         cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811, 4040,
                                seed=True)
@@ -286,16 +324,33 @@ class ServerCmd(unittest.TestCase):
             with self.subTest(seed=seed):
                 cmd = serve.server_cmd(SERVER, pathlib.Path("/root"), 4811,
                                        4040, seed=seed)
-                self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+                self.assertEqual(cmd[cmd.index("--root") + 1], "/root")
                 self.assertEqual(cmd[cmd.index("--port") + 1], "4811")
-                self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
+                self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4040")
+
+    def test_without_a_clone_the_pinned_release_runs_through_npx(self):
+        cmd = serve.server_cmd(serve.npx_launch("0.12.5"), pathlib.Path("/root"),
+                               4811, 4040, seed=False)
+        self.assertEqual(cmd[:3], ["npx", "-y", "@malloy-publisher/server@0.12.5"])
+        self.assertIn("--no-mcp-config-file-enabled", cmd)
+        self.assertEqual(serve.npx_launch(None)[2], "@malloy-publisher/server@latest")
+
+    def test_a_release_before_the_derived_names_gets_the_names_it_reads(self):
+        self.assertFalse(serve.derived_names("0.12.2"))
+        self.assertTrue(serve.derived_names("0.12.3"))
+        self.assertTrue(serve.derived_names(None))
+        cmd = serve.server_cmd(serve.npx_launch("0.11.0"), pathlib.Path("/root"), 4811, 4040,
+                               seed=False, derived=False)
+        self.assertIn("--no-mcp-config", cmd)
+        self.assertEqual(cmd[cmd.index("--server_root") + 1], "/root")
+        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
 
     def test_a_second_server_gets_its_own_mcp_port(self):
         # Two Publishers on one machine (the model under test and the truth
         # server) collide on the default MCP port otherwise.
         cmd = serve.server_cmd(SERVER, pathlib.Path("/r2"), 4812, 4102,
                                seed=False)
-        self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4102")
+        self.assertEqual(cmd[cmd.index("--mcp-port") + 1], "4102")
 
 
 def a_set(toml: str, truth_package: bool = True) -> pathlib.Path:
@@ -308,16 +363,18 @@ def a_set(toml: str, truth_package: bool = True) -> pathlib.Path:
     return d.resolve()
 
 
+# Ports nothing uses. A test here starts only a dummy process, but a default port (4000, 4040) may be a
+# person's own server, and a test must never take one for its own or wait on it.
 TOML = """
 [model]
 environment = "examples"
 package = "storefront"
 repo = "pkg"
-port = 4000
-mcp_port = 4040
+port = 47911
+mcp_port = 47912
 [truth]
-port = 4881
-mcp_port = 4882
+port = 47913
+mcp_port = 47914
 """
 
 
@@ -328,6 +385,24 @@ class Roles(unittest.TestCase):
         self.assertEqual(got, {"frozenConfig": False, "environments": [
             {"name": "examples", "connections": [], "packages": [
                 {"name": "storefront", "location": str((d / "pkg").resolve())}]}]})
+
+    def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
+        env = {"connections": [{"name": "lake", "type": "ducklake", "managed": True}],
+               "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
+        d = a_set(TOML.replace('mcp_port = 47912', 'mcp_port = 47912\nenvironment_file = "env.json"'))
+        (d / "env.json").write_text(json.dumps(env))
+        (e,) = serve.role_config(serve.config.load(d), "model")["environments"]
+        self.assertEqual((e["connections"], e["storageDestinations"]),
+                         (env["connections"], env["storageDestinations"]))
+        # Never the truth server's: it serves only the history package.
+        (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
+        self.assertEqual(t["connections"], [])
+        self.assertNotIn("storageDestinations", t)
+        # A key it does not know is refused, not dropped.
+        (d / "env.json").write_text(json.dumps({"storageDestination": []}))
+        with self.assertRaises(SystemExit) as e:
+            serve.role_config(serve.config.load(d), "model")
+        self.assertIn("got ['storageDestination']", str(e.exception))
 
     def test_the_truth_role_serves_only_the_truth_package(self):
         # This is the heredoc the tour README used to have people paste.
@@ -374,11 +449,22 @@ class Roles(unittest.TestCase):
                       serve.retrieval_note({"EMBEDDING_API_KEY": "  "}))
         self.assertIsNone(serve.retrieval_note({"EMBEDDING_API_KEY": "k"}))
 
+    def test_a_server_with_no_model_to_pick_the_fields_says_so(self):
+        """Every search number of two paid runs was measured with no chat model configured, and nothing told
+        the person who started the server. The harness does not refuse: it says it, where a person will see."""
+        note = serve.picker_note({}, None)
+        self.assertEqual(note, "  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model "
+                               "picks. Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
+        self.assertIsNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "anthropic"}, None))
+        # The config file can name the model too (`retrieval.llm`).
+        self.assertIsNone(serve.picker_note({}, {"retrieval": {"llm": {"provider": "openai", "model": "m"}}}))
+        self.assertIsNotNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": " "}, {"retrieval": {}}))
+
     def test_a_role_on_the_other_roles_port_is_refused(self):
         cfg = serve.config.load(a_set(TOML))
-        err = serve.port_clash(cfg, "truth", 4000, 4882)
+        err = serve.port_clash(cfg, "truth", 47911, 47914)
         self.assertIn("which the model server uses", err)
-        self.assertIsNone(serve.port_clash(cfg, "truth", 4881, 4882))
+        self.assertIsNone(serve.port_clash(cfg, "truth", 47913, 47914))
 
     def test_a_changed_config_forces_init(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
@@ -410,7 +496,7 @@ class Roles(unittest.TestCase):
         d = a_set(TOML)
         with self.assertRaises(SystemExit) as e:
             serve.main(["--role", "model", "--set", str(d), "--port", "4999"])
-        self.assertIn("every later step reads [model] port = 4000", str(e.exception))
+        self.assertIn("every later step reads [model] port = 47911", str(e.exception))
         self.assertIn("Fix: set `port = 4999` under [model]", str(e.exception))
 
     def test_a_taken_mcp_port_is_refused_not_shared(self):
@@ -421,12 +507,12 @@ class Roles(unittest.TestCase):
         server = root / "pub" / "dist" / "server.mjs"
         server.parent.mkdir(parents=True)
         server.write_text("")
-        with mock.patch.object(serve, "listening", side_effect=lambda p: p == 4040):
+        with mock.patch.object(serve, "listening", side_effect=lambda p: p == 47912):
             with self.assertRaises(SystemExit) as e:
                 serve.main(["--role", "model", "--set", str(d),
                             "--server-root", str(root),
                             "--publisher-dir", str(root / "pub")])
-        self.assertIn("port 4040 is already in use", str(e.exception))
+        self.assertIn("port 47912 is already in use", str(e.exception))
         self.assertIn("change `mcp_port` under [model]", str(e.exception))
 
     def test_listening_sees_a_bound_socket(self):
@@ -447,6 +533,27 @@ class Roles(unittest.TestCase):
                             "--publisher-dir", "no/such/server"])
         self.assertIn(str(pathlib.Path("no/such/server").resolve()),
                       str(e.exception))
+
+    def test_a_server_that_reports_init_failed_is_a_failed_start(self):
+        """Its port can answer while storage failed; its own signal decides."""
+        d = a_set(TOML)
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        (root / "publisher.log").write_text("PUBLISHER_INIT_FAILED from an earlier start\n")
+        pub = pathlib.Path(tempfile.mkdtemp(prefix="serve-pub-"))
+        (pub / "dist").mkdir()
+        (pub / "dist" / "server.mjs").write_text("")
+        says = [sys.executable, "-c",
+                "import time; print('PUBLISHER_INIT_FAILED error=lock', flush=True); time.sleep(30)"]
+        out = io.StringIO()
+        with mock.patch.object(serve, "listening", return_value=False), \
+             mock.patch.object(serve, "alive", return_value=True), \
+             mock.patch.object(serve, "server_cmd", return_value=says), \
+             contextlib.redirect_stdout(out):
+            code = serve.main(["--role", "model", "--set", str(d), "--server-root", str(root),
+                               "--publisher-dir", str(pub), "--wait", "5",
+                               "--no-warm-retrieval"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("failed to initialise", out.getvalue())
 
     def test_a_start_that_never_answers_is_stopped_and_the_config_restored(self):
         """A timeout ends like a crash: nothing left running, the old config back."""
@@ -493,8 +600,8 @@ class Roles(unittest.TestCase):
                         "--server-root", str(root), "--publisher-dir", str(pub),
                         "--wait", "1", "--no-warm-retrieval",
                         "--watch-env", "evals"])
-        self.assertEqual(seen.get("PUBLISHER_WATCH"), "evals")
-
+        self.assertEqual(seen.get("PUBLISHER_WATCH_ENVIRONMENTS"), "evals")
+        self.assertEqual(seen.get("PUBLISHER_ROOT"), str(root.resolve()))
 
 
 class WatchNote(unittest.TestCase):
@@ -511,6 +618,20 @@ class WatchNote(unittest.TestCase):
     def test_no_watch_env_is_not(self):
         self.assertIsNone(serve.watch_note(None, seed=False))
 
+    def test_a_root_first_served_watching_gets_no_warning(self):
+        """Paid run 9b: the warning told a conductor to pass --reinit on a root whose package was already
+        mounted in place, a link to its folder. A copied package still warns."""
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        src = root / "src"
+        src.mkdir()
+        env = root / "publisher_data" / "evals"
+        env.mkdir(parents=True)
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))  # no package yet
+        (env / "pkg").symlink_to(src)
+        self.assertIsNone(serve.watch_note("evals", seed=False, root=root))
+        (env / "copied").mkdir()
+        self.assertIsNotNone(serve.watch_note("evals", seed=False, root=root))
+
 
 class WarmByDefault(unittest.TestCase):
     def test_the_model_role_warms_when_there_is_a_key(self):
@@ -526,6 +647,182 @@ class WarmByDefault(unittest.TestCase):
     def test_the_truth_server_is_never_warmed(self):
         """Nothing ranks on it; the answerer never reaches it."""
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
+
+
+class EmbeddingKeyNames(unittest.TestCase):
+    def test_either_name_counts(self):
+        self.assertTrue(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": "k"}))
+        self.assertTrue(serve.has_embedding_key({"EMBEDDING_API_KEY": "k"}))
+        self.assertFalse(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": " "}))
+
+
+class OldNode(unittest.TestCase):
+    """A server that exits on an old Node says which Node, and which it needs."""
+
+    def test_the_versions_are_named(self):
+        log = ("PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=v20.19.6\n"
+               "Malloy Publisher supports Node.js 24 and newer\n")
+        msg = serve.old_node(log)
+        self.assertIn("needs Node >=24", msg)
+        self.assertIn("v20.19.6", msg)
+
+    def test_any_other_exit_is_not_blamed_on_node(self):
+        self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
+
+
+class ServerEnv(unittest.TestCase):
+    def test_the_logs_store_is_off_on_every_harness_server(self):
+        # Even when the caller's shell turned it on.
+        for derived in (True, False):
+            env = serve.server_env({"PUBLISHER_LOGS_ENABLED": "true"},
+                                   pathlib.Path("/r"), derived)
+            self.assertEqual(env["PUBLISHER_LOGS_ENABLED"], "false")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), True)["PUBLISHER_ROOT"], "/r")
+        self.assertEqual(serve.server_env({}, pathlib.Path("/r"), False)["SERVER_ROOT"], "/r")
+
+
+class ThePickerIsOnWhenItsSettingsAre(unittest.TestCase):
+    """The owner's ruling of 2026-12-15: a server the harness starts picks with the server's model whenever
+    the model's settings are in the environment. The harness passes them on by name, says which mode the
+    server ended up in, and never prints a value that is a secret or names a project or a path."""
+    VERTEX = {"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "vertex", "PUBLISHER_RETRIEVAL_LLM_MODEL": "a-chat-model",
+              "PUBLISHER_RETRIEVAL_LLM_PROJECT_ID": "my-project", "PUBLISHER_RETRIEVAL_LLM_LOCATION": "a-region",
+              "GOOGLE_APPLICATION_CREDENTIALS": "/keys/adc.json"}
+
+    def test_every_setting_of_the_model_reaches_the_model_server(self):
+        every = {k: f"v-{n}" for n, k in enumerate(serve.PICKER_SETTINGS)}
+        env = serve.server_env({**every, "OTHER": "x"}, pathlib.Path("/r"), True)
+        for k, v in every.items():
+            self.assertEqual(env[k], v, k)
+        self.assertEqual(set(serve.PICKER_SETTINGS), {
+            "PUBLISHER_RETRIEVAL_LLM_PROVIDER", "PUBLISHER_RETRIEVAL_LLM_MODEL", "PUBLISHER_RETRIEVAL_LLM_PROJECT_ID",
+            "PUBLISHER_RETRIEVAL_LLM_LOCATION", "PUBLISHER_RETRIEVAL_LLM_API_KEY", "PUBLISHER_RETRIEVAL_LLM_BASE_URL",
+            "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS"})
+
+    def test_the_truth_server_gets_no_model(self):
+        # No answerer searches the truth server, and a model there would be paid for at every index build.
+        # The Google credentials stay: a truth package may read a warehouse with them.
+        env = serve.server_env({**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret"}, pathlib.Path("/r"), True,
+                               picker=False)
+        self.assertEqual([k for k in env if k.startswith("PUBLISHER_RETRIEVAL_LLM_")], [])
+        self.assertEqual(env["GOOGLE_APPLICATION_CREDENTIALS"], "/keys/adc.json")
+
+    def test_the_start_says_the_model_is_on_and_prints_no_secret_project_or_path(self):
+        env = {**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret", "PUBLISHER_RETRIEVAL_LLM_BASE_URL": "https://h/v1"}
+        line = serve.picker_line(env, None)
+        self.assertEqual(line, "  the server's model picks the fields of get_context answers: vertex, a-chat-model "
+                               "(also set: PUBLISHER_RETRIEVAL_LLM_PROJECT_ID, PUBLISHER_RETRIEVAL_LLM_LOCATION, "
+                               "PUBLISHER_RETRIEVAL_LLM_API_KEY, PUBLISHER_RETRIEVAL_LLM_BASE_URL, "
+                               "GOOGLE_APPLICATION_CREDENTIALS)")
+        for value in ("s3cret", "my-project", "a-region", "/keys/adc.json", "https://h/v1"):
+            self.assertNotIn(value, line)
+        # Named in the config file instead: said as that, with no value read from the environment.
+        self.assertEqual(serve.picker_line({}, {"retrieval": {"llm": {"provider": "openai", "model": "m"}}}),
+                         "  the server's model picks the fields of get_context answers: openai, m (from "
+                         "publisher.config.json)")
+        # With none, the line a person already knows, and the server starts all the same.
+        self.assertEqual(serve.picker_line({}, None), serve.picker_note({}, None))
+        self.assertIn("no model picks", serve.picker_line({"PUBLISHER_RETRIEVAL_LLM_MODEL": "m"}, None))
+
+    def answers(self, *payloads):
+        sent = []
+        it = iter(payloads)
+
+        def call(url, tool, args, timeout=None, headers=None):
+            sent.append((url, tool, args))
+            return next(it)
+        return call, sent
+
+    def test_the_readiness_line_says_the_mode_the_server_ended_up_in(self):
+        on = {"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "relevance", "sources": []}
+        call, sent = self.answers({"retrieval": "indexing"}, on)
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual((mode, line), ("semantic+model", "  search mode: semantic+model (ranked by embeddings, fields "
+                                                         "picked by the server's model vertex/a-chat-model)"))
+        self.assertEqual([(u, t) for u, t, _ in sent], [("http://localhost:4987/mcp", "get_context")] * 2)
+        # No settings: lexical, top hits only.
+        some = [{"entities": [{"entity_id": "measure:s:f"}]}]
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": some})
+        self.assertEqual(serve.search_mode_line(4987, "e", "p", {}, None, call=call, pause=0),
+                         ("lexical", "  search mode: lexical (ranked by keywords, top hits only: no model picks)"))
+        # A search that returned no field had nothing to pick from: its answer names no model on any server.
+        call, _ = self.answers({"retrieval": "semantic", "judge_model": "off", "sources": []})
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "semantic")
+        self.assertIn("this search returned no field, so its answer does not say whether the server's model picks", line)
+
+    def test_settings_that_are_set_and_a_model_that_did_not_pick_is_said_plainly(self):
+        # A dead key: the server starts, ranks, and its model's step does not answer. Not a refusal: a line.
+        off = {"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "search", "sources": [],
+               "warnings": ["The final ranking step did not answer."]}
+        call, _ = self.answers(off)
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "semantic+model")
+        self.assertIn("! search mode: semantic+model", line)
+        self.assertIn("the model's settings are set and its picking step did not answer", line)
+        self.assertIn("check its key", line)
+        # Settings set, and the answer names no model: the server did not take them.
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off",
+                                "sources": [{"entities": [{"entity_id": "measure:s:f"}]}]})
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "lexical")
+        self.assertIn("! search mode: lexical", line)
+        self.assertIn("the model's settings are set and the answer names no model", line)
+
+    def test_a_start_passes_the_settings_on_and_says_the_mode_and_prints_no_secret(self):
+        # End to end with a fake server: a process that says it is ready, and a get_context that answers
+        # as a server whose model picked.
+        import run_baseline
+        d = a_set(TOML)
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        pub = pathlib.Path(tempfile.mkdtemp(prefix="serve-pub-"))
+        (pub / "dist").mkdir()
+        (pub / "dist" / "server.mjs").write_text("")
+        ready = [sys.executable, "-c", "import time; print('PUBLISHER_READY load_errors=0', flush=True); time.sleep(30)"]
+        seen, asked = {}, []
+        real_popen = serve.subprocess.Popen
+
+        def spy(cmd, **kwargs):
+            seen.update(kwargs["env"])
+            return real_popen(cmd, **kwargs)
+
+        def answer(url, tool, args, timeout=None, headers=None):
+            asked.append((url, args["scopes"]))
+            return {"retrieval": "lexical", "judge_model": "vertex/a-chat-model", "ranking": "relevance", "sources": []}
+        env = {**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret"}
+        out = io.StringIO()
+        try:
+            with mock.patch.dict(os.environ, env), mock.patch.object(serve, "listening", return_value=False), \
+                 mock.patch.object(serve, "alive", return_value=True), mock.patch.object(serve, "server_cmd", return_value=ready), \
+                 mock.patch.object(serve.subprocess, "Popen", side_effect=spy), \
+                 mock.patch.object(run_baseline, "mcp_call", answer), contextlib.redirect_stdout(out):
+                code = serve.main(["--role", "model", "--set", str(d), "--server-root", str(root),
+                                   "--publisher-dir", str(pub), "--wait", "20", "--no-warm-retrieval"])
+        finally:
+            pid = json.loads((root / "publisher.pid").read_text())["pid"] if (root / "publisher.pid").exists() else None
+            if pid:
+                os.killpg(pid, signal.SIGTERM)
+        said = out.getvalue()
+        self.assertEqual(code, 0, said)
+        for k, v in env.items():
+            self.assertEqual(seen.get(k), v, k)
+        self.assertIn("the server's model picks the fields of get_context answers: vertex, a-chat-model", said)
+        self.assertIn("  search mode: lexical+model (ranked by keywords, fields picked by the server's model "
+                      "vertex/a-chat-model)", said)
+        self.assertLess(said.index("serving: "), said.index("search mode: "))
+        self.assertEqual(len(asked), 1)
+        for value in ("s3cret", "my-project", "a-region", "/keys/adc.json"):
+            self.assertNotIn(value, said)
+
+    def test_a_server_that_never_ranks_the_probe_says_the_mode_was_not_read(self):
+        call, sent = self.answers(*[{"retrieval": "indexing"}] * 3)
+        mode, line = serve.search_mode_line(4987, "e", "p", {}, None, call=call, pause=0, tries=3)
+        self.assertEqual((mode, len(sent)), ("", 3))
+        self.assertIn("search mode not read", line)
+
+        def boom(url, tool, args, timeout=None, headers=None):
+            raise OSError("refused")
+        self.assertIn("search mode not read", serve.search_mode_line(4987, "e", "p", {}, None, call=boom, pause=0, tries=2)[1])
 
 
 if __name__ == "__main__":

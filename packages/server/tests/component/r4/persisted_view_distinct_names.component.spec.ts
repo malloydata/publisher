@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Colocated persisted views and persisted queries, of both kinds together,
+ * Database persisted views and persisted queries, of both kinds together,
  * that compile to one build but name different tables (`name=`), through the real package path (load,
  * build, bind, query). Each names its own table, so each has its own address
  * (foldDistinctTableNames) and its own table; Malloy files all four under one
@@ -28,32 +28,32 @@ source: orders is duckdb.sql("""
   as t(id, region, amount)
 """) extend {
   measure: total is amount.sum()
-  #@ persist name="by_region_a"
+  #(materialize) name="by_region_a"
   view: by_region_a is { group_by: region; aggregate: total; order_by: region }
-  #@ persist name="by_region_b"
+  #(materialize) name="by_region_b"
   view: by_region_b is { group_by: region; aggregate: total; order_by: region }
 }
 
-#@ persist name="q_region_a"
+#(materialize) name="q_region_a"
 query: q_region_a is orders -> { group_by: region; aggregate: total; order_by: region }
 
-#@ persist name="q_region_b"
+#(materialize) name="q_region_b"
 query: q_region_b is orders -> { group_by: region; aggregate: total; order_by: region }
 
 source: lines is duckdb.sql("""
   select * from (values (1, 'a', 2), (2, 'b', 3), (3, 'a', 4)) as t(id, sku, qty)
 """) extend {
   measure: units is qty.sum()
-  #@ persist name="pv_t"
+  #(materialize) name="pv_t"
   view: by_sku is { group_by: sku; aggregate: units; order_by: sku }
-  #@ persist name="shared_t"
+  #(materialize) name="shared_t"
   view: by_sku_shared is { where: id > 0; group_by: sku; aggregate: units; order_by: sku }
 }
 
-#@ persist name="pq_t"
+#(materialize) name="pq_t"
 query: q_by_sku is lines -> { group_by: sku; aggregate: units; order_by: sku }
 
-#@ persist name="shared_t"
+#(materialize) name="shared_t"
 query: q_by_sku_shared is lines -> { where: id > 0; group_by: sku; aggregate: units; order_by: sku }
 `;
 
@@ -92,7 +92,7 @@ const PAIRS: {
    },
 ];
 
-describe("colocated persisted views and queries of one build, each under its own name=", () => {
+describe("database persisted views and queries of one build, each under its own name=", () => {
    let restore: () => void = () => {};
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -116,7 +116,7 @@ describe("colocated persisted views and queries of one build, each under its own
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL });

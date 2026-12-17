@@ -20,13 +20,14 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { classifyPersistSourceGate, plannedSources } from "./build_plan";
+import { classifyPersistSourceGate, gateEntryPointOf } from "./build_plan";
+import { plannedSources } from "./addressing";
 import {
    createGateClassificationDeps,
    type GateClassificationDeps,
 } from "../../gate_classification";
 import { malloyGivenToApi, type MalloyGiven } from "../../given";
-import { assertColocatedPersistNotAuthorizeGated } from "./materialization_eligibility";
+import { assertDatabasePersistNotAuthorizeGated } from "./materialization_eligibility";
 
 const ROOT = "file:///gate-classify/";
 let connections: FixedConnectionMap;
@@ -88,7 +89,7 @@ source: gated is base -> { select: org_id } extend {}
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.gated,
+         gateEntryPointOf(sources.gated),
          modelDef,
          materializer,
          deps,
@@ -128,7 +129,7 @@ source: derived is base -> { select: org_id, region } extend {}
       );
       const restrictedDeps = createGateClassificationDeps([]);
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          restrictedDeps,
@@ -162,7 +163,7 @@ source: derived is base extend {}
       );
       const restrictedDeps = createGateClassificationDeps([]);
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          restrictedDeps,
@@ -193,7 +194,7 @@ source: joiner is duckdb.sql("select 1 as x") extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.joiner,
+         gateEntryPointOf(sources.joiner),
          modelDef,
          materializer,
          deps,
@@ -229,7 +230,7 @@ source: joiner is duckdb.sql("select 1 as x, 1 as org_id") extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.joiner,
+         gateEntryPointOf(sources.joiner),
          modelDef,
          materializer,
          deps,
@@ -245,7 +246,7 @@ source: joiner is duckdb.sql("select 1 as x, 1 as org_id") extend {
       // `derived` writes no gate of its own: it reads `locked`'s
       // `#(access_filter)` by extending it, and joins a second copy of
       // `locked` carrying the same note object, so note identity cannot see
-      // the join and `attributed` reads true. The colocated relaxation used
+      // the join and `attributed` reads true. The database relaxation used
       // to admit it on that alone. The served copy re-roots `derived` on its
       // table, replacing `locked`, so it cannot graft the gate and declines
       // every query: the table, holding every caller's rows, would never be
@@ -267,7 +268,7 @@ source: derived is locked extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          deps,
@@ -279,7 +280,7 @@ source: derived is locked extend {
          inheritedRowFilter: true,
       });
       expect(() =>
-         assertColocatedPersistNotAuthorizeGated(
+         assertDatabasePersistNotAuthorizeGated(
             sources.derived,
             sources.derived.name,
             "persist",
@@ -312,7 +313,7 @@ source: gated is base -> { select: org_id } extend {}
          },
       });
       const outcome = await classifyPersistSourceGate(
-         source,
+         gateEntryPointOf(source),
          modelDef,
          materializer,
          deps,

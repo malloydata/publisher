@@ -17,20 +17,14 @@
  *    rollup and view legs, or live), compared with that package's own live
  *    answer.
  *
- * Before the retirement (6g) a third column, `today`, answered through the
- * storage serve shape, the composite and the colocated build manifest, and
- * the verdict compared the two; those paths are gone, so the verdict reads
- * the cutover's answer alone.
- *
  * Each stored answer is compared with live in rows (exactly: strings as
  * strings, integers and bigints exact, floats within a relative tolerance)
  * and result metadata (field types with their timeframes, and annotations),
  * a number's integer or decimal subtype and the `#(malloy)` drill metadata
  * set aside (known limitation 12, accepted for the cutover).
  *
- * Every table is built for real (colocated on the source's own connection,
- * `storage=` into a DuckDB destination `lake`), so the snapshot must be a
- * DuckDB copy of the data. `PERSIST_STORAGE_MODE` is `on` throughout.
+ * Every table is built for real, on the source's own connection, so the
+ * snapshot must be a DuckDB copy of the data.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
@@ -75,13 +69,6 @@ export interface CutoverRow {
    /** For a difference or an error: where (a row and column, a field), never a value. */
    detail?: string;
 }
-
-const MODES = {
-   cutover: {
-      PERSIST_STORAGE_MODE: "on",
-      PUBLISHER_MATERIALIZE: "false",
-   },
-} as const;
 
 /** Classify a stored answer against live. */
 export function classify(
@@ -134,8 +121,7 @@ function asResultField(f: Answer["fields"][number]): unknown {
 
 function pathOf(a: Answer): string {
    if (a.servedBy !== "materialized") return a.servedBy;
-   if (a.via) return a.via;
-   return a.servedFrom === "storage" ? "serve_shape" : "colocated_manifest";
+   return a.via ?? "database_manifest";
 }
 
 function verdictOf(cutover: Classification): CutoverRow["verdict"] {
@@ -155,7 +141,7 @@ export async function runV1CutoverConformance(args: {
    const cutover = await runPackageCase({
       package: args.package,
       queries: args.queries,
-      settings: () => installSettings({ env: { ...MODES.cutover } }).restore,
+      settings: () => installSettings({}).restore,
       freshPool: true,
       bindOptions: { includeRollups: true },
       serve: (fixture, q) => fixture.run(q.model, q.malloy, q.givens),

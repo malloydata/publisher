@@ -254,11 +254,6 @@ export interface ModelInternals {
          bypassAuthorize?: boolean;
       },
    ): Promise<QueryMaterializer>;
-   resolveGraftTarget(
-      struct: SourceDef,
-      originModelDef: ModelDef,
-      graftModelDef: ModelDef,
-   ): string | undefined;
    resolveGateShape(
       entry: {
          label: string;
@@ -310,8 +305,8 @@ function compileRuntime(
 /**
  * A `Model` built from REAL compiled Malloy IR that skips `Model.create`'s
  * load-time validation (`validateAuthorizeProbes`, the misplaced-annotation
- * scan) and never populates `sources`/`queries`, so `hasAuthorize()` and
- * `effectiveAuthorizeFor` are inert on it. Only for tests whose gate is
+ * scan) and never populates `sources`/`queries`, so
+ * `effectiveAuthorizeFor` is inert on it. Only for tests whose gate is
  * deliberately unexpressible at the one entry point under test, or that
  * drive the graft machinery directly; everything else uses
  * {@link loadAuthorizeModel}. `text` gets the givens flag via

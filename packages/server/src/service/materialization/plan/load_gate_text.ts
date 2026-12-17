@@ -7,35 +7,30 @@
  * files on disk, and a connection edit's re-derivation all read it here, so
  * the three never disagree on what is invalid.
  *
- * It carries every `malformed` finding (the invalid annotations, near misses
- * excepted, which are the loaded models'), two sources an author's `name=`
- * puts on one table (unless `PERSIST_COLLISION_ENFORCE=false`), and the
- * invalid incremental declarations, each line with its code.
+ * It carries the `#@ persist name=` values the raw model text refuses, every
+ * `malformed` finding, two sources an author's `name=` puts on one table,
+ * the invalid incremental declarations, and each model's invalid
+ * annotations and misspelled routes, each line with its code.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
-   PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
-   PREAGGREGATE_INVALID_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import type {
-   PreaggregateViolation,
-   PreaggregateViolationCode,
-} from "./preaggregation_validation";
 import type { components } from "../../../api";
 import {
    isPersistedResultSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { PERSIST_VIEW_NOT_BUILT } from "./persisted_view";
-import { PERSIST_QUERY_NOT_BUILT } from "./persisted_query";
+import { resultOfBuildName } from "../domain/table_name";
+import { refusalCodesOf } from "./refusal";
 import {
    authorNameOf,
    describeMembers,
@@ -43,75 +38,58 @@ import {
    persistTableTarget,
 } from "./eligibility_collect";
 import type { IncrementalDeclaration } from "../domain/incremental";
-import type { RefusedReason } from "../domain/types";
+import type { FreshnessFacts } from "../domain/freshness_facts";
+import {
+   freshnessCheckFindings,
+   type CheckedMaterialization,
+   type FreshnessCheckFinding,
+   type IndexFreshnessFact,
+   type ScheduleGap,
+} from "./freshness_checks";
+import type {
+   ModelGateLines,
+   PersistedQueryName,
+   PersistedViewName,
+   PersistNameProblem,
+} from "../domain/package_plan";
 import {
    incrementalPolicyRejections,
+   writtenDeclarationRejections,
    type IncrementalPolicySource,
 } from "./incremental_policy";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
 
-/** What the gate text reads of a derived plan. */
+/**
+ * What the gate text reads of a derived plan (a `PackagePlan`, or the load's
+ * own plan with the models' lines): the same fields on every path.
+ */
 interface GatedPlan {
    plan: BuildPlan | null;
    annotationFindings: readonly PackageAnnotationFinding[];
    incrementalDeclarations: Readonly<Record<string, IncrementalDeclaration>>;
    materializePlans?: Readonly<Record<string, MaterializePlan>>;
-   /**
-    * The models' own invalid `#@ preaggregate` and near-miss lines
-    * ({@link preaggregateGateLines}, {@link nearMissGateLines}), as the plan
-    * collected them from the files.
-    */
-   modelGateLines?: { preaggregate: string[]; nearMiss: string[] };
+   /** Each persisted view's build source, named as its author wrote it. */
+   persistedViews?: Readonly<Record<string, PersistedViewName>>;
+   /** Each persisted named query's build source, with its spelling. */
+   persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
+   /** The models' own lines, as the plan collected them from the files. */
+   modelGateLines?: Partial<ModelGateLines>;
+   /** What the freshness checks read beside the plan. */
+   freshnessFacts?: FreshnessFacts;
 }
 
 /** How this deployment judges the plan. */
 interface GateJudgement {
-   /** `PERSIST_COLLISION_ENFORCE`: a collision fails the load. */
-   enforceCollisions: boolean;
    /** A published version of a `scope: "version"` package. */
    versionScoped: boolean;
-   /** A persisted view's build source, by sourceID, named as its author wrote it. */
-   persistedViews?: ReadonlyMap<
-      string,
-      { sourceName: string; viewName: string }
-   >;
 }
 
-/**
- * A table collision found as the plan is refused alone (a `#(materialize)`
- * source, or a `#@ persist` partner on its table) as this deployment judges
- * it: invalid (it fails the load) by default, or, under
- * `PERSIST_COLLISION_ENFORCE=false`, that source refused alone under its
- * own not-built code.
- */
-export function relaxedCollision(
-   finding: PackageAnnotationFinding,
-   enforceCollisions: boolean,
-): PackageAnnotationFinding {
-   if (
-      finding.code !== MATERIALIZATION_TABLE_COLLISION_CODE ||
-      enforceCollisions
-   ) {
-      return finding;
-   }
-   return {
-      ...finding,
-      tier: "unservable",
-      // Each source under its own not-built code.
-      code:
-         finding.route !== "@"
-            ? MATERIALIZE_NOT_BUILT_CODE
-            : finding.message.startsWith("#@ persist on view")
-              ? PERSIST_VIEW_NOT_BUILT
-              : finding.message.startsWith("#@ persist on query")
-                ? PERSIST_QUERY_NOT_BUILT
-                : PERSIST_NOT_BUILT_CODE,
-      message: finding.message.replace(
-         " is invalid: ",
-         " is not built, so the source is served live: ",
-      ),
-   };
+/** Where a finding is: `model.malloy line 3: `, the parts that are known. */
+function findingWhere(finding: PackageAnnotationFinding): string {
+   const line = finding.at ? `line ${finding.at.range.start.line + 1}` : "";
+   const where = [finding.model, line].filter(Boolean).join(" ");
+   return where ? `${where}: ` : "";
 }
 
 /** Each `malformed` finding as a load failure's line, with its code. */
@@ -119,38 +97,58 @@ export function invalidFindingLines(
    findings: readonly PackageAnnotationFinding[],
 ): string[] {
    return findings
-      .filter((finding) => finding.tier === "malformed")
+      .filter((finding) => finding.outcome === "malformed")
       .map((finding) =>
          codedLine(
-            `${finding.model ? `${finding.model}: ` : ""}${finding.message}` +
+            `${findingWhere(finding)}${finding.message}` +
                (finding.rewrite ? `; ${finding.rewrite}` : ""),
             finding.code,
          ),
       );
 }
 
-/** The not-built code of a planned source: a persisted view's, a query's, or a source's. */
-export function refusalCodeOf(sourceID: string, name: string): string {
-   if (isPersistedResultSourceID(sourceID)) {
-      if (name.endsWith("__view")) return PERSIST_VIEW_NOT_BUILT;
-      if (name.endsWith("__query")) return PERSIST_QUERY_NOT_BUILT;
-   }
-   return PERSIST_NOT_BUILT_CODE;
+export interface PersistedResultNames {
+   persistedViews?: Readonly<Record<string, { spelling?: "materialize" }>>;
+   persistedQueries?: Readonly<Record<string, { spelling?: "materialize" }>>;
+}
+
+/**
+ * The not-built code of a planned source: a `#(materialize)` source's
+ * (`materialize`), a persisted view's or a query's in the spelling its
+ * author declared it with ({@link refusalCodesOf}), or a
+ * `#@ persist` source's.
+ */
+export function refusalCodeOf(
+   sourceID: string,
+   name: string,
+   names: PersistedResultNames = {},
+   materialize = false,
+): string {
+   const leg = isPersistedResultSourceID(sourceID)
+      ? resultOfBuildName(name)?.leg
+      : undefined;
+   return refusalCodesOf(
+      materialize ? "materialize" : (leg ?? "persist"),
+      leg &&
+         names[leg === "view" ? "persistedViews" : "persistedQueries"]?.[
+            sourceID
+         ]?.spelling,
+   ).notBuilt;
 }
 
 /**
  * Within-package persist-target COLLISIONS: distinct sources (by
  * `sourceEntityId`) an author's `name=` puts on one physical table in one
  * destination (persistTableTarget, tableNamesMeet), where each build would
- * overwrite the other. Imports of the same source are not flagged. The
- * destination comes from the DECLARED annotation, so the storage kill switch
- * never hides a collision. Each carries the not-built code its sources are
- * refused under when the deployment opts out.
+ * overwrite the other. Imports of the same source are not flagged. Each
+ * carries the not-built code its sources are refused under when the
+ * deployment opts out.
  */
 export function planCollisions(
    plan: BuildPlan | null,
    materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
    versionScoped: boolean,
+   names: PersistedResultNames = {},
 ): {
    /** The opt-out's warning: each refused alone and answered live. */
    message: string;
@@ -198,7 +196,7 @@ export function planCollisions(
             ...(target.written !== undefined
                ? { written: target.written }
                : {}),
-            kind: refusalCodeOf(sourceID, source.name),
+            kind: refusalCodeOf(sourceID, source.name, names, !!materialize),
          });
       }
       targets.set(target.key, bucket);
@@ -214,24 +212,26 @@ export function planCollisions(
       if (colliding.length < 2) continue;
       const kinds = new Set(colliding.map((m) => m.kind));
       const what =
-         `#@ persist sources ${describeMembers(colliding)} all resolve ` +
-         `to the same materialized table "${name}" in destination ` +
+         // Either spelling: `#@ persist` on a source is `#(materialize)`.
+         `Stored sources ${describeMembers(colliding)} all resolve ` +
+         `to the same materialized table "${name}" on connection ` +
          `"${destination}". Distinct sources must not share a physical ` +
          `target — the second build would overwrite the first, and a ` +
          `serve binding or GC drop for one would affect the other, so `;
       out.push({
          // Refused alone under the opt-out: a view's or a query's own
          // not-built code when every member is one, else a source's.
-         code: kinds.size === 1 ? [...kinds][0] : PERSIST_NOT_BUILT_CODE,
+         code:
+            kinds.size === 1
+               ? [...kinds][0]
+               : refusalCodesOf("persist").notBuilt,
          subject: colliding.map((m) => m.name).sort()[0],
          message:
             `${what}none is built or served from it and queries on them are ` +
-            `answered live. Give each a distinct #@ persist name=.`,
+            `answered live. Give each a distinct #(materialize) name=.`,
          enforced:
             `${what}the package does not load until each has a distinct ` +
-            `#@ persist name= (a deployment that must load it anyway can ` +
-            `set PERSIST_COLLISION_ENFORCE=false, which refuses the ` +
-            `colliding sources alone and serves them live).`,
+            `#(materialize) name=.`,
       });
    }
    return out;
@@ -242,43 +242,99 @@ export function incrementalPolicySourcesOf(
    plan: BuildPlan | null,
    declarations: Readonly<Record<string, IncrementalDeclaration>>,
    materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
-   persistedViews: ReadonlyMap<
-      string,
-      { sourceName: string; viewName: string }
-   > = new Map(),
+   persistedViews: Readonly<Record<string, PersistedViewName>> = {},
 ): IncrementalPolicySource[] {
-   return Object.entries(plan?.sources ?? {})
+   return policySourcesOf(
+      plan?.sources ?? {},
+      declarations,
+      materializePlans,
+      persistedViews,
+   );
+}
+
+/**
+ * The gate's inputs for the sources a plan refuses that declare one: a
+ * refused source is not built, so only its declaration's own keys are
+ * judged ({@link writtenDeclarationRejections}), and an incoherent one fails
+ * the load whatever refused the source.
+ */
+function refusedPolicySourcesOf(
+   plan: BuildPlan | null,
+   declarations: Readonly<Record<string, IncrementalDeclaration>>,
+   materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
+   persistedViews: Readonly<Record<string, PersistedViewName>> = {},
+): IncrementalPolicySource[] {
+   return policySourcesOf(
+      Object.fromEntries(
+         Object.entries(plan?.refusedSources ?? {}).filter(
+            ([sourceID]) => !plan?.sources?.[sourceID],
+         ),
+      ),
+      declarations,
+      materializePlans,
+      persistedViews,
+   );
+}
+
+function policySourcesOf(
+   sources: Readonly<
+      Record<
+         string,
+         {
+            name: string;
+            modelPath?: string;
+            dialect?: string;
+            annotationFields?: AnnotationFields;
+            sourceEntityId?: string;
+         }
+      >
+   >,
+   declarations: Readonly<Record<string, IncrementalDeclaration>>,
+   materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
+   persistedViews: Readonly<Record<string, PersistedViewName>>,
+): IncrementalPolicySource[] {
+   return Object.entries(sources)
       .filter(([sourceID]) => declarations[sourceID])
       .map(([sourceID, source]) => ({
-         ...(persistedViews.get(sourceID) ?? { sourceName: source.name }),
-         invalidCode: persistedViews.has(sourceID)
-            ? PERSIST_VIEW_INVALID_CODE
+         ...(persistedViews[sourceID] ?? { sourceName: source.name }),
+         invalidCode: persistedViews[sourceID]
+            ? persistedViews[sourceID].spelling === "materialize"
+               ? MATERIALIZE_VIEW_INVALID_CODE
+               : PERSIST_VIEW_INVALID_CODE
             : materializePlans?.[sourceID]
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE,
          ...(source.modelPath ? { modelPath: source.modelPath } : {}),
          ...(source.dialect ? { dialect: source.dialect } : {}),
-         ...(source.annotationFields?.storage
-            ? { storageDestination: source.annotationFields.storage }
-            : {}),
          // So the gate can spot two sources resolving to one table.
-         sourceEntityId: source.sourceEntityId,
+         ...(source.sourceEntityId !== undefined
+            ? { sourceEntityId: source.sourceEntityId }
+            : {}),
          declaration: declarations[sourceID],
       }));
 }
 
-/** The invalid incremental declarations, one line each with its route's code. */
-export function incrementalGateLines(
+/**
+ * The invalid incremental declarations, one line each with its route's code:
+ * every rule for a planned source, and the declaration's own keys for a
+ * refused one.
+ */
+function incrementalGateLines(
    sources: readonly IncrementalPolicySource[],
+   refused: readonly IncrementalPolicySource[] = [],
 ): string[] {
-   return sources.flatMap((source) =>
-      incrementalPolicyRejections([source]).map((m) =>
-         codedLine(m, source.invalidCode ?? PERSIST_INVALID_CODE),
+   const coded = (source: IncrementalPolicySource) => (m: string) =>
+      codedLine(m, source.invalidCode ?? PERSIST_INVALID_CODE);
+   return [
+      ...sources.flatMap((source) =>
+         incrementalPolicyRejections([source]).map(coded(source)),
       ),
-   );
+      ...refused.flatMap((source) =>
+         writtenDeclarationRejections(source).map(coded(source)),
+      ),
+   ];
 }
 
-/** The collisions as load-failure lines, each ending with its code. */
 export function collisionGateLines(
    collisions: readonly { enforced: string }[],
 ): string[] {
@@ -288,100 +344,96 @@ export function collisionGateLines(
 }
 
 /**
- * The load-failure text of a derived plan, or "" when it is valid: its
- * invalid findings, its collisions (when enforced) and its invalid
- * incremental declarations, then the models' invalid `#@ preaggregate`
- * declarations and near misses as the plan collected them: the same text, in
- * the same order, as the load's (Package.formatLoadGateText).
+ * The freshness checks over a derived plan (plan/freshness_checks.ts): each
+ * a package warning for one release, beside {@link planCollisions}. When
+ * they fail the load, {@link loadGateText} takes the `enforceable` ones as
+ * lines, as it takes the collisions; a structural chain link stays a
+ * warning.
+ */
+export function freshnessGateFindings(
+   gated: Pick<GatedPlan, "plan" | "freshnessFacts">,
+   materialization: CheckedMaterialization | null | undefined,
+   indexes: readonly IndexFreshnessFact[] = [],
+   scheduleGap?: ScheduleGap,
+): FreshnessCheckFinding[] {
+   return freshnessCheckFindings({
+      ...(scheduleGap ? { scheduleGap } : {}),
+      plan: gated.plan,
+      ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),
+      indexes,
+      materialization: materialization ?? null,
+   });
+}
+
+/**
+ * The load-failure text of a derived plan, or "" when it is valid. The one
+ * text the load, a run's guard, a re-derivation and a package compile read.
  */
 export function loadGateText(
    gated: GatedPlan,
    judgement: GateJudgement,
 ): string {
-   return [
-      ...invalidFindingLines(
-         gated.annotationFindings.map((f) =>
-            relaxedCollision(f, judgement.enforceCollisions),
+   return withNameProblems(gated.modelGateLines?.nameProblems ?? [], [
+      ...invalidFindingLines(gated.annotationFindings),
+      ...collisionGateLines(
+         planCollisions(
+            gated.plan,
+            gated.materializePlans,
+            judgement.versionScoped,
+            gated,
          ),
       ),
-      ...(judgement.enforceCollisions
-         ? collisionGateLines(
-              planCollisions(
-                 gated.plan,
-                 gated.materializePlans,
-                 judgement.versionScoped,
-              ),
-           )
-         : []),
       ...incrementalGateLines(
          incrementalPolicySourcesOf(
             gated.plan,
             gated.incrementalDeclarations,
             gated.materializePlans,
-            judgement.persistedViews,
+            gated.persistedViews,
+         ),
+         refusedPolicySourcesOf(
+            gated.plan,
+            gated.incrementalDeclarations,
+            gated.materializePlans,
+            gated.persistedViews,
          ),
       ),
-      ...(gated.modelGateLines?.preaggregate ?? []),
       ...(gated.modelGateLines?.nearMiss ?? []),
-   ].join("\n");
+   ]);
 }
 
 /**
- * `#@ preaggregate` violations of a VALID declaration Publisher cannot build
- * here, and the reason each is refused under: that rollup alone is refused
- * (`preaggregate-not-built`), its measures answered live, and the package
- * loads. Every other violation is an invalid declaration and fails the load
- * (see formatInvalidPreaggregatePolicy). The planner skips each of these
- * itself, so nothing is built.
+ * `lines` with the raw text's `name=` problems first, less the plan's own
+ * line for a name the raw text already reports unsafe: one line per mistake.
+ * The raw value is as written, escapes included; the plan names the value
+ * the tag parser read, so both spellings are matched. Only a plan line the
+ * raw text already reports is dropped, so the text still fails closed.
  */
-export const PREAGG_WARN_ONLY: ReadonlyMap<
-   PreaggregateViolationCode,
-   RefusedReason
-> = new Map([
-   // Governance: an extension that hides an inherited field cannot fix
-   // its base's annotation.
-   ["non_public_measure", "hidden_field"],
-   // A rollup over a fan-out join, as `#(preaggregate)` refuses one.
-   ["base_source_has_fanout_join", "join_level"],
-]);
-
-/**
- * The code a `#@ preaggregate` violation that fails the load is named by, the
- * same as `#(preaggregate)`'s for the same mistake.
- */
-function preaggregateViolationCode(code: PreaggregateViolationCode): string {
-   if (code === "unknown_key") return "preaggregate-unknown-key";
-   if (code === "unparseable") return "preaggregate-unparseable";
-   if (code === "non_additive_measure") return "preaggregate-not-mergeable";
-   if (code.startsWith("misplaced_")) return "preaggregate-not-a-measure";
-   if (
-      code === "unknown_grain_dimension" ||
-      code.startsWith("grain_") ||
-      code === "truncation_on_non_temporal"
-   ) {
-      return "preaggregate-unknown-grain";
-   }
-   return PREAGGREGATE_INVALID_CODE;
+export function withNameProblems(
+   problems: readonly PersistNameProblem[],
+   lines: readonly string[],
+): string {
+   const unsafe = problems.flatMap((p) =>
+      p.unsafeValue === undefined
+         ? []
+         : [p.unsafeValue, unescapedTagValue(p.unsafeValue)].map(
+              (value) => `its name= "${value}" is not a plain identifier path`,
+           ),
+   );
+   return [
+      ...problems.map((p) => p.line),
+      ...lines
+         .filter(Boolean)
+         .join("\n")
+         .split("\n")
+         .filter((line) => !unsafe.some((u) => line.includes(u))),
+   ]
+      .filter(Boolean)
+      .join("\n");
 }
 
-/**
- * The invalid `#@ preaggregate` declarations of one model, one line each
- * with its code (rules in preaggregation_validation); the ones Publisher
- * refuses alone ({@link PREAGG_WARN_ONLY}) only warn.
- */
-export function preaggregateGateLines(
-   modelPath: string,
-   violations: readonly Readonly<PreaggregateViolation>[],
-): string[] {
-   return violations
-      .filter((v) => !PREAGG_WARN_ONLY.has(v.code))
-      .map((v) =>
-         // Source names repeat across models; name the file.
-         codedLine(
-            `${modelPath}: ${v.message}`,
-            preaggregateViolationCode(v.code),
-         ),
-      );
+/** A quoted tag value as the tag parser reads it: each backslash escape replaced by the character it escapes. */
+function unescapedTagValue(raw: string): string {
+   return raw.replace(/\\(.)/g, "$1");
 }
 
 /**
@@ -394,10 +446,10 @@ export function nearMissGateLines(
    findings: readonly AnnotationFinding[],
 ): string[] {
    return findings
-      .filter((f) => f.tier === "malformed")
+      .filter((f) => f.outcome === "malformed")
       .map((f) =>
          codedLine(
-            `${modelPath}: ${f.message}${f.at ? ` (line ${f.at.range.start.line + 1})` : ""}; ${f.rewrite}`,
+            `${modelPath}${f.at ? ` line ${f.at.range.start.line + 1}` : ""}: ${f.message}; ${f.rewrite}`,
             f.code,
          ),
       );

@@ -1,0 +1,409 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Administering a `storage=` destination's tables outside a build: dropping one
+ * recorded table (and its backup), listing a schema's tables, and reclaiming a
+ * DuckLake catalog's expired snapshots and unreferenced files. Each runs on an
+ * isolated, locked-down session from the build session. Read by the `storage=`
+ * tier, catalog_admin.ts and the destination controller.
+ *
+ * Effects: SQL in the destination (drops, catalog reads, DuckLake snapshot
+ * expiry and file deletion); a read of the environment's destinations
+ * directory.
+ */
+
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import type { components } from "../../../api";
+import { BadRequestError, StorageCatalogNotFoundError } from "../../../errors";
+import {
+   attachDuckLakeReadOnlyIfPresent,
+   attachDuckLakeReadWrite,
+} from "../../connection";
+import { escapeSQL } from "../../duckdb_session_setup";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
+import {
+   storageDestinationFile,
+   storageDestinationRoot,
+} from "../../connection_config";
+import { quoteIdentifier, TablePath } from "../../quoting";
+import { refuseUnderSimulation } from "../../simulation";
+import { STORAGE_DIALECT } from "../domain/dialect";
+import {
+   destinationSchemaOf,
+   storageTablePath,
+} from "../domain/storage_table_path";
+import { resultRows } from "./build_read_cost";
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import { taggedSnapshots } from "../domain/extract_snapshots";
+import {
+   assertSupportedDestination,
+   destinationAllowlist,
+   lockDownDestinationSession,
+   isCatalogDestination,
+   requireDuckLakeConfig,
+   withDestinationSession,
+   withIsolatedSession,
+} from "./materialization_build_session";
+import { runSQLBounded } from "../../bounded_sql";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** DDL to drop a storage table by its recorded name, catalog-qualified for DuckDB. */
+export function dropStorageTableSql(
+   destinationName: string,
+   physicalTableName: string,
+   schema?: string,
+): string {
+   // Must name the table the way the build CREATEd it (see the CTAS sites).
+   return `DROP TABLE IF EXISTS ${TablePath.renderManifest(
+      storageTablePath(destinationName, physicalTableName, schema),
+      STORAGE_DIALECT,
+   )}`;
+}
+
+/**
+ * Drop one materialized table from a `storage=` destination, on an isolated
+ * read-write session (the serve attach is read-only; isolation keeps the attach
+ * from colliding with another tenant's — see `createIsolatedBuildSession`).
+ *
+ * Exactly one named table, never a pattern or scan, so the caller decides what
+ * goes: a name Publisher recorded building, or one an orchestrator assigned.
+ */
+export async function dropStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   physicalTableName: string;
+   environmentPath: string;
+   /**
+    * More tables to drop in the same session once the table is dropped (or
+    * found not to be one): a table's own backup name (reclaimer.ts).
+    */
+   alsoDrop?: string[];
+}): Promise<void> {
+   // The seam the destination routes and the admin catalog API share.
+   refuseUnderSimulation("dropping a storage destination table");
+   const {
+      destinationName,
+      destinationConnection,
+      physicalTableName,
+      environmentPath,
+   } = params;
+   return withDestinationSession(
+      { destinationName, destinationConnection, environmentPath },
+      { purpose: "gc" },
+      async (session) => {
+         const schema = destinationSchemaOf(destinationConnection);
+         let dropErr: unknown;
+         try {
+            await session.runSQL(
+               dropStorageTableSql(destinationName, physicalTableName, schema),
+            );
+         } catch (err) {
+            dropErr = err;
+         }
+         for (const table of params.alsoDrop ?? []) {
+            await session.runSQL(
+               dropStorageTableSql(destinationName, table, schema),
+            );
+         }
+         if (dropErr !== undefined) throw dropErr;
+      },
+   );
+}
+
+/**
+ * The tables in one schema of a `storage=` destination, in name order.
+ * Tables only: a view is never listed, so a sweep that drops what it lists
+ * never reaches one.
+ *
+ * Read-only, on an isolated instance. A plain DuckDB destination with no
+ * database file yet is reported empty rather than created by looking.
+ *
+ * A DuckLake destination with no catalog yet is a 404
+ * ({@link StorageCatalogNotFoundError}), not empty: an empty listing invites a
+ * follow-up drop or cleanup, and those attach read-write, creating the catalog.
+ */
+export async function listStorageTables(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   environmentPath: string;
+}): Promise<string[]> {
+   const {
+      destinationName,
+      destinationConnection,
+      schemaName,
+      environmentPath,
+   } = params;
+   assertSupportedDestination(destinationName, destinationConnection);
+
+   return withIsolatedSession(`list_${destinationName}`, async (session) => {
+      if (isCatalogDestination(destinationConnection)) {
+         const cfg = requireDuckLakeConfig(
+            destinationName,
+            destinationConnection,
+         );
+         if (
+            !(await attachDuckLakeReadOnlyIfPresent(
+               session,
+               destinationName,
+               cfg,
+            ))
+         ) {
+            throw new StorageCatalogNotFoundError(
+               `Storage destination '${destinationName}' has no catalog ` +
+                  `yet: nothing has been built into it.`,
+            );
+         }
+      } else {
+         // Existence is checked by listing the environment's destinations
+         // directory, so the request-supplied name is only compared, never used
+         // to reach the filesystem before the attach.
+         const dbPath = storageDestinationFile(
+            environmentPath,
+            destinationName,
+         );
+         const destinationRoot = storageDestinationRoot(environmentPath);
+         if (
+            !existsSync(destinationRoot) ||
+            !readdirSync(destinationRoot).includes(path.basename(dbPath))
+         ) {
+            return [];
+         }
+         assertAttachableCatalogName(destinationName);
+         await session.runSQL(
+            `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_DIALECT)} (READ_ONLY)`,
+         );
+      }
+      await lockDownDestinationSession(
+         session,
+         destinationAllowlist({ destinationConnection, environmentPath }),
+      );
+      const rows = resultRows(
+         await runSQLBounded(
+            session,
+            `SELECT table_name FROM duckdb_tables() ` +
+               `WHERE database_name = '${escapeSQL(destinationName)}' ` +
+               `AND schema_name = '${escapeSQL(schemaName)}' ` +
+               `ORDER BY table_name`,
+         ),
+      );
+      return rows.map((row) => String(row.table_name));
+   });
+}
+
+/** What one storage file cleanup reclaimed. */
+interface StorageFileCleanupResult {
+   expiredSnapshots: number;
+   deletedFiles: number;
+}
+
+/**
+ * The snapshots expiry may name: every one of `all` but the newest (the
+ * catalog's head, which DuckLake keeps), and but each in `keep`. Never a
+ * cut-off: an explicit list, so nothing kept is ever expired, and a
+ * snapshot no one names on a shared catalog is not held back by one that
+ * is.
+ */
+export function expirableSnapshots(
+   all: readonly number[],
+   keep: ReadonlySet<number>,
+): number[] {
+   if (all.length === 0) return [];
+   // A reduce, not a spread: a catalog's snapshots outnumber the arguments
+   // a call may take.
+   const head = all.reduce((max, s) => (s > max ? s : max));
+   return [...new Set(all)]
+      .filter((s) => s !== head && !keep.has(s))
+      .sort((a, b) => a - b);
+}
+
+/** The call that expires exactly `versions` of catalog `catalog`, or undefined when there are none. */
+export function expireSnapshotsSql(
+   catalog: string,
+   versions: readonly number[],
+): string | undefined {
+   if (versions.length === 0) return undefined;
+   for (const v of versions) {
+      if (!Number.isSafeInteger(v) || v < 0) {
+         throw new Error(`not a snapshot id: ${String(v)}`);
+      }
+   }
+   return `CALL ducklake_expire_snapshots('${escapeSQL(catalog)}', versions => [${versions.join(", ")}])`;
+}
+
+/**
+ * Run `fn` on a session of its own with DuckLake destination
+ * `destinationName` attached read-write and the session confined to its
+ * data path (and what the attach recorded), before anything there is
+ * expired or deleted.
+ */
+async function withLockedDestination<T>(
+   destinationName: string,
+   destinationConnection: ApiConnection,
+   purpose: string,
+   fn: (session: DuckDBConnection) => Promise<T>,
+): Promise<T> {
+   const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
+   return withIsolatedSession(
+      `${purpose}_${destinationName}`,
+      async (session) => {
+         await attachDuckLakeReadWrite(session, destinationName, cfg);
+         const dataPath = cfg.storage?.bucketUrl;
+         await lockDownDestinationSession(session, dataPath ? [dataPath] : []);
+         return fn(session);
+      },
+   );
+}
+
+/**
+ * The catalog's head (none for an empty answer) and, as one row (a session caps the rows a statement
+ * answers), its snapshots matching `where`.
+ */
+async function headAndSnapshots(
+   session: DuckDBConnection,
+   catalog: string,
+   where: string,
+): Promise<{ head: number[]; listed: number[] }> {
+   const [row] = resultRows(
+      await runSQLBounded(
+         session,
+         `SELECT max(snapshot_id) AS head, list(snapshot_id::VARCHAR) FILTER (WHERE ${where}) AS l FROM ducklake_snapshots('${escapeSQL(catalog)}')`,
+      ),
+   );
+   return {
+      // No row (an empty answer) has no head.
+      head:
+         row?.head === null || row?.head === undefined
+            ? []
+            : [Number(row.head)],
+      listed: (Array.isArray(row?.l) ? (row.l as unknown[]) : []).map(Number),
+   };
+}
+
+/**
+ * Expire `snapshots` of a DuckLake destination's catalog: the snapshots of
+ * extract generations whose tables a reclaim just dropped (a drop alone
+ * frees no files), but each in `keep` (one a stored or bound manifest still
+ * names) and the catalog's head. Returns how many it expired.
+ */
+export async function expireGenerationSnapshots(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   snapshots: readonly number[];
+   keep: ReadonlySet<number>;
+}): Promise<number> {
+   refuseUnderSimulation("expiring a storage destination's snapshots");
+   const { destinationName, destinationConnection, snapshots, keep } = params;
+   if (snapshots.length === 0 || !isCatalogDestination(destinationConnection)) {
+      return 0;
+   }
+   return withLockedDestination(
+      destinationName,
+      destinationConnection,
+      "expire",
+      async (session) => {
+         const { head, listed } = await headAndSnapshots(
+            session,
+            destinationName,
+            "true",
+         );
+         const present = new Set(listed);
+         const expire = expirableSnapshots(
+            [...snapshots.filter((s) => present.has(s)), ...head],
+            keep,
+         );
+         const call = expireSnapshotsSql(destinationName, expire);
+         if (call) await session.runSQL(call);
+         return expire.length;
+      },
+   );
+}
+
+/**
+ * Reclaim object-storage bytes in a DuckLake destination.
+ *
+ * Dropping a DuckLake table only retires it in the catalog; its files stay while
+ * any snapshot references them. Two calls, in order:
+ *
+ *  1. `ducklake_expire_snapshots(versions => [...])` — forgets an explicit
+ *     list: every snapshot older than `snapshotsOlderThan` but the catalog's
+ *     head and an extract generation's (domain/extract_snapshots.ts), which a
+ *     bound manifest or a serving replica may read `AT (VERSION => …)`; this
+ *     server cannot see every replica's binding, so it keeps them all, and a
+ *     host expires a generation's snapshot itself once nothing names it. It
+ *     schedules the files only those snapshots referenced; the cutoff is the
+ *     recovery window for a dropped table.
+ *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
+ *     `filesOlderThan`, protecting a reader still scanning a just-expired
+ *     snapshot.
+ *
+ * NOT `CHECKPOINT` or `ducklake_delete_orphaned_files`: both delete untracked
+ * files, which include another catalog's live files on a shared data path and a
+ * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
+ */
+export async function cleanupStorageFiles(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   snapshotsOlderThan: Date;
+   filesOlderThan: Date;
+}): Promise<StorageFileCleanupResult> {
+   refuseUnderSimulation("cleaning up a storage destination's files");
+   const {
+      destinationName,
+      destinationConnection,
+      snapshotsOlderThan,
+      filesOlderThan,
+   } = params;
+   if (!isCatalogDestination(destinationConnection)) {
+      throw new BadRequestError(
+         `Storage destination '${destinationName}' is type ` +
+            `'${destinationConnection.type ?? ""}'; file cleanup applies only to ` +
+            `'ducklake' destinations.`,
+      );
+   }
+   return withLockedDestination(
+      destinationName,
+      destinationConnection,
+      "cleanup",
+      async (session) => {
+         const { head, listed } = await headAndSnapshots(
+            session,
+            destinationName,
+            `snapshot_time < TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}'`,
+         );
+         const tagged = await taggedSnapshots(
+            async (sql) => resultRows(await runSQLBounded(session, sql)),
+            destinationName,
+            undefined,
+         );
+         const expire = expirableSnapshots(
+            [...listed, ...head],
+            new Set(tagged.map((t) => t.snapshot)),
+         );
+         const call = expireSnapshotsSql(destinationName, expire);
+         // Counted only, and read whole: a limit would fail a cleanup
+         // that already ran.
+         const expired = call
+            ? resultRows(
+                 await session.runSQL(call, {
+                    rowLimit: Number.MAX_SAFE_INTEGER,
+                 }),
+              )
+            : [];
+         const deleted = resultRows(
+            await session.runSQL(
+               `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
+                  `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
+               { rowLimit: Number.MAX_SAFE_INTEGER },
+            ),
+         );
+         return {
+            expiredSnapshots: expired.length,
+            deletedFiles: deleted.length,
+         };
+      },
+   );
+}

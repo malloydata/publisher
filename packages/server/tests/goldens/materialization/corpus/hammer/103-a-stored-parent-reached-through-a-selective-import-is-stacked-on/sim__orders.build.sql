@@ -37,3 +37,54 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/sim/orders.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.sim_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                            
+source: weekly is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/sim/orders.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'orders.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.sim_orders')
+
+                           
+source: daily is daily__mat
+
+                            
+source: weekly is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/sim/orders.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'orders.malloy'
+
+#@ persist name="sim_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/sim/orders.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { weekly__mat__base is weekly } from 'orders.malloy.0.materialize-build.malloy'
+
+#@ persist name="sim_weekly"
+source: weekly__mat is weekly__mat__base
+
+-- ==== <hammer>/sim/orders.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'orders.malloy.0.materialize-level.malloy'
+import { weekly__mat } from 'orders.malloy.1.materialize-level.malloy'

@@ -4,7 +4,10 @@
 import { afterEach, beforeEach } from "bun:test";
 import * as sinon from "sinon";
 import { ConnectionNotFoundError, DestinationNotFoundError } from "../errors";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
+import type {
+   Materialization,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
 import type { Environment } from "../service/environment";
 import type { EnvironmentStore } from "../service/environment_store";
 import {
@@ -42,7 +45,7 @@ export function withQueryMetadataOn(): void {
    let restore: (() => void) | undefined;
    beforeEach(() => {
       restore = installSettings({
-         env: { PUBLISHER_QUERY_METADATA: "on" },
+         env: { PUBLISHER_QUERY_METADATA_ENABLED: "on" },
       }).restore;
    });
    afterEach(() => {
@@ -106,6 +109,7 @@ export function createMocks(
       path: "/test",
       createdAt: new Date(),
       updatedAt: new Date(),
+      revision: 1,
    });
    setPackage(environmentStore, { getBuildPlan: () => null });
 
@@ -142,6 +146,44 @@ export function serviceOverEnvironment(
       getLoadedEnvironments: () => [environment()],
    } as unknown as EnvironmentStore;
    return new MaterializationService(store, collaborators);
+}
+
+/**
+ * Start a standalone run of `packageName` on `service` and wait until it has
+ * settled and released its slot; returns its record as it ended.
+ */
+export async function runToSettled(
+   service: MaterializationService,
+   repository: ResourceRepository,
+   environmentName: string,
+   packageName: string,
+   timeoutMs = 240_000,
+   /** The run's options: `sourceNames`, `forceRefresh` and the like. */
+   options: Parameters<MaterializationService["createMaterialization"]>[2] = {},
+): Promise<Materialization> {
+   const created = await service.createMaterialization(
+      environmentName,
+      packageName,
+      options,
+   );
+   const running = (
+      service as unknown as { runningAbortControllers: Map<string, unknown> }
+   ).runningAbortControllers;
+   const deadline = Date.now() + timeoutMs;
+   for (;;) {
+      const m = await repository.getMaterializationById(created.id);
+      if (
+         m &&
+         ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
+      ) {
+         while (running.has(created.id)) {
+            await new Promise((r) => setTimeout(r, 10));
+         }
+         return (await repository.getMaterializationById(created.id)) ?? m;
+      }
+      if (Date.now() > deadline) throw new Error("run never settled");
+      await new Promise((r) => setTimeout(r, 20));
+   }
 }
 
 /**
@@ -195,10 +237,17 @@ export const UNVERSIONED_ENVIRONMENT = {
    getVersionService: () => null,
    getLoadedVersionIds: () => [],
    peekVersion: () => undefined,
+   isHostOwned: (pkg: {
+      getPackageMetadata(): { manifestLocation?: string | null };
+   }) => Boolean(pkg.getPackageMetadata().manifestLocation),
+   markVersionHostOwned: async () => undefined,
    registerVersionBuild: () => () => undefined,
    // Nothing configured is refused, and nothing is stale.
    publishRefusedConfiguredPackage: async () => undefined,
-   getStaleCompileErrors: () => new Map<string, unknown>(),
+   getRefusedReloads: () => new Map<string, unknown>(),
+   getBuildRefusingReloads: () => new Set<string>(),
+   // Every package a spec names is loaded.
+   hasLoadedPackage: () => true,
 };
 
 /** Point environmentStore.getEnvironment at a package with the given overrides. */
@@ -218,10 +267,6 @@ export function setPackage(
       getMaterializationConfig: () => null,
       whenBuildPlanCurrent: async () => undefined,
       isBuildPlanUnavailable: () => false,
-      // No served copy, so a chained build recomputes its upstreams.
-      chainBuildText: () => ({
-         declined: "the test double has no served copy",
-      }),
       // Binds no key check, so there is none to forget.
       forgetKeyUniqueness: () => undefined,
       ...pkgOverrides,

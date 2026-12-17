@@ -10,21 +10,19 @@ SPDX-License-Identifier: MIT
 
 # An unused join to an unsupplied persisted source does not refuse
 
-`rollup` is a `storage=` source over the colocated `daily`, and declares
-`join_one: c is counts` that it never reads; `counts` is a persist source
-nothing supplies to the build. The compiler inlines only the joins a query
+`rollup` is a persist source over `daily_c`, a named extension of the
+database `daily` that declares `join_one: c is counts`, a join `rollup` never
+reads; `counts` is a persist source nothing supplies to the build. The
+extension is named rather than written inline in `rollup`'s own statement
+because since 0.25.0 (#2395) a query that refines a `#@ persist` source inline
+is recomputed from the warehouse by design (docs/upgrading-to-0.25.md); only a
+named source reads `daily`'s table. The compiler inlines only the joins a query
 uses, so `rollup`'s SQL reads `daily`'s table and never touches `counts`:
 nothing is recomputed. Strict must look at what the SQL reads, not at what
 the model declares — a declared-but-unused join to an unsupplied table is not
 a recompute, and refusing it would turn a valid build away.
 
-(With `daily` itself in storage the build would have to stack on it, and a
-model that declares a join to a source the destination cannot bind does not
-compile — that shape is refused under strict, as it always was.)
-
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.ujp_orders
 
@@ -53,17 +51,19 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ujp_rollup" storage=lake
-source: rollup is daily extend {
+source: daily_c is daily extend {
   join_one: c is counts on order_date = c.order_date
-} -> {
+}
+
+#@ persist name="ujp_rollup"
+source: rollup is daily_c -> {
   aggregate: grand_total is total_amount.sum()
 }
 ```
 
 ## Publish
 
-expect binding: rollup -> lake
+expect binding: rollup -> orders_pg
 
 ## Query rollup
 
@@ -83,13 +83,13 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=ujp)
+## Build (orchestrated, pkg=ujp)
 
 Strict: `rollup` over `daily` by reference, `counts` by nothing. The join is
 never read, so nothing is recomputed, and the build succeeds from `daily`'s
 table — stale, which is the proof it was read rather than recomputed.
 
-- rollup -> ujp_rollup__g2 @ lake (reused)
+- rollup -> ujp_rollup__g2 (reused)
   reference: daily
 
 ## Bind ujp

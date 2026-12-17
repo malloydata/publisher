@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-provinces-every-season",
+ "truthQuery": "run: t_observations -> { where: SUBNATIONAL1_CODE ~ 'CA-%'; group_by: SUBNATIONAL1_CODE; aggregate: n is count(PROJ_PERIOD_ID) } -> { where: n = 4; aggregate: value is count() }",
+ "verifyQuery": "run: t_observations -> { where: substr(SUBNATIONAL1_CODE, 1, 2) = 'CA'; group_by: SUBNATIONAL1_CODE, PROJ_PERIOD_ID } -> { group_by: SUBNATIONAL1_CODE; aggregate: n is count() } -> { aggregate: value is count() { where: n >= 4 } }",
+ "truthRows": [
+  {
+   "value": 12
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 12
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

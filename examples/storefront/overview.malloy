@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A report with grid layout: `## artifact { layout=grid tiles=[…] }` at model
+// A report with grid layout: `## artifact { layout="grid" tiles=[…] }` at model
 // level, one tile per named view, laid out by Publisher into the grid
 // `dashboard { columns=N }` names. The tag makes this file a report and
 // `layout=` decides how it is laid out; where the file lives decides nothing,
@@ -42,7 +42,7 @@
 //
 // This is the page-level prose, and it is per PAGE. Prose next to one tile is
 // a `# subtitle="…"` on that tile's view, one line. Prose BETWEEN tiles is a
-// text tile: a `kind=text` entry in `tiles=[…]` plus a `##|(markdown) name` block.
+// text tile: a `kind="text"` entry in `tiles=[…]` plus a `##|(markdown) name` block.
 ##" Revenue, margin and volume for the order lines the controls select.
 ##"
 ##" **Key figures** is the summary; everything under it explains the summary.
@@ -52,7 +52,7 @@
 ##" Every tile re-runs when a control changes, so narrowing to a single
 ##" `Category` or `Region` reframes the whole page rather than filtering one
 ##" list in it.
-## artifact { layout=grid title="Storefront overview" tiles=["overview -> kpis", "overview -> revenue_trend", "overview -> revenue_by_state", "overview -> revenue_by_category", "overview -> best_sellers"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Storefront overview" tiles=["overview -> kpis", "overview -> revenue_trend", "overview -> revenue_by_state", "overview -> revenue_by_category", "overview -> best_sellers"] } dashboard { columns=12 }
 // What this page reads from the model, by name. `order_items` is what every
 // tile runs over. `products`, `regions` and `brand_suggest` are what the
 // controls' pickers read their options from, and a `suggest { source= }` or
@@ -76,15 +76,15 @@ import {
 // binds costs nothing and shows nothing. Which tiles a control drives is on the
 // tiles themselves, below; here is only what each control is.
 # description="Narrow to one product category. Leave empty for all"
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 # description="One or more brands. Leave empty for all"
-# label="Brand" control=multiselect suggest { query=brand_suggest dimension=brand }
+# label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 # description="Narrow to one US sales region. Leave empty for all"
-# label="Region" control=select suggest { source=regions dimension=region }
+# label="Region" control="select" suggest { source="regions" dimension="region" }
 given: REGION :: filter<string> is f''
 
 // A plain (non-filter) `date` renders as a date picker and binds with `>=`,

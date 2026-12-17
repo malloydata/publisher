@@ -16,7 +16,7 @@ everybody else reads.
 
 So the workspace gets a real `.claude/skills/` and the CLI is told to load it.
 Verified 2026-08-30: with `--setting-sources project` an agent asked for the
-diagnose ladder returns all six components in order and answers a
+diagnosis returns all six components in order and answers a
 buried-entity question with `LOW-RANK|model`; without the flag the same agent
 replies that no skill named eval-diagnose is available. The flag is what does
 it, and `--restricted` is its opposite -- it "ignores user, project and local
@@ -43,6 +43,7 @@ omitting it reproduces the exact failure this module exists to remove.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -53,7 +54,7 @@ import tempfile
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
@@ -70,7 +71,7 @@ SKILL_REF = re.compile(r"skill:([a-z0-9][a-z0-9-]*)")
 # spawns is confined by nothing at all.
 #
 # This list, not a two-name one, is what every spawned agent gets. It used to
-# hold only the network pair while `run_baseline.BLOCKED_TOOLS` held the real
+# hold only the network pair while `BLOCKED_TOOLS` (below) held the real
 # fence, so the answerer was confined and the judge, the clustering agent and
 # the improver were not: measured 2026-09-08, the clustering agent was offered
 # `Bash`, `Task` and `ReportFindings` among 25 built-ins, which made its own
@@ -109,6 +110,52 @@ NO_SHELL = ("Bash",)
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
 HERE_REPO = HERE_SKILLS.parent
 
+# Each spawned role's workspace: the files reference/roles.md says it reads,
+# and nothing else. An entry is a whole skill (`malloy-queries`) or one file of
+# one (`eval-diagnose/reference/output-contract.md`); a `skill:` name inside a
+# file listed here installs nothing more. The `malloy-*` skills are the
+# modeling doctrine the role works with, taken from the modeling group the
+# diagnoser and the improver held before (a diagnoser needs a good model's
+# vocabulary to call a doc ambiguous or a measure missing). `optimize.py`'s
+# roles also read workflow files by path, through SKILLS_DIR. The judge's list
+# is run_baseline.JUDGE_SKILLS.
+ROLE_FILES: dict[str, tuple[str, ...]] = {
+    "diagnoser": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md",
+                  "eval-loop/reference/query-performance.md",
+                  "malloy-model", "malloy-gotchas-modeling", "malloy-queries", "malloy-analysis"),
+    "cluster": ("eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"),
+    "improver": ("eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
+                 "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md",
+                 "malloy-model", "malloy-document", "malloy-gotchas-modeling", "malloy-queries",
+                 "malloy-materialization"),
+    "deriver": ("eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md", "malloy-queries"),
+    "reviewer": ("eval-transcript-review/SKILL.md", "malloy-analysis"),
+    "model_reader": ("malloy-review", "eval-loop/reference/framework.md", "malloy-queries"),
+    "conductor-edit": ("eval-loop/workflows/improve-quality.md", "eval-loop/workflows/concepts.md",
+                       "eval-improve/SKILL.md", "eval-loop/reference/latency-concepts.md",
+                       "malloy-modeling/reference/same-answer-every-time.md",
+                       "malloy-gotchas-modeling", "malloy-queries"),
+    "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
+               "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
+               "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
+}
+# The CLI's tool for starting a sub-agent, under its old and new names.
+SUBAGENT_TOOLS = ("Task", "Agent")
+# Where a prompt names an installed file: `spawn_agent` puts the workspace's
+# `.claude/skills` path in its place.
+SKILLS_DIR = "{skills_dir}"
+
+
+def role_files(role: str, extra: Iterable[str] = (), eval_only: bool = False) -> tuple[str, ...]:
+    """ROLE_FILES[role], with `extra` whole skills after it (a manifest group a
+    person named), or only its eval-* entries (`--no-role-skills`). A KeyError
+    names the roles there are."""
+    if role not in ROLE_FILES:
+        raise KeyError(f"no files listed for role {role!r}; roles: {', '.join(ROLE_FILES)}")
+    base = [e for e in ROLE_FILES[role] if not eval_only or e.startswith("eval-")]
+    return tuple(dict.fromkeys([*base, *extra]))
+
 
 def skills_roots(external: str | pathlib.Path | None = None) -> list[pathlib.Path]:
     """Where skills are looked up, in order.
@@ -134,6 +181,12 @@ def skills_roots(external: str | pathlib.Path | None = None) -> list[pathlib.Pat
             raise FileNotFoundError(f"--skills-root {ext}: {e} is not a directory")
         roots.append(e)
     roots.append(HERE_SKILLS)
+    # A package can keep its copy of the malloy-* skills beside skills/, in
+    # publisher-skills/, so the skill set it declares over skills/ holds only
+    # the eval-* skills and fits Publisher's per-set budgets.
+    beside = HERE_SKILLS.parent / "publisher-skills"
+    if beside.is_dir() and beside.resolve() not in {r.resolve() for r in roots}:
+        roots.append(beside)
     return roots
 
 
@@ -158,16 +211,44 @@ ROLE_MANIFESTS = {
 }
 
 
+# Each role's skills as Publisher's manifest groups name them, shipped beside
+# these scripts. A tool that installs only skill folders (no manifests/ beside
+# them) still resolves a role from it. role_skills_test.py fails when it
+# differs from manifests/publisher-local.json; `python3 agent_harness.py
+# --write-role-skills` writes it again from that file.
+ROLE_SKILLS_FILE = pathlib.Path(__file__).resolve().parent / "role_skills.json"
+ROLE_SKILLS_SOURCE = "publisher-local"
+
+
+def shipped_role_skills() -> dict[str, list[str]]:
+    """`{"publisher-local#<group>": [skills]}`, from role_skills.json."""
+    try:
+        return json.loads(ROLE_SKILLS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def role_skills_from_manifest(repo_root: pathlib.Path) -> dict[str, list[str]]:
+    """What role_skills.json should hold: every group of the manifest."""
+    data = json.loads((repo_root / "manifests" / f"{ROLE_SKILLS_SOURCE}.json").read_text())
+    return {f"{ROLE_SKILLS_SOURCE}#{g}": list(v) for g, v in sorted((data.get("groups") or {}).items())}
+
+
 def default_manifest(role: str, repo_root: pathlib.Path) -> str:
     """The first manifest for `role` that exists under repo_root/manifests.
 
     Lets the same scripts run unchanged from either checkout: in agent-skills
     the answerer defaults to analysis-app, in a Publisher checkout to
-    publisher-local#analysis. A caller who passes --answerer-manifest
-    explicitly bypasses this.
+    publisher-local#analysis. With no manifests/ at all (skills installed as
+    folders only), the shipped role list's name. A caller who passes
+    --answerer-manifest explicitly bypasses this.
     """
     for cand in ROLE_MANIFESTS[role]:
         if (repo_root / "manifests" / f"{cand.split('#')[0]}.json").exists():
+            return cand
+    shipped = shipped_role_skills()
+    for cand in ROLE_MANIFESTS[role]:
+        if cand in shipped:
             return cand
     return ROLE_MANIFESTS[role][0]
 
@@ -185,14 +266,21 @@ def manifest_skills(manifest: str, repo_root: pathlib.Path) -> list[str]:
     # set: Publisher ships one manifest for everything it has (publisher-local)
     # with `analysis` and `modeling` groups naming what each role loads, where
     # a private repo's manifests may be one per role.
+    full = manifest
     manifest, _, group = manifest.partition("#")
     path = repo_root / "manifests" / f"{manifest}.json"
+    shipped = shipped_role_skills()
+    if not path.exists() and full in shipped:
+        # Skills installed as folders only: the role list shipped with these
+        # scripts, which a test keeps equal to the manifest it came from.
+        return list(shipped[full])
     if not path.exists():
         available = sorted(p.stem for p in
                            (repo_root / "manifests").glob("*.json"))
         raise FileNotFoundError(
             f"no manifest {manifest!r} in {repo_root / 'manifests'}. "
-            f"Available: {', '.join(available)}")
+            f"Available: {', '.join(available) or 'none'}; shipped role lists: "
+            f"{', '.join(sorted(shipped)) or 'none'}")
     data = json.loads(path.read_text())
     if group:
         groups = data.get("groups") or {}
@@ -342,12 +430,67 @@ def resolve_closure(names: Iterable[str],
     return sorted(seen), sorted(missing)
 
 
+def package_skill_dirs(sets: Iterable[pathlib.Path]) -> dict[str, pathlib.Path]:
+    """The package skills a run installs, by name: each skill set's skill folders.
+
+    `sets` are the skill-set folders to install, in order (the eval loop passes
+    the package's `default` skill set); a name two sets hold is taken from the
+    first, as the server serves it. Only a skill folder (a real directory holding a real SKILL.md) is
+    taken, never the package: an eval set lives at `<package>/evals/`, so a copy
+    that reached one directory too wide would hand the answerer the goldens.
+    This does not apply the server's rules for which skills it serves (a nested
+    `publisher.json` in any case or above the set, a skill set aside); the
+    caller checks the names against what the server reports.
+    """
+    found: dict[str, pathlib.Path] = {}
+    for root in sets:
+        if not root.is_dir():
+            raise FileNotFoundError(
+                f"--package-skills=install was asked for but {root} is not a "
+                f"directory. Installing nothing would silently measure the "
+                f"'off' arm under the 'install' label, so this is fatal.")
+        # A link can point anywhere, `evals/` included, and still look right.
+        if root.is_symlink() or (root / "publisher.json").exists():
+            raise ValueError(
+                f"refusing to install {root}: expected a real skill-set "
+                f"directory, not a link or a package root. Anything wider "
+                f"risks copying the eval set into the answerer's workspace.")
+        for child in sorted(root.iterdir()):
+            skill_md = child / "SKILL.md"
+            if (child.is_dir() and not child.is_symlink()
+                    and not child.name.startswith(".")
+                    and skill_md.is_file() and not skill_md.is_symlink()):
+                found.setdefault(child.name, child)
+    return found
+
+
+def package_skills_sha(skills: dict[str, pathlib.Path]) -> str:
+    """A content hash of the files `build_workspace` installs for `skills`."""
+    files: list[tuple[str, pathlib.Path]] = []
+    for name, src in skills.items():
+        # os.walk does not enter a linked directory, and a linked file is not
+        # installed, so neither is hashed.
+        for here, _dirs, names in os.walk(src):
+            for n in names:
+                f = pathlib.Path(here) / n
+                if not f.is_symlink():
+                    files.append((f"{name}/{f.relative_to(src)}", f))
+    h = hashlib.sha256()
+    for rel, f in sorted(files):
+        h.update(rel.encode())
+        h.update(b"\0")
+        h.update(f.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
 def build_workspace(skills: Iterable[str],
                     skills_root: pathlib.Path | Iterable[pathlib.Path],
                     mcp_url: str | None, prefix: str = "agent-",
                     depth: int = 1,
                     mcp_server: str = "publisher",
-                    package_skills_dir: pathlib.Path | None = None
+                    package_skills_dirs: Sequence[pathlib.Path] = (),
+                    files: Iterable[str] | None = None
                     ) -> pathlib.Path:
     """A scratch cwd holding `.claude/skills/` and an MCP config.
 
@@ -364,10 +507,16 @@ def build_workspace(skills: Iterable[str],
     -- and for an eval that is the better default anyway: the doctrine a run
     reports applying should be the doctrine it started with, and
     `skillsVersion` already pins it.
+
+    With `files` (a ROLE_FILES list) exactly those entries are installed, and
+    `skills` and the closure are not used.
     """
     work = pathlib.Path(tempfile.mkdtemp(prefix=prefix))
     dest = work / ".claude" / "skills"
     dest.mkdir(parents=True)
+    if files is not None:
+        install_files(files, skills_root, dest)
+        skills = ()
     present, missing = resolve_closure(skills, skills_root, depth)
     if missing:
         raise FileNotFoundError(
@@ -383,41 +532,42 @@ def build_workspace(skills: Iterable[str],
     # manifest skill REPLACES it -- the same shadowing the server does when it
     # serves them, so the installed path and the tool path agree about which
     # guide is in force.
-    #
-    # Only the package's `skills/` subtree is copied, never the package. An
-    # eval set lives at `<package>/evals/`, so copying the package would hand
-    # the answerer the goldens.
-    if package_skills_dir is not None:
-        if not package_skills_dir.is_dir():
-            raise FileNotFoundError(
-                f"--package-skills=install was asked for but "
-                f"{package_skills_dir} is not a directory. Installing nothing "
-                f"would silently measure the 'off' arm under the 'install' "
-                f"label, so this is fatal.")
-        # A skills/ that is a link can point anywhere, `evals/` included, and
-        # still pass a name check on the unresolved path.
-        if (package_skills_dir.is_symlink()
-                or package_skills_dir.resolve().name != "skills"):
-            raise ValueError(
-                f"refusing to install {package_skills_dir}: expected a real "
-                f"directory named 'skills', not a link. Anything wider risks "
-                f"copying the eval set into the answerer's workspace.")
-        for child in sorted(package_skills_dir.iterdir()):
-            if (not child.is_dir() or child.is_symlink()
-                    or child.name.startswith(".")):
-                continue
-            target = dest / child.name
-            if target.exists():
-                shutil.rmtree(target)
-            # A link inside a skill could point at the eval set; copy none.
-            shutil.copytree(child, target, symlinks=True,
-                            ignore=lambda src, names: [
-                                n for n in names
-                                if (pathlib.Path(src) / n).is_symlink()])
+    for name, src in package_skill_dirs(package_skills_dirs).items():
+        target = dest / name
+        if target.exists():
+            shutil.rmtree(target)
+        # A link inside a skill could point at the eval set; copy none.
+        shutil.copytree(src, target, symlinks=True,
+                        ignore=lambda d, names: [
+                            n for n in names
+                            if (pathlib.Path(d) / n).is_symlink()])
     if mcp_url:
         (work / "mcp.json").write_text(json.dumps(
             {"mcpServers": {mcp_server: {"type": "http", "url": mcp_url}}}))
     return work
+
+
+def install_files(entries: Iterable[str], skills_root: pathlib.Path | Iterable[pathlib.Path],
+                  dest: pathlib.Path) -> None:
+    """Copy each ROLE_FILES entry under `dest`: a whole skill folder, or one
+    file at its path inside its skill. A missing entry is fatal, as a dangling
+    skill reference is."""
+    roots = ([skills_root] if isinstance(skills_root, pathlib.Path) else list(skills_root))
+    for entry in entries:
+        name, _, rel = entry.partition("/")
+        src = find_skill(name, roots)
+        if src is not None and rel:
+            src = src / rel
+        if src is None or not src.exists():
+            raise FileNotFoundError(f"a role's file {entry!r} is not under {', '.join(map(str, roots))}. "
+                                    f"Fix: correct agent_harness.ROLE_FILES")
+        target = dest / name / rel if rel else dest / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, target, symlinks=False, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(src, target)
 
 
 def last_json_object(text: str) -> dict[str, Any] | None:
@@ -435,6 +585,69 @@ def last_json_object(text: str) -> dict[str, Any] | None:
     return objs[-1] if objs else None
 
 
+# Said to every agent the harness gives compile_model. A source imported from
+# another file, whose base has a `where:`, can make compile at `append` scope
+# answer 403 INHERITED_FILTER_UNVERIFIED while /query serves the same query (a
+# Publisher bug being fixed). The check is then done at `file` scope.
+COMPILE_403_NOTE = (
+    "If compile_model at scope `append` answers 403 INHERITED_FILTER_UNVERIFIED, "
+    "that is a known Publisher bug, not a fault in your text: compile again at scope "
+    "`file`, sending the model file's whole text with your query appended, and say "
+    "in your reply that you fell back to `file` scope and why.")
+
+
+def held_tools(events: Iterable[dict[str, Any]]) -> list[str]:
+    """The tools a session held, as its stream's init event lists them; empty
+    when the stream has none. What a role was given is the command line; what
+    it held is this."""
+    for e in events:
+        if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "init":
+            return [str(t) for t in e.get("tools") or []]
+    return []
+
+
+def mcp_tool_names(url: str | None, timeout: int = 10) -> tuple[str, ...]:
+    """The bare names of the tools an MCP server offers now (`tools/list`), or
+    () when it does not say: a caller adds them to the list it already knows,
+    so a tool the server gained since is removed too. Best effort, and free."""
+    if not url:
+        return ()
+    import urllib.request
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    req = urllib.request.Request(url, data=body.encode(), method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode()
+        frames = [line[6:] for line in raw.splitlines() if line.startswith("data: ")]
+        tools = (json.loads(frames[-1] if frames else raw).get("result") or {}).get("tools") or []
+        return tuple(str(t["name"]) for t in tools if isinstance(t, dict) and t.get("name"))
+    except Exception:  # noqa: BLE001 -- a server that does not list its tools adds nothing
+        return ()
+
+
+def mcp_denied(held: Iterable[str], every: Iterable[str], server: str = "publisher") -> tuple[str, ...]:
+    """The names that leave a session only `held` of an MCP server's tools:
+    every other tool in `every` (bare names), as `mcp__<server>__<tool>`, for
+    `blocked` (`--disallowedTools`). This is the only way to take an MCP tool
+    out of a session. `--allowedTools` grants permission and removes nothing,
+    `--tools` names built-ins only, and denying the server by name removes the
+    wanted tools too, because deny beats allow. So the others are named one by
+    one: a tool the list does not know is still offered, and the caller's
+    check of what the session held (`held_tools`) is what says so."""
+    keep = {str(t).split("__")[-1] for t in held}
+    return tuple(f"mcp__{server}__{t}" for t in dict.fromkeys(str(t) for t in every) if t not in keep)
+
+
+def with_tool_notes(prompt: str, tools: Iterable[str]) -> str:
+    """The prompt, with the notes its tools need (COMPILE_403_NOTE when the
+    agent can call compile_model)."""
+    if any(str(t).endswith("compile_model") for t in tools):
+        return prompt.rstrip() + "\n\n" + COMPILE_403_NOTE
+    return prompt
+
+
 def spawn_agent(prompt: str, *, skills: Iterable[str],
                 skills_root: pathlib.Path, model: str,
                 mcp_url: str | None = None,
@@ -446,28 +659,52 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 retries: int = 2, backoff: float = 20.0,
                 depth: int = 1,
                 save_transcript: pathlib.Path | None = None,
-                mcp_server: str = "publisher") -> AgentResult:
+                mcp_server: str = "publisher",
+                files: Iterable[str] | None = None,
+                subagents: bool = False,
+                builtins: Iterable[str] | None = None) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
     `run_baseline.py` shares; this adds the workspace, the skills and the
     accounting. `no_text` is the right predicate here because everything
     spawned this way is instrumentation rather than the thing being measured.
+
+    `files` is the role's ROLE_FILES list; with it, SKILLS_DIR in the prompt
+    becomes the workspace's skills folder. `subagents` lets the agent start a
+    sub-agent (`Task`, which ALWAYS_BLOCKED otherwise holds back): only the
+    repair agent, whose second derivation is its own sub-agent.
+
+    `tools` (`--allowedTools`) only names the tools that need no permission:
+    it removes none, so a role that passes `tools` alone still holds Bash,
+    Edit and every other built-in, and a command that only reads runs
+    unasked. `blocked` removes tools by name. `builtins` (`--tools`) names
+    the CLI's own tools that exist in the session, and no other does, which
+    does not go stale when the CLI gains a tool; MCP tools are not built-ins
+    and stay with `tools`. None leaves the built-ins as they were. An MCP
+    server's tools all exist in the session unless `blocked` names them: a
+    role that holds only some passes `mcp_denied(...)` there.
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
     work = build_workspace(skills, skills_root, mcp_url, depth=depth,
-                           mcp_server=mcp_server)
+                           mcp_server=mcp_server, files=files)
+    prompt = prompt.replace(SKILLS_DIR, str(work / ".claude" / "skills"))
     run_cwd = str(cwd) if cwd else str(work)
     # When cwd is elsewhere (e.g. the model repo) the skills still have to be
     # found, so point the CLI's project settings at the scratch workspace.
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(work)}
 
+    tools = list(tools)
+    prompt = with_tool_notes(prompt, tools)
     cmd = ["claude", "-p", prompt, "--model", model,
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns),
            "--setting-sources", "project"]
-    blocked_all = tuple(dict.fromkeys((*ALWAYS_BLOCKED, *blocked)))
+    blocked_all = tuple(b for b in dict.fromkeys((*ALWAYS_BLOCKED, *blocked))
+                        if not (subagents and b in SUBAGENT_TOOLS))
+    if subagents:
+        tools = [*tools, *SUBAGENT_TOOLS]
     if blocked_all:
         cmd += ["--disallowedTools", *blocked_all]
     # `--strict-mcp-config` unconditionally, because it is what confines the
@@ -481,6 +718,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     cmd += ["--strict-mcp-config"]
     if mcp_url:
         cmd += ["--mcp-config", str(work / "mcp.json")]
+    if builtins is not None:
+        cmd += ["--tools", *(list(builtins) or [""])]
     if tools:
         cmd += ["--allowedTools", *tools]
     for d in add_dirs:
@@ -515,3 +754,98 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
             "".join(json.dumps(e) + "\n" for e in res.events))
     shutil.rmtree(work, ignore_errors=True)
     return res
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--write-role-skills"]:
+        ROLE_SKILLS_FILE.write_text(json.dumps(role_skills_from_manifest(HERE_REPO), indent=2) + "\n")
+        print(f"wrote {ROLE_SKILLS_FILE}")
+    else:
+        raise SystemExit("usage: python3 agent_harness.py --write-role-skills")
+
+
+# `--restricted` used to do two jobs at once: hide the settings that load
+# skills, AND strip the host toolset down to nothing. Turning it off to get
+# skills restored the FULL default toolset -- Bash, Task, ToolSearch and the
+# rest -- which was verified on 2026-09-01 by reading an answerer transcript's
+# init event. So the deny-list has to name them: an answerer holding Bash can
+# reach the eval set on disk no matter what its cwd is, and one holding Task
+# can spawn a sub-agent that is confined by nothing at all.
+#
+# The answerer writes nothing and runs nothing, so its fence is the whole of
+# the role-independent core plus both role-dependent groups. Composed rather
+# than retyped: this list and the one above were two hand-kept enumerations,
+# 28 names and 2, and every agent spawned through `spawn_agent` got the short
+# one.
+BLOCKED_TOOLS = (*ALWAYS_BLOCKED, *NO_EDITS, *NO_SHELL)
+
+
+def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
+           tools: tuple[str, ...] = (), denied: tuple[str, ...] = (),
+           builtins: tuple[str, ...] | None = None,
+           turns: int = 30,
+           effort: str | None = None, timeout: int = 900,
+           skills: bool = True, retry: int = 2,
+           backoff: float = 20.0,
+           retry_when: Any = no_events,
+           resume: str | None = None) -> list[dict[str, Any]]:
+    """One `claude -p` run. `resume` continues that session (a follow-up
+    question after the earlier ones), with every fence below set again. With `skills=True` the workspace's
+    `.claude/skills/` is loaded; see ISOLATION in the module docstring for how
+    the answerer is confined once `--restricted` is off."""
+    cmd = ["claude", "-p", prompt, "--model", model,
+           "--output-format", "stream-json", "--verbose",
+           "--max-turns", str(turns)]
+    if resume:
+        cmd += ["--resume", resume]
+    # `--restricted` and skill loading are mutually exclusive: --restricted
+    # ignores user, project and local settings, and project settings are what
+    # load `.claude/skills/`. With skills on, isolation comes from the
+    # deny-list plus a cwd holding nothing but the skills and an MCP config.
+    cmd += ["--setting-sources", "project"] if skills else ["--restricted"]
+    # Read stays available only when skills are loaded, because a SKILL.md that
+    # points at a reference file is a dead end without it. It reaches the
+    # workspace and nothing else: the eval set is never passed as an --add-dir.
+    blocked = BLOCKED_TOOLS if skills else (*BLOCKED_TOOLS, "Read")
+    # `denied` is how a caller names MCP tools its role must not hold. It can
+    # only add: there is no path here that widens the fence.
+    blocked = tuple(dict.fromkeys((*blocked, *denied)))
+    cmd += ["--disallowedTools", *blocked]
+    # `builtins` names the CLI's own tools the session may hold, and no others
+    # exist in it. The deny-list above can only name tools that were known when
+    # it was written, and the CLI keeps adding them: `Artifact`, the Task*
+    # family and `PublishPlugin` each arrived later and, unlisted, flagged
+    # every attempt of a run contaminated (`PublishPlugin` all 12 of a
+    # storefront run on CLI 2.1.322). An allowlist does not go stale that way.
+    # MCP tools are not built-ins, so this leaves them to `tools`.
+    if builtins is not None:
+        names = [b for b in builtins if skills or b != "Read"]
+        cmd += ["--tools", *(names or [""])]
+    if effort:
+        cmd += ["--effort", effort]
+    # Unconditional, for the reason spelled out in `agent_harness.spawn_agent`:
+    # the judge below is called with `mcp=None`, and without this flag that
+    # granted it the operator's account connectors -- including a live
+    # `execute_query` it could have settled a verdict with.
+    cmd += ["--strict-mcp-config"]
+    if mcp:
+        cmd += ["--mcp-config", mcp]
+    if tools:
+        cmd += ["--allowedTools", *tools]
+    # The subprocess, the stream-json parse and the retry are shared with
+    # `agent_harness.spawn_agent`; only the retry predicate differs. The
+    # DEFAULT is `no_events`, which retries a dead process or a rate limit and
+    # does NOT retry an attempt that came back with events but no text -- that
+    # is a real failed answer, and re-rolling it would put a second sample
+    # where the run records one. That rule is the ANSWERER's, so it is a
+    # default and not a constant: instrumentation callers pass their own, and
+    # the parameter is what reaches `run_cli` -- passing the default literally
+    # here would silently disable every caller's predicate.
+    events, _text, stderr, _attempts, _wall = run_cli(
+        cmd, cwd=cwd, timeout=timeout, retry_when=retry_when,
+        retries=retry, backoff=backoff)
+    if not events:
+        subtype = "timeout" if "timeout after" in (stderr or "") else "no_output"
+        events = [{"type": "result", "subtype": subtype, "is_error": True,
+                   "stderr": (stderr or "")[-500:]}]
+    return events

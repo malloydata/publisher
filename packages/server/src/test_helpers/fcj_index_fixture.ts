@@ -7,24 +7,7 @@
  * stand-in warehouse for the two `#(index)` dimensions.
  */
 
-import {
-   DEFAULT_FCJ_SETTINGS,
-   type FcjSettings,
-} from "../service/package_retrieval_settings";
-
-/**
- * The engine's settings as most specs below were written against: clusters
- * (not the list mode that is now the default), no union of the meaning and
- * keyword lists, and no readings rule. A spec that tests a default says so by
- * using DEFAULT_FCJ_SETTINGS itself.
- */
-export const CLUSTER_SETTINGS: FcjSettings = {
-   ...DEFAULT_FCJ_SETTINGS,
-   connect: "clusters",
-   listUnion: 0,
-   readingsRule: false,
-};
-import { loadedRetrievalConfig, setRetrievalConfig } from "../retrieval/config";
+import { DEFAULT_FCJ_SETTINGS } from "../service/package_retrieval_settings";
 import { createCatalogTables } from "../storage/duckdb/schema";
 import { buildFcjIndex, type FcjIndex } from "../retrieval/index/index_build";
 import type { IndexValueFetcher } from "../retrieval/index/values_index";
@@ -61,16 +44,13 @@ export interface FcjIndexFixture extends FcjFixture {
 
 /** `files` replaces the default fixture (and its imports) with other model files. */
 export async function buildFcjIndexFixture(
-   settings = CLUSTER_SETTINGS,
+   settings = DEFAULT_FCJ_SETTINGS,
    files?: Record<string, string>,
 ): Promise<FcjIndexFixture> {
    const fixture = files
       ? await compileFcjFixture(files, {})
       : await compileFcjFixture();
    const { db, close } = await openTempDb(createCatalogTables);
-   // Under `full`, so the stored values are embedded and matched by meaning.
-   const saved = loadedRetrievalConfig();
-   setRetrievalConfig({ ...saved, egress: { preset: "full" } });
    const index = await buildFcjIndex({
       pkgIndex: fixture.pkgIndex,
       db,
@@ -79,6 +59,6 @@ export async function buildFcjIndexFixture(
       packageName: "fixture",
       settings,
       valueRead: { environmentStore: {} as never, fetcher: fcjValueFetcher },
-   }).finally(() => setRetrievalConfig(saved));
+   });
    return { ...fixture, index, close };
 }

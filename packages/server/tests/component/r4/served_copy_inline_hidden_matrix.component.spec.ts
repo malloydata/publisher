@@ -7,7 +7,7 @@
  * every shape the served copy hides a column (an `include` on the source's
  * own head or its base's, a hidden dimension of its own or a base's, a
  * hidden timeframe), with the join public, internal or private, on
- * `storage=` and colocated. Each must be served from its table, equal to
+ * in the database tier. Each must be served from its table, equal to
  * live, with no served-copy problem.
  *
  * A join_one beside a hidden column once made the served copy keep the join
@@ -22,10 +22,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -88,31 +85,25 @@ afterAll(async () => {
 });
 
 for (const kind of ["join_one", "pair"] as const) {
-   for (const colocated of [false, true]) {
-      // A hidden join_many is refused for inlining (known limitation 24).
-      for (const access of kind === "pair"
-         ? [""]
-         : ["", "internal ", "private "]) {
-         for (const [shape, h] of Object.entries(hiddenShapes)) {
-            const label = `${kind} ${colocated ? "colocated" : "storage"}, join ${access || "public "}, hidden by ${shape}`;
-            it(label, async () => {
-               const { restore } = installSettings({
-                  env: {
-                     PERSIST_STORAGE_MODE: colocated ? "off" : "on",
-                     PUBLISHER_MATERIALIZE: "true",
-                  },
-               });
-               try {
-                  const join =
-                     kind === "join_one"
-                        ? `${access}join_one: carriers with carrier\n  dimension: nick is carriers.nickname`
-                        : `${access}join_many: legs on legs.fid = id`;
-                  const inline = kind === "join_one" ? "carriers" : "legs";
-                  const model = `##! experimental { access_modifiers }
+   // A hidden join_many is refused for inlining (known limitation 24).
+   for (const access of kind === "pair"
+      ? [""]
+      : ["", "internal ", "private "]) {
+      for (const [shape, h] of Object.entries(hiddenShapes)) {
+         const label = `${kind}, join ${access || "public "}, hidden by ${shape}`;
+         it(label, async () => {
+            const { restore } = installSettings({ env: {} });
+            try {
+               const join =
+                  kind === "join_one"
+                     ? `${access}join_one: carriers with carrier\n  dimension: nick is carriers.nickname`
+                     : `${access}join_many: legs on legs.fid = id`;
+               const inline = kind === "join_one" ? "carriers" : "legs";
+               const model = `##! experimental { access_modifiers }
 source: carriers is duckdb.table('carriers') extend { primary_key: code }
 source: legs is duckdb.table('legs') extend { primary_key: lid }
 ${h.pre ?? ""}
-#(materialize) ${colocated ? 'name="w_tbl"' : 'storage="lake"'} inline=["${inline}"]
+#(materialize) name="w_tbl" inline=["${inline}"]
 source: wide is ${h.head} extend {
   primary_key: id
   ${join}
@@ -121,38 +112,35 @@ source: wide is ${h.head} extend {
   measure: miles is ${kind === "pair" ? "legs.miles.sum()" : h.own?.startsWith("rename") ? "dist.sum()" : "distance.sum()"}
 }
 `;
-                  const fixture = await buildScenario({
-                     files: { "m.malloy": model },
-                     seedSql,
-                     materialize: true,
-                  });
-                  const problems = (await fixture.servedCopyProblems()).map(
-                     (p): string => p.reason,
-                  );
-                  expect(problems).toEqual(h.problem ? [h.problem] : []);
-                  const run = await fixture.run({
-                     name: label,
-                     malloy:
-                        kind === "join_one"
-                           ? "run: wide -> { group_by: nick; aggregate: n, miles }"
-                           : "run: wide -> { group_by: carrier; aggregate: n, miles }",
-                     expectLive: h.problem !== undefined,
-                  });
-                  expect(rowDifference(run.live, run.served)).toBeUndefined();
-                  expect(run.live.length).toBeGreaterThan(0);
-                  if (h.problem) {
-                     expect(run.servedVia).toBeUndefined();
-                  } else {
-                     expect(run.servedVia).toBe("served_copy");
-                     expect(run.servedFrom).toBe(
-                        colocated ? "database" : "storage",
-                     );
-                  }
-               } finally {
-                  restore();
+               const fixture = await buildScenario({
+                  files: { "m.malloy": model },
+                  seedSql,
+                  materialize: true,
+               });
+               const problems = (await fixture.servedCopyProblems()).map(
+                  (p): string => p.reason,
+               );
+               expect(problems).toEqual(h.problem ? [h.problem] : []);
+               const run = await fixture.run({
+                  name: label,
+                  malloy:
+                     kind === "join_one"
+                        ? "run: wide -> { group_by: nick; aggregate: n, miles }"
+                        : "run: wide -> { group_by: carrier; aggregate: n, miles }",
+                  expectLive: h.problem !== undefined,
+               });
+               expect(rowDifference(run.live, run.served)).toBeUndefined();
+               expect(run.live.length).toBeGreaterThan(0);
+               if (h.problem) {
+                  expect(run.servedVia).toBeUndefined();
+               } else {
+                  expect(run.servedVia).toBe("served_copy");
+                  expect(run.servedFrom).toBe("database");
                }
-            });
-         }
+            } finally {
+               restore();
+            }
+         });
       }
    }
 }
@@ -171,19 +159,18 @@ async function failure(run: () => Promise<unknown>): Promise<unknown> {
  * A pair table beside a column hidden by an include: every caller path to the
  * hidden column, and to the names the re-root renames the pair's stored
  * columns to, is refused exactly where live refuses, the served copy's own
- * compile included; what live answers is answered from storage with live's
- * rows.
+ * compile included; what live answers is answered from its table with
+ * live's rows.
  */
 describe("R4: a pair table beside a hidden column refuses exactly where live refuses", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental { access_modifiers }
 source: legs is duckdb.table('legs') extend { primary_key: lid }
 
-#(materialize) storage="lake" inline=["legs"]
+#(materialize) inline=["legs"]
 source: wide is duckdb.table('flights') include { private: secret; internal: ts; public: * } extend {
   primary_key: id
   join_many: legs on legs.fid = id
@@ -222,7 +209,7 @@ source: wide is duckdb.table('flights') include { private: secret; internal: ts;
       }
       expect(liveError).toBeUndefined();
       expect(servedError).toBeUndefined();
-      expect(served?.servedFrom).toBe("storage");
+      expect(served?.servedFrom).toBe("database");
       expect(rowDifference(live ?? [], served?.rows ?? [])).toBeUndefined();
    }
 

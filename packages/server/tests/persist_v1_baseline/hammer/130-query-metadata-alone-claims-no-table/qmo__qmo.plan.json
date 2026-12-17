@@ -1,0 +1,266 @@
+{
+  "droppedPersistSources": [],
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "mq@<hammer>/qmo/qmo.malloy": []
+        },
+        "order": [
+          "mq@<hammer>/qmo/qmo.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "qm_base@<hammer>/qmo/qmo.malloy": [],
+          "qm_ext@<hammer>/qmo/qmo.malloy": []
+        },
+        "order": [
+          "qm_base@<hammer>/qmo/qmo.malloy",
+          "qm_ext@<hammer>/qmo/qmo.malloy"
+        ]
+      }
+    ],
+    "droppedPersistSources": [],
+    "kinds": {
+      "mq@<hammer>/qmo/qmo.malloy": "materialize",
+      "qm_base@<hammer>/qmo/qmo.malloy": "persist",
+      "qm_ext@<hammer>/qmo/qmo.malloy": "persist"
+    },
+    "materializePlans": {
+      "mq@<hammer>/qmo/qmo.malloy": {
+        "buildSourceName": "mq__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "qmo_mq"
+        },
+        "sourceID": "mq@<hammer>/qmo/qmo.malloy",
+        "sourceName": "mq",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "mq@<hammer>/qmo/qmo.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "qm_base@<hammer>/qmo/qmo.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "qm_ext@<hammer>/qmo/qmo.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "mq@<hammer>/qmo/qmo.malloy": "qmo.malloy",
+      "qm_base@<hammer>/qmo/qmo.malloy": "qmo.malloy",
+      "qm_ext@<hammer>/qmo/qmo.malloy": "qmo.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "mq@<hammer>/qmo/qmo.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "qm_base@<hammer>/qmo/qmo.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "qm_ext@<hammer>/qmo/qmo.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "mq@<hammer>/qmo/qmo.malloy": {
+        "annotationFields": {
+          "name": "qmo_mq"
+        },
+        "columns": [
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "qmo.malloy",
+        "name": "mq",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.qmo_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "d30367c39bb0b372836bfb71bcff977377f333a248185ed28edfa3daa39f3a0d",
+        "sourceID": "mq@<hammer>/qmo/qmo.malloy",
+        "sql": "sha256:fb11c2e51988c849"
+      },
+      "qm_base@<hammer>/qmo/qmo.malloy": {
+        "annotationFields": {
+          "name": "qmo_base"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "qmo.malloy",
+        "name": "qm_base",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.qmo_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717",
+        "sourceID": "qm_base@<hammer>/qmo/qmo.malloy",
+        "sql": "sha256:2961eacf43ec1f0f"
+      },
+      "qm_ext@<hammer>/qmo/qmo.malloy": {
+        "annotationFields": {
+          "name": "qmo_base"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "qmo.malloy",
+        "name": "qm_ext",
+        "origin": "persist",
+        "preaggregate": null,
+        "queryMetadata": {
+          "team": "ops"
+        },
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.qmo_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "59c3fb84a443df9e2ca278535e6d7bf8b22c4081fc9842d5a5cb0f139b8fa717",
+        "sourceID": "qm_ext@<hammer>/qmo/qmo.malloy",
+        "sql": "sha256:2961eacf43ec1f0f"
+      }
+    }
+  }
+}

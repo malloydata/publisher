@@ -2,28 +2,55 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The execution core a model query and a notebook cell share once each has
- * decided WHAT to run: prepare, cap rows, run, then serialize within the row
- * and byte caps — and the mapping of a run failure onto the status the caller
- * sees. Everything before that (boundary, authorize, routing) differs between
- * the two and stays with the caller.
+ * The execution core of a model query once it has decided WHAT to run:
+ * prepare, cap rows, run, then serialize within the row and byte caps — and
+ * the mapping of a run failure onto the status the caller sees. Everything
+ * before that, the boundary, authorize and routing, stays with the caller.
  */
 
+import { noteQueryDialect } from "./statement_cancel";
 import { withSpan } from "../telemetry";
+import { isRuntimeGivenError } from "./governance/givens";
 import {
    EMPTY_BUILD_MANIFEST,
    MalloyError,
    type QueryMaterializer,
    type Result,
 } from "@malloydata/malloy";
-import type { GovernedRunnable } from "./governance/governed_runnable";
+import {
+   callerMaterializer,
+   checkedMaterializer,
+   type CallerRunnable,
+   type CheckedRunnable,
+} from "./governance/governed_runnable";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
-import { BadRequestError, databaseAccessFailure } from "../errors";
+import {
+   BadRequestError,
+   ConnectionError,
+   databaseAccessFailure,
+   DuckDBQueryCrashedError,
+   SourceRefusedError,
+   ResultShapeError,
+   ServiceUnavailableError,
+   storageAccessFailure,
+   StoredDataMissingError,
+   QueryResourcesExhaustedError,
+} from "../errors";
+import { isDuckDBOutOfMemory, isMissingFile } from "../driver_errors";
+import { isDuckDBSpillRefusal } from "./duckdb_spill";
+import { redactSecrets } from "../redaction";
+import { settings } from "../settings";
+import {
+   duckDBKillerOf,
+   fatalLogFields,
+   withheldFatalMessage,
+} from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
 import { wrapWithCorrectDrillMetadata } from "./drill_metadata";
+import { fillDeclaredRecordKeys } from "./result_records";
 import {
    assertWithinModelByteLimit,
    assertWithinModelRowLimit,
@@ -33,7 +60,28 @@ import {
    type QueryRowLimitSource,
 } from "./model_limits";
 import { type QueryMetadata } from "./query_metadata";
-import { withStatementUsage } from "./statement_usage";
+import {
+   meterStatement,
+   type MeteredSource,
+   type PendingStatementUsage,
+} from "./statement_usage";
+import { type StatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   storageReadStatsEnabled,
+   type StorageReadOutcome,
+} from "./storage_read";
+
+/**
+ * How a run meters its statement: where a statement on a connection name is
+ * metered (undefined when it is not), and the environment and package its
+ * record names.
+ */
+export interface StatementUsageHook {
+   source: (connectionName: string) => MeteredSource | undefined;
+   environment: string;
+   package?: string;
+}
 
 /**
  * The options prepare and run must agree on. Spread into both calls, so a key
@@ -45,9 +93,26 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
+   /** The SQL the run executed: governed, the caller's own. */
+   sql: string;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
+   /**
+    * The statement's usage record, when its connection is metered, waiting for
+    * the size of the response. The caller emits it where it serializes the
+    * result, and on every path that does not get there.
+    */
+   usage?: PendingStatementUsage;
+   /**
+    * What the statement read from storage on the logged instances it ran on
+    * (storage_read.ts), when it was metered and `duckdb.storageReadStats` is
+    * on: the block, or why there is none. The caller records it only for a
+    * run that read an extract. It settles after the run
+    * resolves, since the log is read once the result is handed back, while
+    * the run still holds its session; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /**
@@ -57,7 +122,7 @@ export interface PreparedRun {
  */
 export async function prepareAndRun(
    /** Only a runnable governance returned runs (`./governance/governed_runnable`). */
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
    run: {
       abortSignal: AbortSignal | undefined;
@@ -66,18 +131,46 @@ export async function prepareAndRun(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
-      prepareAndRunUntraced(runnable, options, run),
+      prepareAndRunUntraced(callerMaterializer(runnable), options, run),
    );
 }
 
+/**
+ * The SQL `runnable` would run under `options`, prepared and never run: what
+ * a routed answer would have read when nothing runs it (simulated
+ * materialization's placeholder tables). The manifest default is
+ * {@link prepareAndRun}'s, so a read through `options.buildManifest` is
+ * recorded the same way.
+ */
+export async function preparedSQL(
+   runnable: CallerRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   const prepared = await callerMaterializer(runnable).getPreparedResult({
+      ...options,
+      buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
+   });
+   return prepared.sql;
+}
+
+/**
+ * The SQL `runnable` compiles to under `options`, exactly as given (no
+ * manifest default: the runtime's own applies, as the query route's
+ * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
+ * check-only governance returned. Never run.
+ */
+export function compiledSQL(
+   runnable: CheckedRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   return checkedMaterializer(runnable).getSQL(options);
+}
+
+/** {@link prepareAndRun}'s body, on the runnable behind the brand. */
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
    options: PrepareOptions,
@@ -87,11 +180,7 @@ async function prepareAndRunUntraced(
       queryMetadata: (
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -104,6 +193,8 @@ async function prepareAndRunUntraced(
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    };
    const prepared = await runnable.getPreparedResult(options);
+   // For publisher_query_cancelled_total, read only if the query is cancelled.
+   noteQueryDialect(async () => (await runnable.getPreparedQuery()).dialect);
    const preparedLimit = prepared.resultExplore.limit;
    const rowLimitSource = queryRowLimitSource(preparedLimit);
    const rowLimit = resolveModelQueryRowLimit(preparedLimit, {
@@ -111,28 +202,71 @@ async function prepareAndRunUntraced(
       maxRows: run.maxRows,
    });
    const queryMetadata = await run.queryMetadata(prepared.connectionName);
-   const execute = () =>
-      runnable.run({
+   // Where the statement is metered, captured now.
+   const usage = run.usage;
+   const source = usage
+      ? safeSource(usage.source, prepared.connectionName)
+      : undefined;
+   // A metered run may read an extract, whose statements run on sessions of
+   // its storage destination (ExtractBoundConnection): measure what those
+   // sessions read. Only a hold on an instance whose read log is on is read;
+   // whether the run read an extract is known only after it, and decides
+   // whether the access record carries the result (model_serving.ts).
+   const ticket =
+      source && storageReadStatsEnabled() ? beginStorageRead() : undefined;
+   const execute = () => {
+      // Inside the run's timing, so each hold it takes is measured as it ends.
+      ticket?.watch();
+      return runnable.run({
          rowLimit,
          ...options,
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   const usage = run.usage;
-   const result =
-      usage && safeMetered(usage.metered, prepared.connectionName)
-         ? await withStatementUsage(
-              {
-                 environment: usage.environment,
-                 connection: prepared.connectionName,
-                 surface: "serve",
-                 package: usage.package,
-              },
-              execute,
-              (r) => r.data.rowCount,
-           )
-         : await execute();
-   return { result, rowLimit, rowLimitSource, queryMetadata };
+   };
+   try {
+      let result: Result;
+      let pending: PendingStatementUsage | undefined;
+      let timing: StatementTiming | undefined;
+      if (usage && source) {
+         const metered = await meterStatement(
+            {
+               environment: usage.environment,
+               connection: source.connection,
+               surface: "serve",
+               package: usage.package,
+               catalog: source.catalog,
+            },
+            execute,
+            (r) => r.data.rowCount,
+         );
+         result = metered.result;
+         pending = metered.usage;
+         timing = metered.timing;
+      } else {
+         result = await execute();
+      }
+      const measured = timing;
+      return {
+         result,
+         sql: result.sql,
+         rowLimit,
+         rowLimitSource,
+         queryMetadata,
+         ...(pending ? { usage: pending } : {}),
+         ...(ticket && measured
+            ? {
+                 storageRead: ticket
+                    .settled()
+                    .then(() => ticket.outcome(measured)),
+              }
+            : {}),
+      };
+   } finally {
+      // In flight until the run's log reads are done, which may be after the
+      // run resolved: a truncation must not start while one is still to run.
+      void ticket?.settled().then(() => ticket.end());
+   }
 }
 
 /**
@@ -151,7 +285,8 @@ export function serializeWithinCaps(
    },
 ): { wrapped: Malloy.Result; serialized: string } {
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
-   const wrapped = wrapWithCorrectDrillMetadata(result);
+   fillDeclaredRecordKeys(result);
+   const wrapped = wrapResultShape(result);
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,
       result.totalRows,
@@ -163,6 +298,108 @@ export function serializeWithinCaps(
    return { wrapped, serialized };
 }
 
+/**
+ * Wrap the result, reading a value Malloy cannot convert as a row the
+ * database returned that does not fit the result's schema
+ * ({@link ResultShapeError}, a 502), not as a server crash or the caller's
+ * bad query. Any other throw (a bug in Publisher's own drill-metadata code,
+ * say) is rethrown unchanged.
+ */
+function wrapResultShape(result: Result): Malloy.Result {
+   try {
+      return wrapWithCorrectDrillMetadata(result);
+   } catch (err) {
+      if (!isValueConversionFailure(err)) throw err;
+      logger.error("Query result does not fit its schema", {
+         error: err instanceof Error ? err.message : String(err),
+         connection: result.connectionName,
+      });
+      throw new ResultShapeError({ cause: err });
+   }
+}
+
+/**
+ * The messages Malloy's result wrapper (`API.util.wrapResult`, its
+ * `mapValue` and `rowDataToNumber`) throws on a value its field's type
+ * cannot hold.
+ */
+const VALUE_CONVERSION_MESSAGE =
+   /^(?:Invalid (?:boolean|string|array) |Invalid record in result |Cannot convert \w+ to number: )/;
+
+/**
+ * The functions of Malloy's row mapping (`api/util.js`'s `mapData`,
+ * `mapValue`, `mapRow`, and `row_data_utils.js`'s `rowDataTo*`), as a stack
+ * frame names them.
+ */
+const ROW_MAPPING_FRAME = /\bat (?:mapData|mapValue|mapRow|rowDataTo\w+) /;
+
+/**
+ * Whether `err` is Malloy's wrapper refusing a value: one of its own
+ * messages, the `RangeError` a date or timestamp no date parses raises
+ * (`rowDataToDate(value).toISOString()`: "Invalid time value" in V8,
+ * "Invalid Date" in Bun), or a `TypeError` its row mapping raised on a
+ * value, told by the throwing frame rather than by the engine's wording.
+ */
+function isValueConversionFailure(err: unknown): boolean {
+   if (!(err instanceof Error)) return false;
+   if (err instanceof RangeError) {
+      return /^Invalid (?:time value|Date)$/.test(err.message);
+   }
+   if (err instanceof TypeError) {
+      return ROW_MAPPING_FRAME.test(throwingFrameOf(err));
+   }
+   return VALUE_CONVERSION_MESSAGE.test(err.message);
+}
+
+/** The first stack frame of `err`: the function that threw. */
+function throwingFrameOf(err: Error): string {
+   return (err.stack ?? "").split("\n").find((l) => /^\s*at /.test(l)) ?? "";
+}
+
+/**
+ * What to raise, in the advice of a query that ran out of memory: a stored
+ * table's reads run on its storage destination's instance, which
+ * `duckdb.destinationMemoryLimit` sizes when it is set.
+ */
+function memoryLimitToRaise(readsStoredData: boolean | undefined): string {
+   return readsStoredData &&
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+      ? "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"
+      : "PUBLISHER_DUCKDB_MEMORY_LIMIT";
+}
+
+/**
+ * The 503 for a query the database engine could not finish in the memory it
+ * may use, or undefined when `err` is some other failure. The query is well
+ * formed, so this is never the caller's 400.
+ */
+export function resourcesExhaustedOf(
+   err: unknown,
+   prefix: string,
+   readsStoredData?: boolean,
+): QueryResourcesExhaustedError | undefined {
+   const message = err instanceof Error ? err.message : String(err);
+   if (isDuckDBSpillRefusal(err)) {
+      // Only a package sandbox encrypts its temp files, and the general
+      // limit sizes it.
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows, and the database ` +
+            "engine could not spill to disk: a package's sandboxed DuckDB cannot write the " +
+            "encrypted temp file a spill needs. Raise PUBLISHER_DUCKDB_MEMORY_LIMIT, or narrow " +
+            "the query.",
+         { exhaustion: "spill_refused", cause: err },
+      );
+   }
+   if (isDuckDBOutOfMemory(message)) {
+      return new QueryResourcesExhaustedError(
+         `${prefix}: this query needed more memory than the server allows. Raise ` +
+            `${memoryLimitToRaise(readsStoredData)}, or narrow the query.`,
+         { exhaustion: "memory", cause: err },
+      );
+   }
+   return undefined;
+}
+
 type ErrorClass = abstract new (...args: never[]) => Error;
 
 interface RunErrorContext {
@@ -170,41 +407,39 @@ interface RunErrorContext {
    modelPath: string;
    /** Prefix of the generic 400's message, e.g. `Query execution failed`. */
    failurePrefix: string;
+   /**
+    * What the caller read, in its own terms (the run target's source), for
+    * an answer that may not quote the driver's text.
+    */
+   subject?: string;
+   /**
+    * The query read a stored table or an extract, so a data file missing
+    * under it is that table's, never a path the query names.
+    */
+   readsStoredData?: boolean;
    /** Error classes that keep their own status rather than becoming a 400. */
    passThrough: readonly ErrorClass[];
    /** Logs an unclassified failure just before it becomes the generic 400. */
    logFailure: (errorMessage: string, err: unknown) => void;
-   /**
-    * A message that is not a failure at all: when the error's trimmed message
-    * equals it, this returns instead of throwing.
-    */
-   benignMessage?: string;
 }
 
 /**
  * Map a failure from preparing or running a query onto the error the caller
  * sees. Bad client-supplied givens surface as a Malloy `runtime-given-*` error
- * and become a 400 carrying Malloy's message; a `MalloyError` (and any
- * `passThrough` class) keeps its own mapping; a database that could not be
- * reached or refused the credentials is a 502/424; anything else is a 400.
+ * and become a 400 carrying Malloy's message; a `MalloyError`, a
+ * {@link ConnectionError} (a truncated page, a misshapen row, an exhausted
+ * pool: 502 unless its row says otherwise), a
+ * {@link ServiceUnavailableError} (503) and any `passThrough` class keeps its
+ * own mapping; a database that could not be reached or refused the credentials
+ * is a 502/424; anything else is a 400.
  */
-export function mapRunError(
-   err: unknown,
-   ctx: RunErrorContext & { benignMessage?: undefined },
-): never;
-export function mapRunError(err: unknown, ctx: RunErrorContext): void;
-export function mapRunError(err: unknown, ctx: RunErrorContext): void {
-   // Duck-type on `.code`: MalloyCompileError is not a MalloyError and is not
-   // root-exported. `runtime-given-` is pinned to Malloy's error codes
-   // (given_binding.ts / runtime.ts); keep it in step with environment.ts, or
+export function mapRunError(err: unknown, ctx: RunErrorContext): never {
+   // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
+   // runtime.ts) and read by governance/givens.ts; keep them in step, or
    // these degrade to the generic 400 and /compile silently omits `sql`.
-   const givenCode = (err as { code?: string })?.code;
-   if (
-      typeof givenCode === "string" &&
-      givenCode.startsWith("runtime-given-")
-   ) {
+   if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
-         environmentName: ctx.packageName,
+         packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          error: err instanceof Error ? err.message : String(err),
       });
@@ -214,53 +449,98 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): void {
    }
 
    if (err instanceof MalloyError) throw err;
+   // A classified database failure (truncated page, misshapen row, exhausted
+   // pool, unreachable database) keeps its own status on every run path.
+   if (err instanceof ConnectionError) throw err;
+   // A source no binding satisfies keeps its 409 SOURCE_REFUSED: an extract
+   // with no table here, refused at load or past its freshness bound is
+   // refused as its statement is admitted (docs/inputs.md, §5), and that is
+   // its answer, never a 400.
+   if (err instanceof SourceRefusedError) throw err;
+   // A refusal that says "retry" keeps its 503 on every run path.
+   if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
       if (err instanceof passThrough) throw err;
    }
 
    const errorMessage = err instanceof Error ? err.message : String(err);
+   const killer = duckDBKillerOf(err);
+   if (killer) {
+      // DuckDB's text can quote a value: the log and the answer carry its error class only.
+      const fatal = fatalLogFields(killer);
+      logger.warn("A request crashed its connection's DuckDB instance", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         ...fatal,
+      });
+      throw new DuckDBQueryCrashedError(
+         `${ctx.failurePrefix}: this request crashed the connection's database engine (a DuckDB ${fatal?.fatalType ?? "fatal"} error); do not resend it unchanged.`,
+         { cause: err },
+      );
+   }
    // Unreachable database (502) or rejected credentials (424): the query never
    // ran, so a 400 would wrongly tell the caller to fix it.
    const accessFailure = databaseAccessFailure(err);
    if (accessFailure) throw accessFailure;
-
-   if (
-      ctx.benignMessage !== undefined &&
-      errorMessage.trim() === ctx.benignMessage
-   ) {
-      return;
+   // The storage behind a table refused the read (403): the driver's text
+   // quotes the object's URL, so the answer names the source instead.
+   const storageFailure = storageAccessFailure(err, ctx.subject);
+   if (storageFailure) throw storageFailure;
+   if (ctx.readsStoredData && isMissingFile(err)) {
+      // The file's path, for an operator's diagnosis: at debug only, never
+      // at info or in the answer. Credentials in a signed URL are masked.
+      logger.debug("A stored table's data file is missing", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         subject: ctx.subject,
+         driverText: redactSecrets(errorMessage, "operator"),
+      });
+      throw new StoredDataMissingError(ctx.subject, { cause: err });
    }
-   ctx.logFailure(errorMessage, err);
-   throw new BadRequestError(`${ctx.failurePrefix}: ${errorMessage}`);
-}
 
-/**
- * Whether `err` is Malloy refusing to BIND a given: the runtime form carries
- * a `runtime-given-*` code on the error itself, while a prepare-time failure
- * arrives as a `MalloyError` whose `problems` carry a `compiler-given-*` one.
- * Duck-typed on `.code` for the same reason every other check here is —
- * neither error class is root-exported.
- */
-export function isGivenBindingFailure(err: unknown): boolean {
-   const isGivenCode = (code: unknown): boolean =>
-      typeof code === "string" &&
-      (code.startsWith("runtime-given-") || code.startsWith("compiler-given-"));
-   if (isGivenCode((err as { code?: unknown })?.code)) return true;
-   const problems = (err as { problems?: unknown })?.problems;
-   return (
-      Array.isArray(problems) &&
-      problems.some((p) => isGivenCode((p as { code?: unknown })?.code))
+   const exhausted = resourcesExhaustedOf(
+      err,
+      ctx.failurePrefix,
+      ctx.readsStoredData,
+   );
+   if (exhausted) {
+      // DuckDB's first line only: its own words and sizes, which quote no
+      // value. A spill refusal's text is fixed, so it adds nothing.
+      logger.warn("A query exceeded the database engine's memory", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         cause: exhausted.exhaustion,
+         spillRefused: exhausted.exhaustion === "spill_refused",
+         ...(exhausted.exhaustion === "spill_refused"
+            ? {}
+            : { duckdbError: errorMessage.split("\n")[0] }),
+      });
+      throw exhausted;
+   }
+
+   ctx.logFailure(errorMessage, err);
+   // A DuckDB INTERNAL or FATAL error the instance survived (the hard close's
+   // probe found it alive, or it ran with invalidation off) is never marked a
+   // killer, so it gets here: its text can quote a value or a server path the
+   // caller did not write, and the 400 carries fixed words in its place
+   // (#2379). Any other driver error keeps its text, which tells the caller
+   // what to fix, and names no storage path.
+   const withheld = withheldFatalMessage(err);
+   throw new BadRequestError(
+      withheld !== undefined
+         ? `${ctx.failurePrefix}: ${withheld}`
+         : redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
    );
 }
 
-/** A metering check must never fail a query. */
-function safeMetered(
-   metered: (connectionName: string) => boolean,
+/** A metering lookup must never fail a query: one that throws meters nothing. */
+function safeSource(
+   source: StatementUsageHook["source"],
    connectionName: string,
-): boolean {
+): MeteredSource | undefined {
    try {
-      return metered(connectionName);
+      return source(connectionName);
    } catch {
-      return false;
+      return undefined;
    }
 }

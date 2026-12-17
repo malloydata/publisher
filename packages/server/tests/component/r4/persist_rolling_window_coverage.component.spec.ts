@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a rolling window under a v1 `#@ persist storage=`, at a pinned clock
+ * R4 for a rolling window under a v1 `#@ persist`, at a pinned clock
  * whose window cuts the rows in two. A window in the extend block is
  * read-time: re-applied on every read. It is read at the build's clock, equal
  * to live and served, and again after the clock moves, still equal to live,
@@ -18,7 +18,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -42,7 +41,7 @@ const BUILT_AT = "2025-01-15 00:00:00";
 const LATER = "2025-01-25 00:00:00";
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="read_t" storage="lake"
+#@ persist
 source: read_time is duckdb.table('ev') -> {
   select: id, g, amt, ts
 } extend {
@@ -51,9 +50,8 @@ source: read_time is duckdb.table('ev') -> {
 }
 `;
 
-describe("R4: a rolling window under v1 #@ persist storage=, at a pinned clock", () => {
+describe("R4: a rolling window under v1 #@ persist, at a pinned clock", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },

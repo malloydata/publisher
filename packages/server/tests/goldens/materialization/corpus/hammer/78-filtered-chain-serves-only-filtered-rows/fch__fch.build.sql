@@ -17,3 +17,31 @@ SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
 -- compiler key: 0661ea6f1ff1c4b38c274b4742f96bac1ebcf1b6b2ef0dfe34c114274b6ff586
 -- build SQL:
 SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
+
+-- generated files
+
+-- ==== <hammer>/fch/fch.malloy
+##! experimental.persistence
+
+source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
+
+                               
+source: deals is all_deals extend {
+  where: not is_deleted
+}
+
+                              
+source: pipeline_now is deals extend {
+  where: is_open
+}
+
+-- ==== <hammer>/fch/fch.malloy.materialize.malloy
+##! experimental.persistence
+import { deals__mat__base is deals } from 'fch.malloy'
+import { pipeline_now__mat__base is pipeline_now } from 'fch.malloy'
+
+#@ persist name="fch_deals_tbl"
+source: deals__mat is deals__mat__base
+
+#@ persist name="fch_open_tbl"
+source: pipeline_now__mat is pipeline_now__mat__base

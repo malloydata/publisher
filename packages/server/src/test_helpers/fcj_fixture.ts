@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A package compiled by the real Malloy compiler for the find, connect, judge
- * engine's tests. It holds the cases the engine has to get right:
+ * A package compiled by the real Malloy compiler for the six-box search
+ * engine's tests (retrieval/search/). It holds the cases the engine has to
+ * get right:
  *
  * - three `start_date` fields in three islands: races, orders, flights (no
  *   join between them);
@@ -260,7 +261,7 @@ export const FCJ_ENVIRONMENT = "env";
 export const FCJ_PACKAGE = "fixture";
 
 export interface FcjFixture {
-   /** The Package stand-in; `retrieval.engine` is `fcj` unless the caller says otherwise. */
+   /** The Package stand-in, with the `retrieval` settings the caller gave (the defaults by default). */
    pkg: unknown;
    pkgIndex: PackageIndex;
    catalog: Catalog;
@@ -281,7 +282,7 @@ export const FCJ_IMPORTS: Record<
 
 type ModelStandIn = {
    getSourceInfos: () => Array<{ name?: string }>;
-   getQueries: () => never[];
+   getQueries: () => unknown[];
    getModelDef: () => unknown;
 };
 
@@ -303,13 +304,15 @@ export async function compileFcjFixture(
 ): Promise<FcjFixture> {
    const compiled = await compileModelFiles(files);
    const inner = compiled.pkg as {
+      getPackagePath: () => string;
       listModels: () => Promise<Array<{ path: string }>>;
       getModel: (path: string) => ModelStandIn | undefined;
    };
    const pkg = {
       getPackageName: () => FCJ_PACKAGE,
+      getPackagePath: inner.getPackagePath,
       getRetrievalSettings: () => retrieval,
-      listSkills: () => [],
+      defaultSkills: () => ({ skills: [], overrides: [] }),
       listModels: served
          ? async () =>
               (await inner.listModels()).filter((m) => served.includes(m.path))

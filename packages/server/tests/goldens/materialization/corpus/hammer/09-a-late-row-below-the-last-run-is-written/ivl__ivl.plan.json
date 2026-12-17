@@ -1,0 +1,151 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ivl.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivl_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "events"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "events@<hammer>/ivl/ivl.malloy": []
+        },
+        "order": [
+          "events@<hammer>/ivl/ivl.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "events@<hammer>/ivl/ivl.malloy": "materialize"
+    },
+    "materializePlans": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "buildSourceName": "events__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "loaded_at",
+            "computed": false,
+            "dimension": "loaded_at"
+          }
+        ],
+        "mergeKeys": [
+          "id"
+        ],
+        "persist": {
+          "name": "ivl_rows",
+          "refresh": "incremental",
+          "watermark": "loaded_at"
+        },
+        "persistSynonym": true,
+        "sourceID": "events@<hammer>/ivl/ivl.malloy",
+        "sourceName": "events",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "loaded_at",
+            "type": "TIMESTAMP"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "events@<hammer>/ivl/ivl.malloy": "ivl.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "events@<hammer>/ivl/ivl.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "annotationFields": {
+          "merge_key": [
+            "id"
+          ],
+          "name": "ivl_rows",
+          "refresh": "incremental",
+          "watermark": "loaded_at"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "loaded_at",
+            "type": "timestamp"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ivl.malloy",
+        "name": "events",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ivl_events"
+          }
+        ],
+        "refresh": "incremental",
+        "sourceEntityId": "5f853126c98e0bbbf7adcd993bc8d647ba38b72889f448af72cdc21a79ef89fb",
+        "sourceID": "events@<hammer>/ivl/ivl.malloy",
+        "sql": "sha256:6b4b0ec0393ff105"
+      }
+    }
+  }
+}

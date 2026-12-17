@@ -4,7 +4,7 @@
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
-/** The configuration design's `allow`, `authorize`, `logging`, `shutdown`, `workloadLog` table. */
+/** The configuration design's `allow`, `authorize`, `logging`, `shutdown` table. */
 export const access = [
    setting({
       key: "allow.proxyConnections",
@@ -23,7 +23,7 @@ export const access = [
       type: boolean(),
       default: false,
       description: "Allow setupSQL on environment-authored DuckDB connections.",
-      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
+      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
       aliases: { env: ["PUBLISHER_ALLOW_DUCKDB_SETUP_SQL"] },
    }),
    setting({
@@ -46,6 +46,16 @@ export const access = [
       aliases: { env: ["S3_CREDENTIAL_CHAIN_POLICY"] },
    }),
    setting({
+      key: "allow.azureCredentialChain",
+      type: oneOf(["any", "destinations-only", "off"]),
+      // As allow.s3CredentialChain: a cell that reads Azure storage through
+      // the pod's workload identity depends on it.
+      default: "any",
+      description:
+         "Where an Azure DuckLake storage connection may use the host's identity: any, destinations-only or off.",
+      notes: "Where a DuckLake catalog's Azure storage (`storage.azureConnection`) may use `provider: credential_chain`, which makes DuckDB sign as the **host's own** Azure identity (an AKS pod's workload identity, a managed identity, an `AZURE_*` service principal in the environment) instead of a configured service principal. The same three values as `allow.s3CredentialChain`: `any`, allowed everywhere; `destinations-only`, allowed on a [storage destination](connections.md#storage-destinations) and on an admin-API catalog, and refused on an environment connection, which an author may supply; `off`, refused everywhere. A refused config fails at load, on create and update, and by the connection test, with an error naming the policy. Any other value fails startup.",
+   }),
+   setting({
       key: "authorize.bypassSecret",
       type: string(),
       secret: true,
@@ -53,6 +63,14 @@ export const access = [
          "Secret a request presents in x-publisher-bypass-authorize to skip #(authorize) gates.",
       notes: "A secret that, sent in the `x-publisher-bypass-authorize` header, skips `#(authorize)` gates for that request. Unset, the header does nothing. See [authorize-bypass-deployment.md](authorize-bypass-deployment.md).",
       aliases: { env: ["PUBLISHER_BYPASS_AUTHORIZE_SECRET"] },
+   }),
+   setting({
+      key: "authorize.bypassSecretPrevious",
+      type: string(),
+      secret: true,
+      description:
+         "A second secret the bypass header is also accepted with, while the bypass secret rotates.",
+      notes: "Accepted in the `x-publisher-bypass-authorize` header as well as `authorize.bypassSecret`, so the secret can rotate without a window where callers and servers disagree. Set it to the old secret, set `authorize.bypassSecret` to the new one, move callers to the new one, then unset it. Ignored while `authorize.bypassSecret` is unset. Each request it admits counts in `publisher_authorize_bypass_previous_secret_total`. See [authorize-bypass-deployment.md](authorize-bypass-deployment.md#rotating-the-secret).",
    }),
    setting({
       key: "logging.level",
@@ -97,31 +115,5 @@ export const access = [
          env: ["SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS"],
          flags: ["--shutdown_graceful_close_timeout_seconds"],
       },
-   }),
-   setting({
-      key: "workloadLog.store",
-      type: oneOf(["off", "on"]),
-      default: "off",
-      description:
-         "on keeps every access record, with its workload shape, in publisher.db's workload_log table; off only logs it.",
-      notes: "`on` or `off`: whether the workload log (materialization v2, T1) is also kept locally, in the `workload_log` table of Publisher's own metadata database (`publisher.db`), beside the log line every query already writes. Off by default: the access record goes to the log either way. Each row is one access record with its workload shape, without the values of `#(secure)` givens. Bounded by `PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS` and `PUBLISHER_WORKLOAD_LOG_MAX_ROWS`, flushed every two seconds, so a process that exits loses at most that interval's records; a failed write drops its batch and never fails a query. See [access-record.md](access-record.md#the-workload-log). Any other value fails startup.",
-      aliases: { env: ["PUBLISHER_WORKLOAD_LOG_STORE"] },
-   }),
-   setting({
-      key: "workloadLog.retentionDays",
-      type: integer({ min: 1 }),
-      default: 30,
-      description: "Days the workload log's local store keeps a record.",
-      notes: "How many days a row stays in the workload log's local store (`PUBLISHER_WORKLOAD_LOG_STORE=on`); older rows are deleted on each flush. Read only when the store is on.",
-      aliases: { env: ["PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"] },
-   }),
-   setting({
-      key: "workloadLog.maxRows",
-      type: integer({ min: 1 }),
-      default: 1000000,
-      description:
-         "Rows the workload log's local store holds; the oldest go first.",
-      notes: "The most rows the workload log's local store (`PUBLISHER_WORKLOAD_LOG_STORE=on`) keeps, whatever their age; past it the oldest are deleted on each flush. Read only when the store is on.",
-      aliases: { env: ["PUBLISHER_WORKLOAD_LOG_MAX_ROWS"] },
    }),
 ];

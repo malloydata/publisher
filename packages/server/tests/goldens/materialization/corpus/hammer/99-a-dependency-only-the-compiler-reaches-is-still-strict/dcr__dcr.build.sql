@@ -18,7 +18,6 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source daily
 -- sourceID: daily@<hammer>/dcr/dcr.malloy
 -- connection: orders_pg
--- reads: counts@<hammer>/dcr/dcr.malloy
 -- sourceEntityId: 4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a
 -- compiler key: 4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a (the sourceEntityId)
 -- build SQL:
@@ -32,7 +31,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/dcr/dcr.malloy
 -- connection: orders_pg
--- reads: daily@<hammer>/dcr/dcr.malloy
+-- reads: daily@<hammer>/dcr/dcr.malloy, counts@<hammer>/dcr/dcr.malloy
 -- sourceEntityId: 7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e
 -- compiler key: 7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e (the sourceEntityId)
 -- build SQL:
@@ -74,3 +73,102 @@ SELECT
 FROM built.daily as base
  LEFT JOIN built.counts AS c_0
   ON base."order_date"=c_0."order_date"
+
+-- generated files
+
+-- ==== <hammer>/dcr/dcr.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.dcr_orders')
+
+                            
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                            
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+-- ==== <hammer>/dcr/dcr.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { counts__mat } from 'dcr.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.dcr_orders')
+
+                            
+source: counts is counts__mat
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                            
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+-- ==== <hammer>/dcr/dcr.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { counts__mat__base is counts } from 'dcr.malloy'
+
+#@ persist name="dcr_counts"
+source: counts__mat is counts__mat__base
+
+-- ==== <hammer>/dcr/dcr.malloy.1.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'dcr.malloy.1.materialize-level.malloy'
+import { counts__mat } from 'dcr.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.dcr_orders')
+
+                            
+source: counts is counts__mat
+
+                           
+source: daily is daily__mat
+
+                            
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+-- ==== <hammer>/dcr/dcr.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'dcr.malloy.0.materialize-build.malloy'
+
+#@ persist name="dcr_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/dcr/dcr.malloy.2.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'dcr.malloy.1.materialize-build.malloy'
+
+#@ persist name="dcr_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/dcr/dcr.malloy.materialize.malloy
+##! experimental.persistence
+import { counts__mat } from 'dcr.malloy.0.materialize-level.malloy'
+import { daily__mat } from 'dcr.malloy.1.materialize-level.malloy'
+import { rollup__mat } from 'dcr.malloy.2.materialize-level.malloy'

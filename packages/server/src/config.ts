@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { components } from "./api";
@@ -11,7 +12,7 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
-import type { GateSwitches } from "./service/materialization/domain/gate_policy";
+import { caseVariantOf } from "./path_safety";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
@@ -29,7 +30,6 @@ import type {
    ProviderName,
 } from "./retrieval/llm/types";
 import {
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    loadedRetrievalConfig,
    parseRetrievalConfig,
    type RetrievalConfig,
@@ -40,7 +40,6 @@ import {
 // Re-exported: callers import these from here.
 export {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
-   DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES,
    parseRetrievalConfig,
    type RetrievalConfig,
 };
@@ -157,24 +156,11 @@ export type PublisherConfig = {
 };
 
 /**
- * `PUBLISHER_PACKAGE_VERSIONING`: `on` (the default) or `off`. A TRANSITION
- * flag, read from the environment only, and checked in one place: the publish
- * from a location. Off, that publish installs the package in place as before
- * versions; on, it publishes the version its publisher.json declares and
- * refuses a tree that declares none. The flag and the off branch go together,
- * once every deployment runs with it on.
- */
-export type PackageVersioningMode = "off" | "on";
-
-/**
  * `PUBLISHER_MODEL_PAGE`: which page the Console shows for a model, `explorer`
  * (the default) or `viewer`. Read from the environment only, and reported on
  * `/status` as `modelPage`, where the Console reads it; the Console keeps both
- * pages. The Explorer writes the queries it builds back to Malloy text through
- * `@malloydata/malloy-interfaces`, which puts a string value in unescaped
- * (`escapeString` is a TODO), so a drilled value holding a double quote
- * rewrites the query. `viewer` shows a page that builds no query, and takes
- * the Explorer out of the legacy notebook too.
+ * pages. `viewer` shows a page that builds no query, and takes the Explorer out
+ * of the legacy notebook too.
  */
 export type ModelPageMode = "explorer" | "viewer";
 
@@ -222,6 +208,10 @@ export interface MemoryGovernorConfig {
    checkIntervalMs: number;
    /** When false, the governor samples and emits metrics but never rejects: a monitoring-only rollout. */
    backpressureEnabled: boolean;
+   /** How long back-pressure on native memory, with nothing in flight and RSS not falling, lasts before readiness fails. `0` turns the stuck rule off. */
+   stuckReadinessAfterMs: number;
+   /** How long readiness fails on a stuck governor before the process exits. `0` keeps it running, unready. */
+   stuckExitAfterMs: number;
 }
 
 /**
@@ -239,6 +229,8 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
    const lowWaterFraction = settings.get("memory.lowWaterFraction");
    const checkIntervalMs = settings.get("memory.checkIntervalMs");
    const backpressureEnabled = settings.get("memory.backpressureEnabled");
+   const stuckReadinessAfterMs = settings.get("memory.stuckReadinessAfterMs");
+   const stuckExitAfterMs = settings.get("memory.stuckExitAfterMs");
 
    // The one rule across settings here; each value's own range is its type's.
    if (lowWaterFraction >= highWaterFraction) {
@@ -253,6 +245,8 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
       lowWaterFraction,
       checkIntervalMs,
       backpressureEnabled,
+      stuckReadinessAfterMs,
+      stuckExitAfterMs,
    };
 };
 
@@ -264,17 +258,201 @@ export const getMemoryGovernorConfig = (): MemoryGovernorConfig | null => {
 export const isDuckDBMemoryLimitDisabled = (): boolean =>
    settings.get("duckdb.memoryLimit")?.toLowerCase() === "off";
 
+/** Where the memory ceiling a derived DuckDB `memory_limit` splits came from. */
+export type MemoryCeilingSource = "memory.maxBytes" | "cgroup" | "host";
+
+/** The smallest `memory_limit` the server derives: below it a sandbox's own reads fail. */
+export const MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
+
+/**
+ * The share of the memory ceiling every DuckDB instance together may hold. Half,
+ * because `memory_limit` bounds only what DuckDB holds: its allocator keeps freed
+ * memory past it, and the JavaScript heap and thread stacks share the process.
+ */
+export const DUCKDB_MEMORY_BUDGET_FRACTION = 0.5;
+
+/**
+ * A cgroup memory limit in bytes, from the text of v2 `memory.max` or v1
+ * `memory.limit_in_bytes`; undefined for none (v2 `max`, v1's page-rounded
+ * `LONG_MAX`, anything at or above the host's memory) or text that is not one.
+ */
+export function cgroupMemoryLimit(
+   text: string | undefined,
+   hostBytes: number,
+): number | undefined {
+   const value = Number(text?.trim());
+   return Number.isSafeInteger(value) && value > 0 && value < hostBytes
+      ? value
+      : undefined;
+}
+
+let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
+   null;
+
+/**
+ * The memory files that may bound this process: its own cgroup's and each
+ * ancestor's, from `/proc/self/cgroup` (`0::/path` on v2; the line whose
+ * controllers include `memory` on v1), and the mount root's, which is the
+ * process's own cgroup inside a container's cgroup namespace. A process
+ * outside a namespace under a limit (a systemd unit with `MemoryMax`, a
+ * worker in a parent's slice) is bounded by its own cgroup, which the root
+ * does not show. Pure.
+ */
+export function cgroupMemoryFiles(procSelfCgroup: string): string[] {
+   const files = new Set<string>([
+      "/sys/fs/cgroup/memory.max",
+      "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+   ]);
+   for (const line of procSelfCgroup.split("\n")) {
+      const match = /^\d+:([^:]*):(\/.*)$/.exec(line.trim());
+      if (!match) continue;
+      const [, controllers, cgroupPath] = match;
+      const [root, file] =
+         controllers === ""
+            ? ["/sys/fs/cgroup", "memory.max"]
+            : controllers.split(",").includes("memory")
+              ? ["/sys/fs/cgroup/memory", "memory.limit_in_bytes"]
+              : [undefined, undefined];
+      if (!root || !file) continue;
+      // The cgroup and each ancestor up to the root: the tightest one binds.
+      for (
+         let dir = path.posix.join(root, cgroupPath);
+         dir.startsWith(root);
+         dir = path.posix.dirname(dir)
+      ) {
+         files.add(path.posix.join(dir, file));
+         if (dir === root) break;
+      }
+   }
+   return [...files];
+}
+
+/**
+ * The tightest cgroup memory limit among `files` (read with `read`, which
+ * answers undefined for a file it cannot read); undefined when none binds.
+ */
+export function tightestCgroupMemoryLimit(
+   files: readonly string[],
+   read: (file: string) => string | undefined,
+   hostBytes: number,
+): number | undefined {
+   let tightest: number | undefined;
+   for (const file of files) {
+      const limit = cgroupMemoryLimit(read(file), hostBytes);
+      if (limit !== undefined && (tightest === undefined || limit < tightest)) {
+         tightest = limit;
+      }
+   }
+   return tightest;
+}
+
+/** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
+function containerMemoryCeiling(): {
+   bytes: number;
+   source: MemoryCeilingSource;
+} {
+   if (containerCeiling) return containerCeiling;
+   const host = os.totalmem();
+   const read = (file: string): string | undefined => {
+      try {
+         return fs.readFileSync(file, "utf8");
+      } catch {
+         // Not this cgroup version, not this path, or not Linux.
+         return undefined;
+      }
+   };
+   const limit = tightestCgroupMemoryLimit(
+      cgroupMemoryFiles(read("/proc/self/cgroup") ?? ""),
+      read,
+      host,
+   );
+   containerCeiling =
+      limit !== undefined
+         ? { bytes: limit, source: "cgroup" }
+         : { bytes: host, source: "host" };
+   return containerCeiling;
+}
+
+/**
+ * The memory DuckDB itself detects for an instance with no `memory_limit`
+ * (the tightest cgroup limit, else the host's memory), whatever
+ * `memory.maxBytes` says: what an instance under `off` sizes its 80% from.
+ */
+export function detectedMemoryBytes(): number {
+   return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the process may use: `memory.maxBytes` when set (the governor's
+ * ceiling), else the container's cgroup limit, else the host's memory.
+ */
+export function memoryCeiling(): {
+   bytes: number;
+   source: MemoryCeilingSource;
+} {
+   const max = settings.get("memory.maxBytes");
+   return max > 0
+      ? { bytes: max, source: "memory.maxBytes" }
+      : containerMemoryCeiling();
+}
+
+/**
+ * The `memory_limit`, in bytes, each DuckDB instance gets when the operator
+ * sets none: {@link DUCKDB_MEMORY_BUDGET_FRACTION} of `ceilingBytes` split
+ * across `instances`, never below {@link MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES}.
+ */
+export function deriveDuckDBMemoryLimitBytes(
+   ceilingBytes: number,
+   instances: number,
+): number {
+   return Math.max(
+      MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
+      Math.floor(
+         (ceilingBytes * DUCKDB_MEMORY_BUDGET_FRACTION) /
+            Math.max(1, instances),
+      ),
+   );
+}
+
+/** Bytes as a DuckDB size in whole MiB (`256MiB`), rounding down. */
+function mebibytes(bytes: number): string {
+   return `${Math.floor(bytes / (1024 * 1024))}MiB`;
+}
+
+/** Where every DuckDB instance's `memory_limit` comes from. */
+export type DuckDBMemoryLimitSource = "configured" | "derived" | "off";
+
+export const duckDBMemoryLimitSource = (): DuckDBMemoryLimitSource => {
+   const raw = settings.get("duckdb.memoryLimit");
+   if (raw === undefined) return "derived";
+   return raw.toLowerCase() === "off" ? "off" : "configured";
+};
+
 /**
  * DuckDB `memory_limit` for every Publisher-owned DuckDB session and instance,
- * as a FLAT value (`'1GB'`); `off` or unset leaves DuckDB's default. Absolute,
- * not derived from the container: DuckDB sizes its default per instance, so N
- * instances overcommit N-fold, and N is unknown when a session opens. See
- * docs/configuration.md.
+ * as a FLAT value (`'1GB'`): the operator's own, or, unset, one derived from
+ * the memory ceiling ({@link deriveDuckDBMemoryLimitBytes}); undefined under
+ * `off`, which leaves DuckDB's per-instance default. DuckDB sizes that default
+ * per INSTANCE, so N instances overcommit N-fold. See docs/configuration.md.
  */
 export const getDuckDBMemoryLimit = (): string | undefined => {
    const raw = settings.get("duckdb.memoryLimit");
-   return raw?.toLowerCase() === "off" ? undefined : raw;
+   if (raw === undefined) {
+      return mebibytes(
+         deriveDuckDBMemoryLimitBytes(
+            memoryCeiling().bytes,
+            settings.get("duckdb.memoryBudgetInstances"),
+         ),
+      );
+   }
+   return raw.toLowerCase() === "off" ? undefined : raw;
 };
+
+/** The operator's own `duckdb.memoryLimit`; undefined when unset (derived) or `off`. */
+export const getConfiguredDuckDBMemoryLimit = (): string | undefined =>
+   duckDBMemoryLimitSource() === "configured"
+      ? settings.get("duckdb.memoryLimit")
+      : undefined;
 
 /**
  * Threads each Publisher-owned DuckDB instance starts with, unless its
@@ -288,6 +466,66 @@ export const getDuckDBThreads = (): string | undefined => {
    const raw = settings.get("duckdb.threads");
    return raw.toLowerCase() === "off" ? undefined : raw;
 };
+
+/**
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
+ * derived default, which destination_sessions.ts computes from the native
+ * pool. See docs/configuration.md.
+ */
+export const getDuckDBSessionsPerDestination = (): number | undefined =>
+   settings.get("duckdb.sessionsPerDestination");
+
+/**
+ * `memory_limit` of a storage destination's DuckDB instance: its own setting,
+ * else the operator's `duckdb.memoryLimit` ({@link getDuckDBMemoryLimit}), else,
+ * when that is derived, the whole DuckDB budget (half the memory ceiling).
+ * Undefined only under `off` with no destination value.
+ */
+export const getDuckDBDestinationMemoryLimit = (): string | undefined => {
+   const own = settings.get("duckdb.destinationMemoryLimit");
+   if (own !== undefined) return own;
+   // A derived per-instance share is sized for a sandbox; a destination serves
+   // and builds stored tables, so it may hold the whole DuckDB budget.
+   return duckDBMemoryLimitSource() === "derived"
+      ? mebibytes(
+           Math.max(
+              MIN_DERIVED_DUCKDB_MEMORY_LIMIT_BYTES,
+              Math.floor(memoryCeiling().bytes * DUCKDB_MEMORY_BUDGET_FRACTION),
+           ),
+        )
+      : getDuckDBMemoryLimit();
+};
+
+/**
+ * Threads of a storage destination's DuckDB instance, as DuckDB's option
+ * string; undefined when unset, which keeps the pool the instance opened with
+ * ({@link getDuckDBThreads}).
+ */
+export const getDuckDBDestinationThreads = (): string | undefined => {
+   const threads = settings.get("duckdb.destinationThreads");
+   return threads === undefined ? undefined : String(threads);
+};
+
+/**
+ * `validate_external_file_cache` of a storage destination's DuckDB instance;
+ * undefined leaves DuckDB's default.
+ */
+export const getDuckDBDestinationCacheValidation = ():
+   | "VALIDATE_ALL"
+   | "VALIDATE_REMOTE"
+   | "NO_VALIDATION"
+   | undefined => settings.get("duckdb.destinationCacheValidation");
+
+/**
+ * DuckDB's `allocator_bulk_deallocation_flush_threshold` for every Publisher-owned
+ * session: a release of DuckDB memory larger than this is handed back to the
+ * operating system at once. `memory_limit` bounds what DuckDB holds, not what its
+ * allocator keeps after a free, and a one-thread session has no worker threads
+ * to flush it, so without this the process grows past the limit statement by
+ * statement. See docs/performance.md.
+ */
+export const getDuckDBBulkDeallocationFlushThreshold = (): string =>
+   settings.get("duckdb.bulkDeallocationFlushThreshold");
 
 /**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
@@ -325,13 +563,27 @@ export const getDuckDBTempDirectory = (): string | undefined =>
 
 /**
  * The byte sizes DuckDB itself accepts (probed against v1.5.5): the 1000^i and
- * 1024^i units up to TB/TiB, no bare byte count. Shared by every size setting
+ * 1024^i units up to TB/TiB, with `K`/`M`/`G`/`T` as short forms of `KB`..`TB`,
+ * and no bare byte count. Only ASCII whitespace may separate the amount from the
+ * unit: DuckDB rejects a non-breaking space, which `\s` would let through, and
+ * session setup would then leave the setting at DuckDB's default. Shared by every size setting
  * because a validator narrower than the engine fails the pod on a value DuckDB
  * would take. Zero is rejected: DuckDB stores `0MB`, and no setting here has a
  * sensible zero.
  */
 const DUCKDB_BYTE_SIZE =
-   /^(?!0+(\.0+)?\s*[A-Za-z])\d+(\.\d+)?\s*(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+   /^(?!0+(\.0+)?[ \t\n\v\f\r]*[A-Za-z])(?<amount>\d+(\.\d+)?)[ \t\n\v\f\r]*(?<unit>B|K|KB|KIB|M|MB|MIB|G|GB|GIB|T|TB|TIB)$/i;
+
+/** A size {@link DUCKDB_BYTE_SIZE} accepts, in bytes: `GB` is 1000^3 and `GiB` 1024^3, as DuckDB reads them. */
+export function duckDBByteSize(size: string): number {
+   const groups = DUCKDB_BYTE_SIZE.exec(size.trim())?.groups;
+   if (!groups) throw new Error(`Not a DuckDB size: "${size}"`);
+   const unit = groups.unit.toUpperCase();
+   return (
+      Number(groups.amount) *
+      (unit.includes("I") ? 1024 : 1000) ** "BKMGT".indexOf(unit[0])
+   );
+}
 
 /**
  * Validate the DuckDB resource settings at boot, and create the spill
@@ -347,6 +599,32 @@ export function assertDuckDBResourceConfig(): void {
          `Invalid value for PUBLISHER_DUCKDB_MEMORY_LIMIT: expected a size like ` +
             `"1GB" or "512MB" (or "off" to disable), got "${memoryLimit}"`,
       );
+   }
+   const destinationMemoryLimit = settings.get("duckdb.destinationMemoryLimit");
+   if (
+      destinationMemoryLimit !== undefined &&
+      !DUCKDB_BYTE_SIZE.test(destinationMemoryLimit)
+   ) {
+      throw new Error(
+         `Invalid value for PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: expected a ` +
+            `size like "2GB" or "1536MB", got "${destinationMemoryLimit}"`,
+      );
+   }
+   for (const [key, variable] of [
+      ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
+      ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+      [
+         "duckdb.bulkDeallocationFlushThreshold",
+         "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+      ],
+   ] as const) {
+      const size = settings.get(key);
+      if (!DUCKDB_BYTE_SIZE.test(size)) {
+         throw new Error(
+            `Invalid value for ${variable}: expected a size like "1.5GB" or ` +
+               `"6GiB", got "${size}"`,
+         );
+      }
    }
    const rowGroupSizeBytes = getDuckLakeRowGroupSizeBytes();
    if (
@@ -418,6 +696,8 @@ export interface EmbeddingConfig {
    /** Put before a search query / before indexed text. Default ''. */
    queryPrefix?: string;
    documentPrefix?: string;
+   /** Extra request headers, from a credential file; never replace the client's own. */
+   headers?: Record<string, string>;
 }
 
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
@@ -466,7 +746,8 @@ function googleEmbeddingValue<K extends EmbeddingFileKey>(
 
 /**
  * Embedding-provider settings for semantic `get_context` retrieval, or `null`
- * when disabled (no `EMBEDDING_API_KEY`), leaving lexical ranking.
+ * when disabled (no `EMBEDDING_API_KEY` and no credential file), leaving
+ * lexical ranking.
  *
  * An ambient key such as `OPENAI_API_KEY` is deliberately NOT read: this
  * sends entity names, `#(doc)` text and queries to the endpoint, and that
@@ -483,8 +764,9 @@ export const getEmbeddingConfig = (
    if (provider === "google" || provider === "vertex") return null;
    const envKey = settings.get("retrieval.embedding.apiKey");
    // Ollama serves without a key; for every other provider no key means the
-   // feature is off, never an error.
-   if (!envKey && provider !== "ollama") {
+   // feature is off, never an error. A credential file turns it on whatever
+   // the file holds now: its key is read at each call.
+   if (!envKey && provider !== "ollama" && !file?.credentialFile) {
       return null;
    }
    const apiKey = envKey || "ollama";
@@ -502,7 +784,7 @@ export const getEmbeddingConfig = (
       new URL(baseUrl);
    } catch {
       throw new Error(
-         `Invalid value for EMBEDDING_API_BASE: expected a URL, got "${rawBase}"`,
+         `Invalid value for PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL: expected a URL, got "${rawBase}"`,
       );
    }
 
@@ -537,7 +819,9 @@ function embeddingMinSimilarity(): number {
  * The embedding provider settings in force, for every provider, or `null`
  * when the feature is off. On iff the provider is named and has what it needs
  * (a key in `EMBEDDING_API_KEY`, or the provider is Ollama or Vertex, which
- * need none), or, with no provider named, `EMBEDDING_API_KEY` is set.
+ * need none), or, with no provider named, `EMBEDDING_API_KEY` is set. A
+ * credential file (`retrieval.embedding.credentialFile`) also turns it on: the
+ * key it holds is read at each call, not here.
  */
 export function getEmbeddingSettings(
    file?: RetrievalEmbeddingConfig,
@@ -547,7 +831,11 @@ export function getEmbeddingSettings(
    const provider = file?.provider;
    if (provider === "google" || provider === "vertex") {
       const apiKey = settings.get("retrieval.embedding.apiKey") || undefined;
-      if (provider === "google" && !apiKey) return null;
+      // Vertex authenticates with Application Default Credentials, so it has
+      // no key for a credential file to hold.
+      const credentialFile =
+         provider === "google" ? file?.credentialFile : undefined;
+      if (provider === "google" && !apiKey && !credentialFile) return null;
       const model = googleEmbeddingValue("retrieval.embedding.model");
       if (!model) return null;
       return {
@@ -562,21 +850,30 @@ export function getEmbeddingSettings(
          minSimilarity: embeddingMinSimilarity(),
          queryPrefix,
          documentPrefix,
+         ...(credentialFile ? { credentialFile } : {}),
       };
    }
    const config = getEmbeddingConfig(file);
    if (!config) return null;
-   const keyless =
-      provider === "ollama" && !settings.get("retrieval.embedding.apiKey");
+   const envKey = settings.get("retrieval.embedding.apiKey");
+   const keyless = provider === "ollama" && !envKey;
+   const credentialFile = file?.credentialFile;
    return {
       provider: config.provider ?? "openai-compatible",
       model: config.model,
       dimensions: config.dimensions,
       baseUrl: config.baseUrl,
-      apiKey: keyless ? undefined : config.apiKey,
+      // With a credential file the configured key is only the fallback for a
+      // file that names none.
+      apiKey: credentialFile
+         ? envKey || undefined
+         : keyless
+           ? undefined
+           : config.apiKey,
       minSimilarity: config.minSimilarity,
       queryPrefix,
       documentPrefix,
+      ...(credentialFile ? { credentialFile } : {}),
    };
 }
 
@@ -598,8 +895,8 @@ const hostOf = (url: string): string => {
  * What the startup log should say about the embedding settings that would
  * otherwise act silently:
  *
- * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset, so
- *   semantic search is off.
+ * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset and
+ *   no credential file is set, so semantic search is off.
  * - a variable or flag overrides a different value in the file, and a changed
  *   model or dimensions re-embeds every package.
  *
@@ -612,8 +909,11 @@ export function embeddingStartupNotices(
    const notices: StartupNotice[] = [];
    const key = settings.get("retrieval.embedding.apiKey");
    const provider = file.provider;
+   // A credential file turns semantic search on whatever it holds now, so
+   // its key is not missing here.
    if (
       !key &&
+      !file.credentialFile &&
       (provider === "openai" ||
          provider === "openai-compatible" ||
          provider === "google")
@@ -621,8 +921,8 @@ export function embeddingStartupNotices(
       notices.push({
          level: "warn",
          message:
-            `retrieval.embedding names provider "${provider}" but EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
-            `Fix: set EMBEDDING_API_KEY in the server's environment.`,
+            `retrieval.embedding names provider "${provider}" but PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment.`,
       });
    }
    const reembeds =
@@ -678,7 +978,9 @@ function overriddenFileValue(
 /**
  * The LLM settings in force, or `null` when every LLM feature is off. On iff
  * `retrieval.llm.provider` is set and either `LLM_API_KEY` is present or the
- * provider needs none (Ollama, Vertex). The key is a variable, or in the file
+ * provider needs none (Ollama, Vertex), or a credential file
+ * (`retrieval.llm.credentialFile`) holds it, read at each call. The key is a
+ * variable, or in the file
  * one `${VAR}` reference, never a literal. An ambient `OPENAI_API_KEY`-style variable is not read,
  * for the reason {@link getEmbeddingConfig} gives.
  */
@@ -686,8 +988,14 @@ export function getLlmSettings(file?: RetrievalLlmConfig): LlmSettings | null {
    if (!file) return null;
    const apiKey = settings.get("retrieval.llm.apiKey") || undefined;
    const needsKey = file.provider !== "ollama" && file.provider !== "vertex";
-   if (needsKey && !apiKey) return null;
+   // Vertex has no key for a credential file to hold. Any other provider with
+   // a credential file is on whatever the file holds now: its key is read at
+   // each call.
+   const credentialFile =
+      file.provider === "vertex" ? undefined : file.credentialFile;
+   if (needsKey && !apiKey && !credentialFile) return null;
    return {
+      ...(credentialFile ? { credentialFile } : {}),
       provider: file.provider,
       model: file.model,
       baseUrl: file.baseUrl,
@@ -733,8 +1041,11 @@ export const schemaEmbeddingEnabled = (): boolean =>
 export interface MaterializationSchedulerConfig {
    /** Cadence of the due-schedule sweep, in milliseconds. */
    tickIntervalMs: number;
-   /** Max packages fired per tick — a stampede guard for large deployments. */
-   maxFiresPerTick: number;
+   /**
+    * Max packages fired per tick, a stampede guard. Not a setting: the
+    * scheduler's own MAX_FIRES_PER_TICK unless a test sets it.
+    */
+   maxFiresPerTick?: number;
 }
 
 /**
@@ -753,9 +1064,6 @@ export const getMaterializationSchedulerConfig =
       }
       return {
          tickIntervalMs: settings.get("materialization.schedulerIntervalMs"),
-         maxFiresPerTick: settings.get(
-            "materialization.schedulerMaxFiresPerTick",
-         ),
       };
    };
 
@@ -801,12 +1109,21 @@ export const getMaxConcurrentQueries = (): number =>
    settings.get("query.maxConcurrent");
 
 /**
- * Cap on open sessions for one Postgres connection
- * (`PUBLISHER_POSTGRES_POOL_MAX`, default {@link DEFAULT_POSTGRES_POOL_MAX}).
- * `0` is rejected: the pool could open nothing.
+ * Cap on open sessions for one database (`sessions.perDatabase`, once
+ * `postgres.poolMax`). `0` is rejected: the broker could open nothing.
  */
-export const getPostgresPoolMax = (): number =>
-   settings.get("postgres.poolMax");
+export const getSessionsPerDatabase = (): number =>
+   settings.get("sessions.perDatabase");
+
+/**
+ * The client application every Snowflake session reports
+ * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
+ * own. A variable only, as the ADBC driver shim reads it too. The registry's
+ * type refuses a value snowflake-sdk would refuse, when the settings load, so
+ * every startup path fails on it before any connection is built.
+ */
+export const getSnowflakeApplicationName = (): string | undefined =>
+   settings.get("snowflake.applicationName");
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
@@ -876,96 +1193,12 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
- * The three `#@ persist storage=<conn>` deployment modes, read from
- * `PERSIST_STORAGE_MODE`. A runtime kill switch: flipping DOWN must never fail
- * an already-loaded package, only change how `storage=` is honored.
- *
- *  - `off` (default): `storage=` is inert; sources build and serve in their own
- *    warehouse, and a source declaring it is served live with a package warning.
- *  - `write-only`: builds materialize into the destination, but serving stays
- *    live.
- *  - `on`: build into storage AND serve from it, falling back to live per query
- *    for anything the transform cannot serve.
- *
- * No mode hard-fails a package on `storage=`; a stricter policy is the caller's.
+ * The Azure counterpart of {@link getS3CredentialChainPolicy}, from
+ * `allow.azureCredentialChain`: where a DuckLake catalog's Azure storage may
+ * sign as the host's own identity (an AKS pod's workload identity).
  */
-export type PersistStorageMode = "off" | "write-only" | "on";
-
-/**
- * The `storage=` deployment mode from `PERSIST_STORAGE_MODE` (default `off`).
- * Case-insensitive; throws on an unrecognized value.
- */
-export const getPersistStorageMode = (): PersistStorageMode =>
-   settings.get("persist.storageMode");
-
-/**
- * Whether a `storage=` source's destination is folded into its content
- * address (materialization v2's P12), from
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
- * it on re-addresses every `storage=` table once, so it is a scheduled rollout.
- */
-export const getPersistAddressIncludesDestination = (): boolean =>
-   settings.get("persist.addressIncludesDestination");
-
-/**
- * Whether materialization v2 is on: `#(materialize)` and `#(preaggregate)` read,
- * built and served, from `PUBLISHER_MATERIALIZE` (default `true`). `false`
- * opts out, and the build plan is exactly what it was without it. The setting
- * is removed one release after this default ships.
- */
-export const getMaterializeEnabled = (): boolean =>
-   settings.get("materialize.enabled");
-
-/**
- * Whether the served copy may answer a query through a row-level gate, with
- * the gate grafted on it (materialization v2's R3), from
- * `PUBLISHER_MATERIALIZE_GATED_SOURCES` (default `false`). The served copy
- * reads every v1 table (the v1 cutover), so this switch alone decides.
- */
-export const getMaterializeGatedSources = (): boolean =>
-   settings.get("materialize.gatedSources");
-
-/**
- * Whether a `storage=` rollup over a gated base may be read past its gate.
- * No setting turns it on until the managed-tier review; only a test does
- * ({@link allowGatedStorageRollupsForTests}).
- */
-let gatedStorageRollupsReviewed = false;
-
-/**
- * For tests only: let `storage=` rollups over gated bases be built and read
- * (behind `materialize.gatedSources`), as they will be once the managed-tier
- * review passes. Returns the restore.
- */
-export function allowGatedStorageRollupsForTests(on = true): () => void {
-   const before = gatedStorageRollupsReviewed;
-   gatedStorageRollupsReviewed = on;
-   return () => {
-      gatedStorageRollupsReviewed = before;
-   };
-}
-
-/**
- * The switches gate keeping reads, read once at a shell and passed to the
- * policy (`materialization/domain/gate_policy.ts`).
- */
-export const gateSwitches = (): GateSwitches => ({
-   materialize: getMaterializeEnabled(),
-   gatedSources: getMaterializeGatedSources(),
-   gatedStorageRollupsReviewed,
-});
-
-/**
- * Whether a within-package persist-target COLLISION (two distinct persist
- * sources resolving to the same physical table in the same destination) fails
- * the publish and the load (and refuses a build), from
- * `PERSIST_COLLISION_ENFORCE` (default `true`). `false` opts out of both, for
- * a deployment whose existing packages carry a latent collision it cannot fix
- * yet: the colliding sources are then refused alone, and still never served
- * from the shared table (`sharedTables`).
- */
-export const getPersistCollisionEnforce = (): boolean =>
-   settings.get("persist.collisionEnforcementEnabled");
+export const getAzureCredentialChainPolicy = (): S3CredentialChainPolicy =>
+   settings.get("allow.azureCredentialChain");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from
@@ -1058,21 +1291,19 @@ export const getPublisherConfigDir = (serverRoot: string): string | null => {
 };
 
 /**
- * Which of the server's APIs this process may run: `servingApiEnabled` (the
- * main API and MCP, and the environments they serve) and `adminApiEnabled` (the
- * admin API, when its port is set), both `true` by default.
- * `declaresEnvironments` is whether the config lists any.
+ * Which of the server's APIs this process may run: its `role` (`serve` and
+ * `build` run the main API, and the environments it serves, `admin` only the
+ * admin API) and `adminApiEnabled` (the admin API, when its port is set, `true`
+ * by default). `declaresEnvironments` is whether the config lists any.
  *
  * Each is a top-level setting (registry/server.ts): its key in the file,
- * `PUBLISHER_SERVING_API_ENABLED` / `PUBLISHER_ADMIN_API_ENABLED`, or
- * `--[no-]serving-api-enabled` / `--[no-]admin-api-enabled`, with the flag over
- * the variable over the file. In the file the value is `true` or `false`, or a
- * `${VAR}` reference read as a variable is. A config that cannot be read
- * contributes nothing: the main server reports that file's error itself, on
- * /status.
+ * `PUBLISHER_ROLE` / `PUBLISHER_ADMIN_API_ENABLED`, or `--role` /
+ * `--[no-]admin-api-enabled`, with the flag over the variable over the file. A
+ * config that cannot be read contributes nothing: the main server reports that
+ * file's error itself, on /status.
  */
 export type ServerApiSettings = {
-   servingApiEnabled: boolean;
+   role: SettingValue<"role">;
    adminApiEnabled: boolean;
    declaresEnvironments: boolean;
 };
@@ -1080,7 +1311,7 @@ export type ServerApiSettings = {
 export const getServerApiSettings = (): ServerApiSettings => {
    const environments = settings.get("environments");
    return {
-      servingApiEnabled: settings.get("servingApiEnabled"),
+      role: settings.get("role"),
       adminApiEnabled: settings.get("adminApiEnabled"),
       declaresEnvironments:
          Array.isArray(environments) && environments.length > 0,
@@ -1211,31 +1442,23 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
 };
 
 /**
- * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `on` (the default) or `off`. A TRANSITION
+ * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `off` (the default) or `on`. A TRANSITION
  * flag. On, a package response still carries the fields that moved off
- * `Package` (`buildPlan`, `agents`, `secureGivens`, `embeddingIndex`, the
+ * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
  * manifest-binding and serving fields), marked deprecated, as it did before
  * they moved. Off, it carries only the package's own fields, and each moved
- * field is read where it now lives: `GET …/build-plan`, `…/agents`,
+ * field is read where it now lives: `GET …/build-plan`,
  * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
- * release turns it off by default, and the one after removes it with the
- * fields.
+ * release removes it with the fields.
  */
 export type PackageInlineFieldsMode = "off" | "on";
 
 /**
  * Whether a package response carries the moved fields inline
- * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; on when unset).
+ * (`PUBLISHER_PACKAGE_INLINE_FIELDS`; off when unset).
  */
 export const isPackageInlineFieldsEnabled = (): boolean =>
    settings.get("packageInlineFields") === "on";
-
-/**
- * Whether a publish from a location publishes versions
- * (`PUBLISHER_PACKAGE_VERSIONING`, on unless set to `off`).
- */
-export const isVersioningEnabled = (): boolean =>
-   settings.get("packageVersioning") === "on";
 
 /**
  * The Console's model page, {@link ModelPageMode}: `PUBLISHER_MODEL_PAGE`, or
@@ -1250,33 +1473,6 @@ export const getModelPageMode = (): ModelPageMode => settings.get("modelPage");
  */
 export const getVersionPromotionMode = (): VersionPromotionMode =>
    settings.get("versionPromotion");
-
-/**
- * The entity cap for the semantic index: `retrieval.indexing.maxEntities`
- * from publisher.config.json, or {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
- * Read once at startup. Throws, with the fix, on an invalid value; a config
- * file that cannot be read or parsed gives the default.
- */
-export const getSemanticIndexMaxEntities = (serverRoot: string): number => {
-   try {
-      return (
-         getPublisherConfig(serverRoot).retrieval?.indexing?.maxEntities ??
-         DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES
-      );
-   } catch (error) {
-      // An unparseable file is reported where the config is used (/status
-      // names it). This runs at module load, before /status exists, so
-      // throwing would kill the process unexplained. An invalid `retrieval`
-      // value still throws.
-      if (
-         error instanceof Error &&
-         error.message.startsWith("Failed to parse ")
-      ) {
-         return DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES;
-      }
-      throw error;
-   }
-};
 
 /** The `retrieval` block's leaves that the block's parser reads; not its secrets. */
 const RETRIEVAL_LEAVES = REGISTRY.filter(
@@ -1325,10 +1521,9 @@ export function assembleRetrieval(file: unknown): {
       return { block: file, ignored };
    }
    const block = (file ? structuredClone(file) : {}) as Record<string, unknown>;
-   // Every leaf, the keys included: null is unset for each.
-   for (const leaf of REGISTRY.filter(
-      (entry) =>
-         entry.key.startsWith("retrieval.") && entry.kind !== "structured",
+   // Every leaf, the keys and file-only leaves included: null is unset for each.
+   for (const leaf of REGISTRY.filter((entry) =>
+      entry.key.startsWith("retrieval."),
    )) {
       const pathInBlock = leaf.key.split(".").slice(1);
       const parent = nodeAt(block, pathInBlock.slice(0, -1));
@@ -1588,7 +1783,8 @@ export const isPublisherConfigFrozen = (): boolean => {
  * The parameter runs what a package's index.malloy hides: an author testing
  * curation needs it, while an answering agent must stay on the curated
  * surface. Off removes it from the tool's schema, so an agent is never offered
- * it. REST's parameter of the same name is unaffected.
+ * it. REST's parameter of the same name has its own setting,
+ * `rest.includeHiddenFilesAndSources` ({@link isRestIncludeHiddenFilesAndSources}).
  */
 export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    const current = Settings.current();
@@ -1601,6 +1797,14 @@ export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    }
    return current.get("mcp.includeHiddenFilesAndSources");
 };
+
+/**
+ * Whether the REST API accepts `includeHiddenFilesAndSources=true`
+ * (`rest.includeHiddenFilesAndSources`, default false). Off, the routes refuse
+ * it with a 400; see `includeHiddenParam`.
+ */
+export const isRestIncludeHiddenFilesAndSources = (): boolean =>
+   settings.get("rest.includeHiddenFilesAndSources");
 
 export const convertConnectionsToApiConnections = (
    connections: Connection[],
@@ -1728,11 +1932,34 @@ export const getProcessedPublisherConfig = (
       });
    }
 
+   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
+
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
+
+/**
+ * Warn for each configured environment whose name differs only in case from
+ * an earlier one. Both still load: on a case-sensitive file system they are
+ * two directories and load today, and refusing would break that deployment.
+ * On a case-insensitive one they resolve to one directory; the API refuses
+ * creating such a pair.
+ */
+function warnOnCaseVariantEnvironments(names: string[]): void {
+   const seen: string[] = [];
+   for (const name of names) {
+      const variant = caseVariantOf(name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
+            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
+         );
+      }
+      seen.push(name);
+   }
+}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

@@ -11,11 +11,9 @@ import {
    getEmbeddingConfig,
    getMaxConcurrentQueries,
    getMaxQueryRows,
-   getMaterializeGatedSources,
    getMaxResponseBytes,
    getMemoryGovernorConfig,
-   getPersistCollisionEnforce,
-   getPostgresPoolMax,
+   getSessionsPerDatabase,
    getProcessedPublisherConfig,
    getPublisherConfig,
    getPublisherConfigDir,
@@ -27,12 +25,12 @@ import {
    DEFAULT_MAX_CONCURRENT_QUERIES,
    DEFAULT_MAX_QUERY_ROWS,
    DEFAULT_MAX_RESPONSE_BYTES,
-   DEFAULT_POSTGRES_POOL_MAX,
+   DEFAULT_SESSIONS_PER_DATABASE,
    DEFAULT_QUERY_ROW_LIMIT,
    DEFAULT_QUERY_TIMEOUT_MS,
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
-import { installSettings, withSettings } from "./test_helpers/settings_env";
+import { withSettings } from "./test_helpers/settings_env";
 
 describe("Config Environment Variable Substitution", () => {
    const testServerRoot = path.join(process.cwd(), "test-temp-config");
@@ -1483,16 +1481,20 @@ describe("getMaxConcurrentQueries", () => {
    });
 });
 
-describe("getPostgresPoolMax", () => {
+describe("getSessionsPerDatabase", () => {
    const poolMax = (value?: string) =>
-      readWith("PUBLISHER_POSTGRES_POOL_MAX", value, getPostgresPoolMax);
+      readWith(
+         "PUBLISHER_SESSIONS_PER_DATABASE",
+         value,
+         getSessionsPerDatabase,
+      );
 
-   it("returns DEFAULT_POSTGRES_POOL_MAX when the env var is unset", () => {
-      expect(DEFAULT_POSTGRES_POOL_MAX).toBe(5);
-      expect(poolMax()).toBe(DEFAULT_POSTGRES_POOL_MAX);
+   it("returns DEFAULT_SESSIONS_PER_DATABASE when the env var is unset", () => {
+      expect(DEFAULT_SESSIONS_PER_DATABASE).toBe(5);
+      expect(poolMax()).toBe(DEFAULT_SESSIONS_PER_DATABASE);
    });
 
-   it("returns DEFAULT_POSTGRES_POOL_MAX when the env var is empty", () => {
+   it("returns DEFAULT_SESSIONS_PER_DATABASE when the env var is empty", () => {
       expect(poolMax("")).toBe(5);
    });
 
@@ -1500,21 +1502,21 @@ describe("getPostgresPoolMax", () => {
       expect(poolMax("12")).toBe(12);
    });
 
-   it("rejects 0, which would leave the pool unable to open a session", () => {
+   it("rejects 0, which would leave the broker unable to open a session", () => {
       expect(() => poolMax("0")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "0"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "0"',
       );
    });
 
    it("rejects a negative override", () => {
       expect(() => poolMax("-1")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "-1"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "-1"',
       );
    });
 
    it("rejects a non-integer override", () => {
       expect(() => poolMax("1.5")).toThrow(
-         'postgres.poolMax from PUBLISHER_POSTGRES_POOL_MAX: expected an integer of at least 1, got "1.5"',
+         'sessions.perDatabase from PUBLISHER_SESSIONS_PER_DATABASE: expected an integer of at least 1, got "1.5"',
       );
    });
 });
@@ -1587,38 +1589,6 @@ describe("getPublisherConfigDir", () => {
    });
 });
 
-describe("PERSIST_COLLISION_ENFORCE", () => {
-   // The flag decides whether a persist-target collision blocks a publish, so
-   // mis-parsing it leaves the check warn-only — failing open in exactly the
-   // direction it exists to prevent. An ad-hoc `=== "true"` did that for `1`,
-   // `yes` and `on`.
-   const enforce = (value?: string) =>
-      readWith("PERSIST_COLLISION_ENFORCE", value, getPersistCollisionEnforce);
-
-   it("enforces by default, when unset or empty", () => {
-      expect(enforce()).toBe(true);
-      expect(enforce("   ")).toBe(true);
-   });
-
-   it("enforces for every spelling of true an operator might use", () => {
-      for (const raw of ["true", "TRUE", " True ", "1", "yes", "on"]) {
-         expect(enforce(raw)).toBe(true);
-      }
-   });
-
-   it("stays warn-only for every spelling of false", () => {
-      for (const raw of ["false", "FALSE", "0", "no", "off"]) {
-         expect(enforce(raw)).toBe(false);
-      }
-   });
-
-   it("throws on a value that is neither, rather than guessing", () => {
-      expect(() => enforce("enabled")).toThrow(
-         'persist.collisionEnforcementEnabled from PERSIST_COLLISION_ENFORCE: expected a boolean (true/false, 1/0, yes/no or on/off), got "enabled"',
-      );
-   });
-});
-
 describe("EMBEDDING_MIN_SIMILARITY", () => {
    // The floor is a property of the embedding model, not of Publisher:
    // cosine similarity is not calibrated across models, so an operator
@@ -1684,22 +1654,4 @@ describe("EMBEDDING_MIN_SIMILARITY", () => {
    it("names the variable and the range it takes in the error", () => {
       expect(() => config("2")).toThrow(invalid("2"));
    });
-});
-
-describe("getMaterializeGatedSources", () => {
-   const cases: [Record<string, string>, boolean][] = [
-      // The gated switch alone decides.
-      [{ PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }, true],
-      [{}, false],
-   ];
-   for (const [env, expected] of cases) {
-      it(`is ${expected} with ${JSON.stringify(env)}`, () => {
-         const { restore } = installSettings({ env });
-         try {
-            expect(getMaterializeGatedSources()).toBe(expected);
-         } finally {
-            restore();
-         }
-      });
-   }
 });

@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 // A linear report: prose and charts read top to bottom, over the storefront model. The
-// `## artifact` tag makes this file a report rather than a model; `layout=linear` lays its
+// `## artifact` tag makes this file a report rather than a model; `layout="linear"` lays its
 // tiles out in one column, and `tiles=[…]` lists them in reading order: text tiles (the
 // `##|(markdown)` blocks below, by name) and query tiles (views on `order_items_tiles`).
 ##! experimental.givens
 ##" One category at a time: how it sells across the year, which brands carry it, and the products that lead it.
-##| artifact { layout=linear title="Category review"
+##| artifact { layout="linear" title="Category review"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "order_items_tiles -> revenue_by_month",
-    brands_intro { kind=text },
+    "brands_intro" { kind="text" },
     "order_items_tiles -> category_top_brands",
-    products_intro { kind=text },
+    "products_intro" { kind="text" },
     "order_items_tiles -> category_top_products"
   ]
 }
@@ -27,7 +27,7 @@ way revenue is moving.
 |##
 
 # description="Narrow to one product category. Leave empty for all"
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 ##|(markdown) brands_intro

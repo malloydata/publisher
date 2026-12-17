@@ -53,3 +53,66 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/cig/cig.malloy
+##! experimental { persistence givens }
+
+given: REGION :: string
+
+source: orders is orders_pg.table('public.cig_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date, region
+  aggregate: total is amount.sum()
+}
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: is_focus is pick 'yes' when region = $REGION else 'no'
+}
+
+                            
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total.sum()
+}
+
+-- ==== <hammer>/cig/cig.malloy.0.materialize-build.malloy
+##! experimental { persistence givens }
+
+import { daily__mat } from 'cig.malloy.0.materialize-level.malloy'
+given: REGION :: string
+
+source: orders is orders_pg.table('public.cig_orders')
+
+                           
+source: daily is daily__mat
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: is_focus is pick 'yes' when region = $REGION else 'no'
+}
+
+                            
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total.sum()
+}
+
+-- ==== <hammer>/cig/cig.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'cig.malloy'
+
+#@ persist name="cig_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/cig/cig.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'cig.malloy.0.materialize-build.malloy'
+
+#@ persist name="cig_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/cig/cig.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'cig.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'cig.malloy.1.materialize-level.malloy'

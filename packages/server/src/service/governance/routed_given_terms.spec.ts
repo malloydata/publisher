@@ -3,7 +3,7 @@
 
 /**
  * A routed answer that writes again its run target's given-reading `where:`
- * terms (a `#(preaggregate)` rollup's variant, whose build left them out) is
+ * terms (a `#(rollup)` rollup's variant, whose build left them out) is
  * re-proven in `govern()`: the routed compile's run target must apply exactly
  * the given-reading terms the live run target does, by text. A routed form
  * that lost one, added one, or reads another would answer rows live refuses,
@@ -22,6 +22,7 @@ import {
    type LoadedAuthorizeModel,
 } from "../../test_helpers/authorize_fixture";
 import { governorOf } from "../../test_helpers/governor";
+import { callerMaterializer } from "./governed_runnable";
 import type { GraftScope } from "../gate_classification";
 
 const MODEL = `##! experimental.givens
@@ -98,7 +99,10 @@ async function governRouted(
          live: live === undefined ? undefined : compile(loaded, live),
       },
    );
-   const result = await governed.run({ rowLimit: 1000, givens });
+   const result = await callerMaterializer(governed).run({
+      rowLimit: 1000,
+      givens,
+   });
    return result.data.value.map((r) => Number(r.id));
 }
 

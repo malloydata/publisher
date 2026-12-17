@@ -3,13 +3,13 @@
 // Control tags live on the declaration, not on the dashboards: a given is a
 // model concern, and each dashboard decides which ones it filters by.
 
-# label="Brand" control=select suggest { source=orders dimension=brand }
+# label="Brand" control="select" suggest { source="orders" dimension="brand" }
 given: BRAND :: filter<string> is f'Nike'
 
 # label="Minimum amount" range_min=0 range_max=500
 given: MIN_AMOUNT :: filter<number> is f''
 
-# label="Region" control=multiselect suggest { query=region_suggest dimension=region }
+# label="Region" control="multiselect" suggest { query="region_suggest" dimension="region" }
 given: REGION :: filter<string> is f''
 
 // A scalar (non-filter) given, and the only date one: it is what pins the

@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import cors from "cors";
 import express from "express";
 import { getMcpCorsOrigins } from "../config";
@@ -9,8 +10,19 @@ import { registerHealthEndpoints } from "../health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
 import type { McpServices } from "../app_services";
+import type { PackageUrlScope } from "../mcp/package_scope";
 
 export const MCP_ENDPOINT = "/mcp";
+
+/**
+ * One package's MCP URL, in the REST grammar: a plural collection, then the
+ * id (a `/versions/:versionId` slot can follow). A client connected here sees
+ * only that package: a call that names another is refused. The names are not
+ * checked on connect; for a package the server does not serve, a call naming
+ * it answers the tool's own "not found" error, and `list_packages` and
+ * `get_status` answer not found for it.
+ */
+export const MCP_PACKAGE_ENDPOINT = `${MCP_ENDPOINT}/environments/:environmentName/packages/:packageName`;
 
 /**
  * The MCP listener's app: health probes and one stateless streamable-HTTP
@@ -20,7 +32,10 @@ export const MCP_ENDPOINT = "/mcp";
  */
 export function createMcpApp(services: McpServices): express.Express {
    const mcpApp = express();
-   registerHealthEndpoints(mcpApp);
+   registerHealthEndpoints(mcpApp, {
+      loadProblems: () => services.environmentStore.getLoadProblems(),
+      unrecoverable: () => services.environmentStore.getUnrecoverable(),
+   });
 
    mcpApp.use(MCP_ENDPOINT, express.json());
    // Cross-origin access is opt-in via MCP_CORS_ORIGINS (origins, or `*`). By
@@ -32,41 +47,39 @@ export function createMcpApp(services: McpServices): express.Express {
    // codeql[js/cors-permissive-configuration]
    mcpApp.use(MCP_ENDPOINT, cors({ origin: getMcpCorsOrigins() }));
 
-   mcpApp.all(MCP_ENDPOINT, async (req, res) => {
-      logger.debug(`[MCP] Handling ${req.method} (stateless)`);
+   const handle = async (
+      req: express.Request,
+      res: express.Response,
+      scope: PackageUrlScope | undefined,
+   ) => {
+      logger.debug(`[MCP] Handling ${req.method} (stateless)`, {
+         ...(scope && { scope: `${scope.environment}/${scope.package}` }),
+      });
 
       try {
          if (req.method === "POST") {
-            const transport = new StreamableHTTPServerTransport({
-               sessionIdGenerator: undefined,
-            });
-
-            transport.onclose = () => {
-               logger.debug("[MCP] Stateless transport closed");
-            };
-            transport.onerror = (err: Error) => {
-               logger.error(
-                  `[MCP Transport Error] Stateless transport error:`,
-                  {
-                     error: err,
-                  },
-               );
-            };
-
-            const requestMcpServer = initializeMcpServer(services);
-            await requestMcpServer.connect(transport);
-
-            res.on("close", () => {
-               logger.debug("[MCP] Response closed; closing transport");
-               transport.close().catch((err) => {
-                  logger.error(
-                     "[MCP Transport Error] Error closing stateless transport on response close:",
-                     { error: err },
-                  );
+            const onerror = (error: Error) => {
+               logger.error("[MCP Transport Error] Stateless transport error", {
+                  error,
                });
-            });
-
-            await transport.handleRequest(req, res, req.body);
+            };
+            const handler = createMcpHandler(
+               ({ era }) => {
+                  const server = initializeMcpServer(services, scope);
+                  if (era === "modern") {
+                     // Each request has its own handler and cannot receive
+                     // list-change events from other requests.
+                     server.server.registerCapabilities({
+                        prompts: { listChanged: false },
+                        resources: { listChanged: false },
+                        tools: { listChanged: false },
+                     });
+                  }
+                  return server;
+               },
+               { onerror },
+            );
+            await toNodeHandler(handler, { onerror })(req, res, req.body);
          } else if (req.method === "GET" || req.method === "DELETE") {
             logger.warn(
                `[MCP Transport Warn] Method Not Allowed in Stateless Mode: ${req.method}`,
@@ -111,6 +124,14 @@ export function createMcpApp(services: McpServices): express.Express {
             });
          }
       }
-   });
+   };
+
+   mcpApp.all(MCP_ENDPOINT, (req, res) => handle(req, res, undefined));
+   mcpApp.all(MCP_PACKAGE_ENDPOINT, (req, res) =>
+      handle(req, res, {
+         environment: req.params.environmentName,
+         package: req.params.packageName,
+      }),
+   );
    return mcpApp;
 }

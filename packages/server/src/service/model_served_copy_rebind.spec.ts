@@ -24,6 +24,7 @@ import {
    describe,
    expect,
    it,
+   setSystemTime,
    spyOn,
 } from "bun:test";
 import { logger } from "../logger";
@@ -37,11 +38,8 @@ import {
    PackageLoadPool,
 } from "../package_load/package_load_pool";
 import { SourceMap } from "./materialization/text/source_map";
-import { answerKeepsGates } from "./materialization/domain/gate_policy";
-import {
-   compileInputOf,
-   type ServedCopyServe,
-} from "./materialization/serve/served_copy_serve";
+import { compileInputOf } from "./materialization/serve/served_copy_lanes";
+import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import { unrecordedAudit } from "./access_record";
 import { Model } from "./model";
 import { QueryPrivileges } from "./model_query_request";
@@ -51,15 +49,15 @@ afterAll(() => mz.close());
 
 const BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "X",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h",
    tablePath: "mz_rebind",
    schema: [{ name: "total", type: "BIGINT" }],
 };
 
-/** A model over `originalText`, with the context and destinations its package would set. */
+/** A model over `originalText`, with the context its package would set. */
 async function buildModel(originalText: string, storageSQL: string) {
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
    await duckdb.runSQL(storageSQL);
@@ -84,13 +82,9 @@ async function buildModel(originalText: string, storageSQL: string) {
       modelDef,
       modelInfo: modelDefToModelInfo(modelDef),
    });
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   const destinations = () => serveConfig;
    const plans = {};
-   model.setServeDestinationConfig(destinations);
    model.setServedCopyContext(files.dir, connMap, plans);
-   return { model, dir: files.dir, connMap, destinations, plans };
+   return { model, dir: files.dir, connMap, plans };
 }
 
 /** `X`'s total: 0 live, 60 from the stored table. */
@@ -118,7 +112,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).length;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       compiles = spyOn(GeneratedFiles.prototype, "loadModel");
       offThread = spyOn(PackageLoadPool.prototype, "compileServedCopy");
@@ -130,11 +124,8 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       restore = undefined;
    });
 
-   it("keeps the compiled copy when its context and destinations are set again unchanged", async () => {
-      const { model, dir, connMap, destinations, plans } = await buildModel(
-         PLAIN,
-         STORED,
-      );
+   it("keeps the compiled copy when its context is set again unchanged", async () => {
+      const { model, dir, connMap, plans } = await buildModel(PLAIN, STORED);
       model.setServeBindings([BINDING]);
       await model.prepareServedCopy();
       const first = compileCount();
@@ -146,7 +137,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       // What every bind of the same manifest does to each model.
       for (let i = 0; i < 5; i++) {
          model.setServedCopyContext(dir, connMap, plans);
-         model.setServeDestinationConfig(destinations);
          await model.prepareServedCopy();
       }
       expect(compileCount()).toBe(afterQuery);
@@ -154,7 +144,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       expect(await total(model)).toBe(60);
    });
 
-   it("recompiles when the context, the destinations or the bindings change", async () => {
+   it("recompiles when the context or the bindings change", async () => {
       const { model, dir, connMap, plans } = await buildModel(PLAIN, STORED);
       model.setServeBindings([BINDING]);
       await model.prepareServedCopy();
@@ -171,13 +161,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       expect(await recompiled()).toBe(true);
       // Other plans: a re-derived build plan.
       model.setServedCopyContext(dir, connMap, {});
-      expect(await recompiled()).toBe(true);
-      // Another destinations provider.
-      const other = new MalloyConfig({ connections: {} });
-      other.wrapConnections(
-         () => new FixedConnectionMap(connMap as never, "duckdb"),
-      );
-      model.setServeDestinationConfig(() => other);
       expect(await recompiled()).toBe(true);
       // Another table for the same source.
       await connMap
@@ -202,8 +185,8 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       const seen = compileCount();
       expect(seen).toBeGreaterThan(0);
 
-      // A new data-as-of instant, a new window or fallback, the router's own
-      // gate mark: none of it is read by the compile.
+      // A new data-as-of instant, a new window or fallback: none of it is
+      // read by the compile.
       const later = asOf("2026-02-01T00:00:00.000Z");
       model.setServeBindings([later]);
       await model.prepareServedCopy();
@@ -211,11 +194,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
          { ...later, freshnessWindowSeconds: 20 * 365 * 86400 },
       ]);
       await model.prepareServedCopy();
-      const last: Binding = {
-         ...later,
-         freshnessFallback: "stale_ok",
-         ownGateKept: true,
-      };
+      const last: Binding = { ...later, freshnessFallback: "stale_ok" };
       model.setServeBindings([last]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(seen);
@@ -255,41 +234,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       expect(await total(model)).toBe(60);
    });
 
-   it("reports the gate mark pinned now on a reused copy", async () => {
-      const { model } = await buildModel(PLAIN, STORED);
-      const copy = (model as unknown as { servedCopy: ServedCopyServe })
-         .servedCopy;
-      const query = "run: X -> { aggregate: t is total.sum() }";
-      const switches = {
-         materialize: true,
-         gatedSources: false,
-         gatedStorageRollupsReviewed: false,
-      };
-      const g3 = { colocatedReadsKeepGates: true };
-      const kept: Binding = { ...BINDING, ownGateKept: true };
-      model.setServeBindings([kept]);
-      await model.prepareServedCopy();
-      const first = await copy.loadQuery(query);
-      expect(first.gateTablesRead[0]).toBe(kept);
-      expect(
-         answerKeepsGates("served", first.gateTablesRead, switches, g3),
-      ).toBe(true);
-      const seen = compileCount();
-
-      // The bind no longer admits the table past its own gate: the same
-      // compile, and the answer no longer keeps the gates.
-      const notKept: Binding = { ...BINDING, ownGateKept: false };
-      model.setServeBindings([notKept]);
-      await model.prepareServedCopy();
-      const second = await copy.loadQuery(query);
-      expect(compileCount()).toBe(seen);
-      expect(second.gateTablesRead[0]).toBe(notKept);
-      expect(second.tablesRead[0]).toBe(notKept);
-      expect(
-         answerKeepsGates("served", second.gateTablesRead, switches, g3),
-      ).toBe(false);
-   });
-
    it("recompiles for every binding field the compile reads", async () => {
       const { model, connMap } = await buildModel(PLAIN, STORED);
       await connMap
@@ -318,7 +262,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
                ).sourceIDOf("X")!,
             ],
          },
-         { tier: "colocated" },
          { kind: "materialize" },
       ];
       for (const change of changes) {
@@ -343,16 +286,44 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).not.toBe(compileInputOf(BINDING));
    });
 
+   it("keeps a table past its window and within its bound served, and leaves one past its bound out of what the copy reports served, before any commit recompiles it", async () => {
+      const { model } = await buildModel(PLAIN, STORED);
+      const id = SourceMap.of(
+         (model as unknown as { modelDef: unknown }).modelDef,
+      ).sourceIDOf("X")!;
+      const start = Date.now();
+      try {
+         model.setServeBindings([
+            {
+               ...BINDING,
+               sourceIDs: [id],
+               freshAsOf: new Date(start - 50_000).toISOString(),
+               freshnessWindowSeconds: 60,
+               freshnessFallback: "live",
+            },
+         ]);
+         await model.prepareServedCopy();
+         expect(model.servedCopySourceIDs()).toEqual(new Set([id]));
+         const seen = compileCount();
+         // Past the window (60s) and within the default bound (120s): still
+         // served, marked stale.
+         setSystemTime(new Date(start + 20_000));
+         expect(model.servedCopySourceIDs()).toEqual(new Set([id]));
+         // Past the bound, with no commit at it yet: the kept copy still
+         // re-roots the table, but what it reports leaves it out.
+         setSystemTime(new Date(start + 80_000));
+         expect(model.servedCopySourceIDs()).toEqual(new Set());
+         expect(compileCount()).toBe(seen);
+         // A query pinned now compiles its own copy without the table.
+         expect(await total(model)).toBe(0);
+      } finally {
+         setSystemTime();
+      }
+   });
+
    it("compiles nothing for a model with no bindings", async () => {
       const { model } = await buildModel(PLAIN, STORED);
       model.setServeBindings([]);
-      await model.prepareServedCopy();
-      // A storage binding the tier cannot serve (storage mode off) is none.
-      restore?.();
-      restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "off" },
-      }).restore;
-      model.setServeBindings([BINDING]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(0);
       expect(model.servedCopySourceIDs()).toEqual(new Set());
@@ -427,34 +398,6 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       }
    });
 
-   it("forgets a failed re-root when the destinations or the warehouse change", async () => {
-      const { model, connMap } = await failingModel();
-      model.setServeBindings([FAILING]);
-      await model.prepareServedCopy();
-      let seen = compileCount();
-      const recompiled = async () => {
-         await model.prepareServedCopy();
-         const more = compileCount() > seen;
-         seen = compileCount();
-         return more;
-      };
-      // A destination list swap (Environment.invalidateCompiledLegs).
-      model.invalidateCompiledLegs();
-      expect(await recompiled()).toBe(true);
-      expect(steppedBack()).toBe(2);
-      // Another destinations provider.
-      const other = new MalloyConfig({ connections: {} });
-      other.wrapConnections(
-         () => new FixedConnectionMap(connMap as never, "duckdb"),
-      );
-      model.setServeDestinationConfig(() => other);
-      expect(await recompiled()).toBe(true);
-      expect(steppedBack()).toBe(3);
-      expect(model.servedCopyProblems()).toEqual([
-         expect.objectContaining({ reason: "reroot_not_compiled" }),
-      ]);
-   });
-
    it("neither reads nor seeds the memo from a preview, which pins no time", async () => {
       const { model, connMap, dir } = await failingModel();
       // The live copy fails and remembers it.
@@ -492,7 +435,7 @@ describe("a served copy whose pass on the load worker fails as a job", () => {
    let previous: PackageLoadPool | null;
    beforeEach(() => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       previous = currentPackageLoadPool();
    });

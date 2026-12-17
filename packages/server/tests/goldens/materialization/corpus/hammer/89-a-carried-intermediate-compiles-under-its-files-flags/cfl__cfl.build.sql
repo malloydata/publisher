@@ -53,3 +53,67 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/cfl/cfl.malloy
+##! experimental { persistence, access_modifiers }
+
+source: orders is orders_pg.table('public.cfl_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+  aggregate: order_count is count()
+}
+
+source: daily_public is daily -> { select: * } include {
+  public:
+    order_date
+    total_amount
+}
+
+                            
+source: rollup is daily_public -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/cfl/cfl.malloy.0.materialize-build.malloy
+##! experimental { persistence, access_modifiers }
+
+import { daily__mat } from 'cfl.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.cfl_orders')
+
+                           
+source: daily is daily__mat
+
+source: daily_public is daily -> { select: * } include {
+  public:
+    order_date
+    total_amount
+}
+
+                            
+source: rollup is daily_public -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/cfl/cfl.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'cfl.malloy'
+
+#@ persist name="cfl_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/cfl/cfl.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'cfl.malloy.0.materialize-build.malloy'
+
+#@ persist name="cfl_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/cfl/cfl.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'cfl.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'cfl.malloy.1.materialize-level.malloy'

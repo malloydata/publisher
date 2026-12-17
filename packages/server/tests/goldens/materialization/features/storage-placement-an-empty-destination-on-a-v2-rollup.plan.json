@@ -1,3 +1,0 @@
-{
-  "loadError": "m.malloy: #(preaggregate) on measure \"r_empty\" of source \"rollups\" has a storage= that is not a destination name. [preaggregate-invalid]"
-}

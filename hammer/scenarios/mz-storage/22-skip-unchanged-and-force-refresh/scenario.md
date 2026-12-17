@@ -21,8 +21,6 @@ rebuild with forceRefresh → the query shows the NEW numbers.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sk_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -39,7 +37,7 @@ rebuild with forceRefresh → the query shows the NEW numbers.
 
 source: orders is orders_pg.table('public.sk_orders')
 
-#@ persist name="sk_daily" storage=lake
+#(materialize) name="sk_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -50,7 +48,7 @@ source: daily is orders -> {
 
 Build 1 captures the initial source.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query rollup
 

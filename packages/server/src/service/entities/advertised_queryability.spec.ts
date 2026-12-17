@@ -119,7 +119,7 @@ import "orders.malloy"
 export { orders, items }
 `,
          "reports/both.malloy": `
-## artifact { layout=linear tiles=["both -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["both -> { aggregate: n is count() }"] }
 import "../orders.malloy"
 source: both is orders extend {}
 source: both is items extend {}

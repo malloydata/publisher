@@ -3,9 +3,9 @@
 // rather than the "Volumes" heading below.
 ##" Carrier volumes
 ##" Shipments per carrier, refreshed nightly.
-##| artifact { layout=linear
+##| artifact { layout="linear"
   tiles=[
-    heading { kind=text },
+    "heading" { kind="text" },
     "carriers_tiles -> volumes"
   ]
 }

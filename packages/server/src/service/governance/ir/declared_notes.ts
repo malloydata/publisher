@@ -83,6 +83,33 @@ export function declaredNotes(
    return notes.filter((note) => !note.at || note.at.url === url);
 }
 
+/**
+ * Whose a source's source-level notes are, three ways: `own` (some are its
+ * own statement's, `own` lists them), `inherited` (none is; every note it
+ * carries came from a source it is built on), or `unattributable`: its
+ * notes cannot be told apart, because it has notes and no location to
+ * attribute them to, or they cannot be read. A read that throws is never
+ * read as its own.
+ */
+export function noteAttribution(
+   def: NotedSourceDef,
+   contents: Readonly<Record<string, unknown>>,
+):
+   | { kind: "own" | "inherited"; own: AnnotationNote[] }
+   | { kind: "unattributable" } {
+   try {
+      const notes = ownLevelNotes(def.annotations);
+      if (notes.length === 0) return { kind: "inherited", own: [] };
+      if (!def.location?.url || !def.location.range?.start) {
+         return { kind: "unattributable" };
+      }
+      const own = declaredNotes(def, contents);
+      return { kind: own.length > 0 ? "own" : "inherited", own };
+   } catch {
+      return { kind: "unattributable" };
+   }
+}
+
 /** A field of a compiled source, as {@link declaredFieldNotes} reads it. */
 export interface NotedFieldDef {
    annotations?: Parameters<typeof ownLevelNotes>[0];

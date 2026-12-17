@@ -9,14 +9,14 @@ import path from "node:path";
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { storageDestinationRoot } from "../../src/service/connection_config";
-import { buildSourceIntoStorage } from "../../src/service/materialization/run/materialization_build_session";
-import { StorageBuildStrategy } from "../../src/service/materialization/run/storage_build_strategy";
+import { buildGeneration } from "../../src/service/materialization/run/materialization_build_session";
 
 /**
- * The `storage=` build's warehouse read, against a REAL BigQuery project.
+ * The passthrough build into a storage destination (an extract's build),
+ * its warehouse read against a REAL BigQuery project.
  *
  * What this covers that the unit tests cannot: the unit suite drives
- * {@link buildSourceIntoStorage} through a hand-rolled session that returns
+ * {@link buildGeneration} through a hand-rolled session that returns
  * exactly the shape the code expects, so it proves the logic and nothing about
  * the surface. If `bigquery_jobs()`'s columns move, or `bigquery_execute` stops
  * returning `job_id`, or the anonymous result table stops being reachable, every
@@ -30,8 +30,7 @@ import { StorageBuildStrategy } from "../../src/service/materialization/run/stor
  * <b>The service account needs `bigquery.readsessions.create`</b>, and that is a
  * requirement of the passthrough rather than of anything here: it streams its
  * results over the Storage Read API on every path. The untagged case below is the
- * evidence — it uses `bigquery_query()`, the shape `storage=` builds have always
- * used, and without that permission it fails identically to the tagged one:
+ * evidence — it uses `bigquery_query()`, the untagged shape, and without that permission it fails identically to the tagged one:
  *
  *     the user does not have 'bigquery.readsessions.create' permission
  *
@@ -74,7 +73,7 @@ async function runBuild(
       path.join(os.tmpdir(), `storage-build-${nonce}-`),
    );
    const physicalTableName = `orders_${nonce}`;
-   const result = await buildSourceIntoStorage({
+   const result = await buildGeneration({
       destinationName: "lake",
       destinationConnection: { name: "lake", type: "duckdb" } as never,
       sourceConnection: {
@@ -116,7 +115,7 @@ async function rowsInDestination(
 }
 
 describe.skipIf(!hasPublicDataBigQueryCredentials())(
-   "storage= build against live BigQuery",
+   "a passthrough build into a storage destination against live BigQuery",
    () => {
       it("labels the read, captures its rows, and reports what it cost", async () => {
          const nonce = `lbl${Date.now()}`;
@@ -149,73 +148,6 @@ describe.skipIf(!hasPublicDataBigQueryCredentials())(
          // scanned, which is why these are separate fields.
          expect(cost!.bytesBilled).toBeGreaterThanOrEqual(cost!.bytesScanned!);
          expect(cost!.cacheHit).toBe(false);
-      }, 120_000);
-
-      it("puts SCANNED bytes on the manifest entry, never billed", async () => {
-         // The one field the manifest carries, pinned against the one that would
-         // look plausible in its place. Worth doing here rather than over a fake:
-         // these two numbers only diverge against a real warehouse — the 10MB floor
-         // is what makes billed exceed scanned — so a stub would have to assert the
-         // difference it invented.
-         const nonce = `mft${Date.now()}`;
-         const serviceAccountKeyJson = await fs.readFile(
-            process.env.BIGQUERY_PUBLIC_DATA_CREDENTIALS!,
-            "utf-8",
-         );
-         const environmentPath = mkdtempSync(
-            path.join(os.tmpdir(), `storage-manifest-${nonce}-`),
-         );
-         const sourceConnection = {
-            name: "bq_src",
-            type: "bigquery",
-            bigqueryConnection: {
-               serviceAccountKeyJson,
-               defaultProjectId: process.env.BIGQUERY_PUBLIC_DATA_PROJECT_ID!,
-            },
-         };
-         // Typed on the ONE parameter it passes rather than as a variadic
-         // `unknown[]`. This spec only runs with live BigQuery credentials, so
-         // `tsc` is the only thing standing between a signature change and a red
-         // CI job nobody can reproduce locally — and a variadic cast tells it
-         // nothing. Keep it shaped like the method.
-         const service = new StorageBuildStrategy() as unknown as {
-            build: (p: {
-               persistSource: unknown;
-               instruction: unknown;
-               manifest: unknown;
-               environment: unknown;
-               storedBuildSQL: string;
-               buildSQL: string;
-               builtEntries: Record<string, unknown>;
-               dependsOnStorageUpstream: boolean;
-               queryMetadata?: Record<string, string>;
-            }) => Promise<Record<string, unknown>>;
-         };
-         const entry = await service.build({
-            persistSource: { name: "orders", connectionName: "bq_src" },
-            instruction: {
-               sourceEntityId: `sid-${nonce}`,
-               physicalTableName: `orders_${nonce}`,
-               destination: "lake",
-            },
-            manifest: { strict: false, update: () => {} },
-            environment: {
-               getApiConnection: () => sourceConnection,
-               getStorageDestination: () => ({ name: "lake", type: "duckdb" }),
-               getEnvironmentPath: () => environmentPath,
-            },
-            storedBuildSQL: buildSQLFor(nonce),
-            buildSQL: buildSQLFor(nonce),
-            builtEntries: {},
-            dependsOnStorageUpstream: false,
-            queryMetadata: { cred_run: nonce, cred_class: "ops" },
-         });
-
-         const billed = 10_485_760;
-         expect(entry.queryCostBytes).toBeGreaterThan(0);
-         // Scanned and billed genuinely differ on this read, so this distinguishes.
-         expect(entry.queryCostBytes).toBeLessThan(billed);
-         expect(entry.queryCostBytes).not.toBe(billed);
       }, 120_000);
 
       it("leaves an untagged read in the shape it had before, and reports no cost", async () => {

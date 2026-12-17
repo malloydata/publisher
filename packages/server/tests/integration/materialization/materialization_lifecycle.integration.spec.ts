@@ -119,7 +119,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
       const current = (await res.json()) as Record<string, unknown>;
       if (!TERMINAL_STATUSES.includes(current.status as string)) {
-         await fetch(url(`/materializations/${id}?action=stop`), {
+         await fetch(url(`/materializations/${id}?action=cancel`), {
             method: "POST",
          });
          await pollUntilTerminal(id);
@@ -127,13 +127,11 @@ describe("Materialization REST API: single-call (E2E)", () => {
       await fetch(url(`/materializations/${id}`), { method: "DELETE" });
    }
 
-   /** Read Package.buildPlan and return its first planned source. */
+   /** Read the package's build plan and return its first planned source. */
    async function firstPlanSource(): Promise<Record<string, unknown>> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as Record<string, unknown>;
-      const plan = pkg.buildPlan as Record<string, unknown>;
-      expect(plan).toBeDefined();
+      const plan = (await res.json()) as Record<string, unknown>;
       const sources = plan.sources as Record<string, Record<string, unknown>>;
       const values = Object.values(sources);
       expect(values.length).toBeGreaterThan(0);
@@ -172,9 +170,24 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(values[0].sourceName).toBe("order_summary");
             expect(values[0].realization).toBe("COPY");
 
-            // Cleanup: delete the record and drop the self-built table.
-            const deleteRes = await fetch(
+            // A delete is record-only: one that still asks to drop the
+            // tables is refused, naming the parameter, and deletes nothing.
+            const refused = await fetch(
                url(`/materializations/${id}?dropTables=true`),
+               { method: "DELETE" },
+            );
+            expect(refused.status).toBe(400);
+            expect(
+               ((await refused.json()) as { message: string }).message,
+            ).toContain("dropTables=true is no longer supported");
+            expect((await fetch(url(`/materializations/${id}`))).status).toBe(
+               200,
+            );
+
+            // Cleanup: delete the record, as an older client does, with
+            // dropTables=false, which asks for what a delete does.
+            const deleteRes = await fetch(
+               url(`/materializations/${id}?dropTables=false`),
                { method: "DELETE" },
             );
             expect(deleteRes.status).toBe(204);
@@ -187,7 +200,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
    describe("orchestrated build (buildInstructions)", () => {
       it(
-         "builds directly into caller-assigned names from Package.buildPlan",
+         "builds directly into caller-assigned names from the build plan",
          async () => {
             // Read the plan off the package, derive one caller-assigned
             // instruction, and create the materialization already building it.
@@ -233,12 +246,10 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(entry.physicalTableName).toBe(physicalTableName);
             expect(entry.sourceName).toBe("order_summary");
 
-            // A terminal materialization can be deleted; dropTables=true also
-            // drops the physical table this run produced.
-            const deleteRes = await fetch(
-               url(`/materializations/${id}?dropTables=true`),
-               { method: "DELETE" },
-            );
+            // A terminal materialization can be deleted (record-only).
+            const deleteRes = await fetch(url(`/materializations/${id}`), {
+               method: "DELETE",
+            });
             expect(deleteRes.status).toBe(204);
 
             // It's gone.
@@ -292,6 +303,23 @@ describe("Materialization REST API: single-call (E2E)", () => {
          return (JSON.parse(body.result) as { sql: string }).sql;
       }
 
+      /** Which table answered the query, and the SQL it read it with. */
+      async function servedBy(): Promise<{ kind?: string; tableSql?: string }> {
+         const res = await fetch(
+            `${baseUrl}${API}/models/${MODEL_PATH}/query`,
+            {
+               method: "POST",
+               headers: { "Content-Type": "application/json" },
+               body: JSON.stringify({ query: QUERY }),
+            },
+         );
+         expect(res.status).toBe(200);
+         const body = (await res.json()) as {
+            path?: { servedBy?: { kind?: string; tableSql?: string } };
+         };
+         return body.path?.servedBy ?? {};
+      }
+
       async function compiledSql(): Promise<string> {
          const res = await fetch(
             `${baseUrl}${API}/models/${MODEL_PATH}/compile`,
@@ -320,7 +348,8 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(await compiledSql()).toContain("data/orders.csv");
 
             // Build + auto-load in one pass (self-assigns physicalTableName =
-            // "order_summary" from `#@ persist name="order_summary"`).
+            // "order_summary" from `#@ persist name="order_summary"`, read as
+            // `#(materialize) name="order_summary"`).
             const createRes = await createMaterialization();
             expect(createRes.status).toBe(201);
             const { id } = (await createRes.json()) as { id: string };
@@ -328,28 +357,32 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(built.status).toBe("MANIFEST_FILE_READY");
 
             // The payoff: the served query now scans the materialized table and
-            // no longer recomputes from the base CSV, and /compile previews the
-            // same routed SQL it would execute. Asked at once: an auto-run
+            // no longer recomputes from the base CSV. Asked at once: an auto-run
             // reports MANIFEST_FILE_READY only after its manifest is loaded.
             expect(built.metadata).toMatchObject({ autoLoad: "loaded" });
-            const routedExecuted = await executedSql();
+            // `#@ persist` on a source is `#(materialize)`'s synonym: the served
+            // copy answers from the table, and the path report carries the SQL
+            // it read the table with.
+            const routed = await servedBy();
+            expect(routed.kind).toBe("materialized");
+            expect(routed.tableSql).not.toContain("data/orders.csv");
+            // `/compile` previews through its own compiler manifest path: it
+            // must read the bound table too, never the base CSV.
             const routedCompiled = await compiledSql();
-            expect(routedExecuted).not.toContain("data/orders.csv");
             expect(routedCompiled).not.toContain("data/orders.csv");
             // The bound table is referenced QUOTED for the connection's dialect,
             // byte-compatible with the CREATE side's quoteTablePath: a
             // case-folding engine (Snowflake uppercases unquoted identifiers)
             // can only resolve the case-preserved created table through the
             // same quoting (Package.quoteBoundTableNames).
-            expect(routedExecuted).toContain('"order_summary"');
+            expect(routed.tableSql).toContain('"order_summary"');
             expect(routedCompiled).toContain('"order_summary"');
 
-            // Cleanup: drop the table + record, then reload back to live so the
+            // Cleanup: delete the record, then reload back to live so the
             // dangling binding doesn't leak into later groups.
-            const deleteRes = await fetch(
-               url(`/materializations/${id}?dropTables=true`),
-               { method: "DELETE" },
-            );
+            const deleteRes = await fetch(url(`/materializations/${id}`), {
+               method: "DELETE",
+            });
             expect(deleteRes.status).toBe(204);
             await fetch(`${baseUrl}${API}?reload=true`);
          },
@@ -382,9 +415,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
       }
 
       async function dropRun(id: string): Promise<void> {
-         await fetch(url(`/materializations/${id}?dropTables=true`), {
-            method: "DELETE",
-         });
+         await fetch(url(`/materializations/${id}`), { method: "DELETE" });
          await fetch(`${baseUrl}${API}?reload=true`);
       }
 
@@ -545,7 +576,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
          const { id } = (await createRes.json()) as { id: string };
 
          const stopRes = await fetch(
-            url(`/materializations/${id}?action=stop`),
+            url(`/materializations/${id}?action=cancel`),
             { method: "POST" },
          );
          expect(stopRes.status).toBe(200);

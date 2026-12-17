@@ -3,6 +3,7 @@
 
 import type { components } from "../../api";
 import { compareText } from "../../compare_text";
+import { indexPolicyOf } from "../index_note";
 import type {
    Entity,
    Given,
@@ -69,6 +70,9 @@ function toApiField(entity: Entity): ApiEntityField {
    };
    if (entity.field_data_type != null) field.dataType = entity.field_data_type;
    if (entity.description !== undefined) field.doc = entity.description;
+   if (entity.doc_inherited_from !== undefined) {
+      field.docInheritedFrom = entity.doc_inherited_from;
+   }
    const join = entity.join_source_metadata;
    if (join) {
       field.join = {
@@ -79,6 +83,7 @@ function toApiField(entity: Entity): ApiEntityField {
          ...(join.original_source_path != null && {
             sourcePath: join.original_source_path,
          }),
+         ...(join.relationship && { relationship: join.relationship }),
       };
    }
    if (entity.dim_index_fingerprint) {
@@ -87,6 +92,10 @@ function toApiField(entity: Entity): ApiEntityField {
          requiredFilterDimensions:
             entity.dim_index_fingerprint.required_filter_dimensions,
       };
+   }
+   if (field.kind === "dimension" || field.kind === "column") {
+      const indexPolicy = indexPolicyOf(entity.tags ?? []);
+      if (indexPolicy) field.indexPolicy = indexPolicy;
    }
    return field;
 }
@@ -165,9 +174,6 @@ function toApiSources(result: ModelCompileResult): ApiSourceEntities[] {
       switch (row.metadataType) {
          case "DOCS":
             if (row.metadata !== "") entry.doc = row.metadata;
-            break;
-         case "AGENT_HIDDEN":
-            entry.agentHidden = true;
             break;
          case "NOT_QUERYABLE":
             entry.queryable = false;

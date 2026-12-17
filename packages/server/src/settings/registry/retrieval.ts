@@ -12,7 +12,7 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
-   EGRESS_PRESETS,
+   EMBEDDING_BATCH_TIMEOUT_MS,
 } from "../../retrieval/defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
@@ -24,7 +24,6 @@ import { boolean, integer, number, oneOf, string, structured } from "../types";
  * since `provider` decides which other fields apply. So a leaf has no default
  * here where the block's validation supplies one (an `llm` block needs a
  * provider before its limits mean anything); its `defaultText` says what it is.
- * `indexing.maxEntities` does nothing since #1469 and gets no variable.
  */
 export const retrieval = [
    setting({
@@ -32,7 +31,7 @@ export const retrieval = [
       type: structured(),
       kind: "structured",
       description:
-         "Semantic retrieval: indexing limits, the LLM, the embedding provider and egress.",
+         "Semantic retrieval: indexing limits, the LLM, the embedding provider and value search.",
       aliases: { file: ["retrieval"] },
    }),
    setting({
@@ -73,14 +72,16 @@ export const retrieval = [
    setting({
       key: "retrieval.llm.timeoutMs",
       type: integer({ min: 1 }),
-      description: "Milliseconds one chat call may take.",
+      description:
+         "Milliseconds one chat call may take. A get_context judge attempt gets a fifth of it, at least 6 s and at most this.",
       defaultText: `\`${DEFAULT_LLM_TIMEOUT_MS}\` with a provider`,
       aliases: { file: ["retrieval.llm.timeoutMs"] },
    }),
    setting({
       key: "retrieval.llm.concurrency",
       type: integer({ min: 1 }),
-      description: "Chat calls in flight at once.",
+      description:
+         "Chat calls in flight at once, counted per `get_context` call and per index build: two running together each get this many.",
       defaultText: `\`${DEFAULT_LLM_CONCURRENCY}\` with a provider`,
       aliases: { file: ["retrieval.llm.concurrency"] },
    }),
@@ -96,7 +97,7 @@ export const retrieval = [
       key: "retrieval.llm.maxCallsPerRequest",
       type: integer({ min: 1 }),
       description:
-         "Most chat calls one get_context request may make; a request past it fails, naming this setting.",
+         "Most chat requests one get_context request may send; a judge call past it is not sent, and that source is served its top search matches, unchecked.",
       defaultText: `\`${DEFAULT_LLM_MAX_CALLS_PER_REQUEST}\` with a provider`,
       aliases: { file: ["retrieval.llm.maxCallsPerRequest"] },
    }),
@@ -105,7 +106,7 @@ export const retrieval = [
       type: oneOf(EMBEDDING_PROVIDER_NAMES),
       description:
          "Embedding provider; unset reads the OpenAI-compatible settings.",
-      notes: "Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` or `EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's.",
+      notes: "Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL`, `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` or `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's.",
       defaultText: "_unset_ (OpenAI-compatible)",
       aliases: { file: ["retrieval.embedding.provider"] },
    }),
@@ -138,13 +139,13 @@ export const retrieval = [
       aliases: { file: ["retrieval.embedding.documentPrefix"] },
    }),
    setting({
-      key: "retrieval.egress.preset",
-      type: oneOf(EGRESS_PRESETS),
-      default: "default",
+      key: "retrieval.embedding.timeoutMs",
+      type: integer({ min: 1 }),
       description:
-         "What may be sent to the LLM: default (names, doc text, schema context) or full (also code and dimension values).",
-      notes: "`default` sends entity names, doc text (`#(doc)`, `#\"`, and the database's descriptions on a connection with `dbmeta` on) and schema context. `full` also sends code and dimension values. Access predicates (`#(access_filter)`, `#(authorize)`) never leave, whatever this says.",
-      aliases: { file: ["retrieval.egress.preset"] },
+         "Milliseconds one bulk embedding request may take, in the package and connection-schema indexes; a search query's embedding keeps its 5 s limit.",
+      notes: "Per-attempt deadline of one bulk embedding request of up to 256 rows, for the package index and the connection-schema index. Raise it for a slow or shared embedding server, such as a local model on CPU. The connection-schema index embeds inside the first `search_database_schema` call for a schema (and again after a schema change or a restart), without retries, so a higher value also lets that call wait longer before it ranks lexically. A search query's embedding keeps its 5 s limit.",
+      // malloy-text: a number shown in the settings reference, never compiled
+      defaultText: `\`${EMBEDDING_BATCH_TIMEOUT_MS}\``,
    }),
    setting({
       key: "retrieval.dimensionValues.enabled",
@@ -157,6 +158,16 @@ export const retrieval = [
          // The block's parser took a JSON boolean only.
          today: { file: "json-boolean" },
       },
+   }),
+   setting({
+      key: "retrieval.dimensionValues.givens",
+      type: structured(),
+      kind: "structured",
+      description:
+         "Local development only: per package, givens passed to every value-index read, so a source that filters on one is indexed for the listed values only.",
+      notes: 'Local development only. An object of packages, each an object of givens, each one value or a list: `{ "<package>": { "REGION": ["West", "South"] } }`. Each `#(index)` dimension is read once per combination of the listed values (at most 50). A source whose model filters on a listed given is read with it, so its values come only from the matching rows; a source that does not use the given is read whole. A source gated by `column = $GIVEN`, or filtering on a given with no default, is skipped unless its given is listed here. Never published with a package, and hosted Credible never reads it. See "Narrowing the value index for local development" below.',
+      defaultText: "_unset_ (gated sources skipped)",
+      aliases: { file: ["retrieval.dimensionValues.givens"] },
    }),
    setting({
       key: "retrieval.embedding.apiKey",
@@ -216,8 +227,24 @@ export const retrieval = [
       default: false,
       description:
          "Let search_database_schema send a connection's table and column names to the embedding provider.",
-      notes: "Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See \"Semantic ranking for search_database_schema\" below.",
+      notes: "Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See \"Semantic ranking for search_database_schema\" below.",
       aliases: { env: ["EMBEDDING_INDEX_CONNECTION_SCHEMA"] },
+   }),
+   setting({
+      key: "retrieval.embedding.credentialFile",
+      type: string(),
+      description:
+         "JSON file holding the embedding key, base URL and extra headers, read again whenever it changes.",
+      notes: 'Path to a JSON file that holds the embedding provider\'s credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file\'s modification time, size and inode at each embedding call and reads it again when one changed, so a file replaced by an atomic rename is always seen. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below.',
+      defaultText: "_unset_",
+   }),
+   setting({
+      key: "retrieval.llm.credentialFile",
+      type: string(),
+      description:
+         "JSON file holding the retrieval LLM's key, base URL and extra headers, read again whenever it changes.",
+      notes: 'Path to a JSON file that holds the retrieval LLM\'s credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Its modification time, size and inode are checked at each chat call, and it is read again when one changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below.',
+      defaultText: "_unset_",
    }),
    setting({
       key: "retrieval.llm.apiKey",

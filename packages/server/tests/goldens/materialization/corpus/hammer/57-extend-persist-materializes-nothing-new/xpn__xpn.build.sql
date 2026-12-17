@@ -29,3 +29,34 @@ SELECT
 FROM public.xpn_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/xpn/xpn.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.xpn_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate:
+    total_amount is amount.sum()
+    num_orders is count()
+}
+
+                                    
+source: daily_with_avg is daily extend {
+  dimension: avg_order_value is total_amount / num_orders
+}
+
+-- ==== <hammer>/xpn/xpn.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'xpn.malloy'
+import { daily_with_avg__mat__base is daily_with_avg } from 'xpn.malloy'
+
+#@ persist name="daily_tbl"
+source: daily__mat is daily__mat__base
+
+#@ persist name="daily_with_avg_tbl"
+source: daily_with_avg__mat is daily_with_avg__mat__base

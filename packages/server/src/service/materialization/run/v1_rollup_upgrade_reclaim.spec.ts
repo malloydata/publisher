@@ -5,9 +5,9 @@
  * Upgrading straight to the release that retires the v1 cutover's switch
  * (6g) from one that ran it `off`: a v1 `#@ preaggregate` rollup that release
  * built as `__preagg__` is not this release's, so this release answers live
- * until its first build makes its rollup table, and the old table is
- * reclaimed by the general run reclaim (deleting the old run with its
- * tables), which replaced the cutover's own rebuild-and-GC spec.
+ * until its first build makes its rollup table. Deleting the old run is
+ * record-only: the old table is left for the operator to drop through the
+ * connection, and serving never reads it again.
  *
  * The old run cannot be built here (its builder is gone), so it is the
  * record that release left: a settled run whose manifest names the
@@ -51,7 +51,7 @@ source: orders is warehouse.sql("""
     (10, 'A'), (20, 'A'), (35, 'B')
   ) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -75,8 +75,6 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
       restoreSettings = installSettings({
          env: {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "false",
             // What an upgraded deployment may still set: no longer read.
             PUBLISHER_V1_SERVED_COPY: "off",
          },
@@ -183,7 +181,7 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
                [id]: {
                   sourceEntityId: id,
                   sourceName: OLD_TABLE,
-                  origin: "preaggregate",
+                  origin: "rollup",
                   physicalTableName: OLD_TABLE,
                   connectionName: "warehouse",
                },
@@ -192,12 +190,12 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
       });
    }
 
-   it("answers live until its first build, then from its own rollup table, and drops the old table with the old run", async () => {
+   it("answers live until its first build, then from its own rollup table, and deleting the old run leaves the old table", async () => {
       const before = await olderRelease();
       // Its manifest bound, as a restart or a host binds it: not this
       // release's table, so live.
       await env.rebindPackageFromStore("pa", async () => ({
-         colocated: splitManifestEntries(
+         database: splitManifestEntries(
             before.manifest!.entries as never,
             "the earlier release's run",
          ).tableNameManifest,
@@ -217,23 +215,10 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
       ).not.toContainEqual(expect.stringContaining("__preagg__"));
       expect(await ask()).toEqual({ rows: LIVE, servedBy: "rollup" });
 
-      await service.deleteMaterialization(ENV, "pa", before.id, {
-         dropTables: true,
-      });
-      expect(await tables()).not.toContain(OLD_TABLE);
+      // Record-only: the old table stays until the operator drops it.
+      await service.deleteMaterialization(ENV, "pa", before.id);
+      expect(await tables()).toContain(OLD_TABLE);
       expect(await tables()).toContain(rollup[0]);
       expect(await ask()).toEqual({ rows: LIVE, servedBy: "rollup" });
-   });
-
-   it("never drops the old table when another package has marked it since", async () => {
-      const before = await olderRelease();
-      await build();
-      await sql(
-         `COMMENT ON TABLE ${OLD_TABLE} IS '${ownedTableComment(`${ENV}/other`)}'`,
-      );
-      await service.deleteMaterialization(ENV, "pa", before.id, {
-         dropTables: true,
-      });
-      expect(await tables()).toContain(OLD_TABLE);
    });
 });

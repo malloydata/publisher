@@ -27,7 +27,13 @@ import {
    filterInnerType,
    isFilterType,
 } from "../given/filterValue";
+import {
+   encodeGivenList,
+   givenToParam,
+   listElementType,
+} from "../given/paramCodec";
 import type { DrillClause } from "./drillClauses";
+import { routeGroup } from "../../utils/annotationRoute";
 import type { RowsDimension, RowsTarget } from "./rowsTarget";
 
 /**
@@ -141,7 +147,7 @@ export function drillDestinations(field: DrillField | undefined): string[] {
    if (!field) return [];
    // `wasDimension` is only consulted when the field answers; see DrillField.
    if (field.wasDimension && !field.wasDimension()) return [];
-   const drill = field.tag?.tag("drill");
+   const drill = routeGroup(field.tag, "drill");
    if (!drill) return [];
    // Malloyyo accepts a lone destination unbracketed (`to=overview`) as well as
    // the list form. The server grows the same leniency in `readDrillTag`
@@ -182,7 +188,7 @@ export function drillGivenName(field: DrillField): string {
    // case before looking it up, so a tag naming `region` still finds a declared
    // `REGION`. That is a courtesy at the lookup, not a licence to re-spell the
    // name here: the value has to be set under the name the model declares.
-   return field.tag?.tag("drill")?.text("given") ?? field.name;
+   return routeGroup(field.tag, "drill")?.text("given") ?? field.name;
 }
 
 /** Where a `# drill` click wants to go, for the host to route however it routes. */
@@ -345,6 +351,18 @@ export function encodeDrillValue(
    rawValue: unknown,
    targetType: string | undefined,
 ): string | number | boolean | Date | undefined {
+   // A list-typed target holds one string in the list form, which the request
+   // splits (`paramCodec`, the list rule). So the clicked value is
+   // encoded as its element type would take it, then written as a list of one:
+   // passed through raw, a clicked `Ben & Jerry, Inc` would be sent as two.
+   const element = listElementType(targetType);
+   if (element !== undefined) {
+      const one = encodeDrillValue(rawValue, element);
+      const text = one === undefined ? undefined : givenToParam(one, element);
+      if (text === undefined) return undefined;
+      const encoded = encodeGivenList([text]);
+      return encoded === "" ? undefined : encoded;
+   }
    if (targetType !== undefined && !isFilterType(targetType)) {
       // Returned in the given's OWN type, not stringified. `givensToRequest`
       // converts only `Date`, so a string sent for a `number` or `boolean` given

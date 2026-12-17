@@ -22,11 +22,15 @@ import { parsePackageName } from "./identity";
 import type { FreshnessManifest } from "./materialization/domain/types";
 import { GeneratedFiles } from "./materialization/text/generated_files";
 import type { Package } from "./package";
+import { contractFor } from "../test_helpers/contract_fixture";
+import { installSettings } from "../test_helpers/settings_env";
+import { PackageLoadTimeoutError } from "../errors";
+import { packageLoadSignal } from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -46,7 +50,7 @@ describe("a rebind of the same manifest", () => {
       offThread.mock.results.filter(
          (r: { value: unknown }) => r.value !== undefined,
       ).length;
-   /** The colocated entry for `summary`, on `table`. */
+   /** The database entry for `summary`, on `table`. */
    let manifest: (table: string) => FreshnessManifest;
 
    beforeEach(async () => {
@@ -72,6 +76,10 @@ describe("a rebind of the same manifest", () => {
       manifest = (table) => ({
          [id!]: {
             tableName: table,
+            contract: contractFor([
+               { name: "a", type: "INTEGER" },
+               { name: "n", type: "BIGINT" },
+            ]),
             connectionName: "duckdb",
             schema: [
                { name: "a", type: "INTEGER" },
@@ -125,7 +133,7 @@ describe("a rebind of the same manifest", () => {
       expect(reloads.mock.calls.length).toBe(packageCompiles);
       expect(copyCount()).toBe(copyCompiles);
       expect(pkg.getModel("m.malloy")).toBe(model);
-      expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+      expect(pkg.materialization().binding.getBuildManifestEntries()).toEqual({
          [Object.keys(manifest("x"))[0]]: expect.objectContaining({
             tableName: expect.stringContaining("summary_a"),
          }),
@@ -143,6 +151,52 @@ describe("a rebind of the same manifest", () => {
       expect(pkg.getModel("m.malloy")!.servedCopySourceIDs()).toEqual(
          new Set([expect.stringContaining("summary@")]),
       );
+   });
+
+   it("bounds a rebind that compiles nothing by packageLoad.timeoutMs, from its start", async () => {
+      await pkg.reloadAllModels(manifest("summary_a"), { ifChanged: true });
+      const compiles = reloads.mock.calls.length;
+      // The same tables with other schemas: the bind moves, no compile runs,
+      // so no worker would start the load's clock.
+      const rebind = manifest("summary_a");
+      const [id] = Object.keys(rebind);
+      rebind[id] = {
+         ...rebind[id],
+         schema: [
+            { name: "a", type: "INTEGER" },
+            { name: "n", type: "INTEGER" },
+         ],
+      };
+      // A table read that stops only when the load is cancelled, as a
+      // statement the session broker cancels does.
+      const read = spyOn(
+         pkg.materialization().binding,
+         "readDatabaseColumns",
+      ).mockImplementation(
+         () =>
+            new Promise((_, reject) => {
+               const signal = packageLoadSignal();
+               signal?.addEventListener("abort", () => reject(signal.reason));
+            }),
+      );
+      const { restore } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "100" },
+      });
+      try {
+         const outcome = await Promise.race([
+            pkg.reloadAllModels(rebind, { ifChanged: true }).then(
+               () => "bound",
+               (error: unknown) => error,
+            ),
+            new Promise((r) => setTimeout(() => r("still running"), 2_000)),
+         ]);
+         expect(outcome).toBeInstanceOf(PackageLoadTimeoutError);
+         expect(read).toHaveBeenCalledTimes(1);
+         expect(reloads.mock.calls.length).toBe(compiles);
+      } finally {
+         restore();
+         read.mockRestore();
+      }
    });
 
    it("binds a host's manifest URI again with no recompile, unless a PATCH asks", async () => {
@@ -213,8 +267,10 @@ describe("a rebind of the same manifest", () => {
       await pkg.reloadAllModels({});
       seen = reloads.mock.calls.length;
       expect(await recompiled(manifest("summary_b"))).toBe(true);
-      // A colocated bind with no reload moves what is bound.
-      pkg.materialization().bind({ colocated: manifest("summary_a") });
+      // A database bind with no reload moves what is bound.
+      await pkg
+         .materialization()
+         .bindCompiled({ database: manifest("summary_a") });
       expect(await recompiled(manifest("summary_b"))).toBe(true);
    });
 
@@ -226,13 +282,13 @@ describe("a rebind of the same manifest", () => {
       // A connection edit marks the plan stale and queues its re-derivation:
       // a rebind meanwhile recompiles, as it did before.
       pkg.markBuildPlanStale(["duckdb"]);
-      expect(pkg.materialization().isBuildPlanStale()).toBe(true);
+      expect(pkg.materialization().plan.isStale()).toBe(true);
       expect(await again()).toBe(true);
       // Still stale: the reload just made read the stale plan too.
       expect(await again()).toBe(true);
       // Re-derived: the plan that reload read is replaced, so recompile.
       expect(await pkg.refreshBuildPlan()).toBe(true);
-      expect(pkg.materialization().isBuildPlanStale()).toBe(false);
+      expect(pkg.materialization().plan.isStale()).toBe(false);
       expect(await again()).toBe(true);
       expect(await again()).toBe(false);
    });
@@ -244,12 +300,10 @@ describe("a rebind of the same manifest", () => {
       // The edit is recorded; with the plan reported current and the same
       // object, only the edit itself tells the rebind to recompile.
       pkg.markBuildPlanStale(["duckdb"]);
-      const materialization = pkg.materialization() as unknown as {
-         isBuildPlanStale(): boolean;
-      };
-      const stale = spyOn(materialization, "isBuildPlanStale").mockReturnValue(
-         false,
-      );
+      const stale = spyOn(
+         pkg.materialization().plan,
+         "isStale",
+      ).mockReturnValue(false);
       try {
          expect(await again()).toBe(true);
          expect(await again()).toBe(false);

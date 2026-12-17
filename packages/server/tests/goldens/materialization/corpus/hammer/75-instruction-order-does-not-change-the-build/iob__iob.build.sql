@@ -37,3 +37,54 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM built.daily as base
+
+-- generated files
+
+-- ==== <hammer>/iob/iob.malloy
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.iob_orders')
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+                            
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/iob/iob.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'iob.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.iob_orders')
+
+                           
+source: daily is daily__mat
+
+                            
+source: rollup is daily -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/iob/iob.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'iob.malloy'
+
+#@ persist name="iob_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/iob/iob.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'iob.malloy.0.materialize-build.malloy'
+
+#@ persist name="iob_rollup"
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/iob/iob.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'iob.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'iob.malloy.1.materialize-level.malloy'

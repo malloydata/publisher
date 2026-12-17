@@ -178,9 +178,17 @@ export class ChatModelImpl implements ChatModel {
          // timeout or a network error. The cooldown is process-wide, so a 400,
          // a rejected key or a reply that is not usable JSON (one package's bad
          // prompt) must not stop every other package's LLM steps. A refused
-         // call must not extend its own cooldown either.
+         // call must not extend its own cooldown either. Nor may a call the
+         // caller ended through `req.signal` (its own deadline, a client
+         // cancel): that says nothing about the vendor, and get_context's
+         // per-attempt limits would otherwise stop every LLM step for a
+         // model that is only slow.
          if (error === refusal) throw error;
-         if (error instanceof HttpRequestError && error.retryable) {
+         if (
+            !req.signal?.aborted &&
+            error instanceof HttpRequestError &&
+            error.retryable
+         ) {
             this.cooldown.failure();
          }
          recordLlmCall(

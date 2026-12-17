@@ -1,0 +1,41 @@
+##! experimental { access_modifiers }
+source: users is duckdb.sql("SELECT 1 AS user_id, 2 AS org_id") extend { primary_key: user_id }
+source: orgs is duckdb.sql("SELECT 2 AS org_id") extend { primary_key: org_id }
+source: s is duckdb.sql("SELECT 1 AS user_id, 2 AS org_id, 3 AS a, 4 AS b") extend {
+  #(doc) "x"
+  join_one: users with user_id
+  #|(doc) long
+  text over two lines
+  |#
+  join_one: orgs with org_id
+  #(doc) "one dimension"
+  dimension: c is a
+  // a comment
+  #(classification) "pii"
+  # label="B"
+  dimension: d is b
+  #(doc) "two"
+  dimension: e is a, f is b
+  #|(doc) block
+  before a list
+  |#
+  measure: n is count(), m is sum(a)
+}
+source: every is duckdb.sql("SELECT 1 AS a, 2 AS b") include {
+  #(classification) "none"
+  public: *
+}
+source: sel is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  view: v is {
+    #(doc) every
+    select: *
+  }
+}
+query: q is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(doc) both
+  dimension: x is a, y is b
+} -> { group_by: x }
+source: qs is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(doc) pair
+  measure: n is count(), t is sum(a)
+} -> { aggregate: n }

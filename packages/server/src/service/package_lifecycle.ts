@@ -1,8 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractDeclarationFinding } from "../errors";
 import { logger } from "../logger";
 import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * The registration status a package reports through
@@ -25,13 +27,23 @@ export interface PackageInfo {
 export interface StaleCompileError {
    message: string;
    failedAt: string;
+   /** The `#(extract)` declaration findings the reload failed on, if any. */
+   extractFindings?: readonly ExtractDeclarationFinding[];
+   /**
+    * The reload only ran out of time (`package-load-timeout`), and no earlier
+    * reload refused the files: `/status` reports it, and a plan derived from
+    * the files still counts it stale, but builds are not refused for it
+    * (Environment.getBuildRefusingReloads).
+    */
+   timedOutOnly?: true;
 }
 
 /**
  * Where one package is in its life in an environment. Exactly one per name.
  *
  * - `configured`: registered from config or the database, not loaded here yet.
- *   It is listed, and the first listing or request loads it.
+ *   It is listed, not serving, and the first request loads it (listing never
+ *   loads).
  * - `loading`: a load, reload or reinstall holds the package lock and is
  *   building a copy. A reload keeps the previous copy resident meanwhile.
  * - `serving`: a load committed (or a version loaded); the package answers.
@@ -61,6 +73,10 @@ type RegisteredPhaseKind = Exclude<PackagePhaseKind, "failed">;
 interface PackageProblems {
    /** A load reached from a listing failed (what `listPackages` records). */
    loadError?: Recorded<string>;
+   /** The `#(extract)` declaration findings that load failed on, if any. */
+   loadExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
+   /** The `#(extract)` declaration findings a mount failed on, if any. */
+   mountExtractFindings?: Recorded<readonly ExtractDeclarationFinding[]>;
    /** The configured location never mounted, or a runtime add failed. */
    mountError?: Recorded<string>;
    /** The latest reload failed to compile; the last good model serves. */
@@ -106,8 +122,16 @@ export type PackageLifecycleEvent =
    | { type: "unregister" }
    /** Forget every recorded problem; the registration is unchanged. */
    | { type: "clearProblems" }
-   | { type: "recordLoadError"; message: string }
-   | { type: "recordMountError"; message: string };
+   | {
+        type: "recordLoadError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     }
+   | {
+        type: "recordMountError";
+        message: string;
+        extractFindings?: readonly ExtractDeclarationFinding[];
+     };
 
 type EventType = PackageLifecycleEvent["type"];
 
@@ -162,6 +186,7 @@ function isStrict(): boolean {
 export function setPackageLifecycleStrictForTesting(
    value: boolean | undefined,
 ): void {
+   assertTestSeam("setPackageLifecycleStrictForTesting");
    strict = value;
 }
 
@@ -237,6 +262,39 @@ export class PackageLifecycle {
          failures.set(name, message);
       }
       return failures;
+   }
+
+   /**
+    * The `#(extract)` declaration findings of each package whose reported
+    * failure (`failures()`) is a load that failed on them.
+    */
+   failureExtractFindings(): ReadonlyMap<
+      string,
+      readonly ExtractDeclarationFinding[]
+   > {
+      const out = new Map<string, readonly ExtractDeclarationFinding[]>();
+      for (const [name, entry] of this.entries) {
+         const { loadExtractFindings, mountError, mountExtractFindings } =
+            entry.problems;
+         // The reported failure's: a mount error's when there is one.
+         const findings =
+            mountError !== undefined
+               ? mountExtractFindings
+               : loadExtractFindings;
+         if (findings) out.set(name, findings.value);
+      }
+      return out;
+   }
+
+   /**
+    * Whether `failures()` holds `packageName`, without building it: a
+    * listing asks this once per package.
+    */
+   hasFailure(packageName: string): boolean {
+      const problems = this.entries.get(packageName)?.problems;
+      return (
+         problems?.loadError !== undefined || problems?.mountError !== undefined
+      );
    }
 
    /** Packages serving a model older than their files, and why. */
@@ -341,12 +399,28 @@ export class PackageLifecycle {
                next.problems.loadError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.loadExtractFindings = this.record(
+                  next.problems.loadExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.loadExtractFindings;
+            }
             break;
          case "recordMountError":
             next.problems.mountError = this.record(
                next.problems.mountError,
                event.message,
             );
+            if (event.extractFindings) {
+               next.problems.mountExtractFindings = this.record(
+                  next.problems.mountExtractFindings,
+                  event.extractFindings,
+               );
+            } else {
+               delete next.problems.mountExtractFindings;
+            }
             break;
       }
       if (next.problems.mountError === undefined) {
@@ -374,6 +448,7 @@ export class PackageLifecycle {
       if (entry?.problems.mountError === undefined) return;
       const problems = { ...entry.problems };
       delete problems.mountError;
+      delete problems.mountExtractFindings;
       this.store(packageName, { ...entry, problems });
    }
 
@@ -417,11 +492,22 @@ const STATUS_OF: Record<RegisteredPhaseKind, PackageStatus> = {
 };
 
 /**
+ * What a tracked load is of: one published version, a version publish (whose
+ * version is not known until its tree is read, so a version's entry learns it
+ * from the publish itself), or, when absent, the package as a whole.
+ */
+export type LoadScope = { versionId: string } | "publish";
+
+/**
  * Packages with a load, reinstall or recompile in progress, with when the
  * first began; what `Package.status.loading` reports. Synchronization, not
  * lifecycle state: a reload runs while the previous copy keeps serving, and a
  * version publish is tracked here without a `loading` phase. Reference-counted
  * so a nested operation stays marked until the outermost finishes.
+ *
+ * Each load also counts under its {@link LoadScope}, so a version's entry
+ * reports only its own loads and the package-wide ones
+ * ({@link sinceForVersion}): a publish of v3 never marks v1 loading.
  */
 export class PackageLoadTracker {
    private readonly loads = new Map<
@@ -435,13 +521,44 @@ export class PackageLoadTracker {
       }
    >();
 
+   /**
+    * Per package, the loads in flight by scope (a version id, or
+    * {@link PACKAGE_SCOPE} for a load of the whole package), with when the
+    * first began. A publish counts under neither.
+    */
+   private readonly scoped = new Map<
+      string,
+      Map<string, { count: number; since: number }>
+   >();
+
    /** When the in-flight load of `packageName` began, if one is running. */
    since(packageName: string): number | undefined {
       return this.loads.get(packageName)?.since;
    }
 
+   /**
+    * When the earliest load in flight that concerns this version began: a
+    * load of the version itself, or of the whole package. A publish is not
+    * one (its version is reported from the publish), nor is a load of
+    * another version.
+    */
+   sinceForVersion(packageName: string, versionId: string): number | undefined {
+      const scopes = this.scoped.get(packageName);
+      if (scopes === undefined) return undefined;
+      const own = scopes.get(versionKey(versionId))?.since;
+      const whole = scopes.get(PACKAGE_SCOPE)?.since;
+      if (own === undefined) return whole;
+      if (whole === undefined) return own;
+      return Math.min(own, whole);
+   }
+
    has(packageName: string): boolean {
       return this.loads.has(packageName);
+   }
+
+   /** How many packages are loading now. */
+   get size(): number {
+      return this.loads.size;
    }
 
    names(): IterableIterator<string> {
@@ -457,8 +574,52 @@ export class PackageLoadTracker {
       }
    }
 
-   /** Run `fn` with the package marked as loading. */
-   async track<T>(packageName: string, fn: () => Promise<T>): Promise<T> {
+   /** Run `fn` with the package (and its `scope`) marked as loading. */
+   async track<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+      scope?: LoadScope,
+   ): Promise<T> {
+      const scopeKey =
+         scope === "publish"
+            ? undefined
+            : scope === undefined
+              ? PACKAGE_SCOPE
+              : versionKey(scope.versionId);
+      if (scopeKey !== undefined) this.enterScope(packageName, scopeKey);
+      try {
+         return await this.trackPackage(packageName, fn);
+      } finally {
+         if (scopeKey !== undefined) this.leaveScope(packageName, scopeKey);
+      }
+   }
+
+   private enterScope(packageName: string, scopeKey: string): void {
+      const scopes = this.scoped.get(packageName) ?? new Map();
+      const entry = scopes.get(scopeKey);
+      scopes.set(scopeKey, {
+         count: (entry?.count ?? 0) + 1,
+         since: entry?.since ?? Date.now(),
+      });
+      this.scoped.set(packageName, scopes);
+   }
+
+   private leaveScope(packageName: string, scopeKey: string): void {
+      const scopes = this.scoped.get(packageName);
+      const entry = scopes?.get(scopeKey);
+      if (scopes === undefined || entry === undefined) return;
+      if (entry.count > 1) {
+         entry.count -= 1;
+         return;
+      }
+      scopes.delete(scopeKey);
+      if (scopes.size === 0) this.scoped.delete(packageName);
+   }
+
+   private async trackPackage<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
       const current = this.loads.get(packageName);
       let settle = current?.settle;
       const settled =
@@ -484,4 +645,11 @@ export class PackageLoadTracker {
          }
       }
    }
+}
+
+/** The scope key of a load of the whole package; a version's key starts `v:`. */
+const PACKAGE_SCOPE = "package";
+
+function versionKey(versionId: string): string {
+   return `v:${versionId}`;
 }

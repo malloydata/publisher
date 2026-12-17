@@ -8,19 +8,17 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A mixed-case or reserved-word `#@ persist name=` builds and serves, unquoted
+# A mixed-case or reserved-word `#(materialize) name=` builds and serves, unquoted
 
 Persist names are plain identifier paths, and Publisher quotes every segment for the
-target warehouse itself (`a-quoted-persist-name-is-refused`). So an author never needs
+target warehouse itself (`a-quoted-persist-name-is-refused-database`). So an author never needs
 to quote inside the name (the value itself is a quoted string, `name="OrdersDaily"`): a mixed-case name keeps its case, and a reserved word is a valid table name.
-One of each here, `OrdersDaily` on the `storage=` tier and `order` colocated in the
-source warehouse (their queries differ, so each is its own table). Each is asserted on the table actually written (by its exact,
+One of each here, `OrdersDaily` and `order`, both in the source warehouse (their
+queries differ, so each is its own table). Each is asserted on the table actually written (by its exact,
 quoted name) and on a stale answer after the source changes, which holds only if the
 serve side found that table.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pn_orders
 
@@ -36,13 +34,13 @@ serve side found that table.
 
 source: orders is orders_pg.table('public.pn_orders')
 
-#@ persist name="OrdersDaily" storage=lake
+#(materialize) name="OrdersDaily"
 source: mixed is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="order"
+#(materialize) name="order"
 source: reserved is orders -> {
   group_by: order_date
   aggregate: total is amount.sum(), n is count()
@@ -60,15 +58,15 @@ Expect:
 
 ## Publish pn
 
-expect binding: mixed -> lake
+expect binding: mixed -> orders_pg
 
-## Operator lake
+## SQL mixed-case table
 
-The `storage=` table is named `OrdersDaily`, case preserved: this quoted lookup fails
-if any path folded it.
+The table is named `OrdersDaily`, case preserved: this quoted lookup fails if any
+path folded it.
 
 ```sql
-SELECT count(*) AS n FROM lake."OrdersDaily";
+SELECT count(*) AS n FROM "OrdersDaily";
 ```
 
 Expect:
@@ -79,7 +77,7 @@ Expect:
 
 ## SQL reserved table
 
-The colocated table is the reserved word itself, in the source warehouse.
+The table is the reserved word itself.
 
 ```sql
 SELECT count(*) AS n FROM "order";
@@ -99,13 +97,13 @@ INSERT INTO pn_orders VALUES (3, '2026-01-01', 1000);
 
 ## Query mixed
 
-Stale (150) means the `storage=` table was read; 1150 would mean a live fallback.
+Stale (150) means the table was read; 1150 would mean a live fallback.
 
 ```malloy
 run: mixed -> { select: order_date, total }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -115,7 +113,7 @@ Expect:
 
 ## Query reserved
 
-Stale (150) means the colocated table `order` was read; 1150 would mean the serve side
+Stale (150) means the database table `order` was read; 1150 would mean the serve side
 never found it.
 
 ```malloy

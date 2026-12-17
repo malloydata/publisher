@@ -23,14 +23,14 @@ const QUERY =
 
 async function servedAndLive(raw: string) {
    const restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on" },
+      env: {},
    }).restore;
    await freshLoadPool();
    const loader = await loadFixture({
       ...DATA_FILES,
       "m.malloy": `##! experimental.persistence
 source: raw is ${raw}
-#@ persist name="fsc_high_value"
+#@ persist
 source: high_value is raw extend {
   where: amount >= 100
 }

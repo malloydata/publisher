@@ -25,7 +25,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "by_column__rollup__region_status__5f704d70@<pkg>/m.malloy.preaggregate.malloy": "rollup",
       "by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy": "rollup",
@@ -84,8 +83,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "gated_mat",
-          "storage": "lake"
+          "name": "gated_mat"
         },
         "sourceID": "gated_mat@<pkg>/m.malloy",
         "sourceName": "gated_mat",
@@ -180,8 +178,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "locked_mat",
-          "storage": "lake"
+          "name": "locked_mat"
         },
         "sourceID": "locked_mat@<pkg>/m.malloy",
         "sourceName": "locked_mat",
@@ -284,6 +281,7 @@
       },
       "by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy": {
         "baseDeclaredName": "by_lock",
+        "baseGateLocksOnly": true,
         "baseGateOwn": true,
         "baseGated": true,
         "baseSourceID": "by_lock@<pkg>/m.malloy",
@@ -422,7 +420,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "by_column__rollup__region_status__5f704d70",
-        "origin": "preaggregate",
+        "origin": "rollup",
         "preaggregate": {
           "baseSourceName": "by_column",
           "grainDimensions": [
@@ -456,7 +454,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "by_lock__rollup__status__eb4380b4",
-        "origin": "preaggregate",
+        "origin": "rollup",
         "preaggregate": {
           "baseSourceName": "by_lock",
           "grainDimensions": [
@@ -474,8 +472,7 @@
       },
       "gated_mat@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "gated_mat",
-          "storage": "lake"
+          "name": "gated_mat"
         },
         "columns": [
           {
@@ -520,7 +517,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "gated_mat",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -530,8 +527,7 @@
       },
       "locked_mat@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "locked_mat",
-          "storage": "lake"
+          "name": "locked_mat"
         },
         "columns": [
           {
@@ -576,7 +572,7 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "locked_mat",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

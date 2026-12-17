@@ -1,0 +1,230 @@
+{
+ "workflow": "261210152943_6f55a8",
+ "target": "feederwatch",
+ "base_version": "",
+ "seq": 19,
+ "last_task": "improve-quality",
+ "started_at": "2026-12-10T15:29:43+00:00",
+ "checks": {
+  "1": {
+   "role": "baseline",
+   "cand": null,
+   "verdict": "VALID",
+   "failed": [],
+   "a": [
+    "q-261210152943_6f55a8-1a"
+   ],
+   "b": [
+    "q-261210152943_6f55a8-1b"
+   ],
+   "sliced": false
+  },
+  "2": {
+   "role": "candidate",
+   "cand": 1,
+   "verdict": "VALID",
+   "failed": [],
+   "a": [
+    "q-261210152943_6f55a8-2a"
+   ],
+   "b": [
+    "q-261210152943_6f55a8-2b"
+   ],
+   "sliced": false
+  }
+ },
+ "candidates": {
+  "1": {
+   "id": "261210152943_6f55a8_c1",
+   "kind": "quality",
+   "last": "kept",
+   "targets": [
+    "feederwatch-states-count-2023",
+    "feederwatch-sites-with-cats-2023",
+    "feederwatch-woodpecker-share-2023",
+    "feederwatch-top-seasons-sites-2016",
+    "feederwatch-sites-all-time"
+   ],
+   "option": "",
+   "baseline": "q-261210152943_6f55a8-1a",
+   "base_labels": [
+    "q-261210152943_6f55a8-1a",
+    "q-261210152943_6f55a8-1b"
+   ],
+   "baseline_check": 1,
+   "base_candidate": "",
+   "base_commit": "421ed6772b75a058af19af3b26c0952cc2968cbd",
+   "branch": "q9-c1-species-level",
+   "base_tree": "08b5259f4f669bb0aa0f9e494866bfddb92f16c1",
+   "check": 2,
+   "selection": "all",
+   "rule_version": 2,
+   "rounds": 1,
+   "plan": {
+    "round": 1,
+    "baseline": [
+     "feederwatch-states-count-2023",
+     "feederwatch-sites-with-cats-2023",
+     "feederwatch-woodpecker-share-2023",
+     "feederwatch-top-seasons-sites-2016",
+     "feederwatch-sites-all-time"
+    ],
+    "candidate": [
+     "feederwatch-states-count-2023",
+     "feederwatch-sites-with-cats-2023",
+     "feederwatch-woodpecker-share-2023",
+     "feederwatch-top-seasons-sites-2016",
+     "feederwatch-sites-all-time"
+    ],
+    "done": {
+     "baseline": 3,
+     "candidate": 3
+    }
+   },
+   "cand_tree": "77e4fcf92c1afe149b93cdd50e16cf83a1b5e37f",
+   "served_by_r": true,
+   "serving": "candidate",
+   "reruns": {
+    "baseline": [
+     "q-261210152943_6f55a8-c1r1b1",
+     "q-261210152943_6f55a8-c1r1b2",
+     "q-261210152943_6f55a8-c1r1b3"
+    ],
+    "candidate": [
+     "q-261210152943_6f55a8-c1r1c1",
+     "q-261210152943_6f55a8-c1r1c2",
+     "q-261210152943_6f55a8-c1r1c3"
+    ]
+   }
+  }
+ },
+ "check_n": 2,
+ "replay_n": 0,
+ "option_n": 0,
+ "known": {
+  "261209065848_68f517_c1": {
+   "baseline": "q-261209065848_68f517-1a",
+   "target": "feederwatch",
+   "last": "key_read",
+   "kind": "quality"
+  },
+  "261209072412_6222e8_c1": {
+   "baseline": "q-261209072412_6222e8-1a",
+   "target": "feederwatch",
+   "last": "rejected",
+   "kind": "quality"
+  },
+  "261209092236_adcc6e_c1": {
+   "baseline": "l-261209092146_b6a14e-1",
+   "target": "feederwatch",
+   "last": "predicted",
+   "kind": "latency"
+  },
+  "261209190903_915bf2_c1": {
+   "baseline": "l-261209092146_b6a14e-1",
+   "target": "feederwatch",
+   "last": "confirmed",
+   "kind": "latency"
+  },
+  "261209191328_67b9e8_c1": {
+   "baseline": "q-261209191328_67b9e8-1a",
+   "target": "feederwatch",
+   "last": "rejected",
+   "kind": "quality"
+  },
+  "261209191328_67b9e8_c2": {
+   "baseline": "q-261209191328_67b9e8-1a",
+   "target": "feederwatch",
+   "last": "kept",
+   "kind": "quality"
+  },
+  "261210031227_f3f821_c1": {
+   "baseline": "q-261210031227_f3f821-1a",
+   "target": "feederwatch",
+   "last": "key_read",
+   "kind": "quality"
+  },
+  "261210043503_e181a8_c1": {
+   "baseline": "q-261210043503_e181a8-1a",
+   "target": "feederwatch",
+   "last": "key_read",
+   "kind": "quality"
+  },
+  "261210054637_6875a5_c1": {
+   "baseline": "q-261210054637_6875a5-1a",
+   "target": "feederwatch",
+   "last": "kept",
+   "kind": "quality"
+  }
+ },
+ "workflow_row": {
+  "workflow_run_id": "261210152943_6f55a8",
+  "target": "feederwatch",
+  "origin": "local",
+  "started_at": "2026-12-10T15:29:43+00:00",
+  "base_version": "",
+  "request": "",
+  "agents_version": "",
+  "harness_commit": "751fbf0c38ee4c5f353cbe667a6013f16a26852e",
+  "harness_dirty": false,
+  "caveat": null
+ },
+ "step": null,
+ "audit_marks": [
+  {
+   "mark": "ka-e3bcb8cf8ab0",
+   "at": "2026-12-10T15:29:43+00:00"
+  }
+ ],
+ "repaired": [
+  "feederwatch-states-count-2023",
+  "feederwatch-woodpecker-share-2023"
+ ],
+ "repair_n": 2,
+ "repair_rows": 2,
+ "rejudged": {},
+ "repairs": [
+  {
+   "qid": "feederwatch-states-count-2023",
+   "changed": "key",
+   "reason": "James, who knows the data, approved this in chat on 2026-12-10. The old key, 65, counted every distinct state code on valid 2023-24 rows. Two of those 65 are not states or provinces: XX- (location unknown) and PM- (Saint Pierre and Miquelon). A state or province count counts only US and Canadian codes: 51 US-* and 12 CA-*, 63 in all. Derived on the truth model two ways (direct filter, and per-prefix counts added) and by an independent agent that saw only the question, that definition and the raw tables: all 63. The rubric now says what counts and why.",
+   "at": "2026-12-10T15:31:15+00:00",
+   "base_before": 0,
+   "base_after": 0,
+   "base_runs": 0
+  },
+  {
+   "qid": "feederwatch-woodpecker-share-2023",
+   "changed": "key",
+   "reason": "James, who knows the data, approved this in chat on 2026-12-10. The old key said the question was unanswerable because the model has no family field. But woodpeckers are one family that the scientific name settles: the genus (the first word of scientific_name) is Melanerpes, Sphyrapicus, Picoides, Dryobates, Dryocopus or Colaptes, or the name is Picidae sp. On valid 2023-24 rows that is 500,116 of 8,739,298 birds, about 5.7%. The rule takes in slash entries, hybrids and sp. entries; the between-species ones have no valid 2023-24 counts, so the total is the same. Derived on the truth model two ways and by an independent agent that saw only the question, that definition and the raw tables: all agree. Every other bird-family question stays unanswerable.",
+   "at": "2026-12-10T15:31:21+00:00",
+   "base_before": 0,
+   "base_after": 0,
+   "base_runs": 0
+  }
+ ],
+ "pending": null,
+ "last_quality_run": "q-261210152943_6f55a8-c1r1b3",
+ "sets_seen": [
+  "b4cfd4e7196b58408b8b62d243b2c883231eb4d4c0546bb47647c29b2b08264a"
+ ],
+ "baseline_check": 2,
+ "origin": {
+  "check": 1,
+  "a": [
+   "q-261210152943_6f55a8-1a"
+  ],
+  "b": [
+   "q-261210152943_6f55a8-1b"
+  ]
+ },
+ "key_audit_skipped": null,
+ "base_labels": [
+  "q-261210152943_6f55a8-2a",
+  "q-261210152943_6f55a8-2b",
+  "q-261210152943_6f55a8-c1r1c1",
+  "q-261210152943_6f55a8-c1r1c2",
+  "q-261210152943_6f55a8-c1r1c3"
+ ],
+ "base_candidate": "261210152943_6f55a8_c1"
+}

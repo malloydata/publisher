@@ -5,8 +5,7 @@
  * The reach of a source: the source itself and every source it reaches by
  * declared joins, up to a depth, with the fewest hops it takes and every path
  * that gets there. A field is "in reach" of a source when its owning source
- * is, which is what lets the connect stage ask "can one query from here use
- * both the measure and the date the caller named".
+ * is: one query from that source can use it through the join path.
  *
  * Joins only. The sources a source extends (and is extended by) are not in its
  * reach; that is deliberate. An extension already
@@ -65,26 +64,4 @@ export function reachOf(
       });
    }
    return out;
-}
-
-/**
- * Memoized reach for every source a request touches. The connect stage asks
- * for the reach of every source in the catalog once per request.
- */
-export class ReachCache {
-   private readonly cache = new Map<string, Map<string, ReachEntry>>();
-
-   constructor(
-      private readonly joins: ReadonlyMap<string, readonly JoinHop[]>,
-      private readonly depth: number,
-   ) {}
-
-   of(source: string): Map<string, ReachEntry> {
-      let r = this.cache.get(source);
-      if (!r) {
-         r = reachOf(this.joins, source, this.depth);
-         this.cache.set(source, r);
-      }
-      return r;
-   }
 }

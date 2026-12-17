@@ -117,21 +117,21 @@ WHERE base."created_at">=((LOCALTIMESTAMP - INTERVAL (30) day))
 import "raw.malloy"
 
 // Lower bound: rows newer than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: recent is orders_raw extend {
   where: created_at >= now - 30 days
   measure: n is count()
 }
 
 // Upper bound: rows older than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: older is orders_raw extend {
   where: created_at < now - 30 days
   measure: n is count()
 }
 
 // Two-sided.
-#(materialize) storage="lake"
+#(materialize)
 source: between is orders_raw extend {
   where: true
   measure: n is count()
@@ -142,7 +142,7 @@ source: older_base is orders_raw extend {
 }
 
 // Inherited from a base.
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend {
   measure: n is count()
 }
@@ -151,21 +151,21 @@ source: older_inherited is older_base extend {
 import "raw.malloy"
 
 // Lower bound: rows newer than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: recent is orders_raw extend {
   where: created_at >= now - 30 days
   measure: n is count()
 }
 
 // Upper bound: rows older than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: older is orders_raw extend {
   where: true
   measure: n is count()
 }
 
 // Two-sided.
-#(materialize) storage="lake"
+#(materialize)
 source: between is orders_raw extend {
   where: created_at >= now - 60 days and created_at < now - 30 days
   measure: n is count()
@@ -176,7 +176,7 @@ source: older_base is orders_raw extend {
 }
 
 // Inherited from a base.
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend {
   measure: n is count()
 }
@@ -185,21 +185,21 @@ source: older_inherited is older_base extend {
 import "raw.malloy"
 
 // Lower bound: rows newer than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: recent is orders_raw extend {
   where: created_at >= now - 30 days
   measure: n is count()
 }
 
 // Upper bound: rows older than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: older is orders_raw extend {
   where: created_at < now - 30 days
   measure: n is count()
 }
 
 // Two-sided.
-#(materialize) storage="lake"
+#(materialize)
 source: between is orders_raw extend {
   where: created_at >= now - 60 days and created_at < now - 30 days
   measure: n is count()
@@ -210,7 +210,7 @@ source: older_base is orders_raw extend {
 }
 
 // Inherited from a base.
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend {
   measure: n is count()
 }
@@ -222,7 +222,7 @@ import { older__mat__base is older } from 'm.malloy.1.materialize-build.malloy'
 import { older_inherited__mat__base is older_inherited } from 'm.malloy.2.materialize-build.malloy'
 import { recent__mat__base is recent } from 'm.malloy'
 
-#@ persist name="between" storage="lake"
+#@ persist name="between"
 source: between__mat is between__mat__base -> {
   where: created_at >= now - 60 days
   select:
@@ -237,7 +237,7 @@ source: between__mat is between__mat__base -> {
     order
 }
 
-#@ persist name="older" storage="lake"
+#@ persist name="older"
 source: older__mat is older__mat__base -> {
   select:
     id,
@@ -251,7 +251,7 @@ source: older__mat is older__mat__base -> {
     order
 }
 
-#@ persist name="older_inherited" storage="lake"
+#@ persist name="older_inherited"
 source: older_inherited__mat is older_inherited__mat__base -> {
   select:
     id,
@@ -265,7 +265,7 @@ source: older_inherited__mat is older_inherited__mat__base -> {
     order
 }
 
-#@ persist name="recent" storage="lake"
+#@ persist name="recent"
 source: recent__mat is recent__mat__base -> {
   select:
     id,

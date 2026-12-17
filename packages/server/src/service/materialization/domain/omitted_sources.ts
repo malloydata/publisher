@@ -15,6 +15,7 @@
  * Pure.
  */
 
+import { mkSourceID } from "../../source_identity";
 import { components } from "../../../api";
 
 type OmittedSource = components["schemas"]["OmittedSource"];
@@ -32,16 +33,32 @@ export type Omission = OmittedSource | OmittedFile;
  * client must accept a code it does not know; this union only keeps the
  * server's own spelling consistent.
  */
-export type OmittedSourceReason =
-   | "unkeyable"
-   | "eligibility_check_failed"
-   | "projection_failed"
-   | "rollup_companion_failed"
-   | "rollup_companion_blanking_failed"
-   | "materialize_companion_failed"
-   | "persisted_view_companion_failed"
-   | "v1_build_companion_failed"
-   | "persist_annotation_unparseable";
+export const OMITTED_SOURCE_REASONS = [
+   "unkeyable",
+   "eligibility_check_failed",
+   "projection_failed",
+   "rollup_companion_failed",
+   "rollup_companion_blanking_failed",
+   "materialize_companion_failed",
+   "persisted_view_companion_failed",
+   // No content address: a source on another connection compiles to it.
+   "address_shared_across_connections",
+   // No content address: it reads a source left out for that.
+   "upstream_address_shared_across_connections",
+   // No content address yet: this server's session broker turned away the
+   // catalog read of a table it reads (or its upstream's), which has no
+   // earlier reading. A check that could not finish, never a refusal: a
+   // re-check reads it again.
+   "upstream_check_incomplete",
+] as const;
+
+/**
+ * The omission a source gets, in place of an `upstream_unread` refusal,
+ * when every table it could not read was turned away by this server's own
+ * session broker: the check did not finish, so nothing is refused.
+ */
+export const UPSTREAM_CHECK_INCOMPLETE = "upstream_check_incomplete";
+export type OmittedSourceReason = (typeof OMITTED_SOURCE_REASONS)[number];
 
 /**
  * One entry per source a failed companion file would have planned
@@ -56,7 +73,10 @@ export function omittedFromFile(
    reason: OmittedSourceReason,
 ): Omission[] {
    if (names === undefined) return [{ file: fileURL, reason }];
-   return names.map((name) => ({ sourceID: `${name}@${fileURL}`, reason }));
+   return names.map((name) => ({
+      sourceID: mkSourceID(name, fileURL),
+      reason,
+   }));
 }
 
 /** One entry per sourceID, each with `reason`. */

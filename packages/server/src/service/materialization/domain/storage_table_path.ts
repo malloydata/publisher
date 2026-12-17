@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Where a stored table lives in a storage destination: the destination's
+ * Where an extract's table lives in a storage destination: the destination's
  * schema and the table's unquoted path in it.
  *
- * Read by the `storage=` build, the reclaimer and every serving leg that
- * reads a stored table, so a table is named the same way when it is written,
- * read and dropped. A physical name that already carries a schema is kept as
+ * Read by the extract build, the extract binding and the reclaimer, so a
+ * table is named the same way when it is written, read and dropped. A physical name that already carries a schema is kept as
  * the author wrote it.
  *
  * Pure.
@@ -62,13 +61,9 @@ export function storageTablePath(
 }
 
 /**
- * Whether two table names that differ only by case name one table: in a
- * `storage=` destination (DuckDB), or on a connection whose dialect folds
- * (its `foldsTableNameCase` capability).
+ * Whether two table names that differ only by case name one table: on a
+ * connection whose dialect folds (its `foldsTableNameCase` capability).
  */
-export function tableNamesFoldCase(
-   dialect: string | undefined,
-   inStorage: boolean,
-): boolean {
-   return inStorage || capabilitiesOf(dialect).foldsTableNameCase;
+export function tableNamesFoldCase(dialect: string | undefined): boolean {
+   return capabilitiesOf(dialect).foldsTableNameCase;
 }

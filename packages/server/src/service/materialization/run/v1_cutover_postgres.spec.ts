@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -27,7 +27,7 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
 
 /**
  * The v1 cutover on a real Postgres (the R4 subset the
- * fixture cannot reach, and G7): v1 colocated `#@ persist` tables, one of them
+ * fixture cannot reach, and G7): v1 database `#@ persist` tables, one of them
  * incremental, built through real builds and
  * answered from the served copy equal to live, before and after a delta. Date
  * truncations stored by Postgres as timestamps exercise G5's read cast there.
@@ -139,7 +139,7 @@ function sortRows(rows: Row[]): string {
 
 for (const flag of [true, false])
    describe.skipIf(!POSTGRES_URL)(
-      `v1 colocated #@ persist on Postgres under the cutover (${flag ? "flagged" : "unflagged"} file)`,
+      `v1 database #@ persist on Postgres under the cutover (${flag ? "flagged" : "unflagged"} file)`,
       () => {
          let root: string;
          let envPath: string;
@@ -224,7 +224,6 @@ for (const flag of [true, false])
             restore = installSettings({
                env: {
                   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-                  PUBLISHER_MATERIALIZE: "true",
                },
             }).restore;
             await __setPackageLoadPoolForTests(null);
@@ -249,24 +248,9 @@ for (const flag of [true, false])
                      recursive: true,
                   });
                },
-               ensurePackageRecord: async (packageName, description) => {
-                  if (await repo.getPackageByName(ENV_ID, packageName))
-                     return false;
-                  await repo.createPackage({
-                     environmentId: ENV_ID,
-                     name: packageName,
-                     description,
-                     manifestPath: "",
-                  });
-                  return true;
-               },
-               removePackageRecord: async (packageName) => {
-                  const row = await repo.getPackageByName(ENV_ID, packageName);
-                  if (row) await repo.deletePackage(row.id);
-               },
             });
-            env.setStorageBindingResolver(
-               storageBindingResolverFor(repo, ENV_ID),
+            env.setRunStoreBindingResolver(
+               runStoreBindingResolverFor(repo, ENV_ID),
             );
             service = serviceOverEnvironment(
                () => repo,

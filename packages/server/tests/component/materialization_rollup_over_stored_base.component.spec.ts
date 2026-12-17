@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A colocated rollup over a colocated `#@ persist` base builds from the
+ * A database rollup over a database `#@ persist` base builds from the
  * base's stored table when the run holds it, rather than from the warehouse,
  * and stores the same rows. End to end through a real Environment and
  * MaterializationService on DuckDB:
@@ -12,9 +12,11 @@
  *    built from the warehouse (its planned SQL), which equal live's answer;
  *  - built in a run that rebuilds only the rollup, it reads the base's table
  *    carried from the run before;
- *  - with no base table in the run, it builds from the warehouse as planned;
- *  - a rollup in a `storage=` destination, or over a base that is not
- *    persisted, is never offered the base's table.
+ *  - a run of the rollup alone builds its base first and reads that table;
+ *  - a host's reference to the base that names a storage destination is
+ *    refused at create, never built from the warehouse;
+ *  - a rollup over a base that is not persisted is never offered the base's
+ *    table.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
@@ -31,6 +33,9 @@ import type {
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
+import { logger } from "../../src/logger";
+import { resetInstrumentsForTesting } from "../../src/telemetry";
+import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -55,7 +60,7 @@ const RAW = `duckdb.sql("""
 """)`;
 
 function modelOf(
-   rollupLine = '#@ preaggregate grain="cat"',
+   rollupLine = '#(rollup) grain=["cat"]',
    persistLine = "#@ persist",
 ): string {
    return `##! experimental.persistence
@@ -75,7 +80,7 @@ source: daily is raw -> {
 }
 
 source: plain is raw extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: plain_total is amt.sum()
 }
 `;
@@ -98,7 +103,7 @@ type Entry = {
    origin?: string;
 };
 
-describe("a colocated rollup over a colocated #@ persist base", () => {
+describe("a database rollup over a database #@ persist base", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -114,6 +119,8 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
          { "m.malloy": model },
          { manifest: { name: PKG, description: "fixture" } },
       );
+      // A storage destination the host's references may name (the
+      // wrong-tier test); nothing here builds into it.
       env = await Environment.create(ENV, envPath, []);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
@@ -181,6 +188,19 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
       }
    }
 
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, { sourceName?: string; dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
+   }
+
    function entries(m: Materialization): Entry[] {
       return Object.values(
          (m.manifest as { entries: Record<string, Entry> }).entries,
@@ -189,7 +209,7 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
    const rollupOf = (m: Materialization, base: string) => {
       const hit = entries(m).find(
          (e) =>
-            e.origin === "preaggregate" &&
+            e.origin === "rollup" &&
             e.sourceName.startsWith(`${base}__rollup__`),
       );
       if (!hit) throw new Error(`no rollup of ${base}`);
@@ -248,6 +268,58 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
       };
    }
 
+   /** A query's rows, each value as a string (never through a double), and which table answered. */
+   async function exactAnswer(query: string) {
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
+      return {
+         rows: (result.compactResult as Record<string, unknown>[]).map((r) =>
+            Object.fromEntries(
+               Object.entries(r).map(([k, v]) => [k, String(v)]),
+            ),
+         ),
+         servedBy: result.path?.servedBy?.kind ?? "live",
+      };
+   }
+
+   /**
+    * The rollup `m` built answers `daily` by `sub` equal to live (the same
+    * sums over `raw`, which nothing stores). Then the rollup's table and the
+    * base's are tampered, each with its own suffix, so an answer read from the
+    * base's table, or live, is told apart from one read from the rollup's.
+    */
+   async function expectBySubFromRollup(m: Materialization): Promise<void> {
+      const bySub =
+         "run: daily -> { group_by: sub; aggregate: grand; order_by: sub }";
+      const live = await exactAnswer(
+         "run: raw -> { group_by: sub; aggregate: grand is amt.sum(); order_by: sub }",
+      );
+      expect(live.servedBy).toBe("live");
+      const served = await exactAnswer(bySub);
+      expect(served.servedBy).toBe("rollup");
+      expect(served.rows).toEqual(live.rows);
+      const base = entries(m).find((e) => e.sourceName === "daily")!;
+      for (const [table, tag] of [
+         [rollupOf(m, "daily").physicalTableName, "_rollup"],
+         [base.physicalTableName, "_base"],
+      ]) {
+         await (
+            await connection()
+         ).runSQL(`UPDATE ${table} SET sub = sub || '${tag}'`);
+      }
+      const tampered = await exactAnswer(bySub);
+      expect(tampered.servedBy).toBe("rollup");
+      expect(tampered.rows).toEqual(
+         live.rows.map((r) => ({ ...r, sub: `${r.sub}_rollup` })),
+      );
+   }
+
    it("builds from the base's table in the run that builds the base, storing the warehouse build's rows", async () => {
       await setUp();
       const live = await answer(ROLLUP_QUERY);
@@ -277,6 +349,34 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
       expect(served.rows).toEqual(live.rows);
    });
 
+   it("binds an auto-run's database tables, and declines none of them as a storage table", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      const warn = spyOn(logger, "warn");
+      try {
+         await setUp();
+         const m = await build();
+         expect(m.status).toBe("MANIFEST_FILE_READY");
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).includes("in a storage destination"),
+            ),
+         ).toEqual([]);
+         expect(
+            await harness.collectCounter("publisher_served_copy_bind_total", {
+               scope: "source",
+               outcome: "declined",
+               reason: "missing_table",
+            }),
+         ).toBe(0);
+         expect((await answer(ROLLUP_QUERY)).servedBy).toBe("rollup");
+      } finally {
+         warn.mockRestore();
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
    it("reads the base's table carried from an earlier run when only the rollup is rebuilt", async () => {
       await setUp();
       const first = await build();
@@ -285,7 +385,7 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
       // Another rollup at a new grain: the base is unchanged and carried.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
-         modelOf('#@ preaggregate grain="sub"'),
+         modelOf('#(rollup) grain=["sub"]'),
       );
       await env.getPackage(parsePackageName(PKG), true);
       statements.length = 0;
@@ -311,19 +411,21 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
       ]);
    });
 
-   it("builds from the warehouse when the run holds no table of the base", async () => {
+   it("builds the base first when a run names only the rollup, and reads its table", async () => {
       await setUp();
       const pkg = await env.getPackage(parsePackageName(PKG), false);
       const rollupName = Object.values(pkg.getBuildPlan()!.sources).find(
-         (s) => s.origin === "preaggregate" && s.name.startsWith("daily__"),
+         (s) => s.origin === "rollup" && s.name.startsWith("daily__"),
       )!.name;
       const m = await build({ sourceNames: [rollupName] });
       expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
       const rollup = rollupOf(m, "daily");
-      expect(entries(m).map((e) => e.sourceName)).toEqual([rollup.sourceName]);
-      // It read the raw rows, and says so: no `upstreamReuse`.
-      expect(rollup.upstreamReuse).toBeUndefined();
-      expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
+      const base = entries(m).find((e) => e.sourceName === "daily")!;
+      expect(base).toBeDefined();
+      expect(rollup.upstreamReuse).toBe("reused");
+      expect(createdBy(rollup.physicalTableName)).toContain(
+         base.physicalTableName,
+      );
       const served = await answer(ROLLUP_QUERY);
       expect(served.servedBy).toBe("rollup");
    });
@@ -350,73 +452,65 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
             dataAsOf?: string;
          };
 
-      it("builds a windowed rollup from the warehouse over a carried base of unknown age, and serves it", async () => {
-         await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="1h"'),
-         );
+      it("rebuilds a carried base of unknown age for a windowed rollup, builds the rollup from it, and serves it", async () => {
+         await setUp(modelOf('#(rollup) grain=["cat"] freshness.window="1h"'));
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
-         // The base declares nothing, so its carried entry has no anchor.
-         expect(entryOf(first, "daily").dataAsOf).toBeUndefined();
-         await regrain('#@ preaggregate grain="sub" freshness.window="1h"');
+         // An entry an earlier release committed carries no anchor.
+         expect(entryOf(first, "daily").dataAsOf).toBeDefined();
+         await withoutAnchor(first, "daily");
+         await regrain('#(rollup) grain=["sub"] freshness.window="1h"');
          const started = Date.now();
          const second = await build();
-         expect(second.metadata).toMatchObject({ sourcesReused: 2 });
+         // The rollup's edge to its base: a table of unknown age is rebuilt,
+         // not carried, and the rollup reads the rebuilt table.
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
          };
-         expect(rollup.upstreamReuse).toBeUndefined();
-         expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
+         expect(rollup.upstreamReuse).toBe("reused");
+         expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
          expect(Date.parse(rollup.dataAsOf!)).toBeGreaterThanOrEqual(
             started - 1000,
          );
-         const served = await answer(
-            "run: daily -> { group_by: sub; aggregate: grand; order_by: sub }",
-         );
-         expect(served.servedBy).toBe("rollup");
+         await expectBySubFromRollup(second);
       });
 
-      it("builds a rollup whose window is narrower than its carried base's age from the warehouse, so it is served fresh rather than stale on arrival", async () => {
+      it("rebuilds a carried base older than a rollup's narrower window, and builds the rollup from it, so it is served fresh rather than stale on arrival", async () => {
          const base = '#@ persist freshness.window="1h"';
          await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="2s"', base),
+            modelOf('#(rollup) grain=["cat"] freshness.window="8s"', base),
          );
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
-         await until(baseAnchor, 2500);
-         await regrain(
-            '#@ preaggregate grain="sub" freshness.window="2s"',
-            base,
-         );
+         // The window is wide enough that the rebuilt rollup is still fresh
+         // when it is queried on a loaded runner; the wait outlasts it.
+         await until(baseAnchor, 8500);
+         await regrain('#(rollup) grain=["sub"] freshness.window="8s"', base);
          const started = Date.now();
          const second = await build();
-         // The base is inside its own window, so it is carried.
-         expect(entryOf(second, "daily").dataAsOf).toBe(baseAnchor);
+         // Past the rollup's window, so rebuilt for it.
+         expect(
+            Date.parse(entryOf(second, "daily").dataAsOf!),
+         ).toBeGreaterThanOrEqual(started - 1000);
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
          };
-         expect(rollup.upstreamReuse).toBeUndefined();
-         expect(createdBy(rollup.physicalTableName)).toContain(RAW_MARK);
+         expect(rollup.upstreamReuse).toBe("reused");
+         expect(createdBy(rollup.physicalTableName)).not.toContain(RAW_MARK);
          expect(Date.parse(rollup.dataAsOf!)).toBeGreaterThanOrEqual(
             started - 1000,
          );
-         const served = await answer(
-            "run: daily -> { group_by: sub; aggregate: grand; order_by: sub }",
-         );
-         expect(served.servedBy).toBe("rollup");
+         await expectBySubFromRollup(second);
       });
 
       it("builds a windowed rollup from a carried base inside its window, anchored at the base", async () => {
          const base = '#@ persist freshness.window="1h"';
          await setUp(
-            modelOf('#@ preaggregate grain="cat" freshness.window="1h"', base),
+            modelOf('#(rollup) grain=["cat"] freshness.window="1h"', base),
          );
          const first = await build();
          const baseAnchor = entryOf(first, "daily").dataAsOf!;
-         await regrain(
-            '#@ preaggregate grain="sub" freshness.window="1h"',
-            base,
-         );
+         await regrain('#(rollup) grain=["sub"] freshness.window="1h"', base);
          const second = await build();
          const rollup = rollupOf(second, "daily") as Entry & {
             dataAsOf?: string;
@@ -426,19 +520,22 @@ describe("a colocated rollup over a colocated #@ persist base", () => {
          expect(rollup.dataAsOf).toBe(baseAnchor);
       });
 
-      it("rebuilds a carried upstream of unknown age that a rebuilt windowed #@ persist reads, so its anchor is true", async () => {
+      // `summed`, a `#(materialize)` extension, builds over `daily`'s table.
+      it("rebuilds a carried upstream of unknown age that a rebuilt windowed #(materialize) extension reads, so its anchor is true", async () => {
          const chained = (where: string) => `##! experimental.persistence
 source: raw is ${RAW}
 
 #@ persist
 source: daily is raw -> { group_by: cat, sub; aggregate: total is amt.sum() }
 
-#@ persist freshness.window="1h"
-source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.sum() }
+#(materialize) freshness.window="1h"
+source: summed is daily extend { ${where}dimension: big is total > 5 }
 `;
          await setUp(chained(""));
          const first = await build();
          expect(first.metadata).toMatchObject({ sourcesBuilt: 2 });
+         // An entry an earlier release committed carries no anchor.
+         await withoutAnchor(first, "daily");
          fs.writeFileSync(
             path.join(envPath, PKG, "m.malloy"),
             chained("where: cat != 'zz'; "),
@@ -459,7 +556,7 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       });
    });
 
-   it("builds from the warehouse on a host's run whose reference to the base is at another tier", async () => {
+   it("reads a host's reference to the base, and refuses one that names a storage destination at create", async () => {
       await setUp();
       const first = await build();
       const base = entries(first).find((e) => e.sourceName === "daily")!;
@@ -492,22 +589,21 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       expect(createdBy(read.physicalTableName)).toContain(
          base.physicalTableName,
       );
-      // At another tier, it is not: the rollup reads the warehouse.
+      // One naming a storage destination names no table a run reads: the
+      // run is refused at create, never built from the warehouse.
       statements.length = 0;
-      const moved = await host({ storageDestinationName: "lake" });
-      expect([moved.status, moved.error]).toEqual([
-         "MANIFEST_FILE_READY",
-         null,
-      ]);
-      const warehouse = rollupOf(moved, "daily");
-      expect(warehouse.upstreamReuse).toBeUndefined();
-      expect(createdBy(warehouse.physicalTableName)).toContain(RAW_MARK);
+      await expect(host({ storageDestinationName: "lake" })).rejects.toThrow(
+         "names storageDestinationName 'lake', which is retired",
+      );
+      expect(statements.some((s) => s.includes(RAW_MARK))).toBe(false);
    });
    it("rebuilds a windowed table whose carried entry has no anchor", async () => {
       await setUp();
       const first = await build();
       const daily = entries(first).find((e) => e.sourceName === "daily")!;
-      expect((daily as { dataAsOf?: string }).dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect((daily as { dataAsOf?: string }).dataAsOf).toBeDefined();
+      await withoutAnchor(first, "daily");
       // The window does not move the address: the same table, now windowed.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),
@@ -524,7 +620,8 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       };
       expect(rebuilt.sourceEntityId).toBe(daily.sourceEntityId);
       expect(second.metadata).toMatchObject({ sourcesReused: 1 });
-      expect(rebuilt.freshnessWindowSeconds).toBe(3600);
+      // Its entry carries the anchor alone: the window is the declaration's.
+      expect(rebuilt.freshnessWindowSeconds).toBeUndefined();
       expect(Date.parse(rebuilt.dataAsOf!)).toBeGreaterThanOrEqual(
          started - 1000,
       );
@@ -532,10 +629,7 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
 
    it("builds a rollup over a gated base from the base's table, storing the warehouse build's rows, and answers each caller as live", async () => {
       const restore = installSettings({
-         env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       // The package-load worker reads its settings when it starts.
       await __setPackageLoadPoolForTests(null);
@@ -550,7 +644,7 @@ source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum()
 } extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: grand is total.sum()
 }
 `);

@@ -6,6 +6,8 @@ import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
 import { availableCpus } from "./registry/storage";
+import { defaultSessionsPerDestination } from "../service/destination_sessions";
+import { nativePoolSize } from "../service/statement_timing";
 import { assertServerApis } from "../server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
@@ -14,7 +16,7 @@ import { PROBES } from "../test_helpers/settings_probes";
 /**
  * What each setting gives for each way an operator can set it, today. One
  * entry per setting, under its key in the configuration design
- * (docs/configuration-design.md), with today's variable, flag and file key as
+ * (docs/publisher-v1.md, Appendix C), with today's variable, flag and file key as
  * the sources. Every row is a case a deployment can hit: unset, each source
  * read today, a blank variable, and values that are wrong. The expected result
  * is today's, quirks included, so a change to how a setting is read shows up
@@ -27,11 +29,11 @@ import { PROBES } from "../test_helpers/settings_probes";
  * today's names, which step 2 deprecates; settings.spec.ts covers the derived
  * names.
  *
- * A row expects a value, read with no warning but a deprecation, or a failure
- * whose message names the setting. A failure is at startup, as server.ts
- * reports it, or where the server reads the setting.
+ * A row expects a value, read with no warning but a deprecation or a removed
+ * setting's, or a failure whose message names the setting. A failure is at
+ * startup, as server.ts reports it, or where the server reads the setting.
  */
-type Expected = { value: unknown } | { fails: string };
+type Expected = { value: unknown; warns?: string } | { fails: string };
 
 interface Case extends SettingsInput {
    name: string;
@@ -39,6 +41,14 @@ interface Case extends SettingsInput {
 }
 
 const value = (v: unknown): Expected => ({ value: v });
+/**
+ * A value read beside a removed setting's name, which is ignored with a
+ * warning and never fails startup: the one warning a row can expect.
+ */
+const warned = (v: unknown, warning: string): Expected => ({
+   value: v,
+   warns: warning,
+});
 const fails = (name: string): Expected => ({ fails: name });
 
 /** Embedding settings are off without a key, so their rows set one. */
@@ -130,55 +140,73 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("Failed to parse"),
       },
    ],
-   servingApiEnabled: [
-      { name: "unset", expect: value(true) },
+   role: [
+      { name: "unset", expect: value("serve") },
       {
-         name: "PUBLISHER_SERVING_API_ENABLED",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         expect: value(false),
+         name: "PUBLISHER_ROLE",
+         env: { PUBLISHER_ROLE: "build" },
+         expect: value("build"),
       },
       {
-         name: "--no-serving-api-enabled",
-         argv: ["--no-serving-api-enabled"],
-         expect: value(false),
+         name: "--role",
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
-         name: "--serving-api-enabled wins over the variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         argv: ["--serving-api-enabled"],
-         expect: value(true),
+         name: "--role wins over the variable",
+         env: { PUBLISHER_ROLE: "build" },
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
          name: "the file",
-         file: { servingApiEnabled: false },
-         expect: value(false),
+         file: { role: "build" },
+         expect: value("build"),
       },
       {
          name: "the variable wins over the file",
-         env: { PUBLISHER_SERVING_API_ENABLED: "true" },
-         file: { servingApiEnabled: false },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "serve" },
+         file: { role: "build" },
+         expect: value("serve"),
       },
       {
-         name: "a ${VAR} in the file is read as a boolean",
-         env: { SERVE: "no" },
-         file: { servingApiEnabled: "${SERVE}" },
-         expect: value(false),
+         name: "the retired PUBLISHER_SERVING_API_ENABLED=true is ignored with its warning, and never fails",
+         env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+         expect: warned(
+            "serve",
+            "PUBLISHER_SERVING_API_ENABLED is ignored: servingApiEnabled is deprecated",
+         ),
+      },
+      {
+         name: "a retired value flag with nothing after it is ignored with its warning, and never fails",
+         argv: ["--workload-log-store"],
+         expect: warned("serve", "--workload-log-store is ignored"),
+      },
+      {
+         name: "a ${VAR} in the file",
+         env: { ROLE: "admin" },
+         file: { role: "${ROLE}" },
+         expect: value("admin"),
+      },
+      {
+         name: "any case",
+         env: { PUBLISHER_ROLE: " Build " },
+         expect: value("build"),
       },
       {
          name: "blank",
-         env: { PUBLISHER_SERVING_API_ENABLED: "" },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "" },
+         expect: value("serve"),
       },
       {
-         name: "an invalid variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "enabled" },
-         expect: fails("PUBLISHER_SERVING_API_ENABLED"),
+         name: "an unknown role",
+         env: { PUBLISHER_ROLE: "worker" },
+         expect: fails("PUBLISHER_ROLE"),
       },
       {
-         name: "a string in the file",
-         file: { servingApiEnabled: "yes" },
-         expect: fails("servingApiEnabled"),
+         name: "a boolean in the file",
+         file: { role: true },
+         expect: fails("role"),
       },
       {
          name: "an unreadable file fails startup",
@@ -305,6 +333,132 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_RATE_LIMIT"),
       },
    ],
+   contractLocationRoots: [
+      { name: "unset is none", expect: value([]) },
+      {
+         name: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "gs://host/contracts, s3://host/, /srv/contracts",
+         },
+         expect: value(["gs://host/contracts", "s3://host/", "/srv/contracts"]),
+      },
+      {
+         name: "a Windows drive path, with either separator",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS: "C:\\host\\contracts, d:/kept/",
+         },
+         expect: value(["C:\\host\\contracts", "d:/kept/"]),
+      },
+      {
+         name: "an Azure container and a prefix in it",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "https://acct.blob.core.windows.net/contracts/, https://acct.blob.core.windows.net/contracts/v1",
+         },
+         expect: value([
+            "https://acct.blob.core.windows.net/contracts/",
+            "https://acct.blob.core.windows.net/contracts/v1",
+         ]),
+      },
+      {
+         name: "a relative path fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "another scheme fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "https://host/c" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a bucket with no / after it fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "gs://host" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      {
+         name: "a .. segment fails",
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "/srv/../etc" },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      },
+      ...[
+         "gs://host//",
+         "gs://host/a//b",
+         // An Azure container with no / after it, a SAS token, a host that is
+         // not an account's, a container name Azure refuses.
+         "https://acct.blob.core.windows.net/contracts",
+         "https://acct.blob.core.windows.net/contracts/?sig=x",
+         "https://example.com/contracts/",
+         "abfss://Contracts@acct.dfs.core.windows.net/",
+         // The ADLS Gen2 form is DuckLake storage's, not a contract's.
+         "abfss://contracts@acct.dfs.core.windows.net/v1",
+         "/",
+         "//srv",
+         "/srv?x",
+         "/srv#x",
+         "/srv/\u0001x",
+         "/srv\\x",
+         "gs://host/a\\b",
+         "C:\\",
+         "C:",
+         "C:contracts",
+         "C:\\a\\..\\b",
+         "C:\\a\\\\b",
+      ].map((root) => ({
+         name: `${JSON.stringify(root)} fails`,
+         env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: root },
+         expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
+      })),
+   ],
+   refuseOnDrift: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_REFUSE_ON_DRIFT=false is observe mode",
+         env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-refuse-on-drift",
+         argv: ["--no-refuse-on-drift"],
+         expect: value(false),
+      },
+      {
+         name: "false in the file",
+         file: { refuseOnDrift: false },
+         expect: value(false),
+      },
+   ],
+   strictPublish: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_STRICT_PUBLISH=false",
+         env: { PUBLISHER_STRICT_PUBLISH: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-strict-publish",
+         argv: ["--no-strict-publish"],
+         expect: value(false),
+      },
+   ],
+   contractLargeColumns: [
+      { name: "unset is 5000", expect: value(5000) },
+      {
+         name: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "200" },
+         expect: value(200),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "0" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_CONTRACT_LARGE_COLUMNS: "many" },
+         expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -344,39 +498,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "whitespace only is unset",
          env: { PUBLISHER_CALLER_HEADER: "   " },
          expect: value("x-publisher-caller"),
-      },
-   ],
-   packageVersioning: [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_PACKAGE_VERSIONING on",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "on" },
-         expect: value(true),
-      },
-      {
-         name: "off",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "off" },
-         expect: value(false),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_VERSIONING: " On " },
-         expect: value(true),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "" },
-         expect: value(true),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
-         expect: fails("PUBLISHER_PACKAGE_VERSIONING"),
-      },
-      {
-         name: "the file, under its key, under the default of on",
-         file: { packageVersioning: "off" },
-         expect: value(false),
       },
    ],
    versionPromotion: [
@@ -443,7 +564,7 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    packageInlineFields: [
-      { name: "unset", expect: value(true) },
+      { name: "unset", expect: value(false) },
       {
          name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
@@ -462,7 +583,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "blank",
          env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(true),
+         expect: value(false),
       },
       {
          name: "a boolean spelling is not one of its two values, and fails",
@@ -698,6 +819,45 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
 
+   check: [
+      { name: "unset", expect: value(false) },
+      { name: "--check", argv: ["--check"], expect: value(true) },
+      {
+         name: "PUBLISHER_CHECK",
+         env: { PUBLISHER_CHECK: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--no-check wins over the variable",
+         env: { PUBLISHER_CHECK: "true" },
+         argv: ["--no-check"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean fails",
+         env: { PUBLISHER_CHECK: "maybe" },
+         expect: fails("PUBLISHER_CHECK"),
+      },
+      {
+         name: "in the file fails: it decides which file is read",
+         file: { check: true },
+         expect: fails('"check" in'),
+      },
+   ],
+   checkFailOnWarnings: [
+      { name: "unset", expect: value(false) },
+      {
+         name: "--check-fail-on-warnings",
+         argv: ["--check-fail-on-warnings"],
+         expect: value(true),
+      },
+      {
+         name: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+         env: { PUBLISHER_CHECK_FAIL_ON_WARNINGS: "true" },
+         expect: value(true),
+      },
+   ],
+
    // ── mcp ───────────────────────────────────────────────────────────────
    "mcp.port": [
       { name: "unset", expect: value(4040) },
@@ -777,6 +937,63 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(false),
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
+   ],
+   "logs.enabled": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "true",
+         env: { PUBLISHER_LOGS_ENABLED: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the flag",
+         argv: ["--logs-enabled"],
+         expect: value(true),
+      },
+      {
+         name: "a misspelling fails",
+         env: { PUBLISHER_LOGS_ENABLED: "flase" },
+         expect: fails("PUBLISHER_LOGS_ENABLED"),
+      },
+   ],
+   "logs.retentionDays": [
+      { name: "unset", expect: value(30) },
+      {
+         name: "set",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the flag",
+         argv: ["--logs-retention-days", "90"],
+         expect: value(90),
+      },
+      {
+         name: "zero fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "0" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+      {
+         name: "a fraction fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "1.5" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+   ],
+   "logs.package.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_PACKAGE_ENABLED: "false" },
+         expect: value(false),
+      },
+   ],
+   "logs.toolArguments.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED: "false" },
+         expect: value(false),
+      },
    ],
    "mcp.configFileEnabled": [
       { name: "unset", expect: value(true) },
@@ -946,6 +1163,132 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("127.0.0.1"),
       },
    ],
+   "admin.allowedHosts": [
+      { name: "unset is empty", expect: value([]) },
+      {
+         name: "PUBLISHER_ADMIN_ALLOWED_HOSTS",
+         env: {
+            PUBLISHER_ADMIN_ALLOWED_HOSTS:
+               "publisher-admin, host.docker.internal",
+         },
+         expect: value(["publisher-admin", "host.docker.internal"]),
+      },
+      {
+         name: "--admin-allowed-hosts",
+         argv: ["--admin-allowed-hosts", "publisher-admin"],
+         expect: value(["publisher-admin"]),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_ADMIN_ALLOWED_HOSTS: "" },
+         expect: value([]),
+      },
+   ],
+   "admin.requestTimeoutMs": [
+      { name: "unset is ten minutes (600000 ms)", expect: value(600_000) },
+      {
+         name: "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+         env: { PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS: "3600000" },
+         expect: value(3_600_000),
+      },
+      {
+         name: "--admin-request-timeout-ms",
+         argv: ["--admin-request-timeout-ms", "1800000"],
+         expect: value(1_800_000),
+      },
+      {
+         name: "the flag wins over the variable",
+         env: { PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS: "3600000" },
+         argv: ["--admin-request-timeout-ms", "1800000"],
+         expect: value(1_800_000),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS: "" },
+         expect: value(600_000),
+      },
+      {
+         name: "zero fails",
+         env: { PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS"),
+      },
+      {
+         name: "not a number fails",
+         env: { PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS: "abc" },
+         expect: fails("PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS"),
+      },
+   ],
+   "admin.loadSlots": [
+      { name: "unset is one", env: CATALOG, expect: value(1) },
+      {
+         name: "PUBLISHER_ADMIN_LOAD_SLOTS",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         expect: value(3),
+      },
+      {
+         name: "--admin-load-slots",
+         env: CATALOG,
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "the flag wins over the variable",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "blank",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "" },
+         expect: value(1),
+      },
+      {
+         name: "zero fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "0" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+      {
+         name: "not a number fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "many" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+   ],
+   "admin.memoryLimit": [
+      { name: "unset is 1.5GB", expect: value("1.5GB") },
+      {
+         name: "PUBLISHER_ADMIN_MEMORY_LIMIT",
+         env: { PUBLISHER_ADMIN_MEMORY_LIMIT: "3GB" },
+         expect: value("3GB"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_ADMIN_MEMORY_LIMIT: "" },
+         expect: value("1.5GB"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_ADMIN_MEMORY_LIMIT: "lots" },
+         expect: fails("PUBLISHER_ADMIN_MEMORY_LIMIT"),
+      },
+   ],
+   "admin.maxTempDirectorySize": [
+      { name: "unset is 6GiB", expect: value("6GiB") },
+      {
+         name: "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
+         env: { PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE: "20GB" },
+         expect: value("20GB"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE: "" },
+         expect: value("6GiB"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE: "lots" },
+         expect: fails("PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"),
+      },
+   ],
    "admin.catalogDatabase": [
       { name: "unset is off", expect: value(null) },
       {
@@ -1049,6 +1392,39 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "ignored without a provider",
          env: { ...CATALOG, PUBLISHER_ADMIN_STORAGE_REGION: "us-east-1" },
          expect: value(undefined),
+      },
+   ],
+   "admin.storage.accountName": [
+      {
+         name: "azure_credential_chain",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "credibledevlake",
+         },
+         expect: value({
+            azureConnection: {
+               provider: "credential_chain",
+               accountName: "credibledevlake",
+            },
+         }),
+      },
+      {
+         name: "missing under azure_credential_chain fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+      {
+         name: "not an account name fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "Credible-Dev",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
       },
    ],
    "admin.storage.endpoint": [
@@ -1167,6 +1543,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_TIMEOUT_MS"),
       },
    ],
+   "query.maxTimeoutMs": [
+      { name: "unset: query.timeoutMs", expect: value(300_000) },
+      {
+         name: "follows query.timeoutMs",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "60000" },
+         expect: value(60_000),
+      },
+      {
+         name: "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "1200000" },
+         expect: value(1_200_000),
+      },
+   ],
    "query.maxConcurrent": [
       { name: "unset", expect: value(32) },
       {
@@ -1218,22 +1607,216 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_METADATA"),
       },
    ],
-   "postgres.poolMax": [
+   "sessions.perDatabase": [
       { name: "unset", expect: value(5) },
       {
-         name: "PUBLISHER_POSTGRES_POOL_MAX",
+         name: "PUBLISHER_SESSIONS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX",
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the deprecated postgres.poolMax in the file",
+         file: { postgres: { poolMax: 3 } },
+         expect: value(3),
+      },
+      {
+         // Deployments set this today: it must read as exactly 10 per database.
+         name: "the deprecated postgres.poolMax: 10 in the file",
+         file: { postgres: { poolMax: 10 } },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX=10",
          env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
          expect: value(10),
       },
       {
          name: "blank",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "" },
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "" },
          expect: value(5),
       },
       {
          name: "0 is refused",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "0" },
-         expect: fails("PUBLISHER_POSTGRES_POOL_MAX"),
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "0" },
+         expect: fails("PUBLISHER_SESSIONS_PER_DATABASE"),
+      },
+   ],
+   "sessions.total": [
+      { name: "unset", expect: value(64) },
+      {
+         name: "PUBLISHER_SESSIONS_TOTAL",
+         env: { PUBLISHER_SESSIONS_TOTAL: "20" },
+         expect: value(20),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_TOTAL: "0" },
+         expect: fails("PUBLISHER_SESSIONS_TOTAL"),
+      },
+   ],
+   "sessions.waitMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_WAIT_MS",
+         env: { PUBLISHER_SESSIONS_WAIT_MS: "2500" },
+         expect: value(2500),
+      },
+   ],
+   "sessions.queueMax": [
+      { name: "unset", expect: value(100) },
+      {
+         name: "0 lets none wait",
+         env: { PUBLISHER_SESSIONS_QUEUE_MAX: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.idleMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_IDLE_MS",
+         env: { PUBLISHER_SESSIONS_IDLE_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.maxLifetimeMs": [
+      { name: "unset", expect: value(1_800_000) },
+      {
+         name: "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
+         env: { PUBLISHER_SESSIONS_MAX_LIFETIME_MS: "60000" },
+         expect: value(60_000),
+      },
+   ],
+   "sessions.loginsPerSecond": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "a fraction",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0.5" },
+         expect: value(0.5),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0" },
+         expect: fails("PUBLISHER_SESSIONS_LOGINS_PER_SECOND"),
+      },
+   ],
+   "sessions.loginBurst": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "PUBLISHER_SESSIONS_LOGIN_BURST",
+         env: { PUBLISHER_SESSIONS_LOGIN_BURST: "2" },
+         expect: value(2),
+      },
+   ],
+   "sessions.statementsPerDatabase": [
+      { name: "unset: the session cap", expect: value(null) },
+      {
+         name: "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE: "3" },
+         expect: value(3),
+      },
+   ],
+   "sessions.breaker": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_SESSIONS_BREAKER: "false" },
+         expect: value(false),
+      },
+   ],
+   "sessions.queryStatementTimeoutMs": [
+      {
+         name: "unset: query.timeoutMs less 30 s",
+         expect: value(
+            "SET statement_timeout = 270000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "follows query.timeoutMs, at least 1 s",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "1000" },
+         expect: value(
+            "SET statement_timeout = 1000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS: "2000" },
+         expect: value(
+            "SET statement_timeout = 2000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+   ],
+   "sessions.buildStatementTimeoutMs": [
+      { name: "unset: 60 min", expect: value(3_600_000) },
+      {
+         name: "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.metadataStatementTimeoutMs": [
+      {
+         name: "unset",
+         expect: value(
+            "SET statement_timeout = 30000; " +
+               "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
+      },
+      {
+         name: "0 sets none",
+         env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(
+            "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
+      },
+   ],
+   "snowflake.applicationName": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" },
+         expect: value("Credible_Credible"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "a space is refused, as snowflake-sdk refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible Data" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "a trailing newline is refused, as the shim refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible\n" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "whitespace only is unset, as in the shim",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: " \t " },
+         expect: value(undefined),
+      },
+      {
+         name: "a leading digit is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "1Credible" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "52 characters is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "A" + "b".repeat(51) },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "the file fails: the ADBC driver reads only the environment",
+         file: { snowflake: { applicationName: "Credible_Credible" } },
+         expect: fails(
+            "cannot be set there: it is never read from a config file, so it is a variable only (PUBLISHER_SNOWFLAKE_APPLICATION_NAME).",
+         ),
       },
    ],
    "memory.maxBytes": [
@@ -1341,6 +1924,56 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_MEMORY_BACKPRESSURE"),
       },
    ],
+   "memory.stuckReadinessAfterMs": [
+      { name: "unset is 10 minutes", env: CEILING, expect: value(600_000) },
+      { name: "read only with a ceiling", expect: value(undefined) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+         env: {
+            ...CEILING,
+            PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "60000",
+         },
+         expect: value(60_000),
+      },
+      {
+         name: "0 turns the rule off",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "-1" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+      {
+         name: "not an integer",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS: "1.5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS"),
+      },
+   ],
+   "memory.stuckExitAfterMs": [
+      { name: "unset is 20 minutes", env: CEILING, expect: value(1_200_000) },
+      {
+         name: "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "30000" },
+         expect: value(30_000),
+      },
+      {
+         name: "0 keeps the process running",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "-5" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
+      },
+      {
+         name: "not a number",
+         env: { ...CEILING, PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS: "soon" },
+         expect: fails("PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS"),
+      },
+   ],
    "packageLoad.workers": [
       { name: "unset", expect: value(1) },
       {
@@ -1385,6 +2018,47 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a number fails",
          env: { PACKAGE_LOAD_JOB_TIMEOUT_MS: "soon" },
          expect: fails("PACKAGE_LOAD_JOB_TIMEOUT_MS"),
+      },
+   ],
+   "rest.includeHiddenFilesAndSources": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--rest-include-hidden-files-and-sources",
+         argv: ["--rest-include-hidden-files-and-sources"],
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { rest: { includeHiddenFilesAndSources: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "maybe" },
+         expect: fails("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES"),
+      },
+   ],
+   "packageLoad.timeoutMs": [
+      { name: "unset: twice packageLoad.jobTimeoutMs", expect: value(240_000) },
+      {
+         name: "follows packageLoad.jobTimeoutMs",
+         env: { PACKAGE_LOAD_JOB_TIMEOUT_MS: "5000" },
+         expect: value(10_000),
+      },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "600000" },
+         expect: value(600_000),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
       },
    ],
    "packageLoad.schemaCacheBytes": [
@@ -1441,7 +2115,11 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "duckdb.memoryLimit": [
-      { name: "unset", expect: value(undefined) },
+      {
+         name: "unset: half the ceiling over memoryBudgetInstances",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
       {
          name: "PUBLISHER_DUCKDB_MEMORY_LIMIT",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB" },
@@ -1453,14 +2131,263 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("off"),
       },
       {
-         name: "blank",
-         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "" },
-         expect: value(undefined),
+         name: "blank derives one",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "",
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+         },
+         expect: value("512MiB"),
       },
       {
          name: "not a size",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "lots" },
          expect: fails("PUBLISHER_DUCKDB_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.memoryBudgetInstances": [
+      {
+         name: "unset: 8",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1024MiB"),
+      },
+      {
+         name: "never below 128MiB",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "1000",
+         },
+         expect: value("128MiB"),
+      },
+      {
+         name: "ignored when the limit is set",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB",
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1GB"),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "0" },
+         expect: fails("PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES"),
+      },
+   ],
+   "duckdb.sessionsPerDestination": [
+      {
+         name: "unset: half the native pool, capped by query.maxConcurrent",
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 32)),
+      },
+      {
+         name: "query.maxConcurrent caps the default",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "1" },
+         expect: value(1),
+      },
+      {
+         name: "query.maxConcurrent 0 does not cap it",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "0" },
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 0)),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "3" },
+         expect: value(3),
+      },
+      {
+         name: "1 restores one session",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1" },
+         expect: value(1),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "0" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "many" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
+      },
+   ],
+   "duckdb.destinationMemoryLimit": [
+      {
+         name: "unset, with the general limit derived: half the ceiling",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("4096MiB"),
+      },
+      {
+         name: "unset, with the general limit off",
+         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off" },
+         expect: value(undefined),
+      },
+      {
+         name: "unset: takes PUBLISHER_DUCKDB_MEMORY_LIMIT",
+         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB" },
+         expect: value("768MB"),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "2GB",
+         },
+         expect: value("2GB"),
+      },
+      {
+         name: "set while the general limit is off",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "2GB",
+         },
+         expect: value("2GB"),
+      },
+      {
+         name: "blank takes the general limit",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "",
+         },
+         expect: value("768MB"),
+      },
+      {
+         name: "off is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "off" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+      {
+         name: "zero is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "0GB" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "lots" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.destinationThreads": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "16" },
+         expect: value("16"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "0" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+      {
+         name: "above 1024 is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "1025" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "many" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+   ],
+   "duckdb.destinationCacheValidation": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
+         env: {
+            PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "NO_VALIDATION",
+         },
+         expect: value("NO_VALIDATION"),
+      },
+      {
+         name: "any case",
+         env: {
+            PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "validate_remote",
+         },
+         expect: value("VALIDATE_REMOTE"),
+      },
+      {
+         name: "not a mode",
+         env: { PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "never" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION"),
+      },
+   ],
+   "duckdb.streamStallTimeoutMs": [
+      { name: "unset is 10 minutes", expect: value(600_000) },
+      {
+         name: "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "10000" },
+         expect: value(10_000),
+      },
+      {
+         name: "--duckdb-stream-stall-timeout-ms",
+         argv: ["--duckdb-stream-stall-timeout-ms", "5000"],
+         expect: value(5000),
+      },
+      {
+         name: "0 turns it off",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+      {
+         name: "negative",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "-1" },
+         expect: fails("PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS"),
+      },
+      {
+         name: "the longest timer",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "2147483647" },
+         expect: value(2_147_483_647),
+      },
+      {
+         name: "past the longest timer, which would fire at once",
+         env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "2147483648" },
+         expect: fails("PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS"),
+      },
+   ],
+   "duckdb.bulkDeallocationFlushThreshold": [
+      { name: "unset is 64MB", expect: value("64MB") },
+      {
+         name: "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "256MiB" },
+         expect: value("256MiB"),
+      },
+      {
+         name: "short unit",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64M" },
+         expect: value("64M"),
+      },
+      {
+         name: "non-breaking space is refused",
+         env: {
+            PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64\u00a0MB",
+         },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "" },
+         expect: value("64MB"),
+      },
+      {
+         name: "zero is refused",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "0MB" },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "often" },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
       },
    ],
    "duckdb.threads": [
@@ -1492,6 +2419,91 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a count",
          env: { PUBLISHER_DUCKDB_THREADS: "many" },
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
+      },
+   ],
+   "store.postgresUrl": [
+      {
+         name: "unset keeps the catalog in publisher.db",
+         expect: value(undefined),
+      },
+      {
+         name: "PUBLISHER_STORE_POSTGRES_URL",
+         env: { PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@h:5432/catalog" },
+         expect: value("postgres://u:p@h:5432/catalog"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_POSTGRES_URL: " " },
+         expect: value(undefined),
+      },
+      {
+         name: "the file refuses the URL itself: a secret there is a ${VAR} reference",
+         file: { store: { postgresUrl: "postgres://h/catalog" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { CATALOG_DB_URL: "postgres://h/catalog" },
+         file: { store: { postgresUrl: "${CATALOG_DB_URL}" } },
+         expect: value("postgres://h/catalog"),
+      },
+   ],
+   "store.backend": [
+      {
+         name: "unset keeps the store in publisher.db",
+         expect: value("duckdb"),
+      },
+      {
+         name: "PUBLISHER_STORE_BACKEND",
+         env: { PUBLISHER_STORE_BACKEND: "postgres" },
+         expect: value("postgres"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { backend: "postgres" } },
+         expect: value("postgres"),
+      },
+      {
+         name: "a value outside the set fails",
+         env: { PUBLISHER_STORE_BACKEND: "mysql" },
+         expect: fails(
+            'store.backend from PUBLISHER_STORE_BACKEND: expected one of "duckdb" or "postgres", got "mysql"',
+         ),
+      },
+   ],
+   "store.onUnusable": [
+      { name: "unset", expect: value("refuse") },
+      {
+         name: "PUBLISHER_STORE_ON_UNUSABLE",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
+         expect: value("recreate"),
+      },
+      {
+         name: "any case, with surrounding space",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: " Recreate " },
+         expect: value("recreate"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: " " },
+         expect: value("refuse"),
+      },
+      {
+         name: "a value outside the set fails",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: "rebuild" },
+         expect: fails(
+            'store.onUnusable from PUBLISHER_STORE_ON_UNUSABLE: expected one of "refuse" or "recreate", got "rebuild"',
+         ),
+      },
+      {
+         name: "the flag",
+         argv: ["--store-on-unusable", "recreate"],
+         expect: value("recreate"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { onUnusable: "recreate" } },
+         expect: value("recreate"),
       },
    ],
    "duckdb.tempDirectory": [
@@ -1554,84 +2566,51 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
-   "persist.storageMode": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PERSIST_STORAGE_MODE",
-         env: { PERSIST_STORAGE_MODE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case",
-         env: { PERSIST_STORAGE_MODE: "Write-Only" },
-         expect: value("write-only"),
-      },
-      {
-         name: "blank",
-         env: { PERSIST_STORAGE_MODE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "an unknown mode",
-         env: { PERSIST_STORAGE_MODE: "always" },
-         expect: fails("PERSIST_STORAGE_MODE"),
-      },
-   ],
-   "persist.addressIncludesDestination": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true" },
-         expect: value(true),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "sometimes" },
-         expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
-      },
-   ],
-   "materialize.enabled": [
+   "duckdb.storageReadStats": [
       { name: "unset", expect: value(true) },
       {
-         name: "PUBLISHER_MATERIALIZE",
-         env: { PUBLISHER_MATERIALIZE: "false" },
+         name: "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-duckdb-storage-read-stats",
+         argv: ["--no-duckdb-storage-read-stats"],
          expect: value(false),
       },
       {
          name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE"),
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "sometimes" },
+         expect: fails("PUBLISHER_DUCKDB_STORAGE_READ_STATS"),
       },
    ],
-   "materialize.gatedSources": [
+   "materialize.simulate": [
       { name: "unset", expect: value(false) },
       {
-         name: "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
+         name: "PUBLISHER_MATERIALIZE_SIMULATE",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
          expect: value(true),
       },
       {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
+         name: "--materialize-simulate",
+         argv: ["--materialize-simulate"],
+         expect: value(true),
       },
-   ],
-   "persist.collisionEnforcementEnabled": [
-      { name: "unset", expect: value(true) },
       {
-         name: "PERSIST_COLLISION_ENFORCE",
-         env: { PERSIST_COLLISION_ENFORCE: "0" },
+         name: "--no-materialize-simulate over the variable",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         argv: ["--no-materialize-simulate"],
          expect: value(false),
       },
       {
-         name: "blank",
-         env: { PERSIST_COLLISION_ENFORCE: "" },
-         expect: value(true),
+         name: "in the file fails",
+         file: { materialize: { simulate: true } },
+         expect: fails("it is a variable or a flag only"),
       },
       {
          name: "not a boolean",
-         env: { PERSIST_COLLISION_ENFORCE: "strict" },
-         expect: fails("PERSIST_COLLISION_ENFORCE"),
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
       },
    ],
    "materialization.schedulerEnabled": [
@@ -1677,35 +2656,6 @@ export const CONTRACT: Record<string, Case[]> = {
             PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS: "500",
          },
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
-      },
-   ],
-   "materialization.schedulerMaxFiresPerTick": [
-      { name: "unset", env: SCHEDULER, expect: value(10) },
-      {
-         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
-         },
-         expect: value(3),
-      },
-      {
-         name: "blank",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "",
-         },
-         expect: value(10),
-      },
-      {
-         name: "0 is refused",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "0",
-         },
-         expect: fails(
-            "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         ),
       },
    ],
 
@@ -1795,6 +2745,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("S3_CREDENTIAL_CHAIN_POLICY"),
       },
    ],
+   "allow.azureCredentialChain": [
+      { name: "unset", expect: value("any") },
+      {
+         name: "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "destinations-only" },
+         expect: value("destinations-only"),
+      },
+      {
+         name: "an unknown policy",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "none" },
+         expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
+      },
+   ],
    "authorize.bypassSecret": [
       { name: "unset turns the bypass off", expect: value(false) },
       {
@@ -1820,6 +2783,26 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "whitespace only is unset",
          env: { PUBLISHER_BYPASS_AUTHORIZE_SECRET: "   " },
+         expect: value(false),
+      },
+   ],
+   "authorize.bypassSecretPrevious": [
+      {
+         name: "unset: only the current secret is accepted",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new" },
+         expect: value(false),
+      },
+      {
+         name: "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
+         env: {
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new",
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old",
+         },
+         expect: value(true),
+      },
+      {
+         name: "ignored while the current secret is unset",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old" },
          expect: value(false),
       },
    ],
@@ -1860,70 +2843,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "blank",
          env: { DISABLE_RESPONSE_LOGGING: "" },
          expect: value(true),
-      },
-   ],
-   "workloadLog.store": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_STORE on",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: " On " },
-         expect: value("on"),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "another value fails",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "yes" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_STORE"),
-      },
-   ],
-   "workloadLog.retentionDays": [
-      { name: "unset", expect: value(30) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "7" },
-         expect: value(7),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "" },
-         expect: value(30),
-      },
-      {
-         name: "zero fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "0" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "a week" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-   ],
-   "workloadLog.maxRows": [
-      { name: "unset", expect: value(1000000) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "5000" },
-         expect: value(5000),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "" },
-         expect: value(1000000),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "lots" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_MAX_ROWS"),
       },
    ],
    "shutdown.drainDurationSeconds": [
@@ -2065,7 +2984,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "not a URL",
          env: { ...KEY, EMBEDDING_API_BASE: "not a url" },
-         expect: fails("EMBEDDING_API_BASE"),
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL"),
       },
       {
          name: "a rejected retrieval block's base URL is not used",
@@ -2415,6 +3334,56 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("l"),
       },
    ],
+   "retrieval.embedding.credentialFile": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "the file",
+         file: EMBEDDING({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE:
+               "/run/secrets/b.json",
+         },
+         file: EMBEDDING({ credentialFile: "/run/secrets/a.json" }),
+         expect: value(path.resolve("/run/secrets/b.json")),
+      },
+      {
+         name: "the flag",
+         argv: ["--retrieval-embedding-credential-file", "/run/secrets/c.json"],
+         expect: value(path.resolve("/run/secrets/c.json")),
+      },
+      {
+         name: "an empty one in the file fails",
+         file: EMBEDDING({ credentialFile: "" }),
+         expect: fails("retrieval.embedding.credentialFile"),
+      },
+   ],
+   "retrieval.llm.credentialFile": [
+      { name: "unset", file: LLM(), expect: value(null) },
+      {
+         name: "the file",
+         file: LLM({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         file: LLM({ credentialFile: "/run/secrets/a.json" }),
+         expect: value(path.resolve("/run/secrets/b.json")),
+      },
+      {
+         name: "without a provider fails",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         expect: fails("retrieval.llm.provider"),
+      },
+   ],
    "retrieval.embedding.queryPrefix": [
       { name: "unset", expect: value("") },
       {
@@ -2437,22 +3406,33 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("d: "),
       },
    ],
-   "retrieval.egress.preset": [
-      { name: "unset", expect: value("default") },
+   "retrieval.embedding.timeoutMs": [
+      { name: "unset", expect: value(30000) },
       {
          name: "the file",
-         file: { retrieval: { egress: { preset: "full" } } },
-         expect: value("full"),
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(120000),
       },
       {
-         name: "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "full" },
-         expect: value("full"),
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS over the file",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "90000" },
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(90000),
       },
       {
-         name: "not a preset",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "all" },
-         expect: fails("PUBLISHER_RETRIEVAL_EGRESS_PRESET"),
+         name: "--retrieval-embedding-timeout-ms",
+         argv: ["--retrieval-embedding-timeout-ms", "60000"],
+         expect: value(60000),
+      },
+      {
+         name: "zero",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS"),
+      },
+      {
+         name: "not a number in the file",
+         file: EMBEDDING({ timeoutMs: "soon" }),
+         expect: fails("retrieval.embedding.timeoutMs"),
       },
    ],
    "retrieval.dimensionValues.enabled": [
@@ -2476,13 +3456,36 @@ export const CONTRACT: Record<string, Case[]> = {
          ),
       },
    ],
+   "retrieval.dimensionValues.givens": [
+      { name: "unset", expect: value({}) },
+      {
+         name: "the file, one value read as a list of one",
+         file: {
+            retrieval: {
+               dimensionValues: { givens: { reports: { REPORT_ID: 7 } } },
+            },
+         },
+         expect: value({ reports: { REPORT_ID: [7] } }),
+      },
+      {
+         name: "a given with no value is refused",
+         file: {
+            retrieval: {
+               dimensionValues: { givens: { reports: { REPORT_ID: [] } } },
+            },
+         },
+         expect: fails("retrieval.dimensionValues.givens.reports.REPORT_ID"),
+      },
+   ],
 };
 
 /** Read one case: its value and warnings, or the message it failed with. */
 function outcome(
    key: string,
    input: SettingsInput,
-): { value: unknown; warns: string[] } | { fails: string } {
+):
+   | { value: unknown; warns: string[]; refusable: string[] }
+   | { fails: string } {
    try {
       return withSettings(input, (context) => {
          const current = Settings.current();
@@ -2495,9 +3498,13 @@ function outcome(
          return {
             value: PROBES[key](context),
             // An old name in use is deprecated from step 2; settings.spec.ts
-            // checks those warnings, so a row here names only the others.
+            // checks those warnings, so a row here names only the others: a
+            // removed setting's, and any other, which step 3 makes a failure.
             warns: current.warnings
-               .filter((warning) => warning.kind !== "deprecated")
+               .filter((warning) => warning.kind === "retired")
+               .map((warning) => warning.message),
+            refusable: current.warnings
+               .filter((warning) => warning.kind === undefined)
                .map((warning) => warning.message),
          };
       });
@@ -2533,9 +3540,18 @@ describe("settings contract", () => {
                   return;
                }
                expect(actual).toHaveProperty("value");
-               const read = actual as { value: unknown; warns: string[] };
+               const read = actual as {
+                  value: unknown;
+                  warns: string[];
+                  refusable: string[];
+               };
                expect(read.value).toEqual(expected.value);
-               expect(read.warns).toEqual([]);
+               expect(read.refusable).toEqual([]);
+               if (expected.warns === undefined) {
+                  expect(read.warns).toEqual([]);
+               } else {
+                  expect(read.warns.join("\n")).toContain(expected.warns);
+               }
             });
          }
       });
@@ -2559,17 +3575,17 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       }
    };
 
-   it("both APIs off is refused", () => {
+   it("role admin with the admin API off is refused", () => {
       expect(
          check({
             env: {
-               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "admin",
                PUBLISHER_ADMIN_API_ENABLED: "false",
             },
          }),
       ).toEqual(
          fails(
-            "servingApiEnabled and adminApiEnabled are both false, so there is nothing to run.",
+            "role is admin and adminApiEnabled is false, so there is nothing to run.",
          ),
       );
    });
@@ -2586,16 +3602,20 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       );
    });
 
-   it("serving off needs an admin port", () => {
-      const result = check({ argv: ["--no-serving-api-enabled"] });
+   it("role admin needs an admin port", () => {
+      const result = check({ argv: ["--role", "admin"] });
       expect((result as { fails: string }).fails).toContain(
          "PUBLISHER_ADMIN_PORT is required",
       );
    });
 
-   it("serving off with an admin port starts", () => {
+   it("role admin with an admin port starts", () => {
       expect(
-         check({ argv: ["--no-serving-api-enabled", "--admin_port", "4100"] }),
+         check({ argv: ["--role", "admin", "--admin_port", "4100"] }),
       ).toEqual(value("starts"));
+   });
+
+   it("role build needs no admin port", () => {
+      expect(check({ argv: ["--role", "build"] })).toEqual(value("starts"));
    });
 });
