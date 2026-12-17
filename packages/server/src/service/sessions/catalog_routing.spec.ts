@@ -28,7 +28,9 @@ const limits = (): BrokerLimits => ({
    buildPoolSize: 1,
    total: 64,
    waitMs: 1_500,
-   queueMax: 10,
+   // None may wait: a read that reached a full user pool is refused at once,
+   // so a read that answers was routed, with no clock to race.
+   queueMax: 0,
    idleMs: 10_000,
    maxLifetimeMs: 0,
    loginsPerSecond: 1_000,
@@ -99,12 +101,12 @@ function harness() {
 const inBuild = <T>(fn: () => Promise<T>) =>
    withSessionScope({ lane: "build", path: "build" }, fn);
 
-/** `fn` must answer well before the wait (1.5 s) a user pool would impose. */
-async function promptly<T>(fn: () => Promise<T>): Promise<T> {
-   const started = performance.now();
-   const result = await fn();
-   expect(performance.now() - started).toBeLessThan(1_000);
-   return result;
+/**
+ * `fn`, which must not have queued: with `queueMax` 0, one that reached a
+ * full user pool is refused at once rather than answered.
+ */
+function promptly<T>(fn: () => Promise<T>): Promise<T> {
+   return fn();
 }
 
 describe("catalog routing over a stand-in Postgres (e)", () => {

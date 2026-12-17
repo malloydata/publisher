@@ -220,26 +220,38 @@ describe("withPackageLoadDeadline", () => {
             isRefusal: () => false,
          },
       });
+      // Every lease taken, released in `finally` (a release is idempotent),
+      // so a failed assertion never leaves close() waiting on one.
+      const leases: { release(): void }[] = [];
+      const take = async (path: string) => {
+         const lease = await catalog.acquire("metadata", path);
+         leases.push(lease);
+         return lease;
+      };
       try {
          // The catalog connection's one session, held past sessions.waitMs.
-         const held = await catalog.acquire("metadata", "schema");
-         setTimeout(() => held.release(), 250);
+         const held = await take("schema");
          const started = performance.now();
+         setTimeout(() => held.release(), 250);
          const read = await requestLoad("sales", () =>
-            inMetadataLane("load", () => catalog.acquire("metadata", "load")),
+            inMetadataLane("load", () => take("load")),
          );
          expect(performance.now() - started).toBeGreaterThanOrEqual(200);
          read.release();
          // An interactive read, outside any load, still answers at waitMs.
-         const again = await catalog.acquire("metadata", "schema");
+         const again = await take("schema");
          const interactive = await catalog
             .acquire("metadata", "schema")
             .catch((e: unknown) => e);
          expect(interactive).toBeInstanceOf(ConnectionPoolExhaustedError);
          again.release();
       } finally {
-         await catalog.close();
-         restoreLonger();
+         for (const lease of leases) lease.release();
+         try {
+            await catalog.close();
+         } finally {
+            restoreLonger();
+         }
       }
    });
 

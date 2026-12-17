@@ -11,6 +11,7 @@ import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Request as TdsRequest } from "tedious";
 import { ConnectionPoolExhaustedError } from "../../errors";
+import { installSettings } from "../../test_helpers/settings_env";
 import { type BrokerLimits, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
 import { withSessionScope } from "./scope";
@@ -108,33 +109,36 @@ const build = <T>(fn: () => Promise<T>) =>
 
 describe("SQL Server's per-connection pools (l)", () => {
    it("never delays one connection's query behind another's full query pool (a)", async () => {
-      const broker = new SessionBroker(limits({ waitMs: 2_000 }));
+      // queueMax 0: a statement that would wait is refused at once, so one
+      // that answers did not wait, with no clock to race.
+      const broker = new SessionBroker(limits({ waitMs: 2_000, queueMax: 0 }));
       const a = sqlserverMember(broker, "a");
       const b = sqlserverMember(broker, "b");
-      const full = [
-         await a.acquire("query", "q"),
-         await a.acquire("query", "q"),
-      ];
-      const started = performance.now();
-      const lb = await b.acquire("query", "q");
-      expect(performance.now() - started).toBeLessThan(500);
-      for (const l of [lb, ...full]) l.release();
-      await a.close();
-      await b.close();
+      const leases: { release(): void }[] = [];
+      try {
+         leases.push(await a.acquire("query", "q"));
+         leases.push(await a.acquire("query", "q"));
+         leases.push(await b.acquire("query", "q"));
+      } finally {
+         for (const l of leases) l.release();
+         await a.close();
+         await b.close();
+      }
    });
 
    it("never delays a query behind the connection's full build pool (b)", async () => {
-      const broker = new SessionBroker(limits({ waitMs: 2_000 }));
+      const broker = new SessionBroker(limits({ waitMs: 2_000, queueMax: 0 }));
       const m = sqlserverMember(broker, "m");
-      const builds = [
-         await build(() => m.acquire("build", "b")),
-         await build(() => m.acquire("build", "b")),
-      ];
-      const started = performance.now();
-      const q = await m.acquire("query", "q");
-      expect(performance.now() - started).toBeLessThan(500);
-      for (const l of [q, ...builds]) l.release();
-      await m.close();
+      const leases: { release(): void }[] = [];
+      try {
+         leases.push(await build(() => m.acquire("build", "b")));
+         leases.push(await build(() => m.acquire("build", "b")));
+         // Refused at once, had it waited (queueMax 0).
+         leases.push(await m.acquire("query", "q"));
+      } finally {
+         for (const l of leases) l.release();
+         await m.close();
+      }
    });
 
    it("trips one connection's breaker on a refused login and leaves another unchanged (c)", async () => {
@@ -190,7 +194,7 @@ describe("SQL Server's per-connection pools (l)", () => {
    });
 
    it("keeps the pools across an edit that keeps the group, and opens full ones for an edit that changes it (g)", async () => {
-      const broker = new SessionBroker(limits({ waitMs: 2_000 }));
+      const broker = new SessionBroker(limits({ waitMs: 2_000, queueMax: 0 }));
       const old = sqlserverMember(broker, "m", { group: "before" });
       const busy = [
          await old.acquire("query", "q"),
@@ -204,12 +208,11 @@ describe("SQL Server's per-connection pools (l)", () => {
       // A new group: full pools at once while the old drains, uncancelled.
       const next = sqlserverMember(broker, "m", { group: "after" });
       const closing = old.close();
-      const started = performance.now();
+      // Refused at once, had either waited (queueMax 0).
       const fresh = [
          await next.acquire("query", "q"),
          await next.acquire("query", "q"),
       ];
-      expect(performance.now() - started).toBeLessThan(500);
       expect(broker.connectionStatus()[0].sessions.query.inUse).toBe(4);
       expect(busy.every((l) => !l.cancelled)).toBe(true);
       for (const l of busy) l.release();
@@ -240,20 +243,28 @@ describe("SQL Server's catalog connection (l, e)", () => {
             acquire: (r: unknown) => Promise<TdsConnection>;
          }
       ).acquire.bind(pool);
+      // None may wait: a read that reached a full pool is refused at once.
+      const { restore } = installSettings({
+         // A burst that covers the seven logins, which would otherwise
+         // wait for a token.
+         env: {
+            PUBLISHER_SESSIONS_QUEUE_MAX: "0",
+            PUBLISHER_SESSIONS_LOGIN_BURST: "100",
+         },
+      });
+      const held: TdsConnection[] = [];
       try {
-         // The defaults: query 4, build 2.
-         const queries = await Promise.all(
-            [1, 2, 3, 4].map(() => acquire(undefined)),
-         );
-         const builds = await build(() =>
-            Promise.all([acquire(undefined), acquire(undefined)]),
-         );
-         const started = performance.now();
+         // The defaults: query 4, build 2, filled one at a time (a
+         // statement behind a login in flight would queue).
+         for (let i = 0; i < 4; i++) held.push(await acquire(undefined));
+         for (let i = 0; i < 2; i++) {
+            held.push(await build(() => acquire(undefined)));
+         }
          const read = await withSessionScope(
             { lane: "metadata", path: "schema" },
             () => acquire(undefined),
          );
-         expect(performance.now() - started).toBeLessThan(500);
+         held.push(read);
          const entry = sessionBroker()
             .connectionStatus()
             .find((c) => c.connection === "mssql_catalog_route");
@@ -262,9 +273,13 @@ describe("SQL Server's catalog connection (l, e)", () => {
             build: { inUse: 2 },
             catalog: { query: { inUse: 1 } },
          });
-         for (const c of [...queries, ...builds, read]) pool.release(c);
       } finally {
-         await pool.retire();
+         for (const c of held) pool.release(c);
+         try {
+            await pool.retire();
+         } finally {
+            restore();
+         }
       }
    });
 });
