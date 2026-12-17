@@ -3069,6 +3069,18 @@ describe("formatReadinessLine", () => {
       );
    });
 
+   it("names no MCP address on a build process, which binds no MCP server", () => {
+      expect(
+         readinessLine(
+            { env: { PUBLISHER_ROLE: "build" } },
+            { environments: 1, packages: 1, loadErrors: 0 },
+         ),
+      ).toBe(
+         "PUBLISHER_READY url=http://localhost:4000 " +
+            "environments=1 packages=1 load_errors=0",
+      );
+   });
+
    it("brackets an IPv6 literal host so the URL is dialable", () => {
       expect(
          readinessLine(
