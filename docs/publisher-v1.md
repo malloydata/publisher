@@ -1125,7 +1125,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
-- `package_inline_fields` ([`package-inline-fields`](deprecations.md#package-inline-fields))
 - `watch_mode_routes` ([`watch-mode-routes`](deprecations.md#watch-mode-routes))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
@@ -1163,7 +1162,7 @@ The counters are the evidence for the community's progress, not a gate: the 1.0.
 - [ ] The server code behind them: `routes/deprecated.ts`, `legacy_report.controller.ts`, `legacy_report_views.ts`, `routes/storage_destinations.ts`, the watch-mode routes in `routes/api.ts`, the `report-name-ambiguous` lint.
 
 **Deprecated fields, flags and schemas** (none of them is in v1, so each goes with v0):
-- [ ] `PUBLISHER_PACKAGE_INLINE_FIELDS` and the 13 inline `Package` fields (`buildPlan`, `embeddingIndex`, `classification`, `secureGivens`, `status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`), the full `/status` entries and `PackageStatusEntryFields`, with the inline paths in `package.controller.ts` and `environment.ts`.
+- [x] (removed in 0.27.0, ahead of v0) `PUBLISHER_PACKAGE_INLINE_FIELDS` and the 13 inline `Package` fields (`buildPlan`, `embeddingIndex`, `classification`, `secureGivens`, `status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`), the full `/status` entries and `PackageStatusEntryFields`, with the inline paths in `package.controller.ts` and `environment.ts`.
 - [ ] `QueryRequest.filterParams`, `bypassFilters`, `compactJson`; `QueryResult.result` as a string.
 - [ ] The `Filter` schema and the `filters[]` arrays on `Source` and entities.
 - [ ] `ManifestEntry.error` and its mirror in `entries` (replaced by `BuildManifest.failures` since v0.0.247).
@@ -1973,7 +1972,7 @@ and setting one logs a startup warning rather than failing.
 | `versionPromotion` (file), `PUBLISHER_VERSION_PROMOTION` (native versions) | `versionPromotion` (enum: `on-publish`, `explicit`) | unchanged | `--version-promotion` | the key and variable already follow this design; the flag is new |
 | `PUBLISHER_PACKAGE_VERSIONING` (native versions) | `packageVersioning` (enum: `on`, `off`) | removed | — | the transition setting [#1381](https://github.com/malloydata/publisher/issues/1381) removed: versions are always on, and the name is retired with a warning |
 | `PUBLISHER_MODEL_PAGE` (the model viewer) | `modelPage` (enum: `explorer`, `viewer`) | unchanged | — | a lasting choice between two pages, both kept |
-| `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting, off by default, that a later release removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag |
+| `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting, off by default, that a later release removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag; removed in 0.27.0, and a retired setting since |
 | _new_ (#1882) | `admin.requestTimeoutMs` | `PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS` | `--admin-request-timeout-ms` | added after the design was written, so it took its derived names from the start |
 | _new_ | `admin.allowedHosts` | `PUBLISHER_ADMIN_ALLOWED_HOSTS` | `--admin-allowed-hosts` | the Host names, besides loopback, the admin listener answers (a Host check against DNS rebinding); an entry is a bare hostname or IP literal, and a leading `.` or `*` is refused to reserve a wildcard |
 | _new_ | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit` | the memory cap of an admin load or copy session (default `1.5GB`), held to `duckdb.memoryLimit` when that is lower |

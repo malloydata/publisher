@@ -542,9 +542,9 @@ A host learns which givens it must set from `GET …/packages/{pkg}/entities`: e
 `#(secure)`. It is computed when the package loads, so the host does not compile the package
 again. It covers `.malloy` models only, not `.malloynb` notebooks, and a model that failed to
 compile has an entry with `error` and no `givens`: read that model's givens as unknown, never as
-none. An older server instead lists them as `secureGivens` on the package that
-`POST …/packages` and `GET …/packages/{pkg}` return (notebooks included, absent while any file
-fails to compile), and this one still does while `PUBLISHER_PACKAGE_INLINE_FIELDS` is `on`.
+none. A server before 0.27.0 also listed them as `secureGivens` on the package that
+`POST …/packages` and `GET …/packages/{pkg}` return while `PUBLISHER_PACKAGE_INLINE_FIELDS` was
+`on`; 0.27.0 removed both.
 
 **A `#(secure)` given must be set-valued**, and the shape that scopes by one is therefore
 `in`, not `=`:

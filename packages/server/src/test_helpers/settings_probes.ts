@@ -48,7 +48,6 @@ import {
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
    isRestIncludeHiddenFilesAndSources,
-   isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
@@ -98,7 +97,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
-   packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
    theme: ({ serverRoot }) => getInstanceTheme(serverRoot),
    environments: ({ serverRoot }) =>

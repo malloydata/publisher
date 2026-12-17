@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": minor
+---
+
+BREAKING: `PUBLISHER_PACKAGE_INLINE_FIELDS` and the inline `Package` fields are removed; read each at its own route
+
+**`PUBLISHER_PACKAGE_INLINE_FIELDS=on`, deprecated since 0.12.1, no longer keeps the fields that moved off `Package` inline.** The setting is retired: set in any value, as a variable or as `packageInlineFields` in `publisher.config.json`, it is ignored with a startup warning, where `on` used to work and a value other than `on` or `off` used to fail startup. A package response (`GET …/packages/{pkg}`, a listing, a publish) never carries `buildPlan`, `embeddingIndex`, `classification`, `secureGivens`, `loaded`, `archived`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri` or `boundManifestDigest`, and a single-package read no longer carries `status`; a `?reload=true` response keeps `servedRevision` and `sourceContentSha` as its receipt. A `GET /status` entry is always the slim `PackageStatusEntry`. The API spec drops those fields from `Package`, drops `SecureGivenSummary`, and declares `PackageStatusEntry` on its own rather than as an `allOf` with `Package`. The `package_inline_fields` counter label goes too. **What to do:** read the serving and binding fields at `GET …/packages/{pkg}/status` or the package's `GET /status` entry, the build plan at `…/build-plan`, the index at `…/embedding-index`, the classification summary at `…/classification`, and the secure givens as each model's `givens[].secure` at `…/entities`; then remove the setting. See `docs/upgrading-to-0.27.md`.

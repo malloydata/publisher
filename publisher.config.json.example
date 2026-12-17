@@ -12,7 +12,6 @@
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
   "rest": {
     "includeHiddenFilesAndSources": false

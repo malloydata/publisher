@@ -17,7 +17,6 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { withSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {
    ANNOTATION_MALFORMED_ROUTE_CODE,
@@ -323,19 +322,6 @@ source: r is duckdb.sql("""SELECT 'a' AS t""") extend { where: t = $TENANT }
 query: by_tenant is r -> { aggregate: n is count() }
 `,
          });
-         // The package-wide summary is an inline field, off by default.
-         expect(
-            withSettings(
-               { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } },
-               () => pkg.getPackageMetadata().secureGivens,
-            ),
-         ).toEqual([
-            {
-               name: "TENANT",
-               type: "string",
-               modelPaths: ["model.malloy", "report.malloy"],
-            },
-         ]);
          const report = await pkg.getReport("report.malloy");
          expect(report?.givens?.find((g) => g.name === "TENANT")?.secure).toBe(
             true,

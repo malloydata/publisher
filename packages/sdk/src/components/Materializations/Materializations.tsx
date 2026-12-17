@@ -5,6 +5,7 @@ import { Snackbar, Stack, Typography } from "@mui/material";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
 import {
+   BuildPlan,
    Materialization,
    MaterializationActionActionEnum,
    PackageScopeEnum,
@@ -271,9 +272,17 @@ export default function Materializations({
       ? !buildPlanQuery.data.inline
          ? { status: "ready", plan: buildPlanQuery.data.plan }
          : packageQuery.data
-           ? // `buildPlan` is deprecated on the package response; it is read
-             // only from a server old enough to lack the route.
-             { status: "ready", plan: currentPackage?.buildPlan ?? null }
+           ? // A server old enough to lack the route carries the plan on the
+             // package response, which 0.27.0 removed from the spec.
+             {
+                status: "ready",
+                plan:
+                   (
+                      currentPackage as
+                         | { buildPlan?: BuildPlan | null }
+                         | undefined
+                   )?.buildPlan ?? null,
+             }
            : packageQuery.isLoadingError
              ? { status: "unavailable" }
              : { status: "loading" }

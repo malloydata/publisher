@@ -545,39 +545,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("Failed to parse"),
       },
    ],
-   packageInlineFields: [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
-         expect: value(false),
-      },
-      {
-         name: "on",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
-         expect: value(true),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: " OFF " },
-         expect: value(false),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(false),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" },
-         expect: fails("PUBLISHER_PACKAGE_INLINE_FIELDS"),
-      },
-      {
-         name: "the file, under its key",
-         file: { packageInlineFields: "off" },
-         expect: value(false),
-      },
-   ],
    modelPage: [
       { name: "unset", expect: value("explorer") },
       {

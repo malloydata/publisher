@@ -55,7 +55,6 @@ import {
    duckDBMemoryLimitSource,
    memoryCeiling,
    getQueryMetadataMode,
-   isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
    getRetrievalConfig,
 } from "./config";
@@ -239,7 +238,6 @@ function prometheusMetricsHandler() {
  */
 export function prepareBoot(): void {
    getQueryMetadataMode();
-   isPackageInlineFieldsEnabled();
    acceptBundledExperimentalDialects();
 }
 
@@ -307,9 +305,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // `admin` reads like a privilege level; the line says it is the admin API alone.
    logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
-   logger.info(
-      `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
-   );
    // Validated (and the spill directory created) at boot: the health probes never
    // touch DuckDB, so a bad limit or directory would otherwise leave a pod
    // reporting ready while every query failed. `SET temp_directory` accepts a

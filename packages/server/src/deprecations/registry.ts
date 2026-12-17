@@ -238,30 +238,6 @@ export const DEPRECATIONS = [
       docs: "docs/freshness.md",
    },
    {
-      id: "package-inline-fields",
-      kind: "deprecation",
-      surface: "setting",
-      oldForm:
-         "`PUBLISHER_PACKAGE_INLINE_FIELDS=on` and the deprecated `Package` fields it keeps inline",
-      replacement:
-         "`GET …/status`, `…/build-plan`, `…/entities`, `…/embedding-index`, `…/classification`",
-      stage: "accepted",
-      deprecatedIn: "0.12.1",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "DraftCheckpointService.java reads `Package.secureGivens`; WorkerPool.java reads `manifestBindingStatus`",
-      },
-      uses: [
-         {
-            feature: "package_inline_fields",
-            countedAt:
-               "each single-package response served with the fields inline (controller/package.controller.ts)",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
       id: "watch-mode-routes",
       kind: "deprecation",
       surface: "api-route",
