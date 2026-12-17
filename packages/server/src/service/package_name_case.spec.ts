@@ -19,6 +19,7 @@ import path from "path";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
    BadRequestError,
+   internalErrorToHttpError,
    PackageNotFoundError,
    PackageVersionError,
 } from "../errors";
@@ -177,6 +178,24 @@ describe("a publish's name check", () => {
 });
 
 describe("a PATCH naming another package", () => {
+   it("is refused with 400 for a versioned package too, before the versioned checks", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      await server.settle();
+      for (const name of ["Sales", "orders"]) {
+         const error = await refusal(
+            server.packages.updatePackage("org", "sales", { name }),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(400);
+         expect((error as Error).message).toContain("cannot rename");
+      }
+      expect(
+         (await server.versions.listVersions("org", "sales")).map((v) => v.id),
+      ).toEqual(["1.0.0"]);
+   });
+
    it("is refused, so the copy stays found under its registered spelling", async () => {
       server = await bootDomainServer([{ name: "dev", packages: ["Sales"] }], {
          PUBLISHER_WATCH: "dev",

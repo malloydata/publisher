@@ -2257,10 +2257,13 @@ paths:
         what is not content: a `manifestLocation` URI is bound to the package's `latest` version
         (as `PUT .../packages/{packageName}/versions/{versionId}/manifest` does for any version),
         while a null or empty one leaves the binding as it is (clear it with that route), and
-        `description` is the package's. `name` and the `location` the version was published from
-        may be sent back unchanged. Any other change is refused with 409 (`reason`
-        `PACKAGE_IS_VERSIONED`), as is a package with no `latest` yet: publish a new version to
-        change content.
+        `description` is the package's. The `location` the version was published from may be sent
+        back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
+        is a package with no `latest` yet: publish a new version to change content.
+
+        A PATCH never renames a package, versioned or not: `name`, when sent, must equal
+        `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
+        rename a package, publish it under the new name and delete the old one.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
         route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
