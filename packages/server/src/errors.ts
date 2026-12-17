@@ -1861,6 +1861,13 @@ export function noFreeDatabaseSessionMessage(
          : pool.cause === "breaker" && pool.waitedMs === 0
            ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
            : `none came free within ${pool.waitedMs / 1000} s`;
+   if (pool.cause === "login_rate") {
+      // A login token, not a pool slot, ran out: the pool may have room.
+      return `${head}: no login to the database was left in the connection's login rate (sessions.loginsPerSecond, sessions.loginBurst). Retry after the Retry-After, once a login token is free.`;
+   }
+   if (pool.cause === "breaker") {
+      return `${head}: ${why}. Retry after the Retry-After.`;
+   }
    if (pool.cause === "total") {
       // Other databases hold this server's sessions: fewer statements on
       // this one would not help.

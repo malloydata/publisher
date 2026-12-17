@@ -79,6 +79,32 @@ describe("internalErrorToHttpError", () => {
       }
    });
 
+   it("words a login-rate or breaker refusal without a pool size, which its cap is not", () => {
+      // A connection test's cap is the login burst, not a pool's size.
+      const pool = {
+         connection: "pg",
+         lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
+         cap: 1,
+         inUse: 0,
+         waiting: 0,
+         waitedMs: 0,
+      };
+      const rate = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "login_rate",
+      });
+      expect(rate).toContain("login rate (sessions.loginsPerSecond");
+      expect(rate).not.toContain("holds at most");
+      const breaker = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "breaker",
+      });
+      expect(breaker).toContain("cool-down");
+      expect(breaker).not.toContain("holds at most");
+   });
+
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",
