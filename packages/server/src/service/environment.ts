@@ -114,6 +114,13 @@ import {
 import { recordManifestBind } from "../materialization_metrics";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
 import type { VersionCleanupEvent } from "./version_slot";
+import {
+   isHostOwner,
+   LEGACY_HOST,
+   ownerPolicy,
+   STANDALONE,
+   type VersionOwner,
+} from "./versions/version_owner";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
 import { withheldFatalText } from "./duckdb_fatal";
@@ -4667,7 +4674,7 @@ export class Environment {
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
-            hostMarked: (loaded) => loaded.materialization().isHostOwned(),
+            hostMarked: (loaded) => isHostOwner(this.copyOwner(loaded)),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
             onVersionArchived: (packageName, versionId) => {
@@ -5998,9 +6005,11 @@ export class Environment {
       // A host mark this server holds but could not write to the row is
       // the host's too.
       if (
-         version.hostOwned ||
+         !ownerPolicy(rowOwner(version)).capturesContract ||
          version.manifestPath !== null ||
-         this.peekSlot(packageName, versionId)?.host.marked
+         !ownerPolicy(
+            this.peekSlot(packageName, versionId)?.owner ?? STANDALONE,
+         ).capturesContract
       ) {
          return null;
       }
@@ -6045,7 +6054,7 @@ export class Environment {
          stored !== undefined &&
          stored.contentHash !== version.contentHash;
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          ((!stored?.contractLocation && !stored?.contract) ||
             storedForOtherContent) &&
          resident?.capturedInputContract() &&
@@ -6085,7 +6094,7 @@ export class Environment {
       // written, recompiled or re-baselined (item 26): it answers the same
       // until a location that reads is named.
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          !locationReadable &&
          storedReadable &&
          stored!.contentHash === version.contentHash
@@ -6109,14 +6118,14 @@ export class Environment {
       // unreadable location with no stored capture is captured again.
       const hasContract =
          locationReadable ||
-         (!version.hostOwned &&
+         (ownerPolicy(rowOwner(version)).capturesContract &&
             !stored?.contractLocation &&
             (storedReadable || resident?.getInputContract() !== undefined));
       // A stored contract captured from other content is not this
       // version's, and is never captured over (item 26).
       if (
          !locationReadable &&
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          storedReadable &&
          stored!.contentHash !== version.contentHash
       ) {
@@ -6147,7 +6156,7 @@ export class Environment {
       // that is the capture, kept before it is answered. That load kept it
       // already unless its write failed: written once, strictly, only then.
       if (
-         !version.hostOwned &&
+         ownerPolicy(rowOwner(version)).capturesContract &&
          served.capturedInputContract() &&
          served.getInputContract() !== undefined
       ) {
@@ -6216,7 +6225,7 @@ export class Environment {
          }
          // The host keeps a host's version's contract; this server keeps a
          // standalone one.
-         if (!version.hostOwned) {
+         if (ownerPolicy(rowOwner(version)).capturesContract) {
             await this.keepVersionContract(
                packageName,
                version,
@@ -6336,7 +6345,9 @@ export class Environment {
       // held only to the contract its host keeps: a capture this server
       // stored for it (0.25.x captured on a host's cold placement) is not
       // read, and the version compiles live until a location is named.
-      const hosts = version.hostOwned || version.manifestPath !== null;
+      const hosts =
+         !ownerPolicy(rowOwner(version)).capturesContract ||
+         version.manifestPath !== null;
       if (hosts && stored?.contract) {
          logger.info(
             "A host's version has a contract this server captured; it is not read, and the version compiles live until its host names one",
@@ -6547,7 +6558,8 @@ export class Environment {
          // read before the compile, so a bound generation outlasts an origin
          // that cannot be described (a standalone restart).
          const stored =
-            manifest || version.hostOwned
+            manifest ||
+            !ownerPolicy(rowOwner(version)).bindingSources.has("run_store")
                ? undefined
                : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
@@ -6692,7 +6704,11 @@ export class Environment {
          });
          // Marked by its row; one whose manifest binds below is marked by
          // that bind (markHostOwned).
-         if (version.hostOwned) loaded.materialization().markHostOwned();
+         const owner = rowOwner(version);
+         if (isHostOwner(owner)) {
+            loaded.materialization().markHostOwned();
+            this.stateSlot(packageName, version.versionId).owner = owner;
+         }
          try {
             await this.bindManifestIfConfigured(loaded, manifest);
             await this.rebindServeBindingsFromLocalStore(loaded);
@@ -7174,9 +7190,9 @@ export class Environment {
       try {
          await versions.markHostOwned(packageName, versionId);
          const slot = this.peekSlot(packageName, versionId);
-         if (slot) slot.host.unrecorded = false;
+         if (slot) slot.ownerUnrecorded = false;
       } catch (error) {
-         this.stateSlot(packageName, versionId).host.unrecorded = true;
+         this.stateSlot(packageName, versionId).ownerUnrecorded = true;
          if (strict) throw error;
          logger.warn("Could not record that a host owns a version", {
             packageName,
@@ -7212,9 +7228,11 @@ export class Environment {
       const mz = pkg.materialization();
       if (versionId === undefined) return;
       const slot = this.stateSlot(pkg.getPackageName(), versionId);
-      if (mz.isHostOwned() && !slot.host.unrecorded) return;
+      // The copy's own mark: the slot's may be set already by the caller
+      // (markVersionHostOwned), and the row still needs the write.
+      if (mz.isHostOwned() && !slot.ownerUnrecorded) return;
       mz.markHostOwned();
-      slot.host.marked = true;
+      slot.owner = LEGACY_HOST;
       await this.recordHostOwned(pkg.getPackageName(), versionId, strict);
    }
 
@@ -7233,7 +7251,7 @@ export class Environment {
       if (!versions) return;
       const markOwned = () =>
          versions.withVersionLock(packageName, versionId, async () => {
-            this.stateSlot(packageName, versionId).host.marked = true;
+            this.stateSlot(packageName, versionId).owner = LEGACY_HOST;
             const loaded = versions.cache.peek(packageName, versionId);
             // Strict: a run whose host mark is not on the row fails before
             // it commits, rather than leave tables a restart would bind
@@ -7358,13 +7376,24 @@ export class Environment {
     * or built (standalone, or orchestrated by this server) is not.
     */
    public isHostOwned(pkg: Package): boolean {
+      // Bound to a host's manifest now: a question of the binding, asked
+      // beside the owner's, as every site that used it as a proxy does.
+      if (pkg.getManifestLocation()) return true;
+      return !ownerPolicy(this.copyOwner(pkg)).bindingSources.has("run_store");
+   }
+
+   /**
+    * Who controls the version `pkg` is a copy of (§1.4.1, SD-H1): its slot's
+    * owner, or a host's when the copy's load read the row's mark, which the
+    * copy keeps (PackageMaterialization.isHostOwned) while the slot may not
+    * have seen it yet. An unversioned copy has no owner: standalone.
+    */
+   private copyOwner(pkg: Package): VersionOwner {
       const versionId = pkg.getVersionId();
+      if (versionId === undefined) return STANDALONE;
+      if (pkg.materialization().isHostOwned()) return LEGACY_HOST;
       return (
-         Boolean(pkg.getManifestLocation()) ||
-         pkg.materialization().isHostOwned() ||
-         (versionId !== undefined &&
-            this.peekSlot(pkg.getPackageName(), versionId)?.host.marked ===
-               true)
+         this.peekSlot(pkg.getPackageName(), versionId)?.owner ?? STANDALONE
       );
    }
 
@@ -8915,7 +8944,13 @@ export class Environment {
                const row = await this.versionService
                   ?.getVersion(packageName, versionId)
                   .catch(() => undefined);
-               if (row?.manifestPath || row?.hostOwned) {
+               if (
+                  row?.manifestPath ||
+                  (row &&
+                     !ownerPolicy(rowOwner(row)).bindingSources.has(
+                        "run_store",
+                     ))
+               ) {
                   return {
                      loaded: false,
                      step: "bind",
@@ -9770,7 +9805,10 @@ export class Environment {
       // placement starts (inside its shared fetches) must fail as before: a
       // manifest rewritten in place would otherwise bind its old bytes and
       // answer the host as bound.
-      if (!version.hostOwned || this.sharedManifestFetches.getStore()?.open) {
+      if (
+         !isHostOwner(rowOwner(version)) ||
+         this.sharedManifestFetches.getStore()?.open
+      ) {
          return fetching;
       }
       return fetching.catch((error: unknown) => {
@@ -12036,4 +12074,12 @@ function decodesAsContract(stored: string): boolean {
    } catch {
       return false;
    }
+}
+
+/**
+ * The owner a version's row names, read alone (§1.4.1): what a site that
+ * decides from the row, before or without a copy, asks the policy of.
+ */
+function rowOwner(version: { hostOwned: boolean }): VersionOwner {
+   return version.hostOwned ? LEGACY_HOST : STANDALONE;
 }

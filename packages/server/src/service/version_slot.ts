@@ -6,6 +6,11 @@ import { Lock } from "./locks";
 import { logger } from "../logger";
 import { externalEnv } from "../settings/external";
 import type { TransientRetryEntry } from "./transient_retry";
+import {
+   isHostOwner,
+   STANDALONE,
+   type VersionOwner,
+} from "./versions/version_owner";
 
 /**
  * Where an aggregate is in its life (docs/design/server-domain.md §1.2,
@@ -237,14 +242,18 @@ export class VersionSlot<C extends object = object> {
       retired: C[];
    } = { retired: [] };
    /**
-    * A host owns the version (a manifest it named bound, or its instructed
-    * run committed), marked in this process; and whether that mark failed
-    * to reach the row, so the next bind writes it again.
+    * Who controls the version (§1.4.1), as this server last read it from
+    * the row or wrote it: `standalone` until a load reads a host's mark or
+    * a host's bind or instructed run adopts it. The one home of ownership in
+    * memory; every host-or-standalone branch asks its policy (ownerPolicy,
+    * SD-H1). Unused on the unversioned slot, which has no owner.
     */
-   readonly host: { marked: boolean; unrecorded: boolean } = {
-      marked: false,
-      unrecorded: false,
-   };
+   owner: VersionOwner = STANDALONE;
+   /**
+    * The owner was changed here but its row write failed: the next bind
+    * writes it again.
+    */
+   ownerUnrecorded = false;
 
    constructor(
       /** The package node's key and the version's spelling key. */
@@ -282,8 +291,8 @@ export class VersionSlot<C extends object = object> {
          this.builds.inFlight > 0 ||
          this.builds.waiters.length > 0 ||
          this.copies.retired.length > 0 ||
-         this.host.marked ||
-         this.host.unrecorded ||
+         isHostOwner(this.owner) ||
+         this.ownerUnrecorded ||
          i.appliedGeneration !== undefined ||
          i.appliedRecordDigest !== undefined ||
          i.passedOverGeneration !== undefined ||
@@ -329,12 +338,12 @@ export class VersionSlot<C extends object = object> {
             this.inputs.refusedCarried = undefined;
             return;
          case "hostMarkCleared":
-            this.host.marked = false;
-            this.host.unrecorded = false;
+            this.owner = STANDALONE;
+            this.ownerUnrecorded = false;
             return;
          case "delete":
-            this.host.marked = false;
-            this.host.unrecorded = false;
+            this.owner = STANDALONE;
+            this.ownerUnrecorded = false;
             this.discardRecord();
             this.inputs.queryRecheck = undefined;
             this.inputs.refusedCarried = undefined;
