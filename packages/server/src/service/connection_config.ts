@@ -461,9 +461,6 @@ export function connectionPoolSizes(api: {
    };
 }
 
-/** Connections already warned that their `sessionLimit` is ignored, by name and value. */
-const warnedSessionLimit = new Set<string>();
-
 /** The warning a connection that sets `sessionLimit` gets: it no longer sizes anything. */
 export function sessionLimitIgnoredMessage(name: string | undefined): string {
    return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
@@ -473,7 +470,7 @@ export function sessionLimitIgnoredMessage(name: string | undefined): string {
  * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
  * and `buildPoolSize`, whole numbers of sessions of at least 1;
  * `sessionLimit`, retired (a whole number of at least 1, then ignored, with
- * a warning); and
+ * a warning at each load); and
  * `pooler`, `none` or `transaction`.
  */
 function validateSessionFields(connection: ApiConnection): void {
@@ -499,13 +496,11 @@ function validateSessionFields(connection: ApiConnection): void {
             `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
          );
       }
-      const key = `${connection.name}\u0000${JSON.stringify(limit)}`;
-      if (!warnedSessionLimit.has(key)) {
-         warnedSessionLimit.add(key);
-         logger.warn(sessionLimitIgnoredMessage(connection.name), {
-            connection: connection.name,
-         });
-      }
+      // Warned at each load of the connection, as the other config
+      // warnings here are: no module state remembers it.
+      logger.warn(sessionLimitIgnoredMessage(connection.name), {
+         connection: connection.name,
+      });
    }
    const build: unknown = connection.buildStatementTimeoutMs;
    if (

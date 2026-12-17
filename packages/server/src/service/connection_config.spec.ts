@@ -1020,7 +1020,7 @@ describe("SSH proxy validation", () => {
       },
    );
 
-   it("warns once at load that a connection's sessionLimit is ignored, and sizes nothing from it (j)", () => {
+   it("warns at each load, once per connection, that its sessionLimit is ignored, and sizes nothing from it (j)", () => {
       const warn = spyOn(logger, "warn");
       try {
          for (let i = 0; i < 2; i++) {
@@ -1033,7 +1033,8 @@ describe("SSH proxy validation", () => {
                "Connection 'pg-retired-limit' sets sessionLimit, which is ignored",
             ),
          );
-         expect(calls).toHaveLength(1);
+         // Two loads, one warning each.
+         expect(calls).toHaveLength(2);
          expect(String(calls[0][0])).toContain("sessions.queryPoolSize");
          expect(String(calls[0][0])).toContain("sessions.buildPoolSize");
       } finally {
@@ -1072,14 +1073,12 @@ describe("SSH proxy validation", () => {
       },
    );
 
-   it("accepts a retired sessionLimit, ignores it and warns once, naming the connection and the pool fields", () => {
+   it("accepts a retired sessionLimit, ignores it and warns once per load, naming the connection and the pool fields", () => {
       const warn = spyOn(logger, "warn");
       try {
-         for (let i = 0; i < 2; i++) {
-            assembleEnvironmentConnections([
-               { ...directPg({}), name: "pg-limited", sessionLimit: 3 },
-            ]);
-         }
+         assembleEnvironmentConnections([
+            { ...directPg({}), name: "pg-limited", sessionLimit: 3 },
+         ]);
          const calls = warn.mock.calls.filter(([message]) =>
             String(message).includes("sets sessionLimit"),
          );

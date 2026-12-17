@@ -753,7 +753,7 @@ pools change session totals.
 - `sessions.perDatabase`, with its aliases `postgres.poolMax`, `PUBLISHER_POSTGRES_POOL_MAX` and
   `--postgres-pool-max`, and `sessions.statementsPerDatabase`: warned at startup and ignored; refused
   in a later release.
-- The connection field `sessionLimit`: accepted, ignored, and warned once per connection at load.
+- The connection field `sessionLimit`: accepted, ignored, and warned for each connection that sets it, at each load.
 - `sessions.runnerPerDatabase`, decided for the [build runner](build-runner.md) and never built, is
   retired: a runner uses the same per-connection pools and catalog connection.
 - The `metadata` lane, its floors and ceilings, lane priority, the per-database catalog statement
@@ -798,7 +798,7 @@ Retired:
 | --- | --- | --- |
 | `sessions.perDatabase` (aliases `postgres.poolMax`, `PUBLISHER_POSTGRES_POOL_MAX`, `--postgres-pool-max`) | warned at startup, ignored | refused at startup |
 | `sessions.statementsPerDatabase` | warned at startup, ignored | refused at startup |
-| `sessionLimit` (connection field) | accepted, ignored, warned once per connection at load | refused at load |
+| `sessionLimit` (connection field) | accepted, ignored, warned at each load of the connection | refused at load |
 | `sessions.runnerPerDatabase` | never shipped | — |
 
 Query request field: `timeoutMs`, on the REST query body and MCP `execute_query`, capped by
