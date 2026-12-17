@@ -55,7 +55,8 @@ export function upgradeWarning({ title, changesets = [] }) {
  * git.
  *
  * @param title        the PR title (or squash-commit subject)
- * @param changesets   [{ path, text }] added or modified changeset files
+ * @param changesets   [{ path, text, baseText? }] added or modified changeset
+ *                     files; `baseText` is a modified file's text at the base
  * @param files        [{ status, path }] every file the PR adds (A), modifies
  *                     (M) or deletes (D)
  */
@@ -73,13 +74,24 @@ export function checkPullRequest({ title, changesets = [], files = [] }) {
 
   const parsed = parseTitle(title);
 
-  for (const { path, text } of changesets) {
+  for (const { path, text, baseText } of changesets) {
     let changeset;
     try {
       changeset = parseChangeset(text, path);
     } catch (error) {
       problems.push(`${error.message}.`);
       continue;
+    }
+    // A changeset belongs to the PR that added it, so a later PR may edit a
+    // breaking one (its wording, its upgrade rows) without a ! of its own; it
+    // may not make one breaking.
+    const minorAtBase = new Set();
+    try {
+      for (const { name, level } of parseChangeset(baseText ?? "").releases) {
+        if (level === "minor") minorAtBase.add(name);
+      }
+    } catch {
+      // Added here, or unreadable at the base: every minor is this PR's.
     }
     for (const { name, level } of changeset.releases) {
       if (!RELEASED_PACKAGES.includes(name)) {
@@ -91,7 +103,11 @@ export function checkPullRequest({ title, changesets = [], files = [] }) {
         problems.push(
           `${path} is "major", which would make Publisher 1.0.0. A breaking change is "minor" while Publisher is pre-1.0.`,
         );
-      } else if (level === "minor" && !parsed?.breaking) {
+      } else if (
+        level === "minor" &&
+        !parsed?.breaking &&
+        !minorAtBase.has(name)
+      ) {
         // Changesets' own tool calls minor a feature; here it is a breaking
         // release, which a ^0.N range never takes.
         problems.push(
@@ -144,7 +160,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         /^\.changeset\/[^/]+\.md$/.test(path) &&
         !/README\.md$/i.test(path),
     )
-    .map(({ path }) => ({ path, text: git("show", `HEAD:${path}`) }));
+    .map(({ status, path }) => ({
+      path,
+      text: git("show", `HEAD:${path}`),
+      baseText: status === "M" ? git("show", `${base}:${path}`) : undefined,
+    }));
   for (const warning of [
     titleWarning(title),
     upgradeWarning({ title, changesets }),

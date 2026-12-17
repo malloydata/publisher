@@ -123,3 +123,27 @@ describe("upgrade guides", () => {
     ).toBeNull();
   });
 });
+
+describe("an edit to an earlier PR's changeset", () => {
+  const edited = MINOR.replace("Migrate by doing X.", "Migrate by doing Y.");
+
+  it("may keep a breaking changeset breaking without a ! title", () => {
+    expect(
+      checkPullRequest({
+        title: "docs: reword a note",
+        changesets: [{ path: ".changeset/a.md", text: edited, baseText: MINOR }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("may not make a patch changeset breaking without a ! title", () => {
+    expect(
+      checkPullRequest({
+        title: "docs: reword a note",
+        changesets: [{ path: ".changeset/a.md", text: edited, baseText: PATCH }],
+      }),
+    ).toEqual([
+      '.changeset/a.md is "minor", which here means breaking: a feature or a fix is "patch". If the change is breaking, add ! to the title.',
+    ]);
+  });
+});
