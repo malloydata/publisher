@@ -32,7 +32,7 @@ const SLIP_TO_0_28 = {
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
 
-   // ── Gated on Credible's service, targeting 0.27.0 ─────────────────────────
+   // ── Gated on Credible's service, slipped to 0.28.0 ─────────────────────────
    {
       id: "storage-rewrite",
       kind: "deprecation",
@@ -93,10 +93,17 @@ export const DEPRECATIONS = [
       replacement: "`rollup`",
       stage: "accepted",
       deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
+      removeIn: "0.28.0",
       waitsOn: {
          party: SERVICE,
-         note: 'RerunScopeDialog.tsx uses `"preaggregate"` as a kind; entries stored before 0.15 are re-stored',
+         note: "Credible redistributes the manifests stored before 2026-12-14, the last to carry it (the service has sent `rollup` since); removed once `entry_origin_preaggregate` reads zero",
+         slips: [
+            {
+               ...SLIP_TO_0_28,
+               reason:
+                  "manifests stored before 2026-12-14 still carry `preaggregate`, and Credible asked that 0.27.0 keep reading it until their redistribution",
+            },
+         ],
       },
       uses: [
          {
@@ -115,10 +122,17 @@ export const DEPRECATIONS = [
       replacement: "`refuse`, which it is read as today",
       stage: "warns",
       deprecatedIn: "0.25.0",
-      removeIn: "0.27.0",
+      removeIn: "0.28.0",
       waitsOn: {
          party: SERVICE,
-         note: "the publisher.json defaults in prod, staging and dev; BindingDetail.tsx",
+         note: "a per-cell scan of authors' models for it, and a republish of each package that declares it",
+         slips: [
+            {
+               ...SLIP_TO_0_28,
+               reason:
+                  "it comes from authors' model annotations, so Credible needs a per-cell scan and republishes first",
+            },
+         ],
       },
       uses: [
          {
@@ -226,10 +240,17 @@ export const DEPRECATIONS = [
       replacement: "the declaration's own freshness",
       stage: "ignored",
       deprecatedIn: "0.25.1",
-      removeIn: "0.27.0",
+      removeIn: "0.28.0",
       waitsOn: {
          party: SERVICE,
-         note: "BindingDetail.tsx and RefreshPolicyChip.tsx read them",
+         note: "the service stops writing them once no cell rolls back below 0.25.1, and its stored manifests no longer carry them",
+         slips: [
+            {
+               ...SLIP_TO_0_28,
+               reason:
+                  "the service keeps writing them so a cell can roll back below 0.25.1, and stored manifests carry them",
+            },
+         ],
       },
       uses: [
          {
