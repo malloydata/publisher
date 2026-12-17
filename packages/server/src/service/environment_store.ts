@@ -129,8 +129,10 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
-import { runStoreBindingResolverFor } from "./versions/materialization_scope";
-import { keptTablesResolverFor } from "./materialization";
+import {
+   keptTablesResolverFor,
+   runStoreBindingResolverFor,
+} from "./materialization";
 import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
@@ -155,6 +157,7 @@ import {
    isGitHubURL,
    isLocalPath,
    PackageSources,
+   type PackageFetched,
    type PackageSourceClients,
    gitHubTreeRef,
    parseGitHubUrl,
@@ -1069,9 +1072,10 @@ export class EnvironmentStore
       );
       try {
          let mountErrors: ReadonlyMap<string, string> = new Map();
+         let gitRefs: ReadonlyMap<string, string> = new Map();
          if (remote.length > 0) {
             try {
-               ({ mountErrors } = await this.loadEnvironmentIntoDisk(
+               ({ mountErrors, gitRefs } = await this.loadEnvironmentIntoDisk(
                   environmentName,
                   remote,
                   mountRoot,
@@ -1126,6 +1130,11 @@ export class EnvironmentStore
                         ),
                      {
                         sourceLocation,
+                        // Cloned with the others at this location, before
+                        // the publish copies the package from the clone.
+                        ...(gitRefs.has(configured.name)
+                           ? { gitRef: gitRefs.get(configured.name) }
+                           : {}),
                         promotion: getVersionPromotionMode(),
                         validate: (loaded) => formatPublishRejections(loaded),
                      },
@@ -2148,10 +2157,10 @@ export class EnvironmentStore
       packageName: string,
       packageLocation: string,
       targetPath: string,
-   ): Promise<void> {
+   ): Promise<PackageFetched> {
       // A package load's fetch, cancelled with the load.
       enterLoadPhase("fetching the package");
-      await this.packageSources.fetchForPublish(
+      const fetched = await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
@@ -2159,6 +2168,7 @@ export class EnvironmentStore
          packageLoadSignal(),
       );
       throwIfLoadAborted();
+      return fetched;
    }
 
    /**
@@ -3612,6 +3622,8 @@ export class EnvironmentStore
             environmentName,
          );
       const mountErrors = new Map<string, string>();
+      // The ref each package's GitHub clone came from (PackageFetched.gitRef).
+      const gitRefs = new Map<string, string>();
 
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
@@ -3677,13 +3689,16 @@ export class EnvironmentStore
          // location, while a failed extract must not strand its siblings.
          let downloaded = true;
          try {
-            await this.downloadOrMountLocation(
+            const { gitRef } = await this.downloadOrMountLocation(
                groupedLocation,
                tempDownloadPath,
                environmentName,
                "shared",
                packagesForLocation.map((p) => p.name),
             );
+            if (gitRef !== undefined) {
+               for (const p of packagesForLocation) gitRefs.set(p.name, gitRef);
+            }
          } catch (error) {
             downloaded = false;
             this.recordMountFailure(
@@ -3873,7 +3888,7 @@ export class EnvironmentStore
          }
       }
 
-      return { path: absoluteTargetPath, mountErrors };
+      return { path: absoluteTargetPath, mountErrors, gitRefs };
    }
 
    private async downloadOrMountLocation(
@@ -3882,7 +3897,7 @@ export class EnvironmentStore
       environmentName: string,
       packageName: string,
       packageNames?: string[],
-   ) {
+   ): Promise<PackageFetched> {
       const selected = this.packageSources.forConfiguredLocation(
          location,
          targetPath,
@@ -3894,11 +3909,13 @@ export class EnvironmentStore
       }
       try {
          logger.info(selected.starting);
-         await selected.source.fetch(selected.location, targetPath, {
-            environmentName,
-            packageName,
-            progress: { environmentName, packageNames },
-         });
+         return (
+            (await selected.source.fetch(selected.location, targetPath, {
+               environmentName,
+               packageName,
+               progress: { environmentName, packageNames },
+            })) ?? {}
+         );
       } catch (error) {
          const errorData = extractErrorDataFromError(error);
          logger.error(
@@ -3953,12 +3970,21 @@ function refuseCaseVariantPair(
 function refuseCaseVariantConfigPackages(
    config: ProcessedPublisherConfig,
 ): void {
+   // Two entries with one name are one environment: their packages are
+   // checked together. Environment names are not folded.
+   const packagesOf = new Map<string, string[]>();
    for (const environment of config.environments) {
-      const pair = caseVariantPairOf(environment.packages.map((p) => p.name));
+      packagesOf.set(environment.name, [
+         ...(packagesOf.get(environment.name) ?? []),
+         ...environment.packages.map((p) => p.name),
+      ]);
+   }
+   for (const [environment, names] of packagesOf) {
+      const pair = caseVariantPairOf(names);
       if (pair) {
          refuseCaseVariantPair(
             "in publisher.config.json declares",
-            environment.name,
+            environment,
             pair,
          );
       }

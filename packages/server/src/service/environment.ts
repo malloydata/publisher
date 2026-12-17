@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { PackageFetched } from "./package_sources";
+import { recordDeprecatedFindings } from "../deprecation_notes";
 import type { InputVerdict } from "./inputs/refusal";
 import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
@@ -227,7 +229,7 @@ import {
    VersionService,
 } from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
@@ -250,7 +252,7 @@ import {
    ownedVersionOf,
    ServingReader,
    servingReaderOf,
-} from "./versions/materialization_scope";
+} from "./materialization/domain/serving_line";
 import { assertTestSeam } from "../test_seam";
 
 /**
@@ -833,7 +835,7 @@ export interface VersionRowHooks {
    downloaderFor(
       packageName: string,
       location: string,
-   ): (stagingPath: string) => Promise<void>;
+   ): (stagingPath: string) => Promise<PackageFetched | void>;
    /** A package went with its last version: drop what is kept on it. */
    packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
    /** Delete what is derived from the package on the transaction that deletes its row. */
@@ -1059,7 +1061,7 @@ export class Environment {
       reader: ServingReader,
    ) => Promise<readonly KeptTable[]>;
    // Whether a package holds run state a delete of it removes: a run record
-   // or an incremental-ledger row (ResourceRepository.hasPackageRunState).
+   // (ResourceRepository.hasPackageRunState).
    // Read only under simulated materialization, which refuses such a delete.
    // Undefined ⇒ none.
    private runStateResolver?: (packageName: string) => Promise<boolean>;
@@ -6584,6 +6586,7 @@ export class Environment {
          sourceLocation: string | null;
          hostOwned: boolean;
          contentHash?: string;
+         gitRef?: string | null;
       },
       refreshSchemas: boolean = false,
       contractLocation?: string,
@@ -6681,6 +6684,7 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         loaded.setFetchedRef(version.sourceLocation, version.gitRef ?? null);
          // A record passed over for this version, still standing: reported
          // on this copy too, while it has no contract to apply one to.
          const passedOver = this.passedOverRecords.get(verdictKey);
@@ -7985,6 +7989,8 @@ export class Environment {
       // load, after every gate and publish check, so a refused publish and a
       // PATCH that re-runs the gates count nothing.
       recordAnnotationFindings(pkg.annotationFindingWarnings());
+      // The deprecated forms its warnings name (`storage=`, `stale_ok`).
+      recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
       this.notifyPackageLoaded(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
       this.transition(packageName, { type: "loaded" });
@@ -8146,7 +8152,7 @@ export class Environment {
     */
    public async installPackage(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          allowAdmission?: boolean;
          /**
@@ -8205,7 +8211,7 @@ export class Environment {
     */
    public async dryRunInstall<T>(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
@@ -8246,7 +8252,7 @@ export class Environment {
 
    private async dryRunInstallAdmitted<T>(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          validate?: (pkg: Package) => string | undefined;
          readVersion: boolean;
@@ -8302,7 +8308,7 @@ export class Environment {
     */
    private async stageDownload(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
    ): Promise<string> {
       const stagingPath = this.allocateStagingPath(packageName);
       await fs.promises.mkdir(path.dirname(stagingPath), { recursive: true });
@@ -8424,7 +8430,7 @@ export class Environment {
 
    private async _installPackageTracked(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: {
          update?: ApiPackage;
          reload?: boolean;
@@ -11091,8 +11097,13 @@ export class Environment {
       let entries: string[];
       try {
          entries = await fs.promises.readdir(this.environmentPath);
-      } catch {
-         return undefined;
+      } catch (error) {
+         // No folder yet holds no variant; any other failure (EACCES) is
+         // not "no conflict".
+         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return undefined;
+         }
+         throw error;
       }
       if (!strict && entries.includes(name)) return undefined;
       return caseVariantOf(name, entries);
@@ -11198,17 +11209,14 @@ export class Environment {
       assertSafePackageName(packageName);
       // Under simulation, refused while it holds what only a reclaim or a
       // build would settle: each version's tables go to the reclaimer, which
-      // is skipped, and its run records and incremental-ledger rows go with
-      // its rows, versioned or not. No run starts under simulation, so
+      // is skipped, and its run records go with its rows, versioned or not. No run starts under simulation, so
       // nothing adds such state between this read and the delete.
       if (simulationActive()) {
          if (await this.hasVersions(packageName, options)) {
             refuseUnderSimulation("deleting a package that has versions");
          }
          if (await this.runStateResolver?.(packageName)) {
-            refuseUnderSimulation(
-               "deleting a package that has run records or incremental-ledger rows",
-            );
+            refuseUnderSimulation("deleting a package that has run records");
          }
       }
       // A refused configured package's retry: forgotten first, so none starts

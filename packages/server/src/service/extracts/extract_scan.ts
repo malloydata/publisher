@@ -2739,6 +2739,7 @@ function declarationsOf(
             // (`freshness-max-below-window`): before 0.26.0 a model file's
             // `## freshness` window could stand between, and a package that
             // loaded then must load now.
+            // deprecation:freshness-check-warnings
             freshnessWarnings.push({
                code: "freshness-max-below-window",
                modelPath: file.file.modelPath,

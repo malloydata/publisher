@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Lock, locks, type Release } from "./locks";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 
 /**
@@ -55,7 +55,7 @@ export class VersionSlot {
  * package is registered, and dies once it is neither registered nor locked.
  * `scope` stays unset until SD-K-D5, which sets it at publish and refuses a
  * publish that changes it: until then each copy reads its own publisher.json
- * (materialization_scope.ts, ownedVersionOf).
+ * (materialization/domain/serving_line.ts, ownedVersionOf).
  */
 export class PackageNode {
    private lifeNow: Life = "creating";

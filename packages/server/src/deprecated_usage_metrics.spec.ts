@@ -11,10 +11,18 @@
  * `service/report_discovery_telemetry.spec.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import express from "express";
 import request from "supertest";
 import { PackageController } from "./controller/package.controller";
 import { resetDeprecatedUsageMetricsForTest } from "./deprecated_usage_metrics";
+import {
+   markDeprecated,
+   noteDeprecated,
+   recordDeprecatedFindings,
+} from "./deprecation_notes";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "./errors";
+import { recoverVersionFromName } from "./legacy_package_name";
+import { assertNoDropTables } from "./route_params";
 import {
    recordDeprecatedFilterUsage,
    setFilterDeprecationHeaders,
@@ -297,5 +305,132 @@ describe("publisher_deprecated_usage_total", () => {
       );
       expect(await used("malloynb")).toBe(2);
       expect(await used("filter_annotation")).toBe(2);
+   });
+
+   describe("the uses the register added counters for", () => {
+      it("counts and marks each request to a deprecated route", async () => {
+         const app = express();
+         app.get("/watch", markDeprecated("watch_mode_routes"), (_req, res) =>
+            res.json({}),
+         );
+         app.get(
+            "/tables",
+            markDeprecated("storage_destination_routes"),
+            (_req, res) => res.json({}),
+         );
+         for (const path of ["/watch", "/watch", "/tables"]) {
+            const res = await request(app).get(path);
+            expect(res.headers["deprecation"]).toBe("true");
+         }
+         expect(await used("watch_mode_routes")).toBe(2);
+         expect(await used("storage_destination_routes")).toBe(1);
+      });
+
+      it("counts dropTables=false, and not an absent dropTables", async () => {
+         const req = (query: Record<string, string>) => ({
+            query,
+            path: "/x",
+            method: "DELETE",
+         });
+         assertNoDropTables(req({ dropTables: "false" }) as never);
+         assertNoDropTables(req({}) as never);
+         expect(await used("drop_tables_false")).toBe(1);
+      });
+
+      it("counts a combined package name read as a package and version", async () => {
+         recoverVersionFromName("sales___1.2.0", undefined);
+         recoverVersionFromName("sales", undefined);
+         expect(await used("legacy_package_name")).toBe(1);
+      });
+
+      it("counts the deprecated forms a loaded package's warnings name", async () => {
+         recordDeprecatedFindings([
+            { code: "storage-rewritten" },
+            { code: "storage-rewritten" },
+            { code: "freshness-stale-ok-retired" },
+            { code: "storage-rewritten-key" },
+            { code: "deprecated-persist" },
+            { code: "deprecated-persist-keys" },
+            {},
+         ]);
+         recordDeprecatedFindings(undefined);
+         expect(await used("storage_rewrite")).toBe(2);
+         expect(await used("stale_ok")).toBe(1);
+         // A bare `#@ persist` and a keyed one: both the directive.
+         expect(await used("persist_directive")).toBe(2);
+      });
+   });
+
+   describe("the warnings the register logs", () => {
+      it("keeps each warning's text and code, and logs a lineage once", async () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            const lineage = ["register-probe", "pkg", "src"];
+            for (let i = 0; i < 2; i++) {
+               noteDeprecated("build_instruction_destination", {
+                  lineage,
+                  fields: { packageName: "pkg", sourceEntityId: "src" },
+               });
+            }
+            noteDeprecated("strict_upstreams", {
+               fields: { options: ["strictUpstreams"] },
+            });
+            const lines = (warn.mock.calls as unknown[][]).map(
+               ([message, fields]) => [String(message), fields],
+            );
+            expect(lines).toEqual([
+               [
+                  "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+                  {
+                     code: "deprecated-build-instruction-destination",
+                     packageName: "pkg",
+                     sourceEntityId: "src",
+                  },
+               ],
+               [
+                  "buildInstructions options are deprecated and ignored: every build is strict",
+                  { options: ["strictUpstreams"] },
+               ],
+            ]);
+         } finally {
+            warn.mockRestore();
+         }
+         expect(await used("build_instruction_destination")).toBe(2);
+         expect(await used("strict_upstreams")).toBe(1);
+      });
+
+      it("logs the projects key's own warning, and none for another old setting name", () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            noteDeprecated("config:MCP_PORT", { count: 0 });
+            noteDeprecated("config:projects", {
+               count: 0,
+               vars: { file: "publisher.config.json" },
+            });
+            expect(warn.mock.calls.map(([message]) => String(message))).toEqual(
+               [
+                  'publisher.config.json uses deprecated "projects" key; rename to "environments".',
+               ],
+            );
+         } finally {
+            warn.mockRestore();
+         }
+      });
+
+      it("fills a warning's placeholders, and leaves a route's own braces", () => {
+         const warn = spyOn(logger, "warn");
+         try {
+            noteDeprecated("package_patch", {
+               count: 0,
+               fields: { packageName: "sales" },
+               vars: { packageName: "sales" },
+            });
+            expect(String(warn.mock.calls[0][0])).toBe(
+               "PATCH .../packages/sales is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/sales/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+            );
+         } finally {
+            warn.mockRestore();
+         }
+      });
    });
 });

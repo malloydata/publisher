@@ -6,13 +6,16 @@
  * file cleanup an orchestrator's garbage collection used. The admin API's
  * catalog resources replace them (admin-api-doc.yaml: GET and DELETE
  * `/catalogs/{c}/schemas/{s}/tables[/{t}]`, and DELETE `/catalogs/{c}/snapshots`).
- * Every response carries `Deprecation: true`. Removing them is deleting this
- * module, its controller, and the one call in routes/api.ts.
+ * Every response carries `Deprecation: true`, and every request is counted.
+ * Removing them is deleting this module, its controller, and the one call in
+ * routes/api.ts.
+ * deprecation:storage-destination-routes
  */
 
 import type express from "express";
 import type { StorageDestinationController } from "../controller/storage_destination.controller";
-import { apiRoute, markDeprecated } from "./json_route";
+import { markDeprecated } from "../deprecation_notes";
+import { apiRoute } from "./json_route";
 
 export function registerStorageDestinationRoutes(
    app: express.Express,
@@ -20,7 +23,7 @@ export function registerStorageDestinationRoutes(
    controller: StorageDestinationController,
 ): void {
    const destination = `${apiPrefix}/environments/:environmentName/storageDestinations/:destinationName`;
-   const before = [markDeprecated];
+   const before = [markDeprecated("storage_destination_routes")];
 
    app.get(
       `${destination}/schemas/:schemaName/tables`,
