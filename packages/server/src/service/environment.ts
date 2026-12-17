@@ -11116,14 +11116,18 @@ export class Environment {
                      // A further version publishes without this lock: one
                      // placed after the folder went aside sits in a new
                      // `<pkg>/`, and its row may have gone with the delete's.
-                     const owned = new Set(
-                        (
-                           await this.versionService.listVersions(packageName)
-                        ).versions.map((version) => version.dirName),
-                     );
+                     const versionService = this.versionService;
                      await new VersionStore(
                         this.environmentPath,
-                     ).removeVersionsWithoutRows(packageName, owned);
+                     ).removeVersionsWithoutRows(
+                        packageName,
+                        async () =>
+                           new Set(
+                              (
+                                 await versionService.listVersions(packageName)
+                              ).versions.map((version) => version.dirName),
+                           ),
+                     );
                   } else {
                      await new VersionStore(this.environmentPath).removePackage(
                         packageName,

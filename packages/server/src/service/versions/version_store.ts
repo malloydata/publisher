@@ -232,10 +232,15 @@ export class VersionStore {
     */
    async removeVersionsWithoutRows(
       packageName: string,
-      owned: ReadonlySet<string>,
+      /** The dir names that still have a row, read when called. */
+      owned: () => Promise<ReadonlySet<string>>,
    ): Promise<void> {
       assertSafePackageName(packageName);
       const packageDir = safeJoinUnderRoot(this.environmentPath, packageName);
+      // Read folders, markers, then rows: a marker goes only once its row is in.
+      const entries = await fs.promises
+         .readdir(packageDir, { withFileTypes: true })
+         .catch(() => [] as fs.Dirent[]);
       const pending = new Set(
          await fs.promises
             .readdir(
@@ -247,12 +252,10 @@ export class VersionStore {
             )
             .catch(() => [] as string[]),
       );
-      const entries = await fs.promises
-         .readdir(packageDir, { withFileTypes: true })
-         .catch(() => [] as fs.Dirent[]);
+      const rows = await owned();
       for (const entry of entries) {
          if (!entry.isDirectory() || !DIR_NAME_RE.test(entry.name)) continue;
-         if (owned.has(entry.name) || pending.has(entry.name)) continue;
+         if (rows.has(entry.name) || pending.has(entry.name)) continue;
          await removeQuietly(safeJoinUnderRoot(packageDir, entry.name));
       }
       await fs.promises.rmdir(packageDir).catch(() => {});
