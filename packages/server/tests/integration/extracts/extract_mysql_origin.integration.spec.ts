@@ -364,6 +364,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
             },
          });
          context = {
+            owner: "e1/pkg",
             environment: {
                getApiConnection: (name) => {
                   if (name === "my") {

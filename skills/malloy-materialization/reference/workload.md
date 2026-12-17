@@ -107,7 +107,7 @@ when no annotation can help, and then as a separate proposal.
    (reason `extract_reader_stored`) at publish and answers those queries
    live. Do not offer an extract of a joined source and rollups on the
    source that joins it as one option.
-3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
+3. **A persisted view or query** (`#(materialize)` on a `view:` or `query:`)
    answers only the exact call, never a refinement, and never one that reads a
    given. A dashboard driven by a filter usually cannot use one.
 

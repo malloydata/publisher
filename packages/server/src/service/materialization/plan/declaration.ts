@@ -30,7 +30,7 @@
  */
 
 import type { AnnotationFields } from "../domain/types";
-import { Annotations } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import { payloadOfNote, routeOfNote } from "../../annotation_reader";
 import {
    hasEnvReference,
@@ -113,6 +113,21 @@ export function readNotesIfAny(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Where the `#@` line that writes `persist` sits among `notes`: the last one
+ * that does, so a finding about it points at its line. Undefined when no note
+ * carries a location.
+ */
+export function persistNoteAt(
+   notes: readonly { text: string; at?: DocumentLocation }[],
+): DocumentLocation | undefined {
+   for (const note of [...notes].reverse()) {
+      if (routeOfNote(note.text) !== "@") continue;
+      if (readNotesIfAny([note], "@")?.has("persist")) return note.at;
+   }
+   return undefined;
 }
 
 /**

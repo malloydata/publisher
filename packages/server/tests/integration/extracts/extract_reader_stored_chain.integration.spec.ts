@@ -149,15 +149,17 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
       const plan = (await (await fetch(`${api()}/build-plan`)).json()) as {
          sources?: Record<string, unknown>;
       };
-      // A keyed `#@ persist` on a source warns `deprecated-persist-keys`;
-      // it is read apart from the refusals.
+      // `#@ persist` on a source warns `deprecated-persist`, and a keyed one
+      // `deprecated-persist-keys`; they are read apart from the refusals.
+      const isDeprecation = (code?: string) =>
+         code === "deprecated-persist" || code === "deprecated-persist-keys";
       const deprecated = (pkg.warnings ?? [])
-         .filter((w) => w.code === "deprecated-persist-keys")
+         .filter((w) => isDeprecation(w.code))
          .map((w) => w.subject ?? "")
          .sort();
       const warnings = (pkg.warnings ?? [])
          .filter((w) => w.subject && SOURCES.includes(w.subject as never))
-         .filter((w) => w.code !== "deprecated-persist-keys")
+         .filter((w) => !isDeprecation(w.code))
          .map(
             (w) => [w.subject, w.code, w.reason] as [string?, string?, string?],
          )
@@ -281,7 +283,7 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
             ["pctl", "materialize-not-built", "extract_reader_stored"],
             ["pext", "materialize-not-built", "upstream_unread"],
          ],
-         deprecated: ["pctl", "pext"],
+         deprecated: ["pbase", "pctl", "pext"],
          planned: ["st_q@m.malloy"],
       };
       const atLoad = await refusals();

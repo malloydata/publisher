@@ -36,6 +36,13 @@ const STUBS = {
       updateEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
    },
    themeStore: { isReady: () => false },
+   watchModeController: {
+      current: () => ({
+         enabled: false,
+         environmentName: "",
+         watchingPath: "",
+      }),
+   },
    connectionController: {
       listConnections: async () => [{ name: "c" }],
       getConnection: async () => ({ name: "c" }),

@@ -2,9 +2,22 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 33,
+              "line": 11
+            },
+            "start": {
+              "character": 0,
+              "line": 11
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"accounts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "pvj.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"pvj_accounts_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -12,9 +25,22 @@
         "subject": "accounts"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 79,
+              "line": 17
+            },
+            "start": {
+              "character": 0,
+              "line": 17
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"grants\": `name`, `freshness` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"grants\": `name`, `freshness` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "pvj.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"pvj_grants_t\" freshness.window=\"1h\" freshness.fallback=\"live\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -22,9 +48,22 @@
         "subject": "grants"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 22
+            },
+            "start": {
+              "character": 0,
+              "line": 22
+            }
+          },
+          "url": "<hammer>/pvj/pvj.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"opps\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "pvj.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"pvj_opps_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",

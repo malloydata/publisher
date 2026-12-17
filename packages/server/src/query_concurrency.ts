@@ -159,15 +159,7 @@ class SlotLease {
       const boundMs = slotHoldBoundMs();
       const backstop = setTimeout(() => {
          if (done) return;
-         logger.warn(
-            "Releasing a query slot whose database call has not settled: the statement may still be running in the database",
-            {
-               route: this.route,
-               dialect: dialect ?? "unknown",
-               elapsedMs: Math.round(performance.now() - startedAt),
-               boundMs,
-            },
-         );
+         warnSlotLetGo(this.route, dialect, startedAt, boundMs);
          settled();
       }, boundMs);
       // Never hold up graceful shutdown for the backstop alone.
@@ -184,6 +176,59 @@ class SlotLease {
          },
       };
    }
+}
+
+/** The warning logged when a held slot is let go at {@link slotHoldBoundMs}. */
+function warnSlotLetGo(
+   route: string,
+   dialect: string | undefined,
+   startedAt: number,
+   boundMs: number,
+): void {
+   logger.warn(
+      "Releasing a query slot whose database call has not settled: the statement may still be running in the database",
+      {
+         route,
+         dialect: dialect ?? "unknown",
+         elapsedMs: Math.round(performance.now() - startedAt),
+         boundMs,
+      },
+   );
+}
+
+/**
+ * `handle`, also released at twice the query's own timeout (`timeoutMs`, the
+ * request's, else `query.timeoutMs`) if it is still held then, with the
+ * warning a held request slot logs. For a caller that releases its slot when
+ * its query settles (the query use case): a driver that ignores the abort
+ * (MySQL, Trino, a dead connection) would otherwise keep the slot, and its
+ * running count, for good. A query with no timeout (`0`) gets no bound, as it
+ * may legitimately run that long. Release stays idempotent, so the caller's
+ * own release after the bound does nothing.
+ */
+export function boundSlotHold(
+   handle: QuerySlotHandle,
+   route: string,
+   timeoutMs: number = getQueryTimeoutMs(),
+): QuerySlotHandle {
+   if (!(timeoutMs > 0)) return handle;
+   const startedAt = performance.now();
+   const boundMs = Math.min(2 * timeoutMs, MAX_TIMER_MS);
+   let released = false;
+   const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(backstop);
+      handle.release();
+   };
+   const backstop = setTimeout(() => {
+      if (released) return;
+      warnSlotLetGo(route, undefined, startedAt, boundMs);
+      release();
+   }, boundMs);
+   // Never hold up graceful shutdown for the backstop alone.
+   backstop.unref?.();
+   return { release };
 }
 
 const slotLeases = new AsyncLocalStorage<SlotLease>();

@@ -108,7 +108,9 @@ stands in front of Publisher and does all of the following:
      `COMMENT ON` but not `DROP`. Grant comment and description edits accordingly. It never
      drops one that a committed run of the package, a loaded package's binding or an active run
      still uses, or that another package marked
-     ([the drop route](materialization.md#the-drop-route)). Two limits remain. The in-use check
+     ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
+     tables carry the same mark, so the admin API's table writes refuse them too
+     (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
      sees only this server's records and loaded packages: not an unloaded package bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
@@ -694,8 +696,8 @@ drops tool arguments only.
 **9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
 operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
 boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
-(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`), deprecated in favor of the admin API's
+resources (0.27.0 removed the storage destination's `fileCleanups`). A page
 that rebinds a name to the main port can therefore reach them. The main listener is deliberately
 not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
 is the same guard on every listener, each with its own allowed list, and those deprecated copies

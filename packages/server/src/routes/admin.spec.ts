@@ -537,17 +537,16 @@ describe("the admin listener", () => {
       expect(main.headers.deprecation).toBe("true");
    });
 
-   it("still serves the main API's deprecated storage routes, marked", async () => {
-      const app = buildRouteApp({
-         storageDestinationController: {
-            listTables: async () => [{ name: "t" }],
-         },
-      });
+   it("no longer serves the main API's storage routes, removed in 0.27.0", async () => {
+      const app = buildRouteApp({});
       const listed = await request(app).get(
          "/api/v0/environments/e/storageDestinations/lake/schemas/main/tables",
       );
-      expect(listed.status).toBe(200);
-      expect(listed.headers.deprecation).toBe("true");
+      expect(listed.status).toBe(404);
+      const cleanup = await request(app)
+         .post("/api/v0/environments/e/storageDestinations/lake/fileCleanups")
+         .send({});
+      expect(cleanup.status).toBe(404);
    });
 });
 

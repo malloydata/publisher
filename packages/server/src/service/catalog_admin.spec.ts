@@ -1528,6 +1528,14 @@ describe("the admin API's documented reasons", () => {
          "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{tableName}",
       );
       expect(plain.message).toContain("admin API's table DELETE does not");
+      const generation = tableOwnedElsewhere("s", "ev__x__g3", "env/pkg");
+      expect(generation.message).toContain(
+         "DELETE /api/v0/environments/env/packages/pkg/storageDestinations/{destinationName}/materializedTables/{tableName}",
+      );
+      expect(generation.message).not.toContain("/connections/");
+      const head = tableOwnedElsewhere("s", "ev__x__head", "env/pkg");
+      expect(head.message).toContain("head table, which no route drops");
+      expect(head.message).not.toContain("DELETE /api/v0");
       for (const owner of [
          "../x/pkg",
          "env/..",
