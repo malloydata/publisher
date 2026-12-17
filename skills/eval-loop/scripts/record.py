@@ -15168,6 +15168,13 @@ def typed_columns(table: str, raw: bool, lacks: frozenset[str] | set[str] = froz
     return ", ".join(out)
 
 
+def csv_header(f: pathlib.Path) -> set[str]:
+    """The columns a CSV batch's header names."""
+    import csv as _csv
+    with f.open(newline="") as fh:
+        return set(next(_csv.reader(fh), []))
+
+
 def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, dst: pathlib.Path,
               lacks: frozenset[str] | set[str] = frozenset()) -> str:
     """One statement: `old` (a stored Parquet file, or None) and each CSV
@@ -15179,7 +15186,9 @@ def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, 
         parts.append(f"select {typed_columns(table, False, lacks)}, 0 as __o, row_number() over () as __n "
                      f"from read_parquet({sql_text(old)})")
     for i, f in enumerate(inputs, 1):
-        parts.append(f"select {typed_columns(table, True)}, {i} as __o, row_number() over () as __n "
+        # A batch written before a column existed lacks it in its header: read as null, as for a stored file.
+        parts.append(f"select {typed_columns(table, True, set(table_columns(table)) - csv_header(f))}, {i} as __o, "
+                     f"row_number() over () as __n "
                      f"from read_csv({sql_text(f)}, all_varchar = true, header = true)")
     if not parts:
         nulls = ", ".join(f'null as "{c}"' for c in table_columns(table))

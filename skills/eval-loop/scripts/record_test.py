@@ -9604,6 +9604,23 @@ class PushTest(Base):
         got = {r["workflow_run_id"]: r["origin"] for r in record.parquet_rows(store / "workflow.parquet")}
         self.assertEqual(got, {"w": "hosted", "v": "local"})
 
+    def test_a_batch_written_before_a_column_existed_loads_with_that_column_empty(self):
+        """Recording 10: run 3's batches were written before tool_call.repeat and search_try.repeats
+        existed, and the merge failed ("Column repeats referenced ... before it is defined"): a column the
+        batch's header lacks was cast from itself. It is read as null, as for a stored file."""
+        self.local()
+        store, src = self.tmp / "store", self.tmp / "batches"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "workflow", "a", [{"workflow_run_id": "w", "target": "t", "origin": "local"}])
+        f = src / "opt_workflow__a.csv"
+        lines = f.read_text().splitlines()
+        cols = lines[0].split(",")
+        drop = cols.index("origin")
+        f.write_text("\n".join(",".join(x for i, x in enumerate(l.split(",")) if i != drop) for l in lines) + "\n")
+        record.local_load(store, [f])
+        (row,) = record.parquet_rows(store / "workflow.parquet")
+        self.assertEqual((row["workflow_run_id"], row["origin"]), ("w", ""))
+
     def test_an_integer_a_boolean_and_a_timestamp_are_stored_typed(self):
         self.local()
         store, src = self.tmp / "store", self.tmp / "batches"
