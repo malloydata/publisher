@@ -1,6 +1,11 @@
 # Materialization architecture: the shared runtime contracts
 
-> **Status: proposed skeleton; nothing here ships.** This page names the runtime contracts every
+> **Status: mostly built.** Eight of the eleven divergences it found were removed in 0.25.0 (one
+> plan, one run walk, one verdict list, one freshness rule; see [Known divergences](#known-divergences)), and three
+> are kept with their mechanism as the reason. Decision 2, the pipeline origin kind, was decided on
+> 2026-12-17 and is planned, not built: dlt ingest in 0.28.0, the kind in `api-doc.v1.yaml` before
+> `/api/v1` ships ([publisher-v1 step 4](publisher-v1.md#step-4-ship-apiv1)), and dbt once the dbt child exists.
+> This page names the runtime contracts every
 > table Publisher builds goes through, and points at where each is defined today. It records one
 > principle the maintainers hold, and lists where today's code departs from it as open findings. It
 > invents no design: what is not cited is open.
