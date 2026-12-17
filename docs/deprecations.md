@@ -42,7 +42,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.27.0 | [`watch-mode-routes`](#watch-mode-routes) |
 | 0.28.0 | [`storage-rewrite`](#storage-rewrite), [`persist-origin`](#persist-origin), [`preaggregate-origin`](#preaggregate-origin), [`stale-ok`](#stale-ok), [`extract-generation`](#extract-generation), [`build-instruction-destination`](#build-instruction-destination), [`entry-freshness-fields`](#entry-freshness-fields), [`persist-directive`](#persist-directive), [`freshness-check-warnings`](#freshness-check-warnings) |
 | 1.0.0 | [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`agent-hidden-and-filters-annotations`](#agent-hidden-and-filters-annotations), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`preaggregate-annotation`](#preaggregate-annotation), [`permanent-guards`](#permanent-guards) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
@@ -52,7 +51,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 | Status | Entries | Meaning |
 |---|---|---|
 | due | 1 | due: removed in the release named |
-| waits-on-service | 2 | waits on a host: removed in the release named once the host has moved, or slipped |
+| waits-on-service | 1 | waits on a host: removed in the release named once the host has moved, or slipped |
 | slipped | 7 | slipped: moved to a later release by a dated slip |
 | kept | 13 | kept until 1.0.0 or the v0 retirement |
 | guard | 2 | a guard: refused permanently, never removed |
@@ -61,7 +60,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
-| <a id="watch-mode-routes"></a>`watch-mode-routes` | `/api/v0/watch-mode/{status,start,stop}` | the admin API's watch-mode routes ([configuration.md](configuration.md)) | deprecation | accepted | 0.10.1 | 0.27.0 | service: dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read | `watch_mode_routes`: each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved |
 | <a id="build-instruction-destination"></a>`build-instruction-destination` | `BuildInstruction.destination` on a managed connection's stored table, ignored | omit it ([materialization.md](materialization.md)) | deprecation | warns | 0.26.0 | 0.28.0 | service: the counter is the evidence; no send was found in CreateRequests.java. slipped 0.27.0 → 0.28.0 on 2026-12-17 (waits on service; Kyle Nesbit) | `build_instruction_destination`: each such build instruction, at the run's create, logs `deprecated-build-instruction-destination` |
 | <a id="entry-freshness-fields"></a>`entry-freshness-fields` | `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored | the declaration's own freshness ([freshness.md](freshness.md)) | deprecation | ignored | 0.25.1 | 0.28.0 | service: the service stops writing them once no cell rolls back below 0.25.1, and its stored manifests no longer carry them. slipped 0.27.0 → 0.28.0 on 2026-12-17 (the service keeps writing them so a cell can roll back below 0.25.1, and stored manifests carry them; Kyle Nesbit) | `entry_freshness_fields`: each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts) |
 | <a id="extract-generation"></a>`extract-generation` | `extract.generation` on a build instruction and on a manifest entry (the read alias and the write mirror) | top-level `generation` ([extracts.md](extracts.md)) | deprecation | warns | 0.26.0 | 0.28.0 | service: ExtractInstruction.java sends both; MaterializationStore.java and ManifestPublisher.java read the entry's `extract.generation`. slipped 0.27.0 → 0.28.0 on 2026-12-17 (waits on service; Kyle Nesbit) | `extract_generation`: each extract's build instruction that names it alone, at the run's create, logs `deprecated-extract-generation-alias`; `extract_generation_entry`: each bound extract entry that names it alone, per bind, logs `deprecated-extract-generation-entry` |

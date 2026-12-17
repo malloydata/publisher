@@ -2248,7 +2248,7 @@ the server, watched or not. A real build means restarting with `--no-materialize
 | Every admin catalog write | the admin API's catalog, schema, table, load and snapshot writes |
 | Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
 | Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |
-| Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API; the deprecated `POST …/watch-mode/start` and `…/stop` |
+| Change watch mode at runtime | `PUT` and `DELETE /api/v0/watch-mode` on the admin API |
 | Bind a manifest | `PATCH …/packages/{pkg}` or `POST …/environments/{env}/packages` (a publish or an install) with a `manifestLocation`; `PUT …/versions/{v}/manifest`. A reload re-applies the manifest a package already names, which binds nothing here, so it is not refused |
 
 The deletes are refused because each hands tables to the reclaimer, which is skipped, or removes the

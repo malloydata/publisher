@@ -17,7 +17,7 @@ info:
     - **Data Apps**: In-package HTML data apps served from a package's `public/` directory
     - **Materializations**: Persist Malloy sources as tables, on a schedule or on demand
     - **Connection Management**: Configure and test warehouse connections, and browse their schemas and tables
-    - **Watch Mode**: File watching, and a change-event stream for development workflows
+    - **Watch Mode**: A change-event stream for development workflows (the admin API starts and stops watching)
 
     ## Resource Hierarchy
 
@@ -26,7 +26,6 @@ info:
     Server
     ├── /status, /theme               server state, and the UI theme
     ├── /connections/test             validate a connection config
-    ├── /watch-mode/…                 development file watching
     └── Environments
         ├── Connections               schemas, tables, and ad-hoc SQL
         └── Packages
@@ -91,7 +90,7 @@ tags:
   - name: databases
     description: Embedded database management and access
   - name: watch-mode
-    description: Real-time file watching for development workflows
+    description: A package's change-event stream, for development workflows; the admin API's `watch-mode` resource starts and stops watching
   - name: materializations
     description: Package-level materializations for persisting Malloy sources
   - name: versions
@@ -4687,121 +4686,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /watch-mode/status:
-    get:
-      tags:
-        - watch-mode
-      operationId: get-watch-status
-      deprecated: true
-      summary: Get watch mode status
-      description: |
-        **DEPRECATED**: use the admin API's `GET /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Retrieves the current status of the file watching system. This includes whether watch mode
-        is enabled, which environment is being watched, and the path being monitored. Useful for
-        monitoring the development workflow and ensuring file changes are being detected.
-      responses:
-        "200":
-          description: The current watch mode status.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WatchStatus"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /watch-mode/start:
-    post:
-      tags:
-        - watch-mode
-      operationId: start-watching
-      deprecated: true
-      summary: Start file watching
-      description: |
-        **DEPRECATED**: use the admin API's `PUT /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Initiates file watching for the specified environment. This enables real-time monitoring of
-        file changes within the environment directory, allowing for automatic reloading and updates
-        during development. Only one environment can be watched at a time.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StartWatchRequest"
-      responses:
-        "200":
-          description: Watch mode started successfully.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >-
-            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
-            which refuses a watch-mode change until the server restarts without
-            it. Like this deprecated route's other failures, the body is the
-            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
-            `reason`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error]
-                properties:
-                  error:
-                    type: string
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /watch-mode/stop:
-    post:
-      tags:
-        - watch-mode
-      operationId: stop-watching
-      deprecated: true
-      summary: Stop file watching
-      description: |
-        **DEPRECATED**: use the admin API's `DELETE /watch-mode` (`admin-api-doc.yaml`); watch
-        mode is an operator's control, not part of serving. This route is removed in a
-        later release.
-
-        Stops the current file watching session. This disables real-time monitoring of file changes
-        and releases system resources. Use this when development is complete or when switching
-        to a different environment.
-      responses:
-        "200":
-          description: Watch mode stopped successfully.
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          description: >-
-            Simulated materialization is on (`PUBLISHER_MATERIALIZE_SIMULATE`),
-            which refuses a watch-mode change until the server restarts without
-            it. Like this deprecated route's other failures, the body is the
-            legacy `{ "error": "<message>" }`, not `Error`, so it carries no
-            `reason`.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error]
-                properties:
-                  error:
-                    type: string
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -14150,36 +14034,6 @@ components:
           description: List of columns in the table
           items:
             $ref: "#/components/schemas/Column"
-
-    WatchStatus:
-      type: object
-      description: Current file watching status and configuration
-      properties:
-        enabled:
-          type: boolean
-          description: Whether file watching is currently active
-        environmentName:
-          type: string
-          description: Name of the environment being watched for file changes
-        watchingPath:
-          type: string
-          description:
-            The file system path being monitored for changes, null if not
-            watching
-      required:
-        - enabled
-        - environmentName
-        - watchingPath
-
-    StartWatchRequest:
-      type: object
-      description: Request to start file watching for an environment
-      properties:
-        environmentName:
-          type: string
-          description: Name of the environment to start watching for file changes
-      required:
-        - environmentName
 
     ConnectionStatus:
       type: object

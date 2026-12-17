@@ -1125,7 +1125,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
-- `watch_mode_routes` ([`watch-mode-routes`](deprecations.md#watch-mode-routes))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))
@@ -1694,8 +1693,8 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/data-apps` GET | – | U `Package.tsx:254`, `DataAppViewer.tsx:90` | – | R |
 | `…/events` GET (SSE) | – | – | – | R stubs it |
 | `/connections/test` POST | – | – | – | CP (`WorkerCalls.java:673`); R |
-| `/watch-mode/status` GET (deprecated) | – | – | U `docs/ai-agents.md:236` | – |
-| `/watch-mode/start`, `/stop` POST (deprecated) | – | – | – | – |
+| `/watch-mode/status` GET (removed in 0.27.0) | – | – | U `docs/ai-agents.md:236` | – |
+| `/watch-mode/start`, `/stop` POST (removed in 0.27.0) | – | – | – | – |
 | `…/materializations` POST | U `materializations.ts:88` | U `Materializations.tsx:141` | – | CP (`DataplaneMaterializationClient.java:240`) |
 | `…/materializations` GET | U `materializations.ts:26` | U `Materializations.tsx:72` | – | – |
 | `…/materializations/{id}` GET | U `materializations.ts:62, 119` | – | – | CP poll (`:256`) |

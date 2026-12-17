@@ -691,15 +691,13 @@ without serving it, leave the store off and send the events to a collector with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
 
-**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
-operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
-boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
-`POST /watch-mode/start` and `/stop` (`routes/api.ts`), deprecated in favor of the admin API's
-resources (0.27.0 removed the storage destination's `fileCleanups`). A page
-that rebinds a name to the main port can therefore reach them. The main listener is deliberately
-not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
-is the same guard on every listener, each with its own allowed list, and those deprecated copies
-removed in v1, so the operations an operator uses exist only where the guard already is.
+**9. The main listener has no Host or Origin check.** The admin listener refuses a rebinding or
+cross-origin page (see [the trust boundary](#the-trust-boundary)); the main API and MCP do not. The
+main API no longer serves copies of admin operations: 0.27.0 removed the storage destination's
+`fileCleanups` and `POST /watch-mode/start` and `/stop`, so the operations an operator uses exist
+only where the guard already is. The main listener is deliberately not guarded today: it serves a
+cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
+listener, each with its own allowed list.
 
 ## If isolation gets built
 

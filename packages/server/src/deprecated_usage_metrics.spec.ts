@@ -263,14 +263,14 @@ describe("publisher_deprecated_usage_total", () => {
    describe("the uses the register added counters for", () => {
       it("counts and marks each request to a deprecated route", async () => {
          const app = express();
-         app.get("/watch", markDeprecated("watch_mode_routes"), (_req, res) =>
+         app.get("/watch", markDeprecated("projects_routes"), (_req, res) =>
             res.json({}),
          );
          for (const path of ["/watch", "/watch"]) {
             const res = await request(app).get(path);
             expect(res.headers["deprecation"]).toBe("true");
          }
-         expect(await used("watch_mode_routes")).toBe(2);
+         expect(await used("projects_routes")).toBe(2);
       });
 
       it("counts a combined package name read as a package and version", async () => {
