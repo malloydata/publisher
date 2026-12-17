@@ -7115,7 +7115,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             logger.error(`Can't find ${packagePath}`);
             throw new PackageNotFoundError(
                callerVisibleText(
-                  `Package manifest for ${packagePath} does not exist.`,
+                  `The directory of package ${packagePath} is gone.`,
                   packagePath,
                ),
             );

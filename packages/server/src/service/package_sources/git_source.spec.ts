@@ -166,11 +166,13 @@ describe("GitPackageSource", () => {
       "answers %s by its cause, naming neither git's text nor the status",
       async (_label, message, failure, status) => {
          const { git } = fakeGit([new Error(message)]);
-         const error = await new GitPackageSource(git)
+         const error = (await new GitPackageSource(git)
             .fetch("https://github.com/owner/repo/tree/main", target())
-            .catch((e: unknown) => e as Error);
+            .catch((e: unknown) => e)) as Error;
          expect(error).toBeInstanceOf(PackageFetchFailedError);
-         expect((error as PackageFetchFailedError).failure).toBe(failure);
+         expect((error as PackageFetchFailedError).failure).toBe(
+            failure as "refused" | "unreachable",
+         );
          expect(error.message).not.toMatch(/fatal|curl|503|429/);
          expect(internalErrorToHttpError(error, { log: false }).status).toBe(
             status,
@@ -182,9 +184,9 @@ describe("GitPackageSource", () => {
       const { git } = fakeGit([
          new Error("fatal: something git has not said before"),
       ]);
-      const error = await new GitPackageSource(git)
+      const error = (await new GitPackageSource(git)
          .fetch("https://github.com/owner/repo/tree/main", target())
-         .catch((e: unknown) => e as Error);
+         .catch((e: unknown) => e)) as Error;
       expect(error).not.toBeInstanceOf(PackageFetchFailedError);
       expect(error.message).toContain("something git has not said before");
    });

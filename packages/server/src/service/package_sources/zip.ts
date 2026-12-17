@@ -365,14 +365,20 @@ async function extractEntry(
    const raw = await new Promise<Readable>((resolve, reject) =>
       zipfile.openReadStream(
          entry,
-         { decompress: deflated ? false : null },
+         {
+            decompress: deflated ? false : null,
+            decrypt: null,
+            start: null,
+            end: null,
+         },
          (error, stream) => (error ? reject(error) : resolve(stream)),
       ),
    );
-   const source: Readable = deflated ? zlib.createInflateRaw() : raw;
+   const inflate = zlib.createInflateRaw();
+   const source: Readable = deflated ? inflate : raw;
    if (deflated) {
-      raw.on("error", (error) => source.destroy(error));
-      raw.pipe(source);
+      raw.on("error", (error) => inflate.destroy(error));
+      raw.pipe(inflate);
    }
    let entryBytes = 0;
    const counted = new Transform({

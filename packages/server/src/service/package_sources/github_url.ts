@@ -28,7 +28,9 @@ export function parseGitHubUrl(
    githubUrl: string,
 ): { owner: string; repoName: string; packagePath?: string } | null {
    // HTTPS: https://github.com/owner/repo/tree/branch/subdir; unanchored.
-   const httpsMatch = /github\.com\/([^/]+)\/([^/]+)/i.exec(githubUrl);
+   const httpsMatch = /github\.com\.?(?::443)?\/([^/]+)\/([^/]+)/i.exec(
+      githubUrl,
+   );
    if (httpsMatch) {
       const afterRepo = githubUrl.slice(
          httpsMatch.index + httpsMatch[0].length,
@@ -86,8 +88,9 @@ export function parseGitHubUrl(
  * branch or tag with a `/` in its name is not addressable this way.
  */
 export function gitHubTreeRef(location: string): string | undefined {
-   const match = /^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\/([^/]+)/i.exec(
-      location,
-   );
+   const match =
+      /^https:\/\/github\.com\.?(?::443)?\/[^/]+\/[^/]+\/tree\/([^/]+)/i.exec(
+         location,
+      );
    return match ? match[1] : undefined;
 }

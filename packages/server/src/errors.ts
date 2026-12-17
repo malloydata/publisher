@@ -4332,19 +4332,23 @@ const BACK_PRESSURE = {
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
 
+/** What a limit that a setting can raise is told: change the request, or raise the cap. */
+const RAISABLE_CAP_SUGGESTIONS = [
+   NOT_TRANSIENT_CHANGE_QUERY,
+   "If it is already minimal, raise the configured cap named in the message.",
+] as const;
+
 const TOO_LARGE = {
    status: 413,
    capType: (error: PayloadTooLargeError) => error.capType,
    mcp: {
       advice: "fixed",
       // The message already says to refine the query; this adds that it is
-      // not transient, which is why it is a 413 and not the retryable 503.
+      // not transient, which is why it is a 413 and not the retryable 503. Only
+      // a result cap (it names a `capType`) is a setting; the rest are fixed.
       suggestions: (error) =>
          error.capType
-            ? [
-                 NOT_TRANSIENT_CHANGE_QUERY,
-                 "If it is already minimal, raise the configured cap named in the message.",
-              ]
+            ? RAISABLE_CAP_SUGGESTIONS
             : [
                  "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
               ],
@@ -5270,7 +5274,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    query_timeout: {
       status: 504,
-      mcp: TOO_LARGE.mcp,
+      mcp: { advice: "fixed", suggestions: RAISABLE_CAP_SUGGESTIONS },
    },
    // Client Closed Request: the caller left, so nobody reads this answer.
    query_cancelled: {

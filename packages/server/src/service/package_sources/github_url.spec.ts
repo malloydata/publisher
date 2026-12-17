@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { isGitHubURL } from "./git_source";
 import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 
 describe("gitHubTreeRef", () => {
@@ -31,5 +32,25 @@ describe("a GitHub location's host is read in any case", () => {
          parseGitHubUrl("https://github.com/o/r/tree/main/pkg"),
       );
       expect(gitHubTreeRef("https://GITHUB.com/o/r/tree/main")).toBe("main");
+   });
+});
+
+describe("one rule for a GitHub location's host", () => {
+   it.each([
+      "https://github.com:443/o/r",
+      "https://GitHub.com/o/r",
+      "https://github.com./o/r",
+      "https://GITHUB.COM.:443/o/r",
+   ])("%s is a GitHub location that parses and clones", (location) => {
+      expect(isGitHubURL(location)).toBe(true);
+      expect(parseGitHubUrl(location)).toMatchObject({
+         owner: "o",
+         repoName: "r",
+      });
+      expect(gitHubTreeRef(`${location}/tree/main`)).toBe("main");
+   });
+
+   it("is not GitHub's at another port, which a .zip there downloads as an archive", () => {
+      expect(isGitHubURL("https://github.com:8443/o/r.zip")).toBe(false);
    });
 });

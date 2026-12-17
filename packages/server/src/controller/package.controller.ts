@@ -42,7 +42,6 @@ import {
    PackageVersionError,
    BuildPlanUnavailableError,
    PackageReloadUnavailableError,
-   VersionFilesMissingError,
    VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";

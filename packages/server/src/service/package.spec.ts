@@ -295,14 +295,14 @@ describe("service/package", () => {
    describe("instance methods", () => {
       describe("create", () => {
          it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
-            await expect(
-               Package.create(
-                  "testProject",
-                  "testPackage",
-                  join(testPackageDirectory, "no-such-folder"),
-                  new Map(),
-               ),
-            ).rejects.toBeInstanceOf(PackageNotFoundError);
+            const error = await Package.create(
+               "testProject",
+               "testPackage",
+               join(testPackageDirectory, "no-such-folder"),
+               new Map(),
+            ).catch((e: unknown) => e as Error);
+            expect(error).toBeInstanceOf(PackageNotFoundError);
+            expect((error as Error).message).toMatch(/directory .* is gone/);
          });
          it("should throw PackageNotFoundError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));

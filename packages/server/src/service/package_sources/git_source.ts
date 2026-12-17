@@ -27,16 +27,18 @@ import {
 
 /**
  * A `git@github.com:...` location, or an https one on github.com, by its
- * parsed host (any case or port) and with no userinfo: a location that names
+ * parsed host (any case, one trailing dot, port 443 or none) and with no userinfo: a location that names
  * a user is a signed download, which an archive is read as.
  */
 export function isGitHubURL(location: string): boolean {
    if (location.startsWith("git@github.com:")) return true;
    try {
       const url = new URL(location.replace(/[\t\n\r]/g, ""));
+      // The one host rule (github_url.ts reads the same): any case, one trailing dot, port 443.
       return (
          url.protocol === "https:" &&
-         url.hostname === "github.com" &&
+         url.hostname.replace(/\.$/, "") === "github.com" &&
+         url.port === "" &&
          url.username === "" &&
          url.password === ""
       );
