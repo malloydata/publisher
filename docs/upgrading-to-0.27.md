@@ -25,7 +25,7 @@ the full note for each change.
 
 | Migration | What it does | Compatibility | PR |
 | --- | --- | --- | --- |
-| `0029_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref` as a connection's are. It applies on the first boot of 0.27.0 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.26.x never reads the table. | this PR |
+| `0029_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref` as a connection's are. It applies on the first boot of 0.27.0 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.26.x never reads the table. | #2687 |
 
 Rolling back to 0.26.x opens the store as is and serves; its environments' syncs are simply not
 read there. An environment deleted on 0.26.x leaves its syncs and their secrets behind (the table has
