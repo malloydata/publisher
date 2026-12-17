@@ -167,6 +167,25 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       (docs/publisher-v1.md, step 3).
 //   R14 storage/** never imports api.ts but in storage/mappers/**: a record
 //       is the storage's own shape, never the API's.
+//   R15-R19  the server domain's layering rules SD-R13 to SD-R17
+//       (docs/design/server-domain.md, section 4.3), each counting type-only
+//       imports:
+//   R15 (SD-R13) service/core/** imports only service/core,
+//       materialization/domain, settings/** and the root leaves (a root file
+//       that is not an entry point); storage/** only through an interface.
+//   R16 (SD-R14) an adapter (controller/**, mcp/**, routes/**, runtime/**,
+//       usecases/**, logs-package/**, malloy_behaviour/**) never imports
+//       service/environment (today's service/environment.ts, and the
+//       service/environment/ directory it becomes).
+//   R17 (SD-R15) service/materialization/** never imports
+//       service/versions/**.
+//   R18 (SD-R16) inside service/environment/: version_slot.ts imports
+//       nothing there; a coordinator imports version_slot.ts and its own
+//       subdirectory, never another coordinator; only environment.ts and
+//       package_node.ts compose them.
+//   R19 (SD-R17) in service/**, only service/locks/** imports a mutex
+//       (the `async-mutex` package). A rule with `bare: true` also judges a
+//       package specifier, by its name.
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -261,6 +280,29 @@ const READS_MAY_IMPORT = (m) =>
    m === "service/query_text" ||
    m === "service/malloy_lexer_core" ||
    m === "service/malloy_text";
+// The server domain's layers (R15 to R19).
+const SD_CORE = /^service\/core(\/|$)/;
+const SD_ENVIRONMENT = /^service\/environment(\/|$)/;
+const SD_ENVIRONMENT_DIR = /^service\/environment\//;
+const SD_VERSION_SLOT = "service/environment/version_slot.ts";
+const SD_ENVIRONMENT_COMPOSERS = new Set([
+   "service/environment/environment.ts",
+   "service/environment/package_node.ts",
+]);
+const SD_ADAPTER =
+   /^(controller|mcp|routes|runtime|usecases|logs-package|malloy_behaviour)\//;
+// The root files that are entry points, not leaves (the composition root).
+const SD_ROOT_ENTRY_POINTS = new Set([
+   "server",
+   "server-old",
+   "main_server",
+   "admin_server",
+   "app_services",
+   "check",
+   "load_and_exit",
+   "instrumentation",
+]);
+const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
 const IMPORT_DIRECTION_RULES = [
    {
       id: "R1",
@@ -419,9 +461,113 @@ const IMPORT_DIRECTION_RULES = [
       message:
          "a record is the storage's own shape: only storage/mappers/** turns one into the API's",
    },
+   {
+      id: "R15",
+      from: (f) => SD_CORE.test(f),
+      to: (m) =>
+         !SD_CORE.test(m) &&
+         !MZ_DOMAIN.test(m) &&
+         !/^settings(\/|$)/.test(m) &&
+         !isRootLeaf(m),
+      allowTypeImports: false,
+      message:
+         "service/core/ imports only itself, materialization/domain/, settings/ and the root leaves; it reads storage/ through an interface",
+   },
+   {
+      id: "R16",
+      from: (f) => SD_ADAPTER.test(f),
+      to: (m) => SD_ENVIRONMENT.test(m),
+      allowTypeImports: false,
+      message:
+         "an adapter reaches the environment through its ports (environment_ports.ts), never service/environment",
+   },
+   {
+      id: "R17",
+      from: (f) => MZ.test(f),
+      to: (m) => /^service\/versions(\/|$)/.test(m),
+      allowTypeImports: false,
+      message:
+         "materialization/ never imports versions/: the serving-line rules belong in materialization/domain/, the run history in materialization/run/",
+   },
+   {
+      id: "R18",
+      from: (f) => SD_ENVIRONMENT_DIR.test(f),
+      to: (m, f) => {
+         if (!SD_ENVIRONMENT_DIR.test(m)) return false;
+         if (f === SD_VERSION_SLOT) return true;
+         if (SD_ENVIRONMENT_COMPOSERS.has(f)) return false;
+         if (m === SD_VERSION_SLOT.replace(/\.ts$/, "")) return false;
+         // A coordinator in a subdirectory (binding/) may use its own parts.
+         const dir = path.posix.dirname(f);
+         return dir === "service/environment" || path.posix.dirname(m) !== dir;
+      },
+      allowTypeImports: false,
+      message:
+         "inside service/environment/, version_slot.ts imports nothing there and a coordinator imports only version_slot.ts and its own subdirectory; environment.ts and package_node.ts compose them",
+   },
+   {
+      id: "R19",
+      bare: true,
+      from: (f) => /^service\//.test(f) && !/^service\/locks\//.test(f),
+      to: (m) => m === "async-mutex",
+      allowTypeImports: false,
+      message: "only service/locks/ makes a mutex: take a lock from there",
+   },
 ];
+// Today's violations of R15 to R19, each tagged with the server-domain phase
+// that removes it (docs/design/server-domain.md, section 5.2).
+const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
+   // R16 (SD-R14): the adapters that read the Environment class itself. They
+   // move to EnvironmentView (environment_ports.ts) with the seams.
+   "controller/compile.controller.ts -> service/environment": "SD-P7",
+   "controller/connection.controller.ts -> service/environment": "SD-P7",
+   "controller/package.controller.ts -> service/environment": "SD-P7",
+   "controller/storage_destination.controller.ts -> service/environment":
+      "SD-P7",
+   "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
+   "mcp/handler_utils.ts -> service/environment": "SD-P7",
+   "usecases/query.ts -> service/environment": "SD-P7",
+   // R17 (SD-R15): the run reads the serving-line rules and the run history
+   // from versions/; the split of materialization_scope.ts moves the rules to
+   // domain/serving_line.ts and the history to run/run_history.ts.
+   "service/materialization/host.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/manifest_committer.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/manifest_committer.ts -> service/versions/run_history":
+      "SD-P1b",
+   "service/materialization/run/materialization_service.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/materialization_service.ts -> service/versions/run_history":
+      "SD-P1b",
+   "service/materialization/run/reclaimer.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/reclaimer.ts -> service/versions/run_history":
+      "SD-P1b",
+   "service/materialization/run/run_instructions.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/table_claims.ts -> service/versions/materialization_scope":
+      "SD-P1b",
+   "service/materialization/run/table_claims.ts -> service/versions/run_history":
+      "SD-P1b",
+   // R17 (SD-R15): a schedule compares versions with the semver leaf, which
+   // has no versions/ dependency of its own and moves to service/core/.
+   "service/materialization/run/schedule_eligibility.ts -> service/versions/semver":
+      "SD-P1L",
+   // R19 (SD-R17): today's locks, each a mutex of its own; they become fields
+   // taken through service/locks/.
+   "service/environment.ts -> async-mutex": "SD-P2a",
+   "service/environment_store.ts -> async-mutex": "SD-P2a",
+   "service/materialization/run/keyed_lock.ts -> async-mutex": "SD-P2a",
+   "service/theme_store.ts -> async-mutex": "SD-P2a",
+   "service/versions/version_service.ts -> async-mutex": "SD-P2a",
+   // R19 (SD-R17): the DuckDB statement gate serializes one DuckDB instance's
+   // statements, not a domain object; it leaves service/ for storage/duckdb/.
+   "service/duckdb_statement_gate.ts -> async-mutex": "SD-P1L",
+};
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,
+   ...SERVER_DOMAIN_IMPORT_ALLOWLIST,
 };
 
 const toPosix = (p) => p.split(path.sep).join("/");
@@ -448,13 +594,18 @@ const importDirectionRule = {
       // for any other form (a namespace or default import, a re-export, a
       // dynamic import), which no name-limited exception admits.
       const check = (node, specifier, typeOnly, names) => {
-         if (typeof specifier !== "string" || !specifier.startsWith("."))
-            return;
-         const target = path.posix
-            .normalize(path.posix.join(path.posix.dirname(from), specifier))
-            .replace(/\.(ts|js|mjs|cjs)$/, "")
-            .replace(/\/index$/, "");
+         if (typeof specifier !== "string") return;
+         const bare = !specifier.startsWith(".");
+         const target = bare
+            ? specifier
+            : path.posix
+                 .normalize(
+                    path.posix.join(path.posix.dirname(from), specifier),
+                 )
+                 .replace(/\.(ts|js|mjs|cjs)$/, "")
+                 .replace(/\/index$/, "");
          for (const r of rules) {
+            if (bare && !r.bare) continue;
             if (!r.to(target, from, names)) continue;
             if (typeOnly && r.allowTypeImports) continue;
             const key = `${from} -> ${target}`;
