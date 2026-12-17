@@ -840,13 +840,22 @@ export class VersionService<P = unknown> {
       });
       try {
          await this.refuseWatchMounted(packageName);
-         const published = (await this.isVersioned(packageName))
-            ? await this.publishStaged(staged, options, false)
-            : await host.withPackageLock(packageName, () =>
+         const published = !(await this.isVersioned(packageName))
+            ? await host.withPackageLock(packageName, () =>
                  host.holdingUnversionedReads(packageName, () =>
                     this.publishStaged(staged, options, true),
                  ),
-              );
+              )
+            : (await this.latestOf(packageName)) === null
+              ? // No `latest` (explicit promotion, before the first): the
+                // scope check reads the other versions, so two publishes of
+                // different scopes would each pass it before the other's row
+                // commits. The package's lock, taken before the version's as
+                // a first publish takes it, makes check and commit one step.
+                await host.withPackageLock(packageName, () =>
+                   this.publishStaged(staged, options, false),
+                )
+              : await this.publishStaged(staged, options, false);
          // A version this publish made latest, or the latest published again
          // (as every boot does for a configured package): its scope is the
          // package's. Read from what this server last saw of `latest`, not

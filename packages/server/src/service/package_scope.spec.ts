@@ -274,6 +274,47 @@ describe("under versionPromotion: explicit, before the first promotion", () => {
       ).toEqual(["1.0.0"]);
    });
 
+   it("refuses one of two racing publishes of different scopes", async () => {
+      server = await bootDomainServer(
+         [{ name: "org", packages: ["anchor"] }],
+         explicit,
+      );
+      const s = server;
+      await s.packages.addPackage("org", {
+         name: "inventory",
+         location: scoped(s, "inventory", "1.0.0", "package"),
+      });
+      // A peer whose scope cannot be read holds the package to none, so
+      // only the two racing publishes can refuse each other.
+      const row = await (
+         await s.versionService("org")
+      ).getVersion("inventory", "1.0.0");
+      fs.rmSync(
+         path.join(
+            (await s.environment("org")).getEnvironmentPath(),
+            "inventory",
+            row.dirName,
+            "publisher.json",
+         ),
+      );
+      const outcomes = await Promise.allSettled([
+         s.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(s, "inventory", "2.0.0", "package"),
+         }),
+         s.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(s, "inventory", "3.0.0", "version"),
+         }),
+      ]);
+      const refused = outcomes.filter((o) => o.status === "rejected");
+      expect(refused).toHaveLength(1);
+      expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+         PackageScopeConflictError,
+      );
+      expect(await s.versions.listVersions("org", "inventory")).toHaveLength(2);
+   });
+
    it("accepts versions of one scope, and the first promotion sets it", async () => {
       server = await bootDomainServer(
          [{ name: "org", packages: ["anchor"] }],
