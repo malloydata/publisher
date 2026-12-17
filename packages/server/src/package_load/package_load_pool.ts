@@ -1668,6 +1668,68 @@ export class PackageLoadPool {
       return result;
    }
 
+   /**
+    * `read` of `tables` one table at a time, checking between them whether
+    * to go on: a connection reads a request's tables in turn anyway
+    * (`BaseConnection.fetchSchemaForTables`), so the request's first busy
+    * table, not its last, stops it (#2162). Each table's failures go to
+    * {@link noteRefusal} as it answers (when `noteRefusals`), save a refusal
+    * at once, which {@link retryingRefusedReads} reads again first. Once the
+    * job has ended, is marked, or (a served copy's pass) has found the
+    * connection busy, the tables not yet read are answered with that reason
+    * and never read; those already read keep their answers.
+    */
+   private async readTablesInTurn(
+      ctx: JobContext,
+      connectionName: string,
+      noteRefusals: boolean,
+      tables: Record<string, string>,
+      read: (table: Record<string, string>) => Promise<{
+         schemas: Record<string, unknown>;
+         errors: Record<string, string>;
+      }>,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+   }> {
+      const schemas: Record<string, unknown> = {};
+      const errors: Record<string, string> = {};
+      const keys = Object.keys(tables);
+      for (const [i, key] of keys.entries()) {
+         const stop = this.stoppedReading(ctx, connectionName);
+         if (stop !== undefined) {
+            for (const rest of keys.slice(i)) errors[rest] = stop;
+            break;
+         }
+         const one = await read({ [key]: tables[key] });
+         Object.assign(schemas, one.schemas);
+         Object.assign(errors, one.errors);
+         const failures = Object.values(one.errors).filter(
+            (error) => !databaseRefusedRead(error),
+         );
+         if (noteRefusals && failures.length > 0) {
+            this.noteRefusal(ctx, connectionName, failures);
+         }
+      }
+      return { schemas, errors };
+   }
+
+   /**
+    * Why a job's schema read on `connectionName` stops before its next
+    * table, or undefined to go on: the job ended, was marked
+    * ({@link noteRefusal}), or found the connection busy.
+    */
+   private stoppedReading(
+      ctx: JobContext,
+      connectionName: string,
+   ): string | undefined {
+      if (this.jobs.get(ctx.jobId) !== ctx) {
+         return "The load ended before this table was read";
+      }
+      if (ctx.refusal) return errMessage(ctx.refusal);
+      return ctx.busyConnections?.get(connectionName);
+   }
+
    private async handleConnectionMetadata(
       pw: PoolWorker,
       msg: ConnectionMetadataRequest,
@@ -2024,21 +2086,28 @@ export class PackageLoadPool {
                msg.connectionName,
                msg.tables,
                (tables, retryRequestedAt) =>
-                  msg.diagnostic &&
-                  diagnosticReadRoute(
-                     conn,
-                     ctx.refreshRequestedAt !== undefined,
-                  ) !== "refetch"
-                     ? diagnosticTableRead(conn, tables, options)
-                     : options.refreshTimestamp !== undefined &&
-                         ctx.refreshRequestedAt !== undefined
-                       ? this.refetchTables(
-                            conn,
-                            tables,
-                            options,
-                            retryRequestedAt ?? ctx.refreshRequestedAt,
-                         )
-                       : conn.fetchSchemaForTables(tables, options),
+                  this.readTablesInTurn(
+                     ctx,
+                     msg.connectionName,
+                     !msg.diagnostic,
+                     tables,
+                     (table) =>
+                        msg.diagnostic &&
+                        diagnosticReadRoute(
+                           conn,
+                           ctx.refreshRequestedAt !== undefined,
+                        ) !== "refetch"
+                           ? diagnosticTableRead(conn, table, options)
+                           : options.refreshTimestamp !== undefined &&
+                               ctx.refreshRequestedAt !== undefined
+                             ? this.refetchTables(
+                                  conn,
+                                  table,
+                                  options,
+                                  retryRequestedAt ?? ctx.refreshRequestedAt,
+                               )
+                             : conn.fetchSchemaForTables(table, options),
+                  ),
             ),
          );
          if (!msg.diagnostic)

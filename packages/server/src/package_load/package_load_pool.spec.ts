@@ -995,6 +995,48 @@ source: orders is duckdb.table('shared_t') extend {
       }
    }, 30_000);
 
+   it("stops a file's first schema read at its first busy table, not after every table (#2162)", async () => {
+      // One file, four tables on one connection: the worker asks for all of
+      // them in one request. Before, every table was read (each a session
+      // wait in production) before the busy check ran.
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         [0, 1, 2, 3]
+            .map((i) => `source: s${i} is duckdb.table('busy_one_t${i}')`)
+            .join("\n") + "\n",
+      );
+      const busy =
+         "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+      });
+      const realFetch = duckdb.fetchSchemaForTables;
+      const tablesRead: string[] = [];
+      duckdb.fetchSchemaForTables = async (tables) => {
+         tablesRead.push(...Object.values(tables));
+         return {
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.keys(tables).map((key) => [key, busy]),
+            ),
+         };
+      };
+      try {
+         const error = await loadOutcomeOrThrow(load(false)).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(error).toBeInstanceOf(DatabaseBusyError);
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(503);
+         expect(tablesRead).toHaveLength(1);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         await tearDown();
+      }
+   }, 30_000);
+
    /**
     * Four models, each over its own table, and a fifth over SQL, and a
     * connection that answers each table's and the SQL's first `refusals`
@@ -1293,9 +1335,9 @@ source: orders is duckdb.table('shared_t') extend {
                duckdb.fetchSchemaForTables = async (tables) => ({
                   schemas: {},
                   errors: Object.fromEntries(
-                     Object.keys(tables).map((key, i) => [
+                     Object.entries(tables).map(([key, p]) => [
                         key,
-                        i === 0 ? `${KILLER}` : make().message,
+                        p.endsWith("t0") ? `${KILLER}` : make().message,
                      ]),
                   ),
                });
@@ -1403,9 +1445,9 @@ source: orders is duckdb.table('shared_t') extend {
             duckdb.fetchSchemaForTables = async (tables) => ({
                schemas: {},
                errors: Object.fromEntries(
-                  Object.keys(tables).map((key, i) => [
+                  Object.entries(tables).map(([key, p]) => [
                      key,
-                     i === 0 ? KILLER : BUSY,
+                     p.endsWith("t0") ? KILLER : BUSY,
                   ]),
                ),
             });
@@ -1420,7 +1462,7 @@ source: orders is duckdb.table('shared_t') extend {
             }
          }, 30_000);
 
-         it("settles unrecoverable when one read reports the instance replaced and a sibling unrecoverable", async () => {
+         it("settles with the first refusal of a file's read, reading no table past it (#2162)", async () => {
             fs.writeFileSync(
                path.join(tempDir, "m.malloy"),
                [0, 1]
@@ -1430,23 +1472,31 @@ source: orders is duckdb.table('shared_t') extend {
             const { duckdb, load, tearDown } = await setUp(() =>
                Promise.resolve(),
             );
-            duckdb.fetchSchemaForTables = async (tables) => ({
-               schemas: {},
-               errors: Object.fromEntries(
-                  Object.keys(tables).map((key, i) => [
-                     key,
-                     i === 0
-                        ? new DuckDBInstanceReplacingError().message
-                        : new DuckDBInstanceUnrecoverableError().message,
-                  ]),
-               ),
-            });
+            // Read one table at a time, so the read stops at the first
+            // refusal; a later read that reports the instance lost still
+            // outranks it (the test below).
+            const read: string[] = [];
+            duckdb.fetchSchemaForTables = async (tables) => {
+               read.push(...Object.values(tables));
+               return {
+                  schemas: {},
+                  errors: Object.fromEntries(
+                     Object.entries(tables).map(([key, p]) => [
+                        key,
+                        p.endsWith("t0")
+                           ? new DuckDBInstanceReplacingError().message
+                           : new DuckDBInstanceUnrecoverableError().message,
+                     ]),
+                  ),
+               };
+            };
             try {
                const err = await loadOutcomeOrThrow(load(false)).then(
                   () => undefined,
                   (e: unknown) => e,
                );
-               expect(err).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+               expect(err).toBeInstanceOf(DuckDBInstanceReplacingError);
+               expect(read).toEqual(["lost_t0"]);
             } finally {
                await tearDown();
             }
@@ -1476,9 +1526,9 @@ source: orders is duckdb.table('shared_t') extend {
             duckdb.fetchSchemaForTables = async (tables) => ({
                schemas: {},
                errors: Object.fromEntries(
-                  Object.keys(tables).map((key, i) => [
+                  Object.entries(tables).map(([key, p]) => [
                      key,
-                     i === 0
+                     p.endsWith("t0")
                         ? "Error fetching schema for other_t0: INTERNAL Error: raised by the table's own function"
                         : new DuckDBInstanceReplacingError().message,
                   ]),
@@ -2436,5 +2486,154 @@ describe("a job's cutoff", () => {
          at: 241_000,
          setting: "packageLoad.jobTimeoutMs",
       });
+   });
+});
+
+describe("a schema-for-tables request, read on the main thread one table at a time (#2162)", () => {
+   const BUSY =
+      "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.";
+   const REFUSED_AT_ONCE = "sorry, too many clients already";
+   const TABLES = { t0: "s.t0", t1: "s.t1", t2: "s.t2", t3: "s.t3" };
+
+   interface Answer {
+      type: string;
+      schemas?: Record<string, unknown>;
+      errors?: Record<string, string>;
+   }
+
+   /**
+    * The pool's own handler over a connection whose read of each table
+    * `answer` decides, a schema or an error. Returns the reply, the tables
+    * of each read the connection got, and the job.
+    */
+   async function ask(
+      answer: (
+         table: string,
+         jobs: Map<string, unknown>,
+      ) => { schema?: unknown; error?: string },
+      kind: "load" | "served-copy" = "load",
+   ) {
+      const pool = Object.create(PackageLoadPool.prototype) as {
+         jobs: Map<string, unknown>;
+         refusedReadRetry: RefusedReadRetry;
+         postToWorker(pw: unknown, message: Answer): void;
+         handleSchemaForTables(pw: unknown, msg: unknown): Promise<void>;
+      };
+      const reads: string[][] = [];
+      const connection = {
+         fetchSchemaForTables: async (tables: Record<string, string>) => {
+            reads.push(Object.keys(tables));
+            const schemas: Record<string, unknown> = {};
+            const errors: Record<string, string> = {};
+            for (const [key, p] of Object.entries(tables)) {
+               const one = answer(p, pool.jobs);
+               if (one.schema !== undefined) schemas[key] = one.schema;
+               else errors[key] = one.error ?? "no answer";
+            }
+            return { schemas, errors };
+         },
+      };
+      const job: {
+         jobId: string;
+         kind: string;
+         pw: { id: number };
+         connections: unknown;
+         refusal?: unknown;
+         busyConnections?: Map<string, string>;
+      } = {
+         jobId: "job",
+         kind,
+         pw: { id: 0 },
+         connections: { lookupConnection: async () => connection },
+      };
+      pool.jobs = new Map([["job", job]]);
+      pool.refusedReadRetry = {
+         ...REFUSED_READ_RETRY,
+         baseDelayMs: 1,
+         maxDelayMs: 4,
+      };
+      const answers: Answer[] = [];
+      pool.postToWorker = (_pw, message) => answers.push(message);
+      await pool.handleSchemaForTables(
+         { id: 0, exited: false },
+         {
+            type: "schema-for-tables",
+            requestId: "r",
+            jobId: "job",
+            connectionName: "pg",
+            tables: TABLES,
+            options: {},
+         },
+      );
+      expect(answers).toHaveLength(1);
+      return { reply: answers[0], reads, job };
+   }
+
+   it("reads no table past the first busy one, answering the rest with the busy words, and keeps a table read before it", async () => {
+      const { reply, reads, job } = await ask((table) =>
+         table === "s.t0" ? { schema: { name: "t0" } } : { error: BUSY },
+      );
+      expect(reads).toEqual([["t0"], ["t1"]]);
+      expect(job.refusal).toBeInstanceOf(DatabaseBusyError);
+      expect(reply.schemas).toEqual({ t0: { name: "t0" } });
+      expect(Object.keys(reply.errors ?? {}).sort()).toEqual([
+         "t1",
+         "t2",
+         "t3",
+      ]);
+      for (const key of ["t2", "t3"]) {
+         expect(reply.errors?.[key]).toContain("has no free database session");
+      }
+   });
+
+   it("reads again only the tables the database refused at once, each on its own", async () => {
+      const seen = new Map<string, number>();
+      const { reply, reads, job } = await ask((table) => {
+         const n = (seen.get(table) ?? 0) + 1;
+         seen.set(table, n);
+         return (table === "s.t1" || table === "s.t3") && n === 1
+            ? { error: REFUSED_AT_ONCE }
+            : { schema: { name: table } };
+      });
+      // A refusal at once is read again, not taken as busy on the spot.
+      expect(reads).toEqual([["t0"], ["t1"], ["t2"], ["t3"], ["t1"], ["t3"]]);
+      expect(job.refusal).toBeUndefined();
+      expect(reply.errors).toEqual({});
+      expect(Object.keys(reply.schemas ?? {}).sort()).toEqual([
+         "t0",
+         "t1",
+         "t2",
+         "t3",
+      ]);
+   });
+
+   it("stops reading once its job has ended", async () => {
+      const { reply, reads } = await ask((table, jobs) => {
+         jobs.delete("job");
+         return { schema: { name: table } };
+      });
+      expect(reads).toEqual([["t0"]]);
+      expect(Object.keys(reply.schemas ?? {})).toEqual(["t0"]);
+      expect(Object.keys(reply.errors ?? {}).sort()).toEqual([
+         "t1",
+         "t2",
+         "t3",
+      ]);
+   });
+
+   it("stops a served copy's pass at its connection's first busy table, without marking it", async () => {
+      const { reply, reads, job } = await ask(
+         () => ({ error: BUSY }),
+         "served-copy",
+      );
+      expect(reads).toEqual([["t0"]]);
+      expect(job.refusal).toBeUndefined();
+      expect(job.busyConnections?.get("pg")).toBe(BUSY);
+      expect(Object.values(reply.errors ?? {})).toEqual([
+         BUSY,
+         BUSY,
+         BUSY,
+         BUSY,
+      ]);
    });
 });
