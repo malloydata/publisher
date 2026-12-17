@@ -25,11 +25,7 @@ export function useWatchedEnvironment(
       queryFn: async () => {
          try {
             const response = await apiClients.publisher.getStatus();
-            return {
-               watchedEnvironment: (
-                  response.data as { watchedEnvironment?: string }
-               ).watchedEnvironment,
-            };
+            return { watchedEnvironment: response.data.watchedEnvironment };
          } catch {
             return { watchedEnvironment: undefined };
          }

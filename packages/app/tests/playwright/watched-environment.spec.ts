@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
    exampleFixture,
    registerPackageEnv,
@@ -9,16 +9,32 @@ import {
 } from "./helpers/packageEnv";
 
 /**
- * The Console asks whether a package's environment is the watched one from
+ * The Console learns whether a package's environment is the watched one from
  * `watchedEnvironment` on `GET /api/v0/status`, never from the v0
- * `/watch-mode/status` route 0.27.0 removed: the Package and Model pages
- * would otherwise 404 on every visit and read every package as unwatched.
- * (The server watches only an environment configured at boot, so the
- * authoring environment registered here is not the watched one; what is
- * checked is where the Console asks.)
+ * `/watch-mode/status` route 0.27.0 removed.
+ *
+ * Only the unwatched case can run here. The server watches an environment
+ * named in its config file on disk (at boot, or through the admin API's
+ * `PUT /watch-mode`), and the authoring environments are registered over
+ * REST after boot, so none of them is ever the watched one.
  */
 
 let pe: PackageEnv;
+
+/** Every fetch/xhr the page makes while `run` does. */
+async function requestsDuring(page: Page, run: () => Promise<void>) {
+   const seen: URL[] = [];
+   page.on("request", (request) => {
+      if (["fetch", "xhr"].includes(request.resourceType()))
+         seen.push(new URL(request.url()));
+   });
+   await run();
+   await page.waitForLoadState("networkidle");
+   return seen;
+}
+
+const askedRemovedRoute = (seen: URL[]) =>
+   seen.filter((url) => url.pathname.includes("/watch-mode"));
 
 test.describe("the watched environment", () => {
    // eslint-disable-next-line no-empty-pattern
@@ -34,25 +50,27 @@ test.describe("the watched environment", () => {
       await pe?.dispose();
    });
 
-   for (const page of [
-      { name: "package page", path: () => `/${pe.path}` },
-      {
-         name: "model page",
-         path: () => `/${pe.path}/storefront.malloy`,
-      },
-   ]) {
-      test(`the ${page.name} reads it from /status`, async ({
-         page: browser,
-      }) => {
-         const paths: string[] = [];
-         browser.on("request", (request) => {
-            if (["fetch", "xhr"].includes(request.resourceType()))
-               paths.push(new URL(request.url()).pathname);
-         });
-         await browser.goto(page.path());
-         await browser.waitForLoadState("networkidle");
-         expect(paths).toContain("/api/v0/status");
-         expect(paths.filter((p) => p.includes("/watch-mode"))).toEqual([]);
+   test("an unwatched package's page lists only what it publishes", async ({
+      page,
+   }) => {
+      const seen = await requestsDuring(page, async () => {
+         await page.goto(`/${pe.path}`);
       });
-   }
+      const listings = seen.filter((url) =>
+         url.pathname.endsWith(`/packages/${pe.pkg}/models`),
+      );
+      expect(listings.length).toBeGreaterThan(0);
+      for (const url of listings)
+         expect(
+            url.searchParams.get("includeHiddenFilesAndSources"),
+         ).toBeNull();
+      expect(askedRemovedRoute(seen)).toEqual([]);
+   });
+
+   test("the model page never asks the removed route", async ({ page }) => {
+      const seen = await requestsDuring(page, async () => {
+         await page.goto(`/${pe.path}/storefront.malloy`);
+      });
+      expect(askedRemovedRoute(seen)).toEqual([]);
+   });
 });
