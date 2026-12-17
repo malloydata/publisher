@@ -138,18 +138,14 @@ Measure sends each stored try's calls again, each as it was sent: a search under
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
 that carries a golden. It first waits until the server ranks a search (`wait_ready`), and past the bound
 records nothing. R refuses to compare a check in which a call errored. An item no run searched for keeps
-the set's own `searchTargets`, as one try of one call. `R measure --search` sends each stored try several
-times, on the base and on the edit (`[search] repeats` in eval.toml, 3 by default;
-`measure_rules.search_repeats`), because the server's field picker can answer one search another way from
-call to call. Compare refuses two checks sent a different number of times.
+the set's own `searchTargets`, as one try of one call. Each stored try is sent `[search] repeats` times
+(3; `measure_rules.search_repeats`) on both sides.
 
 Score reads each try against the item's routes for the Subject's model version (`pin.routes_for`), and says
 how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
-item's status is the worst search outcome of its tries, each try standing on the worst of its repeats,
-and its score the mean of those. A question whose repeats of one try differ is unsteady: its verdict names
-the fields the picker served in its place, and Diagnose files it as a finding of its own (`unsteady`, the
-model's: publish each field once). Each try keeps the
+item's status is the worst search outcome of its tries (each its worst repeat), its score their mean.
+Repeats that differ make it `unsteady`, a finding of its own. Each try keeps the
 source that held everything, its rank, the fields still missing, the fields held by a joined source's own
 card (`by_join`), and how the searches were ranked. Each need row says which card held it (`found_on`).
 
@@ -162,7 +158,7 @@ The number is said in one sentence, per stored try (`score_rules.search_sentence
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its
 own final query's fields too (`score_answer.own_route`).
 
-The keep rule is `decide.SEARCH_RULE`, written as data, version 5 (version 4's words, read over repeats): every item is judged on both sides or
+The keep rule is `decide.SEARCH_RULE`, written as data, version 5: every item is judged on both sides or
 neither (else undecided); at least one item's search outcome got better, aimed at or not (the
 decision says so when no aimed one did); and none got worse. An item changed when its status did,
 or its score on the same status. An item with no route on one side and `never` on the other is neither better
