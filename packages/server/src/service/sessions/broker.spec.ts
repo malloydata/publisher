@@ -1481,6 +1481,35 @@ describe("per-connection pools", () => {
       await pg.close();
    });
 
+   it("keeps a connection's sessions within its pools while a build's attach holds its reservation", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, buildPoolSize: 2, waitMs: 40 }),
+      );
+      const pg = member(broker, f.driver, { environment: "e" });
+      const q = await pg.acquire("query", "q");
+      // Two build sessions, used and given back: idle.
+      const builds = [
+         await withSessionScope({ lane: "build" }, () =>
+            pg.acquire("build", "b"),
+         ),
+         await withSessionScope({ lane: "build" }, () =>
+            pg.acquire("build", "b"),
+         ),
+      ];
+      for (const b of builds) b.release();
+      await tick();
+      expect(broker.connectionStatus()[0].sessions.query.open).toBe(3);
+      // The attach's session closes an idle build session: 1 + 2, not 4.
+      const attach = attachMember(broker, f.driver, "build", "pg", "e");
+      const reserved = await attach.reserve("build", 1, "attach");
+      expect(broker.connectionStatus()[0].sessions.query.open).toBe(3);
+      reserved.release();
+      q.release();
+      await attach.close();
+      await pg.close();
+   });
+
    it("refuses a federated build at once at build 1, with a pool-size finding (i)", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

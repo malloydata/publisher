@@ -1448,6 +1448,18 @@ export class SessionBroker {
          while (this.totalOpen + this.totalOpening + k > limits.total) {
             if (!this.evictIdleAnywhere(conn)) return "total";
          }
+         if (waiter.member.spec.attach === "build" && gen.pooled) {
+            // A build's attach is inside its connection's pools: its
+            // sessions close idle ones first, so the connection's sessions
+            // stay within query + build.
+            const capacity =
+               this.sizeOf(gen, "query") + this.sizeOf(gen, "build");
+            while (gen.open + gen.opening + k > capacity) {
+               const entry = gen.idle.shift();
+               if (!entry) break;
+               this.closeEntry(entry, "evicted");
+            }
+         }
          gen.open += k;
          gen.reserved += k;
          gen.inUse[cls] += this.slots(waiter);
