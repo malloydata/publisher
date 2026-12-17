@@ -10840,7 +10840,6 @@ components:
         - modelPath
         - name
         - joinOnly
-        - agentHidden
         - queryable
       properties:
         modelPath:
@@ -10860,12 +10859,6 @@ components:
         doc:
           type: string
           description: The source's own `#(doc)` text, when it has any.
-        agentHidden:
-          type: boolean
-          deprecated: true
-          description: >-
-            Always false since 0.23.0, when `#(agent-hidden)` stopped having
-            any effect; removed no earlier than 0.24.0.
         queryable:
           type: boolean
           description: >-

@@ -65,7 +65,6 @@ exports[`the package resource and its sub-resources GET …/entities reports the
     ],
     "sources": [
       {
-        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "helper.malloy",
         "name": "helper",
@@ -196,7 +195,6 @@ exports[`the package resource and its sub-resources GET …/entities reports the
     ],
     "sources": [
       {
-        "agentHidden": false,
         "doc": "Orders in every channel.",
         "filters": [
           {

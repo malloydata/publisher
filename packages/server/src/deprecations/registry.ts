@@ -283,24 +283,6 @@ export const DEPRECATIONS = [
       ],
       docs: "docs/configuration.md",
    },
-   {
-      id: "agent-hidden-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`SourceEntities.agentHidden`, always false",
-      replacement: "`index.malloy` curation",
-      stage: "accepted",
-      deprecatedIn: "0.23.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "the service spec copy and PublisherEntitiesTranslator.java:155",
-      },
-      uses: [],
-      uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/discovery-and-access.md",
-   },
 
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {
