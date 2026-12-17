@@ -155,7 +155,7 @@ export interface VersionHost<P> {
     * `latest` (SD-K-D5): set on the package's node. Called after a publish
     * and a move of `latest`.
     */
-   notePackageScope?(packageName: string, scope: PackageScope): void;
+   notePackageScope(packageName: string, scope: PackageScope): void;
    /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
@@ -1659,7 +1659,6 @@ export class VersionService<P = unknown> {
       latest: Pick<Version, "packageName" | "dirName">,
    ): Promise<void> {
       const host = this.requireHost();
-      if (!host.notePackageScope) return;
       // Read directly, not through publishedManifestOf: what that keeps is
       // the scheduler's, and filling it here would change when it reads.
       const scope = await declaredPackageScope(

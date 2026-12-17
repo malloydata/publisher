@@ -79,6 +79,7 @@ function host(): VersionHost<Loaded> {
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
       isWatchMounted: async () => watchMounted,
       holdingUnversionedReads: (_packageName, fn) => fn(),
+      notePackageScope: () => {},
       retireUnversioned: (packageName) =>
          log.push(`retire unversioned ${packageName}`),
    };
