@@ -41,7 +41,7 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: ms2data/malloy-publisher
-          short-description: "Open-source semantic model server for Malloy, created and maintained by Credible."
+          short-description: "Open-source semantic model server for Malloy, maintained by Credible."
           readme-filepath: ./README.md
           # The README links its docs and images by relative path; this makes
           # them absolute, pointing at the repository on GitHub.
