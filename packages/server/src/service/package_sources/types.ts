@@ -44,6 +44,30 @@ export function unlessAborted<T>(
 }
 
 /**
+ * The key prefix of a GCS or S3 package folder: the location's path with a
+ * trailing `/`, so `sales` lists `sales/…` and not `sales-old/…`. An empty
+ * path (the whole bucket) stays empty.
+ */
+export function folderKeyPrefix(locationPath: string): string {
+   return locationPath === "" || locationPath.endsWith("/")
+      ? locationPath
+      : `${locationPath}/`;
+}
+
+/**
+ * An object's path within the folder `folder` (from folderKeyPrefix), or
+ * undefined for an object outside it. Leading `/`s are stripped
+ * (`sales//a`), which `safeJoinUnderRoot` would reject as absolute.
+ */
+export function pathInFolder(
+   objectName: string,
+   folder: string,
+): string | undefined {
+   if (!objectName.startsWith(folder)) return undefined;
+   return objectName.slice(folder.length).replace(/^\/+/, "");
+}
+
+/**
  * How many objects of a GCS or S3 folder are transferred at once. Each
  * transfer holds a response body and an open file until it ends, so a folder
  * of more objects than the process may hold descriptors for would otherwise

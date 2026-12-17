@@ -486,8 +486,8 @@ describe("S3PackageSource folder listing (#2644)", () => {
          packageName: "pkg",
       });
       expect(inputs).toEqual([
-         { Bucket: "bucket", Prefix: "pkg" },
-         { Bucket: "bucket", Prefix: "pkg", ContinuationToken: "page-2" },
+         { Bucket: "bucket", Prefix: "pkg/" },
+         { Bucket: "bucket", Prefix: "pkg/", ContinuationToken: "page-2" },
       ]);
       expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
       expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
@@ -557,5 +557,35 @@ describe("S3PackageSource local names (#2643)", () => {
             "model.malloy",
          ]);
       }
+   });
+});
+
+describe("S3PackageSource folder matching (#2644)", () => {
+   it("lists the folder by whole path segments, never a sibling that shares its characters", async () => {
+      const prefixes: unknown[] = [];
+      const s3 = () =>
+         ({
+            // A listing that answers more than the prefix asked for, as a
+            // raw-prefix match of `sales` would.
+            listObjectsV2: async (input: { Prefix: string }) => {
+               prefixes.push(input.Prefix);
+               return {
+                  Contents: [
+                     { Key: "sales/model.malloy" },
+                     { Key: "sales-old/stale.malloy" },
+                  ],
+               };
+            },
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/sales", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(prefixes).toEqual(["sales/"]);
+      expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
    });
 });

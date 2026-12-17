@@ -11,6 +11,8 @@ import {
    safeJoinUnderRoot,
 } from "../../path_safety";
 import {
+   folderKeyPrefix,
+   pathInFolder,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
@@ -111,16 +113,17 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      // Every object under the prefix, page by page: a listing answers at
-      // most 1,000 keys.
-      const objects: _Object[] = [];
+      // Every object under the path's whole segments, page by page: a
+      // listing answers at most 1,000 keys.
+      const folder = folderKeyPrefix(prefix);
+      const contents: _Object[] = [];
       let continuationToken: string | undefined;
       do {
          const page = await unlessAborted(
             s3Client.listObjectsV2(
                {
                   Bucket: bucketName,
-                  Prefix: prefix,
+                  Prefix: folder,
                   ...(continuationToken
                      ? { ContinuationToken: continuationToken }
                      : {}),
@@ -129,7 +132,7 @@ export class S3PackageSource implements PackageSource {
             ),
             signal,
          );
-         objects.push(...(page.Contents ?? []));
+         contents.push(...(page.Contents ?? []));
          continuationToken = page.IsTruncated
             ? page.NextContinuationToken
             : undefined;
@@ -137,16 +140,19 @@ export class S3PackageSource implements PackageSource {
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
+      const objects = contents.filter(
+         (object) =>
+            object.Key !== undefined &&
+            pathInFolder(object.Key, folder) !== undefined,
+      );
       if (objects.length === 0) {
          throw new PackageNotFoundError(
             `Package ${packageName} not found in ${s3Path}`,
          );
       }
       const entries = objects.flatMap((object) => {
-         const key = object.Key;
-         if (!key) return [];
-         // Strip a leading `/`, as for GCS.
-         const relativePath = key.replace(prefix, "").replace(/^\/+/, "");
+         const key = object.Key!;
+         const relativePath = pathInFolder(key, folder)!;
          if (!relativePath || relativePath.endsWith("/")) return [];
          return [
             {

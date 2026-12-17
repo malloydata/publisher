@@ -294,3 +294,43 @@ describe("GcsPackageSource local names (#2643)", () => {
       }
    });
 });
+
+describe("GcsPackageSource folder matching (#2644)", () => {
+   it("lists a folder by whole path segments, never a sibling that shares its characters", async () => {
+      const prefixes: unknown[] = [];
+      const file = (name: string) => ({
+         name,
+         download: async () => [Buffer.from(name)],
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async ({ prefix }: { prefix: string }) => {
+                  prefixes.push(prefix);
+                  return [
+                     [
+                        file("sales/model.malloy"),
+                        file("sales-old/stale.malloy"),
+                     ],
+                  ];
+               },
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const target = path.join(dir, "pkg");
+         await new GcsPackageSource(storage).fetch(
+            "gs://bucket/sales",
+            target,
+            {
+               environmentName: "env",
+               packageName: "pkg",
+            },
+         );
+         expect(prefixes).toEqual(["sales/"]);
+         expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
