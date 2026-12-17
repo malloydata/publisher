@@ -612,12 +612,17 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
         reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
                                        package=a.package, seen=str(seen), wait=WATCH_WAIT_S)
         # What is served before the agent edits anything: the helper's first call waits for another content
-        # than this. With nothing kept, the content from before the edit would pass at once.
+        # than this. With nothing kept, the content from before the edit would pass at once, so no agent is
+        # started without it.
         before = served_sha(a.rest_url, a.environment, a.package)
-        if before:
-            seen.write_text(before)
-        else:
-            seen.unlink(missing_ok=True)
+        if not before:
+            raise SystemExit(
+                f"could not read what the model server serves for {a.environment}/{a.package} "
+                f"(no sourceContentSha from {a.rest_url.rstrip('/')}/api/v0/environments/{a.environment}"
+                f"/packages/{a.package}/status), so the helper could not tell the agent's edit from the "
+                f"model before it. No agent was started. Fix: check the server is up and serving the "
+                f"package (`curl -s {a.rest_url.rstrip('/')}/api/v0/status`), then run again")
+        seen.write_text(before)
     else:
         served = (a.server_root / "publisher_data" / a.environment / a.package
                   if a.server_root else None)

@@ -463,6 +463,10 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.cases = {"q1": {"qid": "q1", "question": "net sales?",
                              "golden": {"kind": "value", "value": 464861.37}}}
         self.prompt = None
+        # A watching server answers what it serves before the agent starts; a test that wants it unread says so.
+        served = mock.patch.object(improve, "served_sha", return_value="sha-before")
+        served.start()
+        self.addCleanup(served.stop)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -740,6 +744,28 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         read.assert_called_once_with("http://x", "e", "p")
         self.assertEqual(seen["text"], ["sha-before"])
         self.assertIn(str(seen["kept"][0].resolve()), seen["helper"])
+
+    def test_an_unread_baseline_starts_no_agent(self):
+        """With what was served before the edit unread, the helper's first call has nothing to differ from,
+        so the model from before the edit would pass at once. The step refuses before any agent starts."""
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=[], experiment=None, run=None)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        done = types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1, wall_seconds=1,
+                                     attempts=1, error=None)
+        with mock.patch.object(improve, "spawn_agent", return_value=done) as agent, \
+                mock.patch.object(improve, "served_sha", return_value=None), \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            with self.assertRaises(SystemExit) as stop:
+                improve.improve_cluster({"issue_id": "r:c1", "qids": ["q1"]}, self.cases, a,
+                                        self.root / "run" / "artifacts")
+        agent.assert_not_called()
+        self.assertIn("could not read what the model server serves for e/p", str(stop.exception))
+        self.assertIn("No agent was started. Fix:", str(stop.exception))
+        self.assertFalse((self.model / improve.SYNC_HELPER).exists())
 
     def test_the_helper_s_wait_is_one_deadline_and_ends_when_the_content_changes(self):
         """Run for real against a server that answers slowly. Before: thirty two-second sleeps and up to
