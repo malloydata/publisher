@@ -122,6 +122,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // the load itself, so it is not checked again.
    rebindServeBindingsFromLocalStore: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run_store",
       simulationSkip: true,
       hostManifestSkip: true,
@@ -132,6 +133,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // An unversioned reload's bind of what the copy it replaces bound.
    rebindFromReplaced: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "replaced",
       simulationSkip: true,
       hostManifestSkip: true,
@@ -142,6 +144,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // copy no host manifest binds.
    simulateAndBind: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "simulated",
       hostManifestSkip: true,
       database: "recompile",
@@ -150,6 +153,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // A run's database manifest into a slot's models.
    reloadAllModelsForPackage: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run",
       simulationSkip: true,
       hostManifestSkip: true,
@@ -160,6 +164,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // A loaded version's tables, read from the store under its lock.
    rebindVersionFromStore: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run_store",
       simulationSkip: true,
       hostManifestSkip: true,
@@ -174,6 +179,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // bindLocalStoreOrLive, whose rows guard it.
    bindStoreEntries: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run_store",
       replanBeforeBind: true,
       database: "recompile",
@@ -184,6 +190,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // manifest it had put back still named.
    bindLocalStoreOrLive: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run_store",
       simulationSkip: true,
       hostManifestSkip: "versioned",
@@ -193,7 +200,8 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    },
    // A host's instructed run committed: the copy goes live. A recompile
    // that fails never fails the run before it commits, so the extract
-   // tier goes live even when the database tier could not.
+   // tier goes live even when the database tier could not: the one row
+   // whose tiers are not atomic, reported not live until both are.
    markVersionHostOwned: {
       ...NO_GUARDS,
       source: "live",
@@ -204,6 +212,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // A host names, or clears, a version's manifest.
    bindVersionManifest: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "host",
       restoreOnRefusal: true,
       deadline: true,
@@ -214,6 +223,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // the store, or live.
    restoreBinding: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "host",
       database: "recompile",
       extracts: "changed",
@@ -221,6 +231,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // A run's commit binds its own manifest into the slot it built.
    loadRunManifest: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run",
       simulationSkip: true,
       hostManifestSkip: true,
@@ -231,6 +242,7 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
    // An unversioned package's tables, read from the store under its lock.
    rebindPackageFromStore: {
       ...NO_GUARDS,
+      atomicTiers: true,
       source: "run_store",
       simulationSkip: true,
       hostManifestSkip: true,

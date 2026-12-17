@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The one writer of what a loaded copy serves. Every bind site asks it,
+ * The one writer of what a loaded copy serves, both tiers together, and of
+ * whether it serves live. Every bind site asks it,
  * under its own row of {@link BIND_POLICY}, whether to skip, to check the
  * plan first, and to apply a source's two tiers: the database tables the
  * models compile over (`Package.reloadAllModels`, or a bind over the models
@@ -66,7 +67,7 @@ export interface ApplyOptions {
 export class DatabaseTierBoundError extends Error {
    constructor(readonly extractError: unknown) {
       super(
-         `The build manifest's extracts did not bind, and its stored tables serve: ${errMessage(extractError)}`,
+         `The bind's extracts did not bind, and its stored tables serve: ${errMessage(extractError)}`,
       );
    }
 }
@@ -185,7 +186,7 @@ export class BindingCoordinator {
             if (policy.atomicTiers && result.databaseApplied) {
                await this.putBackDatabaseTier(
                   pkg,
-                  policy,
+                  policy.database,
                   databaseBefore,
                   extractError,
                   options.context ?? {},
@@ -199,19 +200,26 @@ export class BindingCoordinator {
    }
 
    /**
-    * Revert `pkg` to live, both tiers, when either was bound (`wasBound`).
-    * `onDatabaseError`, for a site that must not fail on the database tier
-    * (a host's run before it commits): told of a recompile that failed, and
-    * the extract tier still goes live. Says whether the database tier was
-    * recompiled.
+    * Revert `pkg` to live, both tiers, when either was bound (`wasBound`),
+    * and only then say it serves live: the live status is written here,
+    * with the tiers. Both tiers go live or neither: an extract tier that
+    * fails puts the database tier back. `onDatabaseError`, for a site that
+    * must not fail on the database tier (a host's run before it commits):
+    * told of a recompile that failed, the extract tier still goes live,
+    * and the copy is not said to be live. Says whether the database tier
+    * was recompiled.
     */
    async goLive(
       pkg: Package,
       wasBound: boolean,
       onDatabaseError?: (error: unknown) => void,
    ): Promise<boolean> {
-      if (!wasBound) return false;
       const mz = pkg.materialization();
+      if (!wasBound) {
+         mz.binding.markServingLive();
+         return false;
+      }
+      const before = mz.boundTables().boundDatabaseEntries();
       let recompiled = true;
       try {
          await pkg.reloadAllModels({});
@@ -220,20 +228,34 @@ export class BindingCoordinator {
          recompiled = false;
          onDatabaseError(error);
       }
-      await mz.bindCompiled({ extracts: {} });
+      try {
+         await mz.bindCompiled({ extracts: {} });
+      } catch (extractError) {
+         if (recompiled && !onDatabaseError) {
+            await this.putBackDatabaseTier(
+               pkg,
+               "recompile",
+               before,
+               extractError,
+               {},
+            );
+         }
+         throw extractError;
+      }
+      if (recompiled) mz.binding.markServingLive();
       return recompiled;
    }
 
    /** Put the database tier back on `before`, after the extract tier failed. */
    private async putBackDatabaseTier(
       pkg: Package,
-      policy: BindPolicy,
+      shape: BindPolicy["database"],
       before: FreshnessManifest | undefined,
       extractError: unknown,
       context: Record<string, unknown>,
    ): Promise<void> {
       try {
-         if (policy.database === "bind") {
+         if (shape === "bind") {
             const mz = pkg.materialization();
             const entries = before ?? {};
             await mz.bindCompiled({
@@ -245,7 +267,7 @@ export class BindingCoordinator {
          }
       } catch (error) {
          logger.error(
-            "Could not put back a package's stored tables after its manifest's extracts failed to bind; the manifest's tables serve",
+            "Could not put back a package's stored tables after its extracts failed to bind; the new tables serve",
             {
                ...context,
                packageName: pkg.getPackageName(),

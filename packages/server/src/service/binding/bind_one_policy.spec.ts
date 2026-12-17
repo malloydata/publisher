@@ -4,6 +4,12 @@
 /**
  * Every bind of a loaded copy goes through one coordinator under one policy:
  *
+ * - A bind moves both tiers, the database tables the models compile over
+ *   and the extract generations, or neither: an extract tier that fails
+ *   after the database tier moved puts the database tier back, for a run's
+ *   commit, a rebind from the store, a reload over the copy it replaces and
+ *   a clear that goes live, as a host manifest's bind already did. A clear
+ *   says live only once both tiers are.
  * - Every bind of this server's own tables (a run's, or the store's) skips a
  *   copy bound to a host manifest: a run's reload of a package's models no
  *   longer binds over the host's tables.
@@ -125,6 +131,97 @@ describe("one bind policy", () => {
    afterEach(async () => {
       await env?.closeAllConnections().catch(() => {});
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   describe("a bind whose extract tier fails after its database tier moved", () => {
+      it("a run's commit puts the database tier back, and is not served", async () => {
+         await env.reloadAllModelsForPackage("pkg", database("summary_a"));
+         expect(await total(pkg)).toBe(42);
+         failExtractTier(pkg);
+         let committed: unknown;
+         const outcome = await env.loadRunManifest({
+            packageName: "pkg",
+            database: database("summary_b"),
+            extracts: EXTRACTS,
+            commit: async (o) => {
+               committed = o;
+            },
+         });
+         expect(outcome).toMatchObject({ loaded: false, step: "bind" });
+         expect(committed).toEqual(outcome);
+         // The tables before serve, not the run's without its extracts.
+         expect(await total(pkg)).toBe(42);
+      });
+
+      it("a rebind from the store puts the database tier back, and fails", async () => {
+         failExtractTier(pkg);
+         await expect(
+            env.rebindPackageFromStore("pkg", async () => ({
+               database: database("summary_b"),
+               extracts: EXTRACTS,
+            })),
+         ).rejects.toThrow(/injected/);
+         expect(pkg.materialization().binding.hasBoundTableNameManifest()).toBe(
+            false,
+         );
+         expect(await total(pkg)).toBe(1);
+      });
+
+      it("a reload over the copy it replaces binds neither tier", async () => {
+         const replaces = {
+            materialization: () => ({
+               boundTables: () => ({
+                  boundDatabaseEntries: () => database("summary_b"),
+                  boundExtractEntries: () => Object.values(EXTRACTS),
+               }),
+            }),
+         } as unknown as Package;
+         failExtractTier(pkg);
+         // Best-effort: the failure is logged, and the copy serves as its
+         // load left it.
+         await steps().rebindFromReplaced(pkg, replaces);
+         expect(pkg.materialization().binding.hasBoundTableNameManifest()).toBe(
+            false,
+         );
+         expect(await total(pkg)).toBe(1);
+      });
+
+      it("a clear that goes live keeps the tables before, and does not say live", async () => {
+         const manifest = path.join(rootDir, "manifest.json");
+         await fs.writeFile(
+            manifest,
+            JSON.stringify({
+               builtAt: "2026-01-01T00:00:00Z",
+               strict: false,
+               entries: {
+                  [id]: withNativeSchema(
+                     {
+                        sourceEntityId: id,
+                        sourceName: "summary",
+                        physicalTableName: "summary_a",
+                        connectionName: "duckdb",
+                     },
+                     COLUMNS,
+                  ),
+               },
+            }),
+         );
+         await steps().bindManifest(
+            pkg,
+            manifest,
+            "always",
+            undefined,
+            "serve-live",
+         );
+         expect(await total(pkg)).toBe(42);
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
+         failExtractTier(pkg);
+         await expect(steps().bindLocalStoreOrLive(pkg, true)).rejects.toThrow(
+            /injected/,
+         );
+         expect(await total(pkg)).toBe(42);
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
+      });
    });
 
    describe("a bind of this server's own tables", () => {

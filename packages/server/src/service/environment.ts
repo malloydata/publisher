@@ -7191,9 +7191,8 @@ export class Environment {
          );
       }
       // Nothing bound now: the binding status still names the manifest that
-      // was (an empty one, or one whose fetch failed), so say live.
-      pkg.materialization().binding.markServingLive();
-      // Drop both tiers so nothing still routes to a materialized table.
+      // was (an empty one, or one whose fetch failed), so drop both tiers,
+      // so nothing still routes to a materialized table, and say live.
       return this.bindingCoordinator.goLive(pkg, wasBound);
    }
 
@@ -7383,16 +7382,12 @@ export class Environment {
             const wasBound =
                mz.binding.hasBoundTableNameManifest() ||
                mz.hasBoundExtractEntries();
-            let tookLive = true;
-            await this.bindingCoordinator.goLive(loaded, wasBound, (error) => {
-               tookLive = false;
+            await this.bindingCoordinator.goLive(loaded, wasBound, (error) =>
                logger.warn(
                   "Could not take a version a host built live; it serves its stored tables until its next load, which serves live",
                   { packageName, versionId, error: errMessage(error) },
-               );
-            });
-            if (!tookLive) return;
-            mz.binding.markServingLive();
+               ),
+            );
          });
       await this.trackPackageLoad(packageName, markOwned, { versionId });
    }

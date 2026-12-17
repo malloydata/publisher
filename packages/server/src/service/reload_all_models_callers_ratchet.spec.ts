@@ -116,6 +116,17 @@ describe("Package.reloadAllModels", () => {
       expect(found).toEqual(BIND_COMPILED_CALLERS);
    });
 
+   it("leaves the live status to the same writer, which writes it with the tiers", () => {
+      const found = callersOf("markServingLive");
+      // The materialization's own: simulation's skipped manifest.
+      delete found[
+         "service/materialization/package_materialization.ts:markManifestSkippedUnderSimulation"
+      ];
+      expect(found).toEqual({
+         "service/binding/binding_coordinator.ts:goLive": 2,
+      });
+   });
+
    it("checks what it read against what the load gates passed before it installs a model", () => {
       const file = parse(path.join(SRC, "service/package.ts"));
       let body: ts.Block | undefined;
