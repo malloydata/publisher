@@ -24,6 +24,7 @@ import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
+   reseededAfter,
    ServingReader,
    runStoreBindingResolverFor,
    newestServingEntries,
@@ -423,6 +424,20 @@ export class ManifestCommitter {
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
       return newestIncrementalEntries(list, reader, excludeId);
+   }
+
+   /** See materialization_scope.ts, `reseededAfter`: over every run of the package. */
+   async reseededAfter(
+      environmentId: string,
+      packageName: string,
+      excludeId: string,
+   ): Promise<
+      (physicalTableName: string, builtAt: string | undefined) => boolean
+   > {
+      const list =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      return reseededAfter(list, excludeId);
    }
 
    /**

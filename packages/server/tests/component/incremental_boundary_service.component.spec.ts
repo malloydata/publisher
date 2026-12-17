@@ -10,6 +10,9 @@
  *   newer committed run recorded the table under another source, the
  *   binding still names the old entry, and the run seeds rather than deltas
  *   from it.
+ * - A run that swapped a full rebuild in and then stopped before its manifest
+ *   committed records the rebuild first, so the next run seeds rather than
+ *   deltas from the older boundary over rows it does not describe.
  * - A host's run that echoes no `buildInstructions.ledger` reads it from the
  *   manifest the package binds, and deltas.
  */
@@ -122,6 +125,43 @@ describe("an incremental source's boundary, read by the run service", () => {
       ).bindManifest(pkg, manifestPath);
    }
 
+   /**
+    * A reseed whose rebuild swaps in, and whose commit then fails: what a run
+    * killed between its swap and its manifest leaves.
+    */
+   async function reseedKilledAfterSwap(): Promise<Materialization> {
+      const committer = (
+         service as unknown as {
+            committer: { commit: (...args: unknown[]) => Promise<unknown> };
+         }
+      ).committer;
+      const commit = committer.commit.bind(committer);
+      committer.commit = async () => {
+         throw new Error("killed after the swap (test)");
+      };
+      const killed = await service.createMaterialization(ENV, PKG, {
+         reseed: true,
+      } as never);
+      const deadline = Date.now() + 60_000;
+      for (;;) {
+         const m = await repo.getMaterializationById(killed.id);
+         if (m && ["FAILED", "CANCELLED"].includes(m.status)) break;
+         if (m?.status === "MANIFEST_FILE_READY") {
+            throw new Error("the rebuild was not stopped before its commit");
+         }
+         if (Date.now() > deadline) throw new Error("run never settled");
+         await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const running = (
+         service as unknown as { runningAbortControllers: Map<string, unknown> }
+      ).runningAbortControllers;
+      while (running.has(killed.id)) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      committer.commit = commit;
+      return (await repo.getMaterializationById(killed.id))!;
+   }
+
    /** Let the next run's clock pass a whole-second boundary. */
    const tick = () => new Promise((resolve) => setTimeout(resolve, 1100));
 
@@ -191,6 +231,57 @@ describe("an incremental source's boundary, read by the run service", () => {
       await tick();
       const next = await build();
       expect(entryOf(next).refresh).toBe("full");
+   });
+
+   it("standalone: seeds after a rebuild that swapped in and then failed to commit, never deltas from the older boundary", async () => {
+      await build();
+      // A merge seed over a key repeated in the source: what the swap puts
+      // under the served name, no committed boundary describes.
+      await sql(
+         `INSERT INTO ev VALUES (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 2 HOUR)::TIMESTAMP, 20.0)`,
+      );
+      const killed = await reseedKilledAfterSwap();
+      expect(
+         (killed.metadata?.reseededTables as { table: string }[]).map(
+            (r) => r.table,
+         ),
+      ).toEqual(["events"]);
+      await sql(
+         `DELETE FROM ev WHERE id = 2 AND amt = 20.0 AND rowid = (SELECT max(rowid) FROM ev WHERE id = 2)`,
+      );
+      await sql(
+         `INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 300.0)`,
+      );
+      await tick();
+      const next = await build();
+      expect(entryOf(next).refresh).toBe("full");
+   });
+
+   it("host: seeds, echoing no ledger, after a rebuild here swapped in and failed to commit, though the bound manifest records the older boundary", async () => {
+      const seed = await build();
+      const events = entryOf(seed);
+      await bindManifestOf(seed);
+      await reseedKilledAfterSwap();
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const plan = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "events",
+      )!;
+      await sql(
+         `INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 300.0)`,
+      );
+      await tick();
+      const run = await build({
+         buildInstructions: [
+            {
+               sourceEntityId: plan.sourceEntityId,
+               sourceID: plan.sourceID,
+               materializedTableId: "mt-events",
+               physicalTableName: events.physicalTableName,
+               realization: "COPY",
+            },
+         ],
+      });
+      expect(entryOf(run).refresh).toBe("full");
    });
 
    it("host: deltas from the bound manifest when the caller echoes no ledger", async () => {

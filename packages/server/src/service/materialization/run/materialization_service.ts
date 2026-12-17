@@ -1661,6 +1661,11 @@ export class MaterializationService {
                echoed: opts.ledger !== undefined,
                orchestrated,
             });
+            await this.withReseedRecords(incremental, {
+               environmentId,
+               packageName,
+               id,
+            });
          }
 
          const derived = await this.withUntouchedCarried(
@@ -2218,6 +2223,35 @@ export class MaterializationService {
     * package's shared tables, also mark older entries superseded and rebind
     * the other loaded versions.
     */
+   /**
+    * Where an incremental run records each full rebuild before its swap
+    * (`noteReseed`, RESEEDED_TABLES_KEY), and, for a host's run that echoes
+    * no ledger, the bound boundaries less any built before a run here
+    * rebuilt its table in full. A standalone run's boundaries are read
+    * through the same records later (newestIncrementalEntries).
+    */
+   private async withReseedRecords(
+      incremental: IncrementalRunContext,
+      run: { environmentId: string; packageName: string; id: string },
+   ): Promise<void> {
+      const { environmentId, packageName, id } = run;
+      incremental.noteReseed = (physicalTableName) =>
+         this.claims.recordReseed(id, physicalTableName);
+      if (!incremental.boundLedger || !incremental.boundEntries) return;
+      const rebuiltSince = await this.committer.reseededAfter(
+         environmentId,
+         packageName,
+         id,
+      );
+      incremental.boundLedger = indexBoundLedger(
+         [...incremental.boundEntries.values()].filter(
+            (e) =>
+               !e.ledger ||
+               !rebuiltSince(e.ledger.physicalTableName, e.builtAt),
+         ),
+      );
+   }
+
    private async claimRunTables(
       run: RunScope,
       target: RunTarget,

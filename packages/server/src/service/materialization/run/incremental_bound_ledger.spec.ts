@@ -29,6 +29,8 @@ import { CAPABILITIES } from "../domain/dialect";
 import type { LedgerEntry, ManifestEntry } from "../domain/types";
 import {
    newestIncrementalEntries,
+   RESEEDED_TABLES_KEY,
+   reseededAfter,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
 import type { Materialization } from "../../../storage/DatabaseInterface";
@@ -101,6 +103,7 @@ function run(
       sourceEntityId,
       physicalTableName: "analytics.daily",
       connectionName: "wh",
+      builtAt: at.toISOString(),
       ledger: ledgerOf(sourceEntityId, options.coveredThrough),
    } as ManifestEntry;
    return {
@@ -210,6 +213,53 @@ describe("a standalone run reads its boundary through supersession", () => {
          await plan({ boundLedger: boundFrom(runs) }, lineageOf("v1"), starts),
       ).toMatchObject({ mode: "delta" });
       expect(starts).toEqual(["2024-06-01"]);
+   });
+});
+
+describe("a rebuild that swapped in and never committed", () => {
+   const reseededBy = (status: Materialization["status"], at: Date) =>
+      ({
+         id: `reseed-${committed++}`,
+         version: null,
+         status,
+         createdAt: at,
+         completedAt: at,
+         metadata: {
+            [RESEEDED_TABLES_KEY]: [
+               { table: "ANALYTICS.daily", at: at.toISOString() },
+            ],
+         },
+         manifest: null,
+      }) as unknown as Materialization;
+
+   it("leaves no boundary built before it, so the source seeds", async () => {
+      const v1 = run("v1");
+      const killed = reseededBy(
+         "FAILED",
+         new Date(v1.completedAt!.getTime() + 5),
+      );
+      expect(
+         await plan({ boundLedger: boundFrom([v1, killed]) }, lineageOf("v1")),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("leaves a boundary built after it in force", async () => {
+      const killed = reseededBy("FAILED", new Date(Date.UTC(2024, 4, 1)));
+      expect(
+         await plan(
+            { boundLedger: boundFrom([killed, run("v1")]) },
+            lineageOf("v1"),
+         ),
+      ).toMatchObject({ mode: "delta" });
+   });
+
+   it("is read by table identity, and takes a boundary with no builtAt as older", () => {
+      const at = new Date(Date.UTC(2024, 5, 1));
+      const rebuilt = reseededAfter([reseededBy("CANCELLED", at)]);
+      expect(rebuilt("analytics.daily", "2024-05-31T00:00:00.000Z")).toBe(true);
+      expect(rebuilt("daily", "2024-06-02T00:00:00.000Z")).toBe(false);
+      expect(rebuilt("daily", undefined)).toBe(true);
+      expect(rebuilt("other", undefined)).toBe(false);
    });
 });
 
