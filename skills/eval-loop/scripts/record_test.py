@@ -1699,6 +1699,36 @@ class ModelChangeTest(ModelRepoBase):
         # Nothing is left open, and a run with no open change ends as before.
         self.assertIsNone(record.State.load(self.out).open_candidate())
 
+    def test_an_edit_that_could_not_be_put_back_leaves_the_run_open_and_r_end_finishes_it(self):
+        """R end recorded the open change undecided, closed the step, and only then put its edit back, so a
+        put-back that failed left the edit served under a record that said the run had ended. Now it puts the
+        edit back first: when that fails, nothing is recorded and the step stays open, and R end again puts
+        it back before it records."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        wf = self.state()["workflow"]
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "stopped", "--reason", "budget")
+        self.assertIn(f"{wf}_c1's edit could not be put back (the line above says why), so the run is not ended", msg)
+        self.assertIn("not served: the watching server still serves the load it had before", self.err)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        self.assertFalse([r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"])
+        # Once the server takes it up, R end puts the edit back (again: the files already hold the base) and
+        # records the change.
+        seen = []
+        with mock.patch.object(record, "reload_target", lambda *a_: seen.append(a_[2]) or None):
+            self.assertEqual(self.R("end", "--status", "stopped", "--reason", "budget")[0], 0)
+        self.assertTrue(seen, "the put-back is tried again though the files already hold the base")
+        self.assertEqual(model.read_text(), before)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        self.assertNotIn("put_back_pending", self.state()["candidates"]["1"])
+        self.assertIsNone(self.state().get("step"))
+
     def test_files_changed_after_the_edit_was_measured_are_left_when_the_run_ends(self):
         """R served the edit it recorded, and somebody changed the model's files after that. The run ends
         with the change still open. R put "its edit" back because it had last served it, and wrote the

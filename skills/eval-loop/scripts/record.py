@@ -4193,10 +4193,12 @@ def cmd_caveat(a) -> int:
 
 def settle_open_change(a, st: State) -> None:
     """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
-    ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
-    for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
-    served after the run is one the run decided. Files changed after the edit was measured are not written
-    over. A run that was found void has already recorded its changes undecided."""
+    ended "open" because its check could not be compared). Its edit is put back first, so the model served
+    after the run is one the run decided; then its diff is stored and it is recorded undecided for
+    `run_ended` (leave_undecided, so it can be decided again). When the edit cannot be put back where R
+    serves models, R end refuses and records nothing: the step stays open and R end, run again, puts the
+    edit back before it records. Files changed after the edit was measured are not written over. A run
+    that was found void has already recorded its changes undecided."""
     oc = st.open_candidate()
     if not oc:
         return
@@ -4211,11 +4213,18 @@ def settle_open_change(a, st: State) -> None:
             record_tree(a, st, c)
         except (Refused, OSError):
             pass
+    put_back_before_recording(a, st, c, on_disk)
     leave_undecided(a, st, c, "run_ended")
+
+
+def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> None:
+    """Put an open change's edit back before R end records it undecided (settle_open_change)."""
     # Its edit is put back only while it is the model served: the files hold it, or R served it. A caller
     # that already put a model back (eval.py optimize serves the model before every unconfirmed edit) is
     # left as it is.
-    served = c.get("serving") == "candidate" or bool(
+    # A put-back that failed is tried again whatever the files hold: R may have written them and the server
+    # not taken them up.
+    served = c.get("serving") == "candidate" or c.get("put_back_pending") or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
         return
@@ -4231,12 +4240,26 @@ def settle_open_change(a, st: State) -> None:
               f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
               f"open what the files hold as a new change", file=sys.stderr)
         return
+    c["put_back_pending"] = True
+    st.save()
     try:
         back = serve_before(a, st, c)
-    except (Refused, OSError):
+    except (Refused, OSError) as exc:
+        print(f"# {c['id']}: putting its edit back stopped: {exc}", file=sys.stderr)
         back = False
-    print(f"# {c['id']}: its edit is put back: the model served is the one before it" if back else
-          f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
+    if back:
+        c.pop("put_back_pending", None)
+        st.save()
+        print(f"# {c['id']}: its edit is put back: the model served is the one before it", file=sys.stderr)
+        return
+    if serve_command(a) or model_repo(a):
+        raise Refused(f"{c['id']}'s edit could not be put back (the line above says why), so the run is not "
+                      f"ended: nothing is recorded, the step stays open, and the edit may still be served.",
+                      "fix what the line above names (the serve command, git in the model's repository, or the "
+                      "model server), then R end again: it puts the edit back first, then records the change "
+                      "undecided")
+    c.pop("put_back_pending", None)
+    print(f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
           f"by hand; its diff is stored with the change", file=sys.stderr)
 
 
