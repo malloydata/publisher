@@ -624,6 +624,14 @@ describe("import-direction rule: fixtures", () => {
             `import { Environment } from "../../service/environment/environment";`,
          ],
          ["usecases/x.ts", `import { E } from "../service/environment";`],
+         [
+            "server.ts",
+            `import type { Environment } from "./service/environment";`,
+         ],
+         [
+            "main_server.ts",
+            `import { E } from "./service/environment/environment";`,
+         ],
       ]) {
          expect({ at, ids: ruleIds(lint(at, code)) }).toEqual({
             at,

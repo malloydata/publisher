@@ -174,7 +174,8 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       materialization/domain, settings/** and the root leaves (a root file
 //       that is not an entry point); storage/** only through an interface.
 //   R16 (SD-R14) an adapter (controller/**, mcp/**, routes/**, runtime/**,
-//       usecases/**, logs-package/**, malloy_behaviour/**) never imports
+//       usecases/**, logs-package/**, malloy_behaviour/**, and the root
+//       entry points: server.ts, main_server.ts and the rest) never imports
 //       service/environment (today's service/environment.ts, and the
 //       service/environment/ directory it becomes).
 //   R17 (SD-R15) service/materialization/** never imports
@@ -475,7 +476,8 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R16",
-      from: (f) => SD_ADAPTER.test(f),
+      from: (f) =>
+         SD_ADAPTER.test(f) || SD_ROOT_ENTRY_POINTS.has(f.replace(/\.ts$/, "")),
       to: (m) => SD_ENVIRONMENT.test(m),
       allowTypeImports: false,
       message:
@@ -525,6 +527,7 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    "controller/storage_destination.controller.ts -> service/environment":
       "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
+   "main_server.ts -> service/environment": "SD-P7",
    "mcp/handler_utils.ts -> service/environment": "SD-P7",
    "usecases/query.ts -> service/environment": "SD-P7",
    // R17 (SD-R15): the run reads the serving-line rules and the run history
