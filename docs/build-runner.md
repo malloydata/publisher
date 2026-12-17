@@ -1,6 +1,6 @@
 # The build runner
 
-> **Status: Decision 1 is decided, and its `role: build` process ships; Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
+> **Status: Decision 1 is decided, and its `role: build` process ships in 0.26.3 (#2583); Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
 > A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
 > already say about an instructed build, and lists everything else as an open decision for the
 > maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
@@ -107,8 +107,8 @@ Decision 4:
 
 ## 7. Database sessions
 
-From the database-sessions design, proposed in
-[PR #2456](https://github.com/malloydata/publisher/pull/2456) (`docs/database-sessions.md`):
+From the [database-sessions design](database-sessions.md) (#2456, merged; the Postgres broker it
+describes is built, #2461):
 
 - **A runner has its own session broker.** A runner is its own Publisher process, so it has its
   own broker, with the same caps as a serving Publisher and a small default per database: 3
@@ -124,7 +124,7 @@ From the database-sessions design, proposed in
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
