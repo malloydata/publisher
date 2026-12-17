@@ -152,6 +152,15 @@ function nextOpenReplaysTheLog(): void {
    );
 }
 
+/** Stop cleanly and boot again: the boot is refused, a leftover unsettled. */
+async function expectNextBootUnsettled(): Promise<EnvironmentStore> {
+   restoreSpies();
+   await closeStore();
+   const s = await boot();
+   expect(s.recoveryUnsettled).toBeDefined();
+   return s;
+}
+
 /** Stop cleanly and boot again: the boot is refused for lost rows. */
 async function expectNextBootRefused(): Promise<EnvironmentStore> {
    restoreSpies();
@@ -162,6 +171,48 @@ async function expectNextBootRefused(): Promise<EnvironmentStore> {
 }
 
 describe("crash windows the next boot must not refuse (#2345)", () => {
+   it("writes that all finish, then a clean stop, leave no marker of any kind", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      await publish(environment, "orders", "1.0.0");
+      await environment.deletePackage("orders", {
+         removeRecords: () => s.deletePackageFromDatabase(ENV, "orders"),
+      });
+      await s.addEnvironment({
+         name: "created",
+         connections: [],
+         packages: [{ name: "kept", location: source("kept", "1.0.0") }],
+      });
+      await s.addEnvironment({
+         name: "gone",
+         connections: [],
+         packages: [{ name: "lost", location: source("lost", "1.0.0") }],
+      });
+      await s.deleteEnvironment("gone");
+
+      // A normal stop, then a normal boot.
+      await expectNextBootServes();
+      expect(store!.recoveryUnsettled).toBeUndefined();
+      const data = path.join(serverRoot, "publisher_data");
+      const leftovers = (dir: string) =>
+         fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      for (const environmentName of [ENV, "created"]) {
+         expect(
+            leftovers(path.join(data, environmentName, ".staging", ".placing")),
+         ).toEqual([]);
+         expect(
+            leftovers(
+               path.join(data, environmentName, ".staging", ".deleting"),
+            ),
+         ).toEqual([]);
+      }
+      expect(leftovers(path.join(data, ".creating"))).toEqual([]);
+      expect(leftovers(path.join(data, ".deleting"))).toEqual([]);
+      expect(
+         fs.existsSync(path.join(data, "created", "kept", "publisher.json")),
+      ).toBe(true);
+   }, 60_000);
+
    it("a package delete cut after its rows went, with two versions", async () => {
       const { s, environment } = await firstBoot();
       await publish(environment, "sales", "1.0.0");
@@ -293,8 +344,22 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       // A restore of publisher.db without its log loses the commit.
       await s.deletePackageFromDatabase(ENV, "sales");
 
-      const again = await expectNextBootRefused();
-      expect(again.storeRowsMissing?.packages).toEqual([`${ENV}/sales`]);
+      const again = await expectNextBootUnsettled();
+      expect(
+         again.recoveryUnsettled?.leftovers.map((l) => [l.kind, l.path]),
+      ).toEqual([
+         [
+            "committing marker",
+            path.join(
+               "publisher_data",
+               ENV,
+               ".staging",
+               ".placing",
+               "sales",
+               "1.0.0",
+            ),
+         ],
+      ]);
       expect(
          fs.existsSync(
             path.join(environmentDir(), "sales", "1.0.0", "publisher.json"),
@@ -320,7 +385,7 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          .getDuckDbConnection()
          .run("DELETE FROM versions WHERE dir_name = ?", ["2.0.0"]);
 
-      await expectNextBootRefused();
+      await expectNextBootUnsettled();
       expect(
          fs.existsSync(
             path.join(environmentDir(), "sales", "2.0.0", "publisher.json"),
@@ -674,9 +739,14 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       restoreSpies();
       await closeStore();
       const s = await boot();
-      expect(s.recoveryUnsettled?.leftovers.map((l) => l.path)).toEqual([
-         path.relative(serverRoot, retired),
+      const [leftover] = s.recoveryUnsettled?.leftovers ?? [];
+      expect([leftover?.kind, leftover?.path]).toEqual([
+         "package delete intent",
+         path.join("publisher_data", ENV, ".staging", ".deleting", "sales"),
       ]);
+      // It names the folder set aside, and the steps that settle it.
+      expect(leftover?.reason).toContain(path.relative(serverRoot, retired));
+      expect(leftover?.recovery).toContain("publisher.db.wal");
       expect(fs.existsSync(path.join(retired, "1.0.0", "publisher.json"))).toBe(
          true,
       );

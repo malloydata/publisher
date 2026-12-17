@@ -23,10 +23,7 @@ import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
 import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
-import {
-   readPendingPlacements,
-   type PendingPhase,
-} from "./versions/version_store";
+import { readPendingPlacements } from "./versions/version_store";
 
 /** The stable code of the refusal, on its log line and in its message. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
@@ -94,12 +91,10 @@ export function configuredOnThisBoot(
  * directory holding a publisher.json, or version folders that each hold one;
  * a symlink (a watch mount), a dot-folder (the server's own: staging, a
  * delete's or a create's folder set aside) and anything else are not, and
- * neither is a version folder a publish placed and provably did not commit
- * (its marker under `.staging/.placing/`: `placing`, or
- * `committing` when the rows are authoritative, {@link rowsAreAuthoritative}).
- * A `committing` placement is ambiguous otherwise: it counts, and so does one
- * in a package the store has a row for when `storedVersions` names no row
- * for its version. A configured package counts
+ * neither is a version folder with a pending placement's marker under
+ * `.staging/.placing/`: a `placing` one provably never committed, and a
+ * `committing` one is the recovery check's ({@link findCommittingPlacements}).
+ * A configured package counts
  * only with more than one version folder: this boot's publish of it places
  * one, and would take over a folder holding others. The built-in
  * environment's directory (it holds the {@link BUILTIN_MARKER}) is skipped
@@ -110,17 +105,7 @@ export async function findRowlessPackageFolders(
    root: string,
    stored: KnownPackages,
    configured: KnownPackages,
-   options: {
-      /** How publisher.db was left; null (rows authoritative) by default. */
-      previousClose?: PreviousCloseState;
-      /** The version folders the store has a row for, by environment then package. */
-      storedVersions?: ReadonlyMap<
-         string,
-         ReadonlyMap<string, ReadonlySet<string>>
-      >;
-   } = {},
 ): Promise<RowlessPackageFolder[]> {
-   const authoritative = rowsAreAuthoritative(options.previousClose ?? null);
    const data = path.join(root, PUBLISHER_DATA_DIR);
    const found: RowlessPackageFolder[] = [];
    for (const environment of await directories(data)) {
@@ -130,37 +115,10 @@ export async function findRowlessPackageFolders(
       const configuredPackages = configured.get(environment);
       const pending = await readPendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
-         const phases = pending.get(packageName) ?? new Map();
-         if (storedPackages?.has(packageName)) {
-            // A further version that may have committed, with no row now.
-            if (authoritative) continue;
-            const owned = options.storedVersions
-               ?.get(environment)
-               ?.get(packageName);
-            let ambiguous = 0;
-            for (const [dirName, phase] of phases) {
-               if (phase !== "committing" || owned?.has(dirName)) continue;
-               const manifest = path.join(
-                  environmentDir,
-                  packageName,
-                  dirName,
-                  PACKAGE_MANIFEST_NAME,
-               );
-               if (await exists(manifest)) ambiguous++;
-            }
-            if (ambiguous > 0) {
-               found.push({
-                  environment,
-                  package: packageName,
-                  environmentMissing: false,
-                  versionFolders: ambiguous,
-               });
-            }
-            continue;
-         }
+         if (storedPackages?.has(packageName)) continue;
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
-            uncommitted(phases, authoritative),
+            new Set(pending.get(packageName)?.keys() ?? []),
          );
          if (versionFolders === undefined) continue;
          // A configured package this boot publishes again from the config:
@@ -176,6 +134,53 @@ export async function findRowlessPackageFolders(
                storedPackages === undefined && configuredPackages === undefined,
             versionFolders,
          });
+      }
+   }
+   return found;
+}
+
+/** A version folder whose `committing` marker no row settles. */
+export interface CommittingPlacement {
+   environment: string;
+   package: string;
+   dirName: string;
+}
+
+/**
+ * Every version folder under `<root>/publisher_data/` with a `committing`
+ * marker and no row in `storedVersions` (by environment, then package): a
+ * placement that may have committed. Only ambiguous when the rows are not
+ * authoritative ({@link rowsAreAuthoritative}); the boot's recovery check
+ * refuses it then (`recovery_unsettled`).
+ */
+export async function findCommittingPlacements(
+   root: string,
+   storedVersions: ReadonlyMap<
+      string,
+      ReadonlyMap<string, ReadonlySet<string>>
+   >,
+): Promise<CommittingPlacement[]> {
+   const data = path.join(root, PUBLISHER_DATA_DIR);
+   const found: CommittingPlacement[] = [];
+   for (const environment of await directories(data)) {
+      const environmentDir = path.join(data, environment);
+      if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
+      for (const [packageName, phases] of await readPendingPlacements(
+         environmentDir,
+      )) {
+         const owned = storedVersions.get(environment)?.get(packageName);
+         for (const [dirName, phase] of phases) {
+            if (phase !== "committing" || owned?.has(dirName)) continue;
+            const manifest = path.join(
+               environmentDir,
+               packageName,
+               dirName,
+               PACKAGE_MANIFEST_NAME,
+            );
+            if (await exists(manifest)) {
+               found.push({ environment, package: packageName, dirName });
+            }
+         }
       }
    }
    return found;
@@ -280,10 +285,19 @@ export const RECOVERY_UNSETTLED_CODE = "recovery_unsettled";
  * Something an interrupted write left aside that the boot cannot settle
  * without risking committed data: where it is, why, and what to do.
  */
+/** What kind of leftover an {@link UnsettledLeftover} is. */
+export type LeftoverKind =
+   | "committing marker"
+   | "package delete intent"
+   | "create record"
+   | "environment delete folder";
+
 export interface UnsettledLeftover {
    /** Relative to the server root. */
    path: string;
+   kind: LeftoverKind;
    reason: string;
+   /** The exact steps that settle it (docs/local-state.md lists the same). */
    recovery: string;
 }
 
@@ -299,7 +313,10 @@ export class RecoveryUnsettledError extends Error {
       super(
          `Startup refused: ${leftovers.length} leftover${leftovers.length === 1 ? "" : "s"} of an interrupted write cannot be settled without risking committed data, so nothing was settled and every file was kept. ` +
             leftovers
-               .map((l) => `${l.path}: ${l.reason}. ${l.recovery}`)
+               .map(
+                  (l) =>
+                     `${l.path} (${l.kind}): ${l.reason}. To settle it: ${l.recovery}`,
+               )
                .join(" ") +
             ` See docs/local-state.md. [${RECOVERY_UNSETTLED_CODE}]`,
       );
@@ -349,21 +366,6 @@ async function packageShape(
       if (await exists(path.join(dir, name, PACKAGE_MANIFEST_NAME))) versions++;
    }
    return versions > 0 ? versions : undefined;
-}
-
-/**
- * The pending placements that provably did not commit: `placing`, or any
- * when the rows are authoritative, which then say whether it did.
- */
-function uncommitted(
-   phases: ReadonlyMap<string, PendingPhase>,
-   authoritative: boolean,
-): Set<string> {
-   const proven = new Set<string>();
-   for (const [dirName, phase] of phases) {
-      if (phase === "placing" || authoritative) proven.add(dirName);
-   }
-   return proven;
 }
 
 function exists(file: string): Promise<boolean> {

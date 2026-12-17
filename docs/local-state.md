@@ -166,8 +166,8 @@ marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) u
 The marker reads `placing` until just before the row's transaction and `committing` from then on. A
 `placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
 removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
-no `.wal` it may be a commit the store lost, so it counts as evidence and the boot is refused, the
-folder kept. That holds for a further version of a package the store still has too.
+no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
+committing marker; see below), the folder kept. That holds for a further version of a package the store still has too.
 An environment created through the API mounts its packages under `publisher_data/.creating/` until
 its row is written, and keeps that stage until its packages' rows are. Just before its row it records
 there the packages it staged (`.create.json`): a boot that finds the row moves in what is still staged
@@ -187,12 +187,42 @@ rows' delete, a further version's publish cannot place a folder in a fresh `<pkg
 
 Recovery destroys only what is provably uncommitted. Before settling anything an interrupted write left
 aside, the boot decides whether each leftover can be settled safely. When one cannot, it keeps every
-byte, logs `recovery_unsettled` at error level, prints `PUBLISHER_INIT_FAILED` naming each path, why,
-and the recovery step, and exits with code 1 without settling anything. A package delete's intent is
-refused when its rows remain but `<pkg>/` was made again while its folder was aside (keep the copy to
-serve, move the other out, remove the intent), and when its rows are gone but the store opened with no
-`.wal`, so the rows may be what the store lost (remove the folder and intent if the delete was meant;
-otherwise restore with the `.wal`, or move the folder out and publish it again).
+byte, logs `recovery_unsettled` at error level, prints `PUBLISHER_INIT_FAILED` naming each path, its
+kind, why, and the steps that settle it, and exits with code 1 without settling anything. A refusal is
+expected after a clean restart too: a clean stop leaves no `.wal`, so the rows no longer say what a
+write cut earlier committed. A clean stop with no write under way leaves no leftover of any kind. The
+kinds, and the exact steps for each (the message names the real paths):
+
+- **committing marker** (`<env>/.staging/.placing/<pkg>/<version>`): a publish reached its row's
+  transaction, and the store, opened with no `.wal`, has no row for the version. Restore
+  `publisher.db` together with its `publisher.db.wal` from the same backup and start again. Without
+  that log: if that publish had answered success, move `<env>/<pkg>/<version>/` out of
+  `publisher_data/`, remove the marker, start, and publish it again from the moved copy; if it had
+  not, remove the folder and the marker; then start again.
+- **package delete intent** (`<env>/.staging/.deleting/<pkg>`, naming `<env>/.retired/<entry>`):
+  - its rows remain and `<env>/<pkg>/` was made again while the folder was aside: keep the copy to
+    serve, either by moving `.retired/<entry>` out of `publisher_data/`, or by moving `<env>/<pkg>/`
+    out and then `.retired/<entry>` to `<env>/<pkg>/`; remove the intent; then start again.
+  - its rows are gone after an open with no `.wal`: restore `publisher.db` with its `.wal` and start
+    again. Without that log: if that delete had answered success, remove `.retired/<entry>` and the
+    intent; if it had not, move `.retired/<entry>` out of `publisher_data/`, remove the intent, start,
+    and publish the package again from the moved copy; then start again.
+- **create record** (`publisher_data/.creating/<env>-<id>/`, holding `.create.json`):
+  - the create reached its row, which the store, opened with no `.wal`, does not have; or its record
+    cannot be read: restore `publisher.db` with its `.wal` and start again. Without that log: if that
+    create had answered success, move the package folders in the stage out of `publisher_data/`,
+    remove the stage, start, create the environment if it is not listed, and publish them again from
+    the moved copies; if it had not, remove the stage; then start again.
+  - a package is both staged and already in `publisher_data/<env>/`: for each, keep the copy to serve,
+    moving the other out of `publisher_data/`; then start again.
+- **environment delete folder** (`publisher_data/.deleting/<env>-<id>/`):
+  - its row remains and `publisher_data/<env>/` was made again: keep the copy to serve, either by
+    moving the set-aside folder out of `publisher_data/`, or by moving `publisher_data/<env>/` out (the
+    next start puts the set-aside folder back); then start again.
+  - its row is gone after an open with no `.wal`, and it holds no `.delete-committed`: restore
+    `publisher.db` with its `.wal` and start again. Without that log: if that delete had answered
+    success, remove the folder; if it had not, move it out of `publisher_data/`, start, create the
+    environment, and publish its packages again from the moved copy; then start again.
 
 On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
 remove in place, after the rows, that earlier releases did. That keeps these crash windows open:

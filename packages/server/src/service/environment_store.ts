@@ -5,6 +5,7 @@ import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import {
    configuredOnThisBoot,
    findRowlessPackageFolders,
+   findCommittingPlacements,
    RecoveryUnsettledError,
    rowsAreAuthoritative,
    StoreRowsMissingError,
@@ -126,7 +127,7 @@ import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
-import { VersionStore } from "./versions/version_store";
+import { PENDING_PLACEMENTS_DIR, VersionStore } from "./versions/version_store";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import { trackBackgroundWork } from "./background_work";
@@ -2041,7 +2042,6 @@ export class EnvironmentStore
       try {
          const repository = this.storageManager.getRepository();
          const stored = new Map<string, Set<string>>();
-         const storedVersions = new Map<string, Map<string, Set<string>>>();
          for (const row of existingEnvironments) {
             const packages = await repository.listPackages(row.id);
             stored.set(
@@ -2051,22 +2051,12 @@ export class EnvironmentStore
                   ...(creating.get(row.name) ?? []),
                ]),
             );
-            const versions = new Map<string, Set<string>>();
-            for (const version of await repository.listVersionsByEnvironment(
-               row.id,
-            )) {
-               const dirs = versions.get(version.packageName) ?? new Set();
-               dirs.add(version.dirName);
-               versions.set(version.packageName, dirs);
-            }
-            storedVersions.set(row.name, versions);
          }
          const previousClose = this.storageManager.previousCloseState();
          const found = await findRowlessPackageFolders(
             this.serverRootPath,
             stored,
             configured,
-            { previousClose, storedVersions },
          );
          refusal = storeRowsMissingRefusal(found, previousClose);
       } catch (error) {
@@ -2175,6 +2165,54 @@ export class EnvironmentStore
 
       const unsettled: UnsettledLeftover[] = [];
       const relative = (p: string) => path.relative(this.serverRootPath, p);
+      const data_ = `${PUBLISHER_DATA_DIR}/`;
+      // The first step of every settle with no authoritative rows.
+      const restore = `Restore publisher.db together with its publisher.db.wal from the same backup and start again. Without that log:`;
+
+      // A placement that may have committed, with no row and no log to say.
+      if (!authoritative) {
+         const storedVersions = new Map<string, Map<string, Set<string>>>();
+         for (const row of existingEnvironments) {
+            const versions = new Map<string, Set<string>>();
+            for (const version of await repository.listVersionsByEnvironment(
+               row.id,
+            )) {
+               const dirs = versions.get(version.packageName) ?? new Set();
+               dirs.add(version.dirName);
+               versions.set(version.packageName, dirs);
+            }
+            storedVersions.set(row.name, versions);
+         }
+         for (const placement of await findCommittingPlacements(
+            this.serverRootPath,
+            storedVersions,
+         )) {
+            const folder = relative(
+               path.join(
+                  data,
+                  placement.environment,
+                  placement.package,
+                  placement.dirName,
+               ),
+            );
+            const marker = relative(
+               path.join(
+                  data,
+                  placement.environment,
+                  PENDING_PLACEMENTS_DIR,
+                  placement.package,
+                  placement.dirName,
+               ),
+            );
+            unsettled.push({
+               path: marker,
+               kind: "committing marker",
+               reason: `the publish of ${folder} reached its row's transaction, and publisher.db, opened with no write-ahead log, has no row for it, so it may be a commit the store lost`,
+               recovery: `${restore} if that publish had answered success, move ${folder} out of ${data_}, remove ${marker}, start, and publish it again from the moved copy; if it had not, remove ${folder} and ${marker}; then start again.`,
+            });
+         }
+      }
+
       for (const [environmentPath, packages] of environments) {
          for (const [
             packageName,
@@ -2182,11 +2220,8 @@ export class EnvironmentStore
          ] of await Environment.readPackageDeletes(environmentPath).catch(
             () => new Map<string, string>(),
          )) {
-            const intent = path.join(
-               environmentPath,
-               ".staging",
-               ".deleting",
-               packageName,
+            const intent = relative(
+               path.join(environmentPath, ".staging", ".deleting", packageName),
             );
             const retired = path.join(
                environmentPath,
@@ -2198,16 +2233,18 @@ export class EnvironmentStore
             if (packages.has(packageName)) {
                if (await pathPresent(canonical)) {
                   unsettled.push({
-                     path: relative(retired),
-                     reason: `the folder of package '${packageName}', set aside by a delete that did not commit (its rows remain), while ${relative(canonical)} was made again meanwhile`,
-                     recovery: `Keep the copy to serve at ${relative(canonical)}, move the other out of ${PUBLISHER_DATA_DIR}/, remove ${relative(intent)}, and start again.`,
+                     path: intent,
+                     kind: "package delete intent",
+                     reason: `the delete of package '${packageName}' did not commit (its rows remain) and set its folder aside at ${relative(retired)}, while ${relative(canonical)} was made again meanwhile`,
+                     recovery: `keep the copy to serve: either move ${relative(retired)} out of ${data_}, or move ${relative(canonical)} out of ${data_} and then ${relative(retired)} to ${relative(canonical)}; remove ${intent}; then start again.`,
                   });
                }
             } else if (!authoritative) {
                unsettled.push({
-                  path: relative(retired),
-                  reason: `the folder of package '${packageName}', set aside by a delete; its rows are gone, but publisher.db opened with no write-ahead log, so they may be rows it lost rather than the delete's commit`,
-                  recovery: `If the delete was meant, remove ${relative(retired)} and ${relative(intent)}. If not, restore publisher.db with its publisher.db.wal from the same backup; or move ${relative(retired)} out of ${PUBLISHER_DATA_DIR}/, remove ${relative(intent)}, start, and publish the package again from the moved copy. Then start again.`,
+                  path: intent,
+                  kind: "package delete intent",
+                  reason: `the delete of package '${packageName}' set its folder aside at ${relative(retired)}; its rows are gone, but publisher.db opened with no write-ahead log, so they may be rows it lost rather than the delete's commit`,
+                  recovery: `${restore} if that delete had answered success, remove ${relative(retired)} and ${intent}; if it had not, move ${relative(retired)} out of ${data_}, remove ${intent}, start, and publish the package again from the moved copy; then start again.`,
                });
             }
          }
@@ -2217,12 +2254,16 @@ export class EnvironmentStore
       );
       for (const { name, stage } of await this.creatingStages()) {
          const record = await readCreateRecord(stage);
+         const ambiguousCreate = {
+            path: relative(stage),
+            kind: "create record" as const,
+            recovery: `${restore} if the create of environment '${name}' had answered success, move the package folders in ${relative(stage)} out of ${data_}, remove ${relative(stage)}, start, create '${name}' if it is not listed, and publish them again from the moved copies; if it had not, remove ${relative(stage)}; then start again.`,
+         };
          if (storedEnvironments.has(name)) {
             if (record === undefined) {
                unsettled.push({
-                  path: relative(stage),
-                  reason: `the packages of environment '${name}', whose create committed its row and did not finish, with a record (${CREATE_RECORD}) that cannot be read`,
-                  recovery: `Move each package folder in it to ${PUBLISHER_DATA_DIR}/${name}/, remove ${relative(stage)}, start, and publish any package that is not listed again.`,
+                  ...ambiguousCreate,
+                  reason: `the stage of an environment create that did not finish, whose record (${CREATE_RECORD}) cannot be read, so which packages it placed is unknown`,
                });
                continue;
             }
@@ -2238,15 +2279,15 @@ export class EnvironmentStore
             if (both.length > 0) {
                unsettled.push({
                   path: relative(stage),
-                  reason: `the packages of environment '${name}', whose create did not finish, where ${both.map((b) => `'${b}'`).join(", ")} is both staged and already in ${PUBLISHER_DATA_DIR}/${name}/`,
-                  recovery: `Keep the copy to serve in ${PUBLISHER_DATA_DIR}/${name}/, move the other out of ${PUBLISHER_DATA_DIR}/, and start again.`,
+                  kind: "create record",
+                  reason: `the stage of an environment create that did not finish, where ${both.map((b) => `'${b}'`).join(", ")} is both staged and already in ${data_}${name}/`,
+                  recovery: `for each, keep the copy to serve: either move ${relative(stage)}/<package> out of ${data_}, or move ${data_}${name}/<package> out of ${data_}; then start again.`,
                });
             }
          } else if (record !== null && !authoritative) {
             unsettled.push({
-               path: relative(stage),
-               reason: `the packages of environment '${name}', whose create reached its row, which publisher.db does not have; it opened with no write-ahead log, so the row may be one it lost`,
-               recovery: `If the create was not meant to stand, remove ${relative(stage)}. If it was, restore publisher.db with its publisher.db.wal from the same backup; or move the package folders out of ${PUBLISHER_DATA_DIR}/, remove ${relative(stage)}, start, create the environment, and publish them again. Then start again.`,
+               ...ambiguousCreate,
+               reason: `the stage of an environment create that reached its row, which publisher.db, opened with no write-ahead log, does not have, so it may be a row the store lost`,
             });
          }
       }
@@ -2256,23 +2297,25 @@ export class EnvironmentStore
          .catch(() => [] as string[])) {
          // `<name>-<uuid>`: a UUID is 36 characters.
          const name = entry.slice(0, -37);
-         const aside = path.join(deleting, entry);
+         const aside = relative(path.join(deleting, entry));
          if (storedEnvironments.has(name)) {
             if (await pathPresent(path.join(data, name))) {
                unsettled.push({
-                  path: relative(aside),
-                  reason: `the folder of environment '${name}', set aside by a delete that did not commit (its row remains), while ${PUBLISHER_DATA_DIR}/${name}/ was made again meanwhile`,
-                  recovery: `Keep the copy to serve at ${PUBLISHER_DATA_DIR}/${name}/, move the other out of ${PUBLISHER_DATA_DIR}/, and start again.`,
+                  path: aside,
+                  kind: "environment delete folder",
+                  reason: `the delete of environment '${name}' did not commit (its row remains) and set its folder aside here, while ${data_}${name}/ was made again meanwhile`,
+                  recovery: `keep the copy to serve: either move ${aside} out of ${data_}, or move ${data_}${name}/ out of ${data_} (the next start puts ${aside} back); then start again.`,
                });
             }
          } else if (
             !authoritative &&
-            !(await pathPresent(path.join(aside, DELETE_COMMITTED)))
+            !(await pathPresent(path.join(deleting, entry, DELETE_COMMITTED)))
          ) {
             unsettled.push({
-               path: relative(aside),
-               reason: `the folder of environment '${name}', set aside by a delete; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
-               recovery: `If the delete was meant, remove ${relative(aside)}. If not, restore publisher.db with its publisher.db.wal from the same backup; or move ${relative(aside)} out of ${PUBLISHER_DATA_DIR}/, start, create the environment, and publish its packages again. Then start again.`,
+               path: aside,
+               kind: "environment delete folder",
+               reason: `the delete of environment '${name}' set its folder aside here; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
+               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, move ${aside} out of ${data_}, start, create '${name}', and publish its packages again from the moved copy; then start again.`,
             });
          }
       }
