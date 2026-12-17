@@ -128,6 +128,14 @@ that does not exist does not compile, so that answer is usually the compiler's *
 `Reference to undefined object '…'`. The text may also declare a source, query, join, field or
 output column under such a name; it is the text's own, as any other name it declares is.
 
+A source the text derives from a published named query (`source: mine is top_customers extend {
+… }`) is on the surface too, as running that query by name is, even when the source the query reads
+is hidden: exporting a query publishes its result. Every gate on the source behind the query still
+applies. When that source is published as well, `#(authorize)` and `#(access_filter)` read the
+caller's givens as they do for the source itself. When it is hidden and the model carries any gate,
+the gate has no published source to land on through the derivation, so the query is denied with a
+**403**, never answered unfiltered. Before 0.27.0, such a derivation answered the boundary's 404.
+
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
 (`source: mine is sales extend { … }`), the compile error is the caller's to fix: it comes back as

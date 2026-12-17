@@ -2855,9 +2855,14 @@ export class Model {
       const proven = new Map<string, Set<string>>();
       const inProgress = new Set<string>();
       const proves = (current: string): Set<string> | undefined => {
+         // An exported named query grounds a chain as a curated source does:
+         // exporting it publishes its result (the `queryName` fast path admits
+         // it on the same grounds), and the gates on the source behind it
+         // still apply to anything derived from it (#1161).
          if (
             own.has(current) ||
-            this.admittedByPackage(current, packageCurated)
+            this.admittedByPackage(current, packageCurated) ||
+            this.isCuratedQuery(current)
          )
             return new Set([current]);
          const known = proven.get(current);
