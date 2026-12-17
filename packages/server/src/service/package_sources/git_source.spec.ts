@@ -133,8 +133,21 @@ describe("GitPackageSource", () => {
          424,
       ],
       [
+         // The class an https host that does not resolve (ENOTFOUND) has: a wrong host, which a retry does not mend.
          "a host that does not resolve",
          "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+         "refused",
+         424,
+      ],
+      [
+         "a certificate git does not trust",
+         "fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: unable to get local issuer certificate",
+         "unreachable",
+         502,
+      ],
+      [
+         "a handshake that fails",
+         "fatal: unable to access 'https://github.com/o/r/': OpenSSL SSL_connect: Connection reset by peer in connection to github.com:443",
          "unreachable",
          502,
       ],
@@ -176,6 +189,25 @@ describe("GitPackageSource", () => {
          expect(error.message).not.toMatch(/fatal|curl|503|429/);
          expect(internalErrorToHttpError(error, { log: false }).status).toBe(
             status,
+         );
+      },
+   );
+
+   it.each([
+      "fatal: could not create work tree dir '/data/classless/pkg': Permission denied",
+      "fatal: could not create leading directories of '/srv/hassle.malloy/pkg': No space left on device",
+      "error: unable to write file /srv/tlsdata/pkg/a.malloy: No space left on device\nfatal: unable to checkout working tree",
+      "fatal: could not create work tree dir '/mnt/ssl-certs/pkg': Read-only file system",
+   ])(
+      "leaves this server's own disk failure (%s) a 500, never the location's",
+      async (message) => {
+         const { git } = fakeGit([new Error(message)]);
+         const error = (await new GitPackageSource(git)
+            .fetch("https://github.com/owner/repo/tree/main", target())
+            .catch((e: unknown) => e)) as Error;
+         expect(error).not.toBeInstanceOf(PackageFetchFailedError);
+         expect(internalErrorToHttpError(error, { log: false }).status).toBe(
+            500,
          );
       },
    );

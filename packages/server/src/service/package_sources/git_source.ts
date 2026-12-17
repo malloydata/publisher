@@ -47,11 +47,15 @@ export function isGitHubURL(location: string): boolean {
    }
 }
 
-/** What git says when the repository or its credential is refused, or the network fails: its text is all a failed clone carries. */
+/**
+ * What git says of the remote, never of this disk: the clone is always https, so a `Permission denied` or an
+ * `SSL`/`TLS` in a path is the server's own failure and stays a 500. A host that does not resolve is refused
+ * as an https one is (a wrong host, which a retry does not mend).
+ */
 const CLONE_REFUSED =
-   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)|Permission denied/i;
+   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)|Could not resolve host/i;
 const CLONE_UNREACHABLE =
-   /Could not resolve host|Failed to connect|Connection (?:reset|timed out|refused)|timed out|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL|TLS/i;
+   /Failed to connect|Connection (?:reset|timed out|refused)|Operation timed out|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL certificate problem|SSL_(?:connect|read|write)|GnuTLS|TLS connect error/i;
 
 /** A failed clone as the contract answers it (424 refused, 502 unreachable); git text it cannot place is rethrown as it was. */
 function asCloneFailure(
