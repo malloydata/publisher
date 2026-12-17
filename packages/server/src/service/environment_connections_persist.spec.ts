@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -177,6 +177,43 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
       expect((await repository.getEnvironmentByName(ENV))!.revision).toBe(
          before,
       );
+   });
+
+   it("a create stores its readme as the row's description however slowly README.md reads, so a reload moves no revision", async () => {
+      const first = await openStore();
+      // A slow disk (a loaded CI runner): the environment's README.md read
+      // lands after its row is written unless the create waits for it.
+      const readFile = fs.promises.readFile;
+      const slowReadme = spyOn(fs.promises, "readFile").mockImplementation(
+         (async (file: fs.PathLike, ...rest: unknown[]) => {
+            if (String(file).endsWith("README.md")) {
+               await new Promise((resolve) => setTimeout(resolve, 200));
+            }
+            return (readFile as (...a: unknown[]) => Promise<unknown>)(
+               file,
+               ...rest,
+            );
+         }) as never,
+      );
+      try {
+         await first.addEnvironment({
+            name: ENV,
+            connections: [pg("a")],
+            readme: "same",
+         } as never);
+      } finally {
+         slowReadme.mockRestore();
+      }
+      const repository = first.storageManager.getRepository();
+      const created = (await repository.getEnvironmentByName(ENV))!;
+      // Past any read still in flight, as the reload in CI was.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      const reloaded = (await repository.getEnvironmentByName(ENV))!;
+      expect([created.description, reloaded.revision]).toEqual([
+         "same",
+         created.revision,
+      ]);
    });
 
    it("a change that does not save leaves README.md and memory as they were", async () => {
