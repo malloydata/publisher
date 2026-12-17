@@ -769,6 +769,25 @@ class RunTypeFlagTests(unittest.TestCase):
         self.assertIn("type-mismatch", err)
         self.assertEqual([load[1] for load in self.publisher.loads], ["products"])
 
+    def test_a_number_cursor_named_by_type_plans_the_window_but_is_staged_as_the_integer_it_comes(self):
+        source = Path(self.tmp.name, "events.py")
+        source.write_text(
+            "import dlt\n\n"
+            "@dlt.source(name='events')\n"
+            "def events():\n"
+            "    @dlt.resource(name='events', primary_key='id', write_disposition='merge')\n"
+            "    def events(seq=dlt.sources.incremental('seq')):\n"
+            "        for i in range(3):\n"
+            "            yield {'id': i, 'seq': 1735711200 + i, 'total': i}\n"
+            "    return events\n"
+        )
+        code, out, err = self.run_cli(f"{source}:events", "--type", "events.seq=number", "--type", "events.total=number")
+        self.assertEqual(code, 0, out + err)
+        (_, objects), = [(s, o) for s, o in self.publisher.columns_in_objects if s == "events"]
+        columns, types = objects[0]
+        self.assertEqual((types["seq"], columns["seq"]), ("int64", [1735711200, 1735711201, 1735711202]))  # Publisher refuses a DOUBLE cursor
+        self.assertEqual(types["total"], "double")  # an ordinary number column is held to its type
+
     def leaky_source(self):
         source = Path(self.tmp.name, "leaky.py")
         source.write_text(

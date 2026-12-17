@@ -2538,6 +2538,8 @@ def run_command(args: argparse.Namespace) -> int:
                         kind = state.kind or columns.get(planned.spec.cursor) or initial_kind(planned.facts.initial_value)
                 except (Refusal, ApiError, LostReply) as error:
                     opened[name] = error
+                # A number cursor's `--type` only picks the window's unit: the column stays the integer it comes, which Publisher's merge needs.
+                columns = {column: type_ for column, type_ in columns.items() if not (column == planned.spec.cursor and type_ == "number")}
             states[name] = state
             streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns)))  # `--type` types the columns it names and leaves the rest as they come
         run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
