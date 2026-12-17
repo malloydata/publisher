@@ -18,7 +18,7 @@ import {
    MODEL_READ_INCLUDES,
    type ModelReadInclude,
 } from "../controller/model.controller";
-import { deprecatedResponse, markDeprecated } from "../deprecations/notes";
+import { deprecatedResponse, markDeprecated } from "../deprecation_notes";
 import {
    liveReloadEventData,
    type WatchedChange,

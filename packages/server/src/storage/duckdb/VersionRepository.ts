@@ -491,7 +491,6 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
          // Its versions' input contracts (migration 0022) go in the same commit.
          await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
@@ -686,10 +685,6 @@ async function deletePackageRows(
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
    await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
-   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
       environmentId,
       packageName,
    ]);
