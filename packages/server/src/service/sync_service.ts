@@ -159,11 +159,8 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "cookiepath",
    // A direction, which holds "pass" in "compass".
    "compassmode",
-   // Flags and modes, in the name of which "pass" is "bypass", "passthrough" or "passenger".
-   "passthrough",
-   "bypass",
+   // Flags and modes, in the name of which "pass" is "bypass" or "passenger".
    "bypassssl",
-   "bypassauth",
    "passengertype",
    // Where a credential is carried or what kind it is, not the credential.
    "cookiename",

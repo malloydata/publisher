@@ -6875,7 +6875,7 @@ components:
             endpoints). Round-tripped verbatim on a read, so a credential belongs in `secrets`:
             a write whose `settings` holds one is refused with a 400 naming the key. That is a value
             under a key that names a secret, or a string, of any length, under a key that contains one
-            (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `passthrough`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
+            (`stripe_api_key`, `db_password`) other than a few harmless compounds (`token_type`, `max_tokens`, `bypass_cache`, `bypass_ssl`, `cookie_name`, `credential_type`, and a few others); a string a redaction pass would mask (a token, a
             `password=…`, a bearer header); and a URL with a query string, userinfo or fragment.
             A number or a flag under such a key (`bypass_cache: true`) is allowed.
         secrets:

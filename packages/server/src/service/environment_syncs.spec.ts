@@ -480,10 +480,9 @@ describe("syncs on an environment push", () => {
                   compass_mode: "north-east",
                   bypass_cache: true,
                   "bypass.cache": "no",
-                  passthrough: "none",
-                  bypass: "yes",
+                  passthrough: false,
+                  bypass: true,
                   bypass_ssl: "no",
-                  bypassAuth: "no",
                   passenger_type: "adult",
                   cookie_name: "sid",
                   token_location: "header",
@@ -508,6 +507,9 @@ describe("syncs on an environment push", () => {
          await refused({ sas_url: "https://a.b/c" }, "sas_url", "sas url");
          await refused({ connection_string: "x" }, "connection_string", "dsn");
          await refused({ bypass_password: "x" }, "bypass_password", "bypass");
+         await refused({ bypass_auth: "x" }, "bypass_auth", "bypass auth");
+         await refused({ bypass: "x" }, "bypass", "bare bypass");
+         await refused({ passthrough: "x" }, "passthrough", "passthrough");
          await refused({ db_password: "x" }, "db_password", "short");
          await refused({ apitoken: "abc" }, "apitoken", "joined token");
          await refused(
