@@ -70,8 +70,11 @@ annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
 the reserved, unread dbt and ingest routes; reserving it and retiring those two with a
 rewrite hint is a separate code change to the annotation registry.
 
-**Relayed, to confirm:** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`. A plan entry, an instruction, a run status and a manifest entry for a
-pipeline are the shapes every built table uses
+**Decided** ([materialization architecture](materialization-architecture.md#open-decisions),
+Decision 2): a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`, and a pipeline run is
+one more plan entry of its own package's run, built by the same run walk with no pass of its own. A
+plan entry, an instruction, a run, a manifest entry, a status and a serve verdict for a pipeline are
+the shapes every built table uses
 ([materialization architecture](materialization-architecture.md#the-principle)), with the
 runner-specific fields under the runner's own key (for dbt, `dbt { relation, runId, manifestHash }`,
 [dbt §4](dbt.md#4-plan-run-and-manifest)).

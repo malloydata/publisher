@@ -49,9 +49,9 @@ async function adminReady(port: number): Promise<void> {
 }
 
 describe("role and adminApiEnabled", () => {
-   const cleanups: Array<() => void> = [];
-   afterEach(() => {
-      while (cleanups.length) cleanups.pop()!();
+   const cleanups: Array<() => void | Promise<void>> = [];
+   afterEach(async () => {
+      while (cleanups.length) await cleanups.pop()!();
    });
 
    async function boot(
@@ -77,8 +77,10 @@ describe("role and adminApiEnabled", () => {
          stdout: "pipe",
          stderr: "pipe",
       });
-      cleanups.push(() => {
+      cleanups.push(async () => {
          child.kill();
+         // Windows refuses to remove a directory a live process still holds.
+         await child.exited;
          rmSync(root, { recursive: true, force: true });
       });
       return { child, ports, root };

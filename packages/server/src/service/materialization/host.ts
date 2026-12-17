@@ -441,17 +441,15 @@ export interface RegisteredManifest {
 
 /**
  * The part of the server's repository a run, a reclaim, the run lifecycle
- * and the table claims read and write: materialization records, the
- * incremental ledger, versions, and the environment lookup by name.
+ * and the table claims read and write: materialization records,
+ * versions, and the environment lookup by name.
  */
 export type RunStore = Pick<
    ResourceRepository,
    | "createMaterialization"
-   | "deleteIncrementalLedgerEntry"
    | "deleteMaterialization"
    | "getActiveMaterialization"
    | "getEnvironmentByName"
-   | "getIncrementalLedgerEntry"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
    | "getVersion"
@@ -462,7 +460,6 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
-   | "upsertIncrementalLedgerEntry"
 >;
 
 /**
