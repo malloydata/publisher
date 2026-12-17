@@ -16,6 +16,11 @@
  *   the `environments`-keyed payload.
  */
 
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "./service/package_load_deadline";
+import { requestTimeoutMs } from "./query_request_timeout";
 import { TABLE_INCLUDES } from "./controller/connection.controller";
 import type { Express, Request } from "express";
 import { CompileController } from "./controller/compile.controller";
@@ -48,6 +53,7 @@ import {
    assertNoDropTables,
    limitParam,
    offsetParam,
+   optionalBooleanParam,
    versionRefOf,
 } from "./route_params";
 import { processStorageDestinationsOrThrow } from "./service/connection_config";
@@ -302,12 +308,14 @@ export function registerLegacyRoutes(
          `${prefix}/sqlSource`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionSqlSource(
                   req.params.projectName,
                   req.params.connectionName,
                   req.body.sqlStatement as string,
                   packageName(req),
+                  undefined,
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -317,7 +325,7 @@ export function registerLegacyRoutes(
          `${prefix}/queryData`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionQueryData(
                   req.params.projectName,
                   req.params.connectionName,
@@ -327,6 +335,7 @@ export function registerLegacyRoutes(
                   undefined,
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -335,7 +344,7 @@ export function registerLegacyRoutes(
          `${prefix}/sqlQuery`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionQueryData(
                   req.params.projectName,
                   req.params.connectionName,
@@ -345,6 +354,7 @@ export function registerLegacyRoutes(
                   undefined,
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -353,7 +363,7 @@ export function registerLegacyRoutes(
          `${prefix}/sqlTemporaryTable`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
+            apiRoute((req, res) =>
                connectionController.getConnectionTemporaryTable(
                   req.params.projectName,
                   req.params.connectionName,
@@ -361,6 +371,7 @@ export function registerLegacyRoutes(
                   packageName(req),
                   undefined,
                   accessIdentityOf(req.headers),
+                  disconnectSignal(res),
                ),
             ),
          ),
@@ -382,44 +393,71 @@ export function registerLegacyRoutes(
 
    app.post(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages`,
-      apiRoute(async (req) => {
-         const _package = await packageController.addPackage(
-            req.params.projectName,
-            req.body,
-         );
-         // As the /environments route: a publish also answers what the
-         // version reads and the contract it captured (docs/inputs.md, §2).
-         return _package
-            ? { ..._package.getPackageMetadata(), ..._package.inputsAnswer() }
-            : undefined;
-      }),
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // The same deadline and cancel as /environments' publish.
+            const _package = await withRequestLoadDeadline(
+               loadLabelOf(req.body?.name),
+               disconnect,
+               () =>
+                  packageController.addPackage(
+                     req.params.projectName,
+                     req.body,
+                     optionalBooleanParam(req, "strict"),
+                  ),
+            );
+            // As the /environments route: a publish also answers what the
+            // version reads and the contract it captured (docs/inputs.md, §2).
+            return _package
+               ? {
+                    ..._package.getPackageMetadata(),
+                    ..._package.inputsAnswer(),
+                 }
+               : undefined;
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
 
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName`,
-      apiRoute(async (req) => {
-         const reload = booleanParam(req, "reload");
-         // As the /environments route: a reload's input-contract requests
-         // (docs/inputs.md, §2), passed only when asked for.
-         const strict = booleanParam(req, "strict");
-         const contractLocation = requestContractLocation(
-            req.query.contractLocation,
-         );
-         return strict || contractLocation
-            ? packageController.getPackage(
-                 req.params.projectName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-                 { strict, contractLocation },
-              )
-            : packageController.getPackage(
-                 req.params.projectName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-              );
-      }),
+      apiRoute(
+         async (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            // As the /environments route: a reload's input-contract requests
+            // (docs/inputs.md, §2), passed only when asked for.
+            const strict = booleanParam(req, "strict");
+            const contractLocation = requestContractLocation(
+               req.query.contractLocation,
+            );
+            const get = () =>
+               strict || contractLocation
+                  ? packageController.getPackage(
+                       req.params.projectName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                       { strict, contractLocation },
+                    )
+                  : packageController.getPackage(
+                       req.params.projectName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                    );
+            // The same deadline and cancel as /environments' reload.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
 
    app.patch(
@@ -477,6 +515,24 @@ export function registerLegacyRoutes(
       querySlots.middleware,
       querySlots.guard(
          apiRoute(async (req) => {
+            // The query's own timeout, read and capped as the environments
+            // route does (a 400 over query.maxTimeoutMs).
+            let timeoutMs: number | undefined;
+            try {
+               timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
+            } catch (error) {
+               // Refused before the query starts: it still writes its access
+               // record (docs/access-record.md), as the environments route does.
+               await queryController.recordRefusal(
+                  req.params.projectName,
+                  req.params.packageName,
+                  wildcardParam(req),
+                  req.body ?? {},
+                  accessIdentityOf(req.headers),
+                  error as Error,
+               );
+               throw error;
+            }
             return queryController.getQuery({
                environmentName: req.params.projectName,
                packageName: req.params.packageName,
@@ -490,6 +546,7 @@ export function registerLegacyRoutes(
                   req.body.bypassFilters === true ? true : undefined,
                versionId: queryVersionRefOf(req),
                identity: accessIdentityOf(req.headers),
+               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             });
          }),
       ),

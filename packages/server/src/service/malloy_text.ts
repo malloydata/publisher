@@ -326,6 +326,18 @@ export function numberLiteral(text: string): string {
    return text;
 }
 
+/**
+ * A function's name in a call (`coalesce(…)`), always bare: Malloy reads a
+ * quoted name before `(` as a field, and `count` or `sum` quoted is no longer
+ * the aggregate. Throws on a name that is not one plain identifier.
+ */
+export function functionName(name: string): string {
+   if (!PLAIN_NAME.test(name)) {
+      throw new Error(`not a plain function name: ${JSON.stringify(name)}`);
+   }
+   return name;
+}
+
 /** A date, `YYYY-MM-DD`, and a timestamp, the date and `HH:MM[:SS[.fff]]`. */
 const DATE_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const TIMESTAMP_TEXT =
@@ -341,16 +353,4 @@ export function timeLiteral(type: "date" | "timestamp", text: string): string {
       throw new Error(`not a Malloy ${type} literal: ${JSON.stringify(text)}`);
    }
    return `@${text}`;
-}
-
-/**
- * A function's name in a call (`coalesce(…)`), always bare: Malloy reads a
- * quoted name before `(` as a field, and `count` or `sum` quoted is no longer
- * the aggregate. Throws on a name that is not one plain identifier.
- */
-export function functionName(name: string): string {
-   if (!PLAIN_NAME.test(name)) {
-      throw new Error(`not a plain function name: ${JSON.stringify(name)}`);
-   }
-   return name;
 }

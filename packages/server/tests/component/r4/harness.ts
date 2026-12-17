@@ -64,7 +64,7 @@ import {
    persistStoredColumnsOf,
 } from "../../../src/service/materialization/serve/bind";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
-import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_build_strategy";
+import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_schema_capture";
 import { observedDatabaseColumns } from "../../../src/service/materialization/run/database_column_read";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
@@ -1125,7 +1125,10 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       model,
       viewRefusals,
       rollupRefusals: (rollups?.refused ?? []).map((r) => ({
-         reason: r.outcome === "unservable" ? r.refused.reason : r.code,
+         reason:
+            "refused" in r.outcome
+               ? r.outcome.refused.reason
+               : r.outcome.malformed,
          sourceName: r.sourceName,
       })),
       materializePlans: Object.fromEntries(

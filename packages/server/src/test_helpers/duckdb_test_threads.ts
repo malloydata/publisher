@@ -49,6 +49,11 @@ import * as path from "path";
 import { resetLivenessStateForTests } from "./liveness_state";
 import { resetDuckDBDeathForTests } from "../service/duckdb_hard_close";
 
+// A test run is a test process whatever the shell exported: `bun test`
+// supplies NODE_ENV=test only when it is unset, and every test seam
+// (test_seam.ts), including the reset below, throws without it.
+process.env.NODE_ENV = "test";
+
 const cap = process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2";
 
 type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];

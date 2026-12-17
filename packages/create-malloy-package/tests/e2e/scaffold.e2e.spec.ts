@@ -567,26 +567,24 @@ describe("the bind address is the one the generated workspace promises", () => {
 /**
  * The joined `--host=<address>` form, executed rather than reasoned about.
  *
- * The tool used to accept `--host=127.0.0.1` in an existing start script as a
- * loopback bind, adopt the script as `npm start`, suppress the exposure warning,
- * and write "this workspace is reachable from this machine only" into AGENTS.md.
- * Publisher's own parser reads `--host` and its address as two separate
- * arguments, so the joined form matches no branch, is dropped without a word,
- * and the bind falls back to `PUBLISHER_HOST || "0.0.0.0"`. Every unit spec on
- * the subject compares one string against another and would stay green either
- * way; this is the one place that boots a server with the flag and asks the
- * network what it did.
+ * Publisher reads `--host=127.0.0.1` as it reads `--host 127.0.0.1`, so the
+ * tool adopts it in an existing start script as a loopback bind. Every unit spec
+ * on the subject compares one string against another and would stay green if the
+ * server's parser moved; this is the one place that boots a server with the flag
+ * and asks the network what it did.
  *
  * The workspace booted here is deliberately setup-only, with no package in it,
- * because a passing run means an unauthenticated server really is answering on
+ * because a failing run means an unauthenticated server really is answering on
  * this machine's LAN address for as long as it takes to assert that. It is
  * killed immediately afterwards.
  *
- * If this ever fails, the server has started honouring the joined form, and
+ * If this ever fails, the server has stopped honouring the joined form, and
  * scaffold.ts's parser should be brought back into line with it rather than the
- * other way round.
+ * other way round. This boots this tree's `serverBin`, not the server a script
+ * names: the scaffolder adopts the joined form only for a script that names a
+ * release that reads it (JOINED_FLAGS_SINCE), because a script runs that server.
  */
-describe("Publisher's own parser drops --host=<address>", () => {
+describe("Publisher's own parser honours --host=<address>", () => {
    const lan = lanAddress();
    let joinedTmp: string;
    let joined: ChildProcess | undefined;
@@ -658,60 +656,60 @@ describe("Publisher's own parser drops --host=<address>", () => {
    const lanTest = lan === undefined ? test.skip : test;
 
    lanTest(
-      `--host=${BIND_HOST} still serves this machine's LAN address (${lan})`,
+      `--host=${BIND_HOST} binds loopback only: this machine's LAN address (${lan}) is refused`,
       async () => {
+         expect(await accepts("127.0.0.1", joinedPort)).toBe(true);
          const reachable = await accepts(lan as string, joinedPort);
-         if (!reachable) {
+         if (reachable) {
             throw new Error(
-               `Publisher now honours --host=<address>. scaffold.ts declines a ` +
-                  `start script carrying that form on the grounds that it does ` +
-                  `not, so bring the two back into line. Log:\n${joinedLog}`,
+               `Publisher no longer honours --host=<address>. scaffold.ts adopts ` +
+                  `a start script carrying that form as loopback, so bring the ` +
+                  `two back into line. Log:\n${joinedLog}`,
             );
          }
-         // The MCP listener no longer follows PUBLISHER_HOST into a wide bind:
-         // it reads MCP_HOST first and defaults to loopback, so a dropped
-         // `--host=` leaves it closed while REST above is still exposed. That
-         // asymmetry is the point -- the REST reachability above is what makes
-         // the joined form unsafe to adopt, and MCP being shut is the fix for
-         // the half of it that used to be the easier one to forget.
          expect(await accepts(lan as string, joinedMcpPort)).toBe(false);
       },
    );
 
    lanTest(
-      "so a start script carrying that form is not adopted as npm start",
+      "so a start script carrying that form is adopted as loopback only for a server that reads it",
       () => {
          // The same string the server was just booted with, in the place the
-         // tool reads it from. This is the assertion the observation above
-         // exists to justify: it fails if the tool ever calls the joined form
-         // loopback again.
-         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmp-e2e-adopt-"));
-         try {
-            fs.writeFileSync(
-               path.join(dir, "package.json"),
-               JSON.stringify({
-                  name: "someone-elses-app",
-                  scripts: {
-                     start:
-                        `npx -y @malloy-publisher/server --root . ` +
-                        `--config ./publisher.config.json --host=${BIND_HOST} ` +
-                        `--watch-env default`,
-                  },
-               }) + "\n",
+         // tool reads it from: it fails if the tool ever calls the joined form
+         // anything but the loopback bind just observed. A script naming a
+         // server before 0.27.0 predates the joined form, which that server
+         // drops, so there the same script is declined.
+         for (const [pin, adopted] of [
+            ["@0.27.0", true],
+            ["@0.26.0", false],
+            ["@0.25.5", false],
+         ] as const) {
+            const dir = fs.mkdtempSync(
+               path.join(os.tmpdir(), "cmp-e2e-adopt-"),
             );
-            const result = scaffold({
-               name: "sales",
-               cwd: dir,
-               host: "claude-code",
-               force: false,
-            });
-            expect(result.hasStartScript).toBe(false);
-            expect(result.declinedStartScript).toBeDefined();
-            expect(
-               fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8"),
-            ).not.toContain("npm start");
-         } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
+            try {
+               fs.writeFileSync(
+                  path.join(dir, "package.json"),
+                  JSON.stringify({
+                     name: "someone-elses-app",
+                     scripts: {
+                        start:
+                           `npx -y @malloy-publisher/server${pin} --root . ` +
+                           `--config ./publisher.config.json --host=${BIND_HOST} ` +
+                           `--watch-env default`,
+                     },
+                  }) + "\n",
+               );
+               const result = scaffold({
+                  name: "sales",
+                  cwd: dir,
+                  host: "claude-code",
+                  force: false,
+               });
+               expect(result.hasStartScript).toBe(adopted);
+            } finally {
+               fs.rmSync(dir, { recursive: true, force: true });
+            }
          }
       },
    );

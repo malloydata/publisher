@@ -313,8 +313,9 @@ export interface PackageMaterializationConfig {
 
 /**
  * The manifest's `materialization.freshness`. A `window` that is not a
- * positive duration, or a `fallback` other than `live` or `stale_ok` (the
- * retired `fail` included), throws, which fails the load (a publish answers
+ * positive duration, or a `fallback` other than `live` or `refuse` (the
+ * retired `fail` included; the retired `stale_ok` still reads, with its
+ * load warning `freshness-stale-ok-retired`), throws, which fails the load (a publish answers
  * 400, as the same mistake on an annotation does): it is refused, never
  * dropped or read as another value.
  */
@@ -404,6 +405,88 @@ export function parsePackageMaterialization(
       freshness: parseFreshness(freshness),
       queryMetadata: parseQueryMetadata(queryMetadata),
    };
+}
+
+/** Any key under `materialization` the package does not read (check 7). */
+export const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
+/** Any key in `materialization.freshness` the package does not read (check 8). */
+export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
+
+/** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
+const MATERIALIZATION_KEYS: ReadonlySet<string> = new Set([
+   "scope",
+   "schedule",
+   "freshness",
+   "queryMetadata",
+]);
+/** The keys `materialization.freshness` takes: the package default. */
+const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "fallback",
+]);
+
+/**
+ * The keys under `materialization` in publisher.json that nothing reads, one
+ * coded warning each (docs/freshness.md, §3.6, checks 7 and 8): any key
+ * other than `scope`, `schedule`, `freshness` and the deprecated
+ * `queryMetadata` (`materialization-key-unknown`), and any key in
+ * `freshness` other than `window` and `fallback` (`freshness-key-unknown`).
+ * `freshness.max` gets its own message, pointing to the table's own
+ * annotation, where a bound is declared. Each warns for one release, then
+ * fails the load.
+ */
+export function materializationKeyFindings(
+   raw: unknown,
+): { code: string; message: string; severity: "warn" }[] {
+   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+   const out: { code: string; message: string; severity: "warn" }[] = [];
+   const block = raw as Record<string, unknown>;
+   for (const key of Object.keys(block)) {
+      if (MATERIALIZATION_KEYS.has(key)) continue;
+      out.push({
+         code: MATERIALIZATION_KEY_UNKNOWN_CODE,
+         severity: "warn",
+         message:
+            `"materialization.${key}" in ${PACKAGE_MANIFEST_NAME} is not read: ` +
+            `"materialization" takes "scope", "schedule" and "freshness" ` +
+            `(with "window" and "fallback"). Remove it; from the next ` +
+            `release it fails the load.`,
+      });
+   }
+   const freshness = block.freshness;
+   if (
+      !freshness ||
+      typeof freshness !== "object" ||
+      Array.isArray(freshness)
+   ) {
+      return out;
+   }
+   for (const key of Object.keys(freshness)) {
+      if (PACKAGE_FRESHNESS_KEYS.has(key)) continue;
+      if (key === "max") {
+         out.push({
+            code: MATERIALIZATION_KEY_UNKNOWN_CODE,
+            severity: "warn",
+            message:
+               `"materialization.freshness.max" in ${PACKAGE_MANIFEST_NAME} is ` +
+               `not read: a bound is declared on the table it holds, as ` +
+               `#(materialize) freshness.max="48h" (or on #(rollup), ` +
+               `#(extract)), and defaults to twice the window. Remove it, and ` +
+               `declare freshness.max on each table that needs one; from the ` +
+               `next release it fails the load.`,
+         });
+         continue;
+      }
+      out.push({
+         code: MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE,
+         severity: "warn",
+         message:
+            `"materialization.freshness.${key}" in ${PACKAGE_MANIFEST_NAME} is ` +
+            `not read: the package default takes only "window" and ` +
+            `"fallback". Remove it; from the next release it fails the load.`,
+      });
+   }
+   return out;
 }
 
 /**

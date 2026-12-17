@@ -20,6 +20,7 @@ import {
 import {
    advanceLedgerAfterSeed,
    applyIncrementalStep,
+   indexDroppedLedger,
    mergeKeyNotUniqueFields,
    planSourceRefresh,
    type IncrementalRunContext,
@@ -116,7 +117,7 @@ function context(
       environmentId: "env",
       packageName: "pkg",
       materializationId: "run",
-      forceRefresh: false,
+      reseed: false,
       now: NOW,
       declarations: {},
       ledger: {
@@ -166,16 +167,16 @@ describe("incremental refresh fallback reasons", () => {
    });
 
    it("seeds with ledger_entry_malformed when the caller's entry for the table was dropped", async () => {
-      const caller = (forceRefresh = false) =>
+      const caller = (reseed = false) =>
          ({
             ...context(),
-            forceRefresh,
+            reseed,
             callerLedger: new Map(),
-            malformedCallerLedger: new Map([
-               [
-                  "analytics.daily",
-                  "'strategy' must be 'merge' or 'range_replace'",
-               ],
+            malformedCallerLedger: indexDroppedLedger([
+               {
+                  physicalTableName: "analytics.daily",
+                  defect: "'strategy' must be 'merge' or 'range_replace'",
+               },
             ]),
          }) as unknown as IncrementalRunContext;
       const step = await planSourceRefresh({
@@ -230,6 +231,65 @@ describe("incremental refresh fallback reasons", () => {
             columns: COLUMNS,
          }),
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with lineage_changed, and does not fail the run, when the caller's stale entry was dropped", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it was measured under a different definition",
+               reasonCode: "lineage_changed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({
+         mode: "seed",
+         reasonCode: "lineage_changed",
+      });
+      expect(step.mode === "seed" && step.reason).toContain(
+         "was stale (it was measured under a different definition)",
+      );
+      // The same table on another connection sent no entry: its first build.
+      expect(
+         await planSourceRefresh({
+            context: caller,
+            lineage: { ...LINEAGE, connectionName: "other" },
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with table_renamed, and does not fail the run, when the caller's entry named another table of its source", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it names a table this run's instructions do not build",
+               reasonCode: "table_renamed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({ mode: "seed", reasonCode: "table_renamed" });
    });
 
    it("seeds with plan_error when the delta cannot be planned", async () => {
@@ -527,6 +587,66 @@ describe("incremental refresh fallback reasons", () => {
          },
       });
       expect(noted).toEqual(["merge_key:not_unique", "merge_key:failed"]);
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
+
+   it("carries a bound repeated key onto the entry of a refresh that does not check the key, and clears it once one passes", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const prior = new Map([
+         ["sid", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+      ]);
+      // Its refresh starts from the build the bound entry describes.
+      const ctx = {
+         ...context(),
+         priorMergeKeysNotUnique: prior,
+         boundIsPriorBuild: new Set(["sid"]),
+      };
+      // A skip checks nothing: the bound finding stands.
+      const skipped = await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "skip",
+            reasonCode: "no_new_rows",
+            reason: "nothing new",
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         } as never,
+         target: target(merge),
+         sourceName: "daily",
+      });
+      expect(skipped.refresh).toBe("none");
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // A source with no merge key carries none, whatever is bound.
+      expect(mergeKeyNotUniqueFields(ctx, LINEAGE)).toEqual({});
+      // Nor does a refresh from another build (a newer one a caller's
+      // ledger names, whose check may have passed).
+      expect(
+         mergeKeyNotUniqueFields(
+            { ...ctx, boundIsPriorBuild: new Set<string>() },
+            merge,
+         ),
+      ).toEqual({});
+
+      // A delta that commits passes the check, which clears it.
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         } as never,
+         target: { ...target(merge), runner: async () => ({ rows: [] }) },
+         sourceName: "daily",
+      });
       expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
    });
 

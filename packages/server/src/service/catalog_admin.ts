@@ -49,12 +49,15 @@ import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
    connectionStringWithApplicationName,
    connectPgClient,
+   capPostgresAttachPool,
    createPgAttachSecret,
    pgClientConfig,
 } from "./postgres_conninfo";
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
+   inTransaction,
+   type IsolatedSessionConnection,
 } from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
@@ -62,6 +65,7 @@ import {
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
+import { errorCodeOf } from "../error_code";
 import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
 import { quoteIdentifier, sqlString } from "./quoting";
@@ -98,7 +102,10 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
-import { parseOwnedTableComment } from "./materialization";
+import {
+   parseOwnedTableComment,
+   readDuckLakeTableStats,
+} from "./materialization";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -301,6 +308,10 @@ const FENCE_WAIT_MILLIS = 3_000;
 const tableLockName = (catalog: string, schema: string, table: string) =>
    `${catalog}.${foldedTableName(schema, table)}`;
 
+/** A schema's lock name, which no table's lock name can spell: every table write holds it shared, a schema DELETE exclusive. */
+const schemaLockName = (catalog: string, schema: string) =>
+   `schema:${catalog}.${schema.toLowerCase()}`;
+
 export interface CatalogAdminConfig {
    /** A libpq connection string (keyword or URI form) for the catalog database. */
    catalogDatabase: string;
@@ -339,6 +350,7 @@ export function catalogAdminConfig(): CatalogAdminConfig | null {
    const secret = settings.get("admin.storage.secret");
    const region = settings.get("admin.storage.region");
    const endpoint = settings.get("admin.storage.endpoint");
+   const accountName = settings.get("admin.storage.accountName");
    let storage: CatalogAdminConfig["storage"];
    switch (provider) {
       case undefined:
@@ -384,6 +396,16 @@ export function catalogAdminConfig(): CatalogAdminConfig | null {
             );
          }
          storage = { gcsConnection: { keyId, secret } };
+         break;
+      case "azure_credential_chain":
+         if (!accountName || !/^[a-z0-9]{3,24}$/.test(accountName)) {
+            throw new Error(
+               "PUBLISHER_ADMIN_STORAGE_PROVIDER=azure_credential_chain needs PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME, the storage account (3 to 24 lowercase letters and digits).",
+            );
+         }
+         storage = {
+            azureConnection: { provider: "credential_chain", accountName },
+         };
          break;
    }
    return {
@@ -503,6 +525,54 @@ export class CatalogAdmin {
          config.loadSlots ?? 1,
          config.loadSlotWaitMillis,
       );
+   }
+
+   /**
+    * The table's live row count from the catalog's metadata alone (the stats
+    * route's read), or undefined unless that gives it exactly. One transaction
+    * makes the reader's statements one snapshot of the catalog database, so a
+    * commit to the table in between cannot tear the count.
+    */
+   private async metadataRowCount(
+      session: IsolatedSessionConnection,
+      catalog: string,
+      schema: string,
+      table: string,
+   ): Promise<number | undefined> {
+      try {
+         const stats = await inTransaction(
+            session,
+            `${q(catalog)}.${q(schema)}.${q(table)}`,
+            () =>
+               readDuckLakeTableStats(
+                  (sql) => rows(session, sql),
+                  [catalog, schema, table],
+                  catalog,
+                  "duckdb",
+               ),
+            "Failed to roll back a table's row-count read",
+         );
+         if (
+            stats &&
+            "rowCount" in stats &&
+            stats.rowCount !== null &&
+            !stats.rowCountBand
+         ) {
+            return stats.rowCount;
+         }
+         logger.debug("The catalog's metadata gives no exact row count", {
+            table: `${catalog}.${schema}.${table}`,
+            reason:
+               stats && "unsupported" in stats
+                  ? stats.unsupported
+                  : "deletes the catalog does not account for",
+         });
+      } catch (error) {
+         logger.warn("The catalog's metadata gave no row count", {
+            error: redactSecrets(errMessage(error), "operator"),
+         });
+      }
+      return undefined;
    }
 
    /**
@@ -706,17 +776,29 @@ export class CatalogAdmin {
       return { schema: { name: schema }, created };
    }
 
-   /** Drops a schema and every table in it. A schema that does not exist is not an error. */
+   /**
+    * Drops a schema and every table in it. A schema that does not exist is not
+    * an error. Holds the schema's lock exclusive across the drop, which every
+    * table write holds shared ({@link withTableLock}): a write running is
+    * refused here, and one starting is refused there (503 `LOAD_BUSY`), so the
+    * CASCADE never drops a table a write is creating.
+    */
    async deleteSchema(name: string, schema: string): Promise<void> {
       refuseUnderSimulation("deleting a catalog schema");
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
-      await this.withAttached(name, "write", async (s) => {
-         await s.runSQL(
-            `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
-         );
-      });
+      await this.withSchemaLock(name, schema, (assertHeld) =>
+         this.withAttached(name, "write", async (s) => {
+            // A session lock dies with its connection: checked last, right
+            // before the statement it guards, as a load checks its table lock
+            // before its commit.
+            await assertHeld();
+            await s.runSQL(
+               `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
+            );
+         }),
+      );
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -790,23 +872,22 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
+      /** `rowCount`: the count a write just committed, answered as it is. */
+      options: { rowCount?: number } = {},
    ): Promise<CatalogTable> {
       identifier(schema, "schema");
       identifier(table, "table");
       return this.withAttached(name, "read", async (s) => {
-         const found = (await rows(
-            s,
-            `SELECT estimated_size FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
-               `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
-         )) as { estimated_size: unknown }[];
-         if (found.length === 0) throw noSuchTable(name, schema, table);
+         await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
                column_type: string;
             }[]
          ).map((c) => ({ name: c.column_name, type: c.column_type }));
-         const estimate = found[0].estimated_size;
+         const rowCount =
+            options.rowCount ??
+            (await this.metadataRowCount(s, name, schema, table));
          // Every catalog this API manages keeps its metadata in the schema
          // named after it (see `ducklake`).
          const partitionedBy = await tablePartitionKeys(
@@ -820,7 +901,7 @@ export class CatalogAdmin {
             schema,
             name: table,
             columns,
-            ...(estimate == null ? {} : { rowCount: Number(estimate) }),
+            ...(rowCount === undefined ? {} : { rowCount }),
             partitionedBy,
          };
       });
@@ -879,6 +960,8 @@ export class CatalogAdmin {
             return earlier.created;
          };
       };
+      /** The table's rows as the committed load counted them; unknown for a replay. */
+      let loadedRows: number | undefined;
       const created = await this.admitted(
          name,
          schema,
@@ -901,7 +984,7 @@ export class CatalogAdmin {
             }
             const mode = ifAbsent ? "create" : "replace";
             try {
-               await withStatementUsage(
+               ({ rowCount: loadedRows } = await withStatementUsage(
                   {
                      environment: "",
                      connection: name,
@@ -933,7 +1016,7 @@ export class CatalogAdmin {
                         assertLockHeld,
                      }),
                   (r) => r.rowCount,
-               );
+               ));
             } catch (error) {
                // Another create-only PUT won the race between the existence check
                // and the load: the same answer as if it had come first.
@@ -960,7 +1043,13 @@ export class CatalogAdmin {
             return !exists;
          },
       );
-      return { table: await this.getTable(name, schema, table), created };
+      // A committed write answers with the rows its load counted: no scan, so no slot to be refused.
+      return {
+         table: await this.getTable(name, schema, table, {
+            rowCount: loadedRows,
+         }),
+         created,
+      };
    }
 
    /**
@@ -1045,12 +1134,16 @@ export class CatalogAdmin {
          objects: definition.objects.length,
       });
       return {
-         table: await this.getTable(name, schema, table),
+         table: await this.getTable(name, schema, table, { rowCount: 0 }),
          created: true,
       };
    }
 
-   /** Drops a table. A table that does not exist is not an error. */
+   /**
+    * Drops a table. A table that does not exist is not an error. A table in a
+    * storage destination's build schema is refused, as a schema DELETE of it
+    * is: Publisher built it, and may be serving it.
+    */
    async deleteTable(
       name: string,
       schema: string,
@@ -1060,6 +1153,7 @@ export class CatalogAdmin {
       attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
+      this.refuseDestinationSchema(name, schema);
       const owner = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
@@ -1153,6 +1247,78 @@ export class CatalogAdmin {
          };
       } catch (error) {
          throw this.redacted(error);
+      }
+   }
+
+   /**
+    * Runs `fn` holding schema `schema`'s lock exclusive, in the catalog
+    * database, on a connection of its own. Held by a table write (shared), it
+    * is refused (503 `LOAD_BUSY`), never waited on.
+    */
+   private async withSchemaLock<T>(
+      catalog: string,
+      schema: string,
+      fn: (assertHeld: () => Promise<void>) => Promise<T>,
+   ): Promise<T> {
+      const key = schemaLockName(catalog, schema);
+      // The lock dies with its connection: losing it, or a query on it
+      // getting no answer, is a lost lock.
+      let lost = false;
+      let client: Client;
+      try {
+         client = await connectPgClient(
+            "The catalog database",
+            this.config.catalogDatabase,
+            () => {
+               lost = true;
+            },
+            this.config.lockQueryTimeoutMillis,
+         );
+      } catch (error) {
+         throw this.redacted(error);
+      }
+      const gone = () =>
+         loadBusy(
+            "lost",
+            `The lock on schema '${schema}' was lost; retry the delete.`,
+         );
+      try {
+         const taken = await client
+            .query(`SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`, [
+               key,
+            ])
+            .catch((error: unknown) => {
+               lost = true;
+               logger.warn("Could not take a schema's lock", {
+                  schema: key,
+                  code: errorCodeOf(error),
+               });
+               throw loadBusy(
+                  "lost",
+                  `The lock on schema '${schema}' could not be taken; retry the delete.`,
+               );
+            });
+         if (taken.rows[0]?.locked !== true) {
+            throw loadBusy(
+               "lock",
+               `A write to a table of schema '${schema}' is running; retry the delete once it finishes.`,
+            );
+         }
+         return await fn(async () => {
+            if (lost) throw gone();
+            try {
+               await client.query("SELECT 1");
+            } catch {
+               lost = true;
+               throw gone();
+            }
+            if (lost) throw gone();
+         });
+      } finally {
+         // Ending the session frees its lock. end() on a connection that
+         // stopped answering never settles: its socket is destroyed instead.
+         if (lost) destroyConnection(client);
+         else await client.end().catch(() => destroyConnection(client));
       }
    }
 
@@ -1258,9 +1424,14 @@ export class CatalogAdmin {
          locked = true;
       };
       const lockTable = async () => {
+         // Both in one statement, the schema's shared: a schema DELETE holds
+         // it exclusive across its CASCADE, so no table is written while that
+         // drop runs, and neither waits on the other. A lock taken here when
+         // the other is refused goes with the connection, which a refusal
+         // ends.
          const taken = await query(
-            `SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`,
-            [key],
+            `SELECT pg_try_advisory_lock_shared(${TABLE_LOCK_KEY}) AS schema_free, pg_try_advisory_lock(hashtextextended($2, 0)) AS locked`,
+            [schemaLockName(catalog, schema), key],
          ).catch((error: unknown) => {
             lost = true;
             logger.warn("Could not take a table load lock", {
@@ -1272,10 +1443,19 @@ export class CatalogAdmin {
                `The lock on '${key}' could not be taken; retry the write.`,
             );
          });
+         // Either one taken is released with the rest.
+         if (taken[0]?.schema_free === true || taken[0]?.locked === true) {
+            locked = true;
+         }
+         if (taken[0]?.schema_free !== true) {
+            throw loadBusy(
+               "lock",
+               `Schema '${schema}' of catalog '${catalog}' is being deleted; retry the write once that finishes.`,
+            );
+         }
          if (taken[0]?.locked !== true) {
             throw loadBusy("lock", `A write to '${key}' is already running.`);
          }
-         locked = true;
       };
       let released = false;
       /** Frees both locks and the connection, once. */
@@ -2138,7 +2318,7 @@ export class CatalogAdmin {
    private async withAttached<T>(
       name: string,
       mode: "read" | "write",
-      fn: (session: DuckDBConnection) => Promise<T>,
+      fn: (session: IsolatedSessionConnection) => Promise<T>,
    ): Promise<T> {
       attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -2183,6 +2363,8 @@ export class CatalogAdmin {
          await session.runSQL(
             `ATTACH '${escapeSQL(path)}' AS admin_pg (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""})`,
          );
+         // One session of the catalog database (docs/database-sessions.md §3).
+         await capPostgresAttachPool(session, "admin_pg", 1);
          return await fn((sql) =>
             rows(
                session,
@@ -2641,6 +2823,21 @@ const noSuchSchema = (catalog: string, schema: string) =>
       "SCHEMA_NOT_FOUND",
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
+
+/** Refuses with 404 a table the attached catalog does not list. */
+async function requireTable(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<void> {
+   const found = await rows(
+      session,
+      `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
+         `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
+   );
+   if (found.length === 0) throw noSuchTable(catalog, schema, table);
+}
 
 const noSuchTable = (catalog: string, schema: string, table: string) =>
    new CatalogAdminError(

@@ -7,10 +7,12 @@ import {
    buildPgConnectionString,
    buildPostgresConnectionString,
    buildProxiedPgAttachString,
+   capPostgresAttachPool,
    createPgAttachSecret,
 } from "../postgres_conninfo";
 import { randomBytes } from "crypto";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { escapeSQL, installAndLoadExtension } from "../duckdb_session_setup";
@@ -24,25 +26,30 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   FederationDeps,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type FederationDeps,
+   type NamedConnection,
 } from "./types";
+import {
+   attachEnvironmentOf,
+   type AttachReservation,
+   holdAttachReservation,
+   reservePostgresAttach,
+} from "../sessions/duckdb_attach";
 
-export const POSTGRES: ConnectionDialect = Object.freeze({
+export const POSTGRES: ConnectionDialect<"postgres"> = Object.freeze({
    type: "postgres",
-   attributes: Object.freeze({
-      dialectName: "postgres",
+   attributes: attributesOf("postgres", {
       isPool: true,
-      canPersist: true,
       canStream: true,
    }),
    coreEntry: buildPostgresEntry,
@@ -101,13 +108,61 @@ async function attachPostgres(
       applyConnectionOptions: true,
    });
 
-   const { path: attachPath, secret } = await createPgAttachSecret(
-      connection,
-      attachedDb.name,
-      attachString,
-   );
-   const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
-   await connection.runSQL(attachCommand);
+   // A long-lived attach: one session of the database's query lane, held
+   // until the attach is detached or its connection closes.
+   const environment = attachEnvironmentOf(connection);
+   const reservation = await reservePostgresAttach({
+      connectionName: connection.name,
+      target: config,
+      kind: "long-lived",
+      ...(environment !== undefined ? { environment } : {}),
+   });
+   let attached = false;
+   try {
+      const { path: attachPath, secret } = await createPgAttachSecret(
+         connection,
+         attachedDb.name,
+         attachString,
+      );
+      const attachCommand = `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(attachedDb.name, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`;
+      await connection.runSQL(attachCommand);
+      attached = true;
+      await capPostgresAttachPool(
+         connection,
+         attachedDb.name,
+         reservation.sessions,
+      );
+   } catch (err) {
+      // Attached but not capped: detached, so the next attach run attaches
+      // it again, capped and reserved, rather than finding it attached. Its
+      // session stays counted until the catalog is gone: given back after
+      // the DETACH, or, when the DETACH fails, held with the connection
+      // (released when it closes) and logged.
+      if (attached) {
+         let detached = false;
+         try {
+            await connection.runSQL(
+               `DETACH DATABASE IF EXISTS ${quoteIdentifier(attachedDb.name, "duckdb")};`,
+            );
+            detached = true;
+         } catch (detachError: unknown) {
+            logger.warn(
+               "Could not detach an attached Postgres database whose session cap failed; its session stays counted",
+               {
+                  attachedDatabase: attachedDb.name,
+                  code: errorCodeOf(detachError),
+               },
+            );
+         }
+         if (!detached) {
+            holdAttachReservation(connection, attachedDb.name, reservation);
+            throw err;
+         }
+      }
+      reservation.release();
+      throw err;
+   }
+   holdAttachReservation(connection, attachedDb.name, reservation);
    logger.info(`Successfully attached PostgreSQL database: ${attachedDb.name}`);
 }
 
@@ -187,7 +242,19 @@ async function federatePostgres(
    // before the handle is returned closes it here; otherwise the listener is
    // stranded for the life of the process.
    let endpoint: ProxyEndpoint | undefined;
+   let reservation: AttachReservation | undefined;
+   let federated = false;
    try {
+      // The sessions the attach opens count against the database's cap,
+      // from the build lane, for as long as the build holds it.
+      reservation = await reservePostgresAttach({
+         connectionName: config.name,
+         target: pg,
+         kind: "build",
+         ...(config.sessionLimit !== undefined
+            ? { sessionLimit: config.sessionLimit }
+            : {}),
+      });
       let attachString: string;
       if (config.proxy) {
          if (!pg.host || !pg.port) {
@@ -225,7 +292,26 @@ async function federatePostgres(
       await connection.runSQL(
          `ATTACH '${escapeSQL(attachPath)}' AS ${quoteIdentifier(alias, "duckdb")} (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""});`,
       );
+      federated = true;
+      await capPostgresAttachPool(connection, alias, reservation.sessions);
    } catch (e) {
+      // Attached but not capped: its catalog is detached before its session
+      // is given back, so no statement is admitted into a session DuckDB
+      // may still hold. The build's session is disposed right after; a
+      // DETACH that fails is logged, and the reservation goes with it.
+      if (federated) {
+         try {
+            await connection.runSQL(
+               `DETACH DATABASE IF EXISTS ${quoteIdentifier(alias, "duckdb")};`,
+            );
+         } catch (detachError: unknown) {
+            logger.warn(
+               "Could not detach a build's Postgres attach whose session cap failed",
+               { connection: config.name, code: errorCodeOf(detachError) },
+            );
+         }
+      }
+      reservation?.release();
       // The federation error propagates; a tunnel that fails to close outlives
       // the build, so it is logged rather than lost.
       await endpoint
@@ -241,7 +327,10 @@ async function federatePostgres(
       handle: alias,
       sourceType: "postgres",
       privateAlias: alias,
-      ...(endpoint ? { close: () => endpoint!.close() } : {}),
+      close: async () => {
+         reservation!.release();
+         await endpoint?.close();
+      },
    };
 }
 

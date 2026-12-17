@@ -23,6 +23,7 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -56,6 +57,10 @@ import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 import { withExtractPlan } from "./plan/extract_plan";
+import {
+   noFreshnessFacts,
+   type FreshnessFacts,
+} from "./domain/freshness_facts";
 import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
@@ -114,14 +119,6 @@ interface PlanRecord {
    asOfBuild: Readonly<Record<string, AsOfBuildSource>>;
    /** See PackagePlan.upstreamSchemas. */
    upstreamSchemas: UpstreamSchemaReadings;
-   /** Addresses not served while this record serves (see withdraw). */
-   withdrawn: ReadonlySet<string>;
-   /**
-    * The addresses in `withdrawn` taken out because a read of an upstream
-    * they are built from failed, so whether it changed is not known (see
-    * withdraw).
-    */
-   withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
    /** See PackagePlan.connectionDigests: the connections the plan resolved. */
@@ -136,6 +133,8 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.freshnessFacts. */
+   freshnessFacts: FreshnessFacts;
 }
 
 /** A record holding nothing: no plan, eligibility unknown. */
@@ -155,12 +154,11 @@ const EMPTY_RECORD: PlanRecord = {
    buildConnectionNames: new Set(),
    asOfBuild: {},
    upstreamSchemas: {},
-   withdrawn: new Set(),
-   withdrawnUnread: new Set(),
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   freshnessFacts: noFreshnessFacts(),
 };
 
 /**
@@ -209,10 +207,6 @@ export class PlanLifecycle {
    private refreshFailedTransiently = false;
    /** Why the last derivation failed; undefined after one that succeeded. */
    private lastFailure: string | undefined;
-   /** Addresses every derived record starts withdrawn (see {@link holdWithdrawn}). */
-   private heldWithdrawn: ReadonlySet<string> = new Set();
-   /** The held addresses withdrawn as unread (see {@link holdWithdrawn}). */
-   private heldWithdrawnUnread: ReadonlySet<string> = new Set();
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
     * re-derivation started after the latest edit has finished.
@@ -398,6 +392,10 @@ export class PlanLifecycle {
    get persistedQueries(): Record<string, PersistedQueryName> {
       return this.serving().persistedQueries;
    }
+   /** What the freshness checks read beside the plan (plan/freshness_facts.ts). */
+   get freshnessFacts(): FreshnessFacts {
+      return this.serving().freshnessFacts;
+   }
    /**
     * The readings of the tables the plan's sources read, as its load read
     * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
@@ -439,97 +437,6 @@ export class PlanLifecycle {
       databaseSourceEligibility: DatabaseSourceEligibility | undefined,
    ) {
       this.patch({ databaseSourceEligibility });
-   }
-
-   /**
-    * Stop serving the stored tables of `sourceIDs` (the addresses they are
-    * at) while this record keeps serving, so their queries answer live. For
-    * a failed reload whose refetch found these sources' upstream columns
-    * changed (`Package.withdrawChangedUpstreams`); the next derivation
-    * replaces the record, unless {@link holdWithdrawn} carries them into it. The bindings stay as they are, so the served copy
-    * is not recompiled (its files no longer compile against the refetched
-    * schemas): each query's pin leaves the withdrawn tables out
-    * (`domain/binding.ts`, `Snapshot.withdrawn`).
-    *
-    * `unread` are the sources whose upstream that refetch could not read,
-    * so whether it changed is not known: withdrawn too, and recorded as
-    * unread ({@link withdrawnUnread}). They REPLACE the unread set the
-    * record held, so a later refetch that reads an upstream and finds it
-    * unchanged returns its tables to serving; an address withdrawn as
-    * changed stays withdrawn as changed, and a source in both is withdrawn
-    * as changed.
-    */
-   withdraw(
-      sourceIDs: readonly string[],
-      unread: readonly string[] = [],
-   ): void {
-      const record = this.state.serving;
-      if (!record) return;
-      if (
-         sourceIDs.length === 0 &&
-         unread.length === 0 &&
-         record.withdrawnUnread.size === 0
-      ) {
-         return;
-      }
-      const addresses = (ids: readonly string[]) =>
-         ids.flatMap((id) => {
-            const address = record.plan?.sources[id]?.sourceEntityId;
-            return address ? [address] : [];
-         });
-      // Withdrawn as changed, before or now: stays so, whatever is unread.
-      const changed = new Set([
-         ...[...record.withdrawn].filter((a) => !record.withdrawnUnread.has(a)),
-         ...addresses(sourceIDs),
-      ]);
-      const withdrawnUnread = new Set(
-         addresses(unread).filter((a) => !changed.has(a)),
-      );
-      const withdrawn = new Set([...changed, ...withdrawnUnread]);
-      const serving: PlanRecord = { ...record, withdrawn, withdrawnUnread };
-      this.state = {
-         ...this.state,
-         serving,
-         ...(this.state.current === record ? { current: serving } : {}),
-         ...(this.state.lastGood === record ? { lastGood: serving } : {}),
-      };
-   }
-
-   /** The addresses {@link withdraw} took out of serving. */
-   get withdrawn(): ReadonlySet<string> {
-      return this.serving().withdrawn;
-   }
-
-   /**
-    * The addresses in {@link withdrawn} taken out because their upstream
-    * could not be read, so whether it changed is not known.
-    */
-   get withdrawnUnread(): ReadonlySet<string> {
-      return this.serving().withdrawnUnread;
-   }
-
-   /** Whether {@link holdWithdrawn} holds anything now. */
-   get holdingWithdrawn(): boolean {
-      return this.heldWithdrawn.size > 0;
-   }
-
-   /**
-    * Carry the addresses withdrawn now into every record derived from here
-    * on (`hold` true), or stop carrying them (`hold` false). A package that
-    * serves a model kept over an upstream table that changed
-    * (`Package.keepLastGoodModels`) holds them, so a derivation in the
-    * meantime (a connection edit, a rebind's incompatibility) cannot hand
-    * the stored tables built from that upstream back to serving while it is
-    * still changed (or, for one withdrawn as unread, still not known to be
-    * unchanged). Released only once nothing it protects remains: every
-    * file compiles again and a read of the upstream succeeds
-    * (`Package.reloadAllModels`).
-    */
-   holdWithdrawn(hold: boolean): void {
-      this.heldWithdrawn = hold ? new Set(this.withdrawn) : new Set();
-      this.heldWithdrawnUnread = hold
-         ? new Set(this.withdrawnUnread)
-         : new Set();
    }
 
    /** The plan bindings are matched against: the current one, else the last good one. */
@@ -598,7 +505,10 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
-         this.lastFailure = errMessage(err);
+         // Served in the `materialization-plan-rederive-failed` warning: a
+         // DuckDB INTERNAL or FATAL error's text can quote a value or a server
+         // path, so it is recorded as fixed words.
+         this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -635,12 +545,11 @@ export class PlanLifecycle {
          buildConnectionNames: new Set(outcome.buildConnectionNames),
          asOfBuild: outcome.asOfBuild ?? {},
          upstreamSchemas: outcome.upstreamSchemas ?? {},
-         withdrawn: new Set(this.heldWithdrawn),
-         withdrawnUnread: new Set(this.heldWithdrawnUnread),
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
       };
    }
 
@@ -684,8 +593,9 @@ export class PlanLifecycle {
    }
 
    /**
-    * Why the last derivation failed, as its error said it (unredacted);
-    * undefined when it succeeded.
+    * Why the last derivation failed, as its error said it (unredacted, but
+    * fixed words for a DuckDB INTERNAL or FATAL error); undefined when it
+    * succeeded.
     */
    lastDerivationError(): string | undefined {
       return this.lastFailure;
@@ -711,6 +621,12 @@ export class PlanLifecycle {
     * was: a re-derivation nothing invalidated (a run's plan found a refusal
     * the warehouse no longer gives) improves on a plan that still holds, so
     * its failure must not make the package's plan unavailable.
+    *
+    * A plan a refresh derives is not checked against the string
+    * capabilities read on this thread, as a load's is: a connection edit's
+    * re-derivation runs in the load worker, which reads none, so it judges
+    * every unbound upstream unread until the next bind or load checks it
+    * again.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,

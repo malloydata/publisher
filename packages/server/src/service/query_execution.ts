@@ -8,6 +8,7 @@
  * before that, the boundary, authorize and routing, stays with the caller.
  */
 
+import { noteQueryDialect } from "./statement_cancel";
 import { withSpan } from "../telemetry";
 import { isRuntimeGivenError } from "./governance/givens";
 import {
@@ -16,7 +17,12 @@ import {
    type QueryMaterializer,
    type Result,
 } from "@malloydata/malloy";
-import type { GovernedRunnable } from "./governance/governed_runnable";
+import {
+   callerMaterializer,
+   checkedMaterializer,
+   type CallerRunnable,
+   type CheckedRunnable,
+} from "./governance/governed_runnable";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -24,7 +30,7 @@ import {
    ConnectionError,
    databaseAccessFailure,
    DuckDBQueryCrashedError,
-   ExtractUnavailableError,
+   SourceRefusedError,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
@@ -35,7 +41,11 @@ import { isDuckDBOutOfMemory, isMissingFile } from "../driver_errors";
 import { isDuckDBSpillRefusal } from "./duckdb_spill";
 import { redactSecrets } from "../redaction";
 import { settings } from "../settings";
-import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
+import {
+   duckDBKillerOf,
+   fatalLogFields,
+   withheldFatalMessage,
+} from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
@@ -83,6 +93,8 @@ type PrepareOptions = NonNullable<
 
 export interface PreparedRun {
    result: Result;
+   /** The SQL the run executed: governed, the caller's own. */
+   sql: string;
    rowLimit: number;
    rowLimitSource: QueryRowLimitSource;
    queryMetadata: QueryMetadata | undefined;
@@ -110,7 +122,7 @@ export interface PreparedRun {
  */
 export async function prepareAndRun(
    /** Only a runnable governance returned runs (`./governance/governed_runnable`). */
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
    run: {
       abortSignal: AbortSignal | undefined;
@@ -123,7 +135,7 @@ export async function prepareAndRun(
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
-      prepareAndRunUntraced(runnable, options, run),
+      prepareAndRunUntraced(callerMaterializer(runnable), options, run),
    );
 }
 
@@ -135,16 +147,30 @@ export async function prepareAndRun(
  * recorded the same way.
  */
 export async function preparedSQL(
-   runnable: GovernedRunnable,
+   runnable: CallerRunnable,
    options: PrepareOptions,
 ): Promise<string> {
-   const prepared = await runnable.getPreparedResult({
+   const prepared = await callerMaterializer(runnable).getPreparedResult({
       ...options,
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    });
    return prepared.sql;
 }
 
+/**
+ * The SQL `runnable` compiles to under `options`, exactly as given (no
+ * manifest default: the runtime's own applies, as the query route's
+ * compile sees it): `/compile`'s `sql`, from the {@link CheckedRunnable} its
+ * check-only governance returned. Never run.
+ */
+export function compiledSQL(
+   runnable: CheckedRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   return checkedMaterializer(runnable).getSQL(options);
+}
+
+/** {@link prepareAndRun}'s body, on the runnable behind the brand. */
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
    options: PrepareOptions,
@@ -167,6 +193,8 @@ async function prepareAndRunUntraced(
       buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
    };
    const prepared = await runnable.getPreparedResult(options);
+   // For publisher_query_cancelled_total, read only if the query is cancelled.
+   noteQueryDialect(async () => (await runnable.getPreparedQuery()).dialect);
    const preparedLimit = prepared.resultExplore.limit;
    const rowLimitSource = queryRowLimitSource(preparedLimit);
    const rowLimit = resolveModelQueryRowLimit(preparedLimit, {
@@ -221,6 +249,7 @@ async function prepareAndRunUntraced(
       const measured = timing;
       return {
          result,
+         sql: result.sql,
          rowLimit,
          rowLimitSource,
          queryMetadata,
@@ -406,11 +435,11 @@ interface RunErrorContext {
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
-   // runtime.ts); keep it in step with environment.ts, or these degrade to
-   // the generic 400 and /compile silently omits `sql`.
+   // runtime.ts) and read by governance/givens.ts; keep them in step, or
+   // these degrade to the generic 400 and /compile silently omits `sql`.
    if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
-         environmentName: ctx.packageName,
+         packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          error: err instanceof Error ? err.message : String(err),
       });
@@ -423,9 +452,11 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
-   // An extract that cannot answer keeps its own 409 and reason: it is the
-   // extract's state, never the query, and never answered live.
-   if (err instanceof ExtractUnavailableError) throw err;
+   // A source no binding satisfies keeps its 409 SOURCE_REFUSED: an extract
+   // with no table here, refused at load or past its freshness bound is
+   // refused as its statement is admitted (docs/inputs.md, §5), and that is
+   // its answer, never a 400.
+   if (err instanceof SourceRefusedError) throw err;
    // A refusal that says "retry" keeps its 503 on every run path.
    if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
@@ -488,9 +519,17 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    }
 
    ctx.logFailure(errorMessage, err);
-   // Driver text in a 4xx body names no storage path.
+   // A DuckDB INTERNAL or FATAL error the instance survived (the hard close's
+   // probe found it alive, or it ran with invalidation off) is never marked a
+   // killer, so it gets here: its text can quote a value or a server path the
+   // caller did not write, and the 400 carries fixed words in its place
+   // (#2379). Any other driver error keeps its text, which tells the caller
+   // what to fix, and names no storage path.
+   const withheld = withheldFatalMessage(err);
    throw new BadRequestError(
-      redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
+      withheld !== undefined
+         ? `${ctx.failurePrefix}: ${withheld}`
+         : redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
    );
 }
 

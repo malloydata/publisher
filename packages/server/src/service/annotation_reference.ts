@@ -170,7 +170,7 @@ function routeSection(route: string, spec: RouteSpec): string {
                : "which warns while the route is still read"
             : "which fails the load";
       lines.push(
-         `Deprecated${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
+         `${spec.deprecation === "fail" ? "Retired" : "Deprecated"}${spec.aliasOf ? `, an older spelling of \`#(${spec.aliasOf})\`` : ""}: any note on it${spec.deprecation === "warn" ? " where it attaches" : ", wherever it is written,"} is ${code(deprecatedRouteCode(route))}, ${deprecated}, with the rewrite: ${spec.replacedBy}.`,
          "",
       );
    }
@@ -214,7 +214,7 @@ export function annotationReference(): string {
       ...routes.map(([route, spec]) => {
          const where = spec.reserved
             ? "reserved"
-            : spec.retired
+            : spec.retired || spec.deprecation === "fail"
               ? "retired"
               : spec.replacedBy
                 ? "deprecated"

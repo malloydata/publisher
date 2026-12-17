@@ -135,55 +135,60 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("Failed to parse"),
       },
    ],
-   servingApiEnabled: [
-      { name: "unset", expect: value(true) },
+   role: [
+      { name: "unset", expect: value("serve") },
       {
-         name: "PUBLISHER_SERVING_API_ENABLED",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         expect: value(false),
+         name: "PUBLISHER_ROLE",
+         env: { PUBLISHER_ROLE: "build" },
+         expect: value("build"),
       },
       {
-         name: "--no-serving-api-enabled",
-         argv: ["--no-serving-api-enabled"],
-         expect: value(false),
+         name: "--role",
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
-         name: "--serving-api-enabled wins over the variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         argv: ["--serving-api-enabled"],
-         expect: value(true),
+         name: "--role wins over the variable",
+         env: { PUBLISHER_ROLE: "build" },
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
          name: "the file",
-         file: { servingApiEnabled: false },
-         expect: value(false),
+         file: { role: "build" },
+         expect: value("build"),
       },
       {
          name: "the variable wins over the file",
-         env: { PUBLISHER_SERVING_API_ENABLED: "true" },
-         file: { servingApiEnabled: false },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "serve" },
+         file: { role: "build" },
+         expect: value("serve"),
       },
       {
-         name: "a ${VAR} in the file is read as a boolean",
-         env: { SERVE: "no" },
-         file: { servingApiEnabled: "${SERVE}" },
-         expect: value(false),
+         name: "a ${VAR} in the file",
+         env: { ROLE: "admin" },
+         file: { role: "${ROLE}" },
+         expect: value("admin"),
+      },
+      {
+         name: "any case",
+         env: { PUBLISHER_ROLE: " Build " },
+         expect: value("build"),
       },
       {
          name: "blank",
-         env: { PUBLISHER_SERVING_API_ENABLED: "" },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "" },
+         expect: value("serve"),
       },
       {
-         name: "an invalid variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "enabled" },
-         expect: fails("PUBLISHER_SERVING_API_ENABLED"),
+         name: "an unknown role",
+         env: { PUBLISHER_ROLE: "worker" },
+         expect: fails("PUBLISHER_ROLE"),
       },
       {
-         name: "a string in the file",
-         file: { servingApiEnabled: "yes" },
-         expect: fails("servingApiEnabled"),
+         name: "a boolean in the file",
+         file: { role: true },
+         expect: fails("role"),
       },
       {
          name: "an unreadable file fails startup",
@@ -321,6 +326,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["gs://host/contracts", "s3://host/", "/srv/contracts"]),
       },
       {
+         name: "a Windows drive path, with either separator",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS: "C:\\host\\contracts, d:/kept/",
+         },
+         expect: value(["C:\\host\\contracts", "d:/kept/"]),
+      },
+      {
+         name: "an Azure container and a prefix in it",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "https://acct.blob.core.windows.net/contracts/, https://acct.blob.core.windows.net/contracts/v1",
+         },
+         expect: value([
+            "https://acct.blob.core.windows.net/contracts/",
+            "https://acct.blob.core.windows.net/contracts/v1",
+         ]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
@@ -343,16 +366,62 @@ export const CONTRACT: Record<string, Case[]> = {
       ...[
          "gs://host//",
          "gs://host/a//b",
+         // An Azure container with no / after it, a SAS token, a host that is
+         // not an account's, a container name Azure refuses.
+         "https://acct.blob.core.windows.net/contracts",
+         "https://acct.blob.core.windows.net/contracts/?sig=x",
+         "https://example.com/contracts/",
+         "abfss://Contracts@acct.dfs.core.windows.net/",
+         // The ADLS Gen2 form is DuckLake storage's, not a contract's.
+         "abfss://contracts@acct.dfs.core.windows.net/v1",
          "/",
          "//srv",
          "/srv?x",
          "/srv#x",
          "/srv/\u0001x",
+         "/srv\\x",
+         "gs://host/a\\b",
+         "C:\\",
+         "C:",
+         "C:contracts",
+         "C:\\a\\..\\b",
+         "C:\\a\\\\b",
       ].map((root) => ({
          name: `${JSON.stringify(root)} fails`,
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: root },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
       })),
+   ],
+   refuseOnDrift: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_REFUSE_ON_DRIFT=false is observe mode",
+         env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-refuse-on-drift",
+         argv: ["--no-refuse-on-drift"],
+         expect: value(false),
+      },
+      {
+         name: "false in the file",
+         file: { refuseOnDrift: false },
+         expect: value(false),
+      },
+   ],
+   strictPublish: [
+      { name: "unset is on", expect: value(true) },
+      {
+         name: "PUBLISHER_STRICT_PUBLISH=false",
+         env: { PUBLISHER_STRICT_PUBLISH: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-strict-publish",
+         argv: ["--no-strict-publish"],
+         expect: value(false),
+      },
    ],
    contractLargeColumns: [
       { name: "unset is 5000", expect: value(5000) },
@@ -1394,6 +1463,39 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(undefined),
       },
    ],
+   "admin.storage.accountName": [
+      {
+         name: "azure_credential_chain",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "credibledevlake",
+         },
+         expect: value({
+            azureConnection: {
+               provider: "credential_chain",
+               accountName: "credibledevlake",
+            },
+         }),
+      },
+      {
+         name: "missing under azure_credential_chain fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+      {
+         name: "not an account name fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "Credible-Dev",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+   ],
    "admin.storage.endpoint": [
       {
          name: "s3",
@@ -1510,6 +1612,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_TIMEOUT_MS"),
       },
    ],
+   "query.maxTimeoutMs": [
+      { name: "unset: query.timeoutMs", expect: value(300_000) },
+      {
+         name: "follows query.timeoutMs",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "60000" },
+         expect: value(60_000),
+      },
+      {
+         name: "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
+         env: { PUBLISHER_QUERY_MAX_TIMEOUT_MS: "1200000" },
+         expect: value(1_200_000),
+      },
+   ],
    "query.maxConcurrent": [
       { name: "unset", expect: value(32) },
       {
@@ -1561,22 +1676,171 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_QUERY_METADATA"),
       },
    ],
-   "postgres.poolMax": [
+   "sessions.perDatabase": [
       { name: "unset", expect: value(5) },
       {
-         name: "PUBLISHER_POSTGRES_POOL_MAX",
+         name: "PUBLISHER_SESSIONS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX",
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the deprecated postgres.poolMax in the file",
+         file: { postgres: { poolMax: 3 } },
+         expect: value(3),
+      },
+      {
+         // Deployments set this today: it must read as exactly 10 per database.
+         name: "the deprecated postgres.poolMax: 10 in the file",
+         file: { postgres: { poolMax: 10 } },
+         expect: value(10),
+      },
+      {
+         name: "the deprecated PUBLISHER_POSTGRES_POOL_MAX=10",
          env: { PUBLISHER_POSTGRES_POOL_MAX: "10" },
          expect: value(10),
       },
       {
          name: "blank",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "" },
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "" },
          expect: value(5),
       },
       {
          name: "0 is refused",
-         env: { PUBLISHER_POSTGRES_POOL_MAX: "0" },
-         expect: fails("PUBLISHER_POSTGRES_POOL_MAX"),
+         env: { PUBLISHER_SESSIONS_PER_DATABASE: "0" },
+         expect: fails("PUBLISHER_SESSIONS_PER_DATABASE"),
+      },
+   ],
+   "sessions.total": [
+      { name: "unset", expect: value(64) },
+      {
+         name: "PUBLISHER_SESSIONS_TOTAL",
+         env: { PUBLISHER_SESSIONS_TOTAL: "20" },
+         expect: value(20),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_TOTAL: "0" },
+         expect: fails("PUBLISHER_SESSIONS_TOTAL"),
+      },
+   ],
+   "sessions.waitMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_WAIT_MS",
+         env: { PUBLISHER_SESSIONS_WAIT_MS: "2500" },
+         expect: value(2500),
+      },
+   ],
+   "sessions.queueMax": [
+      { name: "unset", expect: value(100) },
+      {
+         name: "0 lets none wait",
+         env: { PUBLISHER_SESSIONS_QUEUE_MAX: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.idleMs": [
+      { name: "unset", expect: value(10_000) },
+      {
+         name: "PUBLISHER_SESSIONS_IDLE_MS",
+         env: { PUBLISHER_SESSIONS_IDLE_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.maxLifetimeMs": [
+      { name: "unset", expect: value(1_800_000) },
+      {
+         name: "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
+         env: { PUBLISHER_SESSIONS_MAX_LIFETIME_MS: "60000" },
+         expect: value(60_000),
+      },
+   ],
+   "sessions.loginsPerSecond": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "a fraction",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0.5" },
+         expect: value(0.5),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_SESSIONS_LOGINS_PER_SECOND: "0" },
+         expect: fails("PUBLISHER_SESSIONS_LOGINS_PER_SECOND"),
+      },
+   ],
+   "sessions.loginBurst": [
+      { name: "unset", expect: value(5) },
+      {
+         name: "PUBLISHER_SESSIONS_LOGIN_BURST",
+         env: { PUBLISHER_SESSIONS_LOGIN_BURST: "2" },
+         expect: value(2),
+      },
+   ],
+   "sessions.statementsPerDatabase": [
+      { name: "unset: the session cap", expect: value(null) },
+      {
+         name: "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
+         env: { PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE: "3" },
+         expect: value(3),
+      },
+   ],
+   "sessions.breaker": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_SESSIONS_BREAKER: "false" },
+         expect: value(false),
+      },
+   ],
+   "sessions.queryStatementTimeoutMs": [
+      {
+         name: "unset: query.timeoutMs less 30 s",
+         expect: value(
+            "SET statement_timeout = 270000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "follows query.timeoutMs, at least 1 s",
+         env: { PUBLISHER_QUERY_TIMEOUT_MS: "1000" },
+         expect: value(
+            "SET statement_timeout = 1000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+      {
+         name: "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS: "2000" },
+         expect: value(
+            "SET statement_timeout = 2000; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/query/probe'",
+         ),
+      },
+   ],
+   "sessions.buildStatementTimeoutMs": [
+      { name: "unset: 60 min", expect: value(3_600_000) },
+      {
+         name: "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+         env: { PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(0),
+      },
+   ],
+   "sessions.metadataStatementTimeoutMs": [
+      {
+         name: "unset",
+         expect: value(
+            "SET statement_timeout = 30000; " +
+               "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
+      },
+      {
+         name: "0 sets none",
+         env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "0" },
+         expect: value(
+            "SET lock_timeout = 5000; SET default_transaction_read_only = on; SET idle_in_transaction_session_timeout = 60000; SET application_name = 'malloy-publisher/metadata/probe'",
+         ),
       },
    ],
    "snowflake.applicationName": [
@@ -1826,6 +2090,47 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_JOB_TIMEOUT_MS"),
       },
    ],
+   "rest.includeHiddenFilesAndSources": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--rest-include-hidden-files-and-sources",
+         argv: ["--rest-include-hidden-files-and-sources"],
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { rest: { includeHiddenFilesAndSources: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "maybe" },
+         expect: fails("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES"),
+      },
+   ],
+   "packageLoad.timeoutMs": [
+      { name: "unset: twice packageLoad.jobTimeoutMs", expect: value(240_000) },
+      {
+         name: "follows packageLoad.jobTimeoutMs",
+         env: { PACKAGE_LOAD_JOB_TIMEOUT_MS: "5000" },
+         expect: value(10_000),
+      },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "600000" },
+         expect: value(600_000),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS"),
+      },
+   ],
    "packageLoad.schemaCacheBytes": [
       { name: "unset", expect: value(16 * 1024 * 1024) },
       {
@@ -1880,7 +2185,11 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "duckdb.memoryLimit": [
-      { name: "unset", expect: value(undefined) },
+      {
+         name: "unset: half the ceiling over memoryBudgetInstances",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
       {
          name: "PUBLISHER_DUCKDB_MEMORY_LIMIT",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB" },
@@ -1892,14 +2201,53 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("off"),
       },
       {
-         name: "blank",
-         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "" },
-         expect: value(undefined),
+         name: "blank derives one",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "",
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+         },
+         expect: value("512MiB"),
       },
       {
          name: "not a size",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "lots" },
          expect: fails("PUBLISHER_DUCKDB_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.memoryBudgetInstances": [
+      {
+         name: "unset: 8",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("512MiB"),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1024MiB"),
+      },
+      {
+         name: "never below 128MiB",
+         env: {
+            PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30),
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "1000",
+         },
+         expect: value("128MiB"),
+      },
+      {
+         name: "ignored when the limit is set",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "1GB",
+            PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "4",
+         },
+         expect: value("1GB"),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES: "0" },
+         expect: fails("PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES"),
       },
    ],
    "duckdb.sessionsPerDestination": [
@@ -1939,7 +2287,16 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "duckdb.destinationMemoryLimit": [
-      { name: "unset, with no general limit", expect: value(undefined) },
+      {
+         name: "unset, with the general limit derived: half the ceiling",
+         env: { PUBLISHER_MEMORY_MAX_BYTES: String(8 * 2 ** 30) },
+         expect: value("4096MiB"),
+      },
+      {
+         name: "unset, with the general limit off",
+         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off" },
+         expect: value(undefined),
+      },
       {
          name: "unset: takes PUBLISHER_DUCKDB_MEMORY_LIMIT",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB" },
@@ -2132,6 +2489,56 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a count",
          env: { PUBLISHER_DUCKDB_THREADS: "many" },
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
+      },
+   ],
+   "store.postgresUrl": [
+      {
+         name: "unset keeps the catalog in publisher.db",
+         expect: value(undefined),
+      },
+      {
+         name: "PUBLISHER_STORE_POSTGRES_URL",
+         env: { PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@h:5432/catalog" },
+         expect: value("postgres://u:p@h:5432/catalog"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_POSTGRES_URL: " " },
+         expect: value(undefined),
+      },
+      {
+         name: "the file refuses the URL itself: a secret there is a ${VAR} reference",
+         file: { store: { postgresUrl: "postgres://h/catalog" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { CATALOG_DB_URL: "postgres://h/catalog" },
+         file: { store: { postgresUrl: "${CATALOG_DB_URL}" } },
+         expect: value("postgres://h/catalog"),
+      },
+   ],
+   "store.backend": [
+      {
+         name: "unset keeps the store in publisher.db",
+         expect: value("duckdb"),
+      },
+      {
+         name: "PUBLISHER_STORE_BACKEND",
+         env: { PUBLISHER_STORE_BACKEND: "postgres" },
+         expect: value("postgres"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { backend: "postgres" } },
+         expect: value("postgres"),
+      },
+      {
+         name: "a value outside the set fails",
+         env: { PUBLISHER_STORE_BACKEND: "mysql" },
+         expect: fails(
+            'store.backend from PUBLISHER_STORE_BACKEND: expected one of "duckdb" or "postgres", got "mysql"',
+         ),
       },
    ],
    "store.onUnusable": [
@@ -2412,6 +2819,19 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "an unknown policy",
          env: { S3_CREDENTIAL_CHAIN_POLICY: "none" },
          expect: fails("S3_CREDENTIAL_CHAIN_POLICY"),
+      },
+   ],
+   "allow.azureCredentialChain": [
+      { name: "unset", expect: value("any") },
+      {
+         name: "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "destinations-only" },
+         expect: value("destinations-only"),
+      },
+      {
+         name: "an unknown policy",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "none" },
+         expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
       },
    ],
    "authorize.bypassSecret": [
@@ -3062,6 +3482,35 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("d: "),
       },
    ],
+   "retrieval.embedding.timeoutMs": [
+      { name: "unset", expect: value(30000) },
+      {
+         name: "the file",
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(120000),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS over the file",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "90000" },
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(90000),
+      },
+      {
+         name: "--retrieval-embedding-timeout-ms",
+         argv: ["--retrieval-embedding-timeout-ms", "60000"],
+         expect: value(60000),
+      },
+      {
+         name: "zero",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS"),
+      },
+      {
+         name: "not a number in the file",
+         file: EMBEDDING({ timeoutMs: "soon" }),
+         expect: fails("retrieval.embedding.timeoutMs"),
+      },
+   ],
    "retrieval.dimensionValues.enabled": [
       { name: "unset", expect: value(true) },
       {
@@ -3189,17 +3638,17 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       }
    };
 
-   it("both APIs off is refused", () => {
+   it("role admin with the admin API off is refused", () => {
       expect(
          check({
             env: {
-               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "admin",
                PUBLISHER_ADMIN_API_ENABLED: "false",
             },
          }),
       ).toEqual(
          fails(
-            "servingApiEnabled and adminApiEnabled are both false, so there is nothing to run.",
+            "role is admin and adminApiEnabled is false, so there is nothing to run.",
          ),
       );
    });
@@ -3216,16 +3665,20 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       );
    });
 
-   it("serving off needs an admin port", () => {
-      const result = check({ argv: ["--no-serving-api-enabled"] });
+   it("role admin needs an admin port", () => {
+      const result = check({ argv: ["--role", "admin"] });
       expect((result as { fails: string }).fails).toContain(
          "PUBLISHER_ADMIN_PORT is required",
       );
    });
 
-   it("serving off with an admin port starts", () => {
+   it("role admin with an admin port starts", () => {
       expect(
-         check({ argv: ["--no-serving-api-enabled", "--admin_port", "4100"] }),
+         check({ argv: ["--role", "admin", "--admin_port", "4100"] }),
       ).toEqual(value("starts"));
+   });
+
+   it("role build needs no admin port", () => {
+      expect(check({ argv: ["--role", "build"] })).toEqual(value("starts"));
    });
 });

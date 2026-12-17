@@ -604,8 +604,9 @@ describe("resolveFreshness", () => {
       expect(resolveFreshness(source, null)).toBeNull();
    });
 
-   it("falls back to model-file then package per field (most-specific-wins)", () => {
-      // freshness.window from source, freshness.fallback from model-file.
+   it("falls back to the package per field, never the model file (freshness v1)", () => {
+      // freshness.window from the source, freshness.fallback from the
+      // package: the model file's ## freshness is no longer a layer.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
@@ -618,7 +619,7 @@ describe("resolveFreshness", () => {
       };
       expect(resolveFreshness(source, pkg)).toEqual({
          window: "1h",
-         fallback: "stale_ok",
+         fallback: "live",
       });
    });
 
@@ -637,41 +638,17 @@ describe("resolveFreshness", () => {
       expect(resolveFreshness(source, null)).toEqual({ window: "1h" });
    });
 
-   it("reads the model-file `materialization` envelope", () => {
-      const source = fakeSource({
-         name: "s",
-         sourceEntityId: "bid",
-         modelMaterialization: { freshness: { freshness: { window: "12h" } } },
-      });
-      expect(resolveFreshness(source, null)).toEqual({ window: "12h" });
-   });
-
-   it("prefers the envelope over the deprecated bare model-file form", () => {
+   it("reads neither model-file form (freshness v1)", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
          modelFreshnessSchedule: { freshness: { window: "48h" } },
          modelMaterialization: { freshness: { freshness: { window: "12h" } } },
       });
-      expect(resolveFreshness(source, null)).toEqual({ window: "12h" });
+      expect(resolveFreshness(source, null)).toBeNull();
    });
 
-   it("still reads a bare model-file knob the envelope does not declare", () => {
-      // A package published before the envelope existed keeps resolving, and the
-      // envelope does not hide the knobs it says nothing about.
-      const source = fakeSource({
-         name: "s",
-         sourceEntityId: "bid",
-         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
-         modelMaterialization: { freshness: { freshness: { window: "12h" } } },
-      });
-      expect(resolveFreshness(source, null)).toEqual({
-         window: "12h",
-         fallback: "stale_ok",
-      });
-   });
-
-   it("reads a rollup's own declaration in place of its generated source's tag, over the model and package", () => {
+   it("reads a rollup's own declaration in place of its generated source's tag, over the package only", () => {
       // The generated `#@ persist` line of a rollup declares none of its own.
       const source = fakeSource({
          name: "s",
@@ -682,13 +659,9 @@ describe("resolveFreshness", () => {
       const pkg = { schedule: null, freshness: { window: "24h" } };
       expect(resolveFreshness(source, pkg, { window: "2h" })).toEqual({
          window: "2h",
-         fallback: "stale_ok",
       });
-      // A rollup that declares nothing takes the model's and package's.
-      expect(resolveFreshness(source, pkg, {})).toEqual({
-         window: "24h",
-         fallback: "stale_ok",
-      });
+      // A rollup that declares nothing takes the package's.
+      expect(resolveFreshness(source, pkg, {})).toEqual({ window: "24h" });
    });
 });
 
@@ -901,6 +874,42 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
             reason: "free_parameter",
          });
          expect(byName.mz_free.message).toMatch(/unbound parameter/i);
+      },
+      { timeout: 20000 },
+   );
+
+   it(
+      "derives neverLive on a refused source and a planned entry from a refuse fallback, never from the kind (divergence 2)",
+      async () => {
+         const pkg = await packages.create(`##! experimental.persistence
+##! experimental.givens
+
+given: tenant :: string is 'acme'
+source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
+
+#(materialize) name="mz_given" freshness.fallback="refuse"
+source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
+
+#(materialize) name="mz_live" freshness.fallback="live"
+source: mz_live is base -> { where: tenant = $tenant; aggregate: c is count() }
+
+#(materialize) name="ok_refuse" freshness.fallback="refuse"
+source: ok_refuse is base -> { aggregate: c is count() }
+
+#(materialize) name="ok_live"
+source: ok_live is base -> { aggregate: c is count() }
+`);
+         const { plan } = await computePackageBuildPlan(pkg);
+         const refused = Object.fromEntries(
+            Object.values(plan?.refusedSources ?? {}).map((r) => [r.name, r]),
+         );
+         expect(refused.mz_given?.neverLive).toBe(true);
+         expect(refused.mz_live).not.toHaveProperty("neverLive");
+         const planned = Object.fromEntries(
+            Object.values(plan?.sources ?? {}).map((e) => [e.name, e]),
+         );
+         expect(planned.ok_refuse?.neverLive).toBe(true);
+         expect(planned.ok_live).not.toHaveProperty("neverLive");
       },
       { timeout: 20000 },
    );

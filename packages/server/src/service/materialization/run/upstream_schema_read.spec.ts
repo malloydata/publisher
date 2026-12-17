@@ -11,6 +11,7 @@ import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { BadRequestError } from "../../../errors";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import { readUpstreamSchemas } from "./upstream_schema_read";
 
@@ -51,15 +52,56 @@ function flaky(failing: { on: boolean }): Connection {
    });
 }
 
-const read = (tables: string[], connection: Connection, refresh: boolean) =>
+const read = (
+   tables: string[],
+   connection: Connection,
+   refresh: boolean,
+   extractBound?: boolean,
+) =>
    readUpstreamSchemas({
       tables: tables.map((table) => ({ connectionName: "duckdb", table })),
       connection: async () => connection,
       refresh,
       timeoutMs: 5_000,
+      ...(extractBound !== undefined
+         ? { extractBound: async () => extractBound }
+         : {}),
    });
 
 describe("R-13: reading the upstream tables' column types", () => {
+   it("never reads an extract's address on an extract-bound connection, which no build writes, whatever the catalog holds", async () => {
+      // A table of that name exists here: it is still not read, so a source
+      // over it is refused upstream_unread rather than folded as read.
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      expect(
+         (await read(["orders__x0123456789abcdef"], duckdb, true, true))[
+            key("orders__x0123456789abcdef")
+         ],
+      ).toEqual({
+         unread: "not_read",
+         detail: "an extract's address, which no build writes",
+      });
+   });
+
+   it("reads an ordinary table whose name looks like an extract's address, on a connection with no extracts", async () => {
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      for (const extractBound of [false, undefined]) {
+         const reading = (
+            await read(
+               ["orders__x0123456789abcdef"],
+               duckdb,
+               true,
+               extractBound,
+            )
+         )[key("orders__x0123456789abcdef")];
+         expect(reading).not.toHaveProperty("unread");
+      }
+   });
+
    it("reads each column's native type, precision and scale included", async () => {
       const readings = await read(["t_dec"], duckdb, true);
       expect(readings[key("t_dec")]).toEqual({
@@ -327,6 +369,67 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
       expect(reading).toMatchObject({ unread: "catalog_query_failed" });
       expect(calls).toBeGreaterThan(1);
    });
+
+   // An extract-bound connection's statement gate admits one SELECT, so it
+   // refuses a DESCRIBE or a catalog read with a BadRequestError. That is the
+   // same answer every time: read once, never retried, its reason unchanged.
+   const gateRefusal = () =>
+      new BadRequestError(
+         "A statement on 'w' reads main.t, which it may not: SQL on 'w' reads one SELECT over tables named in full",
+      );
+   /** A failure a retry may clear: the database dropped the connection. */
+   const transientFailure = () =>
+      Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+
+   it("reads a catalog query the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         gateRefusal(),
+      );
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("reads a DuckDB describe the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf("duckdb", "t", gateRefusal());
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("still retries a transient failure, a catalog query's and a describe's", async () => {
+      for (const dialect of ["standardsql", "duckdb"]) {
+         const { reading, calls } = await readingOf(
+            dialect,
+            dialect === "duckdb" ? "t" : "proj.ds.events",
+            transientFailure(),
+         );
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+         expect(calls).toBeGreaterThan(1);
+      }
+   });
+
+   it("still retries a bad-request error that wraps a transient failure", async () => {
+      const wrapped = new BadRequestError("the read failed", {
+         cause: transientFailure(),
+      });
+      const { calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         wrapped,
+      );
+      expect(calls).toBeGreaterThan(1);
+   });
+
+   it("reads a DuckDB describe that fails to load an extension or a remote file as catalog_query_failed, never not_found", async () => {
+      for (const message of [
+         "IO Error: Extension httpfs not found",
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+      ]) {
+         const { reading } = await readingOf("duckdb", "t", new Error(message));
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      }
+   });
 });
 
 describe("R-13: the read's one budget", () => {
@@ -380,5 +483,94 @@ describe("R-13: the read's one budget", () => {
       ).toMatchObject({ unread: "timed_out" });
       // Bounded by the one budget, retries included (with slack for a loaded runner).
       expect(Date.now() - started).toBeLessThan(4_000);
+   });
+});
+
+describe("a plan's reading remembered from a capture", () => {
+   it("answers a capture's not_found as itself, never the table's old columns", async () => {
+      await duckdb.runSQL("CREATE TABLE t_gone AS SELECT 1 AS n");
+      // The table's last reading, from an earlier load.
+      await read(["t_gone"], duckdb, true);
+      await duckdb.runSQL("DROP TABLE t_gone");
+      // The capture reads it unrecorded: the table is gone.
+      const captured = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_gone" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         timeoutMs: 5_000,
+      });
+      expect(captured[key("t_gone")]).toEqual({ unread: "not_found" });
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_gone" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: captured,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_gone")]).toEqual({ unread: "not_found" });
+      }
+   });
+
+   it("answers a capture's failed read with the table's last columns, under a refresh too, as a failed read would", async () => {
+      await duckdb.runSQL("CREATE TABLE t_kept AS SELECT 1 AS n");
+      // Another load recorded the table's columns after the capture failed.
+      await read(["t_kept"], duckdb, true);
+      const failed = { [key("t_kept")]: { unread: "timed_out" as const } };
+      for (const refresh of [true, false]) {
+         const planned = await readUpstreamSchemas({
+            tables: [{ connectionName: "duckdb", table: "t_kept" }],
+            connection: async () => duckdb,
+            refresh,
+            remember: failed,
+            timeoutMs: 5_000,
+         });
+         expect(planned[key("t_kept")]).toMatchObject({
+            columns: [{ name: "n", nativeType: "INTEGER" }],
+         });
+      }
+   });
+
+   it("is not kept when it was read on a connection since replaced", async () => {
+      await duckdb.runSQL("CREATE TABLE t_moved AS SELECT 1 AS n");
+      const digestsRead = new Map<string, string>();
+      await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         recordReading: false,
+         digestsRead,
+         timeoutMs: 5_000,
+      });
+      const current = digestsRead.get("duckdb")!;
+      // A reading the capture made on connection A, now remembered on B.
+      const fromA = {
+         [key("t_moved")]: {
+            columns: [{ name: "n", nativeType: "VARCHAR" }],
+         },
+      };
+      const planned = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: `${current}-other` },
+         timeoutMs: 5_000,
+      });
+      expect(planned[key("t_moved")]).toEqual({
+         columns: [{ name: "n", nativeType: "INTEGER" }],
+         dialect: "duckdb",
+      });
+      // On the same connection, it is kept.
+      const same = await readUpstreamSchemas({
+         tables: [{ connectionName: "duckdb", table: "t_moved" }],
+         connection: async () => duckdb,
+         refresh: true,
+         remember: fromA,
+         rememberDigests: { [key("t_moved")]: current },
+         timeoutMs: 5_000,
+      });
+      expect(same[key("t_moved")]).toEqual(fromA[key("t_moved")]);
    });
 });

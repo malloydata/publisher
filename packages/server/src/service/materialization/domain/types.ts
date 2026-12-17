@@ -36,9 +36,17 @@ export { entryDestination } from "./physical_table";
  * (`INCREMENTAL_LATE_ROWS_CODE`, domain/incremental.ts) while it is bound.
  */
 export type LateRows = NonNullable<ManifestEntry["lateRows"]>;
+
+/**
+ * The manifest entry's `mergeKeyNotUnique`: the newest check of an
+ * incremental source's `merge_key=` found a key repeated in its rows. A
+ * delta or skip that does not check the key again carries it onto its entry;
+ * raised as a package warning (`INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE`,
+ * domain/incremental.ts) while it is bound.
+ */
+export type MergeKeyNotUnique = NonNullable<ManifestEntry["mergeKeyNotUnique"]>;
 export type BuildInstruction = components["schemas"]["BuildInstruction"];
 export type ManifestReference = components["schemas"]["ManifestReference"];
-export type Realization = components["schemas"]["Realization"];
 /**
  * One incremental source's `covered_through` boundary as it travels on the
  * wire: reported on `ManifestEntry.ledger`, and returned verbatim in
@@ -48,14 +56,24 @@ export type Realization = components["schemas"]["Realization"];
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
 
 /**
- * A `buildInstructions.ledger` entry dropped as malformed: the table it named
- * and what was wrong with it. Its source seeds under `ledger_entry_malformed`.
- * An entry naming no string table cannot be attributed to a source and is
- * only logged.
+ * A `buildInstructions.ledger` entry dropped at create: the table it named
+ * and what was wrong with it. A malformed one's source seeds under
+ * `ledger_entry_malformed`; a stale one's (measured under another definition
+ * of its source, as after a publish or rollback) under `reasonCode`,
+ * `lineage_changed`. An entry naming no string table cannot be attributed to
+ * a source and is only logged.
  */
 export interface MalformedLedgerEntry {
    physicalTableName: string;
+   /**
+    * The connection of the table whose source seeds, for a stale entry: a
+    * table of the same name on another connection keeps its own reason.
+    * Absent for a malformed entry, whose connection may be unreadable.
+    */
+   connectionName?: string;
    defect: string;
+   /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
+   reasonCode?: "lineage_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
@@ -105,24 +123,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 export type RefusedReason = RefusedSource["reason"];
 
 /**
- * Whether a run manifest entry records a FAILED source, in the deprecated
- * shape.
- *
- * Run manifests at rest (in `publisher.db` and bound manifest files) may hold a
- * failed source INTO `entries`, and this build still mirrors failures there.
- * Its `physicalTableName` names a table the build never created; with stable
- * auto-run names (`selfAssignTableName`) that is the PREVIOUS generation's real
- * table, which would be served as though fresh.
- *
- * Applied at the READ boundaries a persisted manifest enters through:
- * `splitManifestEntries` and `getMostRecentManifestEntries`. Delete this with
- * `ManifestEntry.error`.
- */
-export function isLegacyFailedEntry(entry: { error?: string | null }): boolean {
-   return Boolean(entry?.error);
-}
-
-/**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
  * (re)loading models so persist references resolve to materialized tables.
@@ -139,17 +139,21 @@ export interface BuildManifest {
 }
 
 /**
- * A wire manifest entry carrying the control-plane freshness fields alongside
- * the physical `tableName`. This is what the publisher retains at bind so the
- * serve path can re-evaluate `age vs window` per query (see
- * {@link ../freshness}). A `{ tableName }`-only value is structurally
- * assignable here (the freshness fields are optional), so callers that only
- * know a table name — e.g. the post-build auto-load — bind un-gated entries.
+ * A bound manifest entry: the physical `tableName`, its `dataAsOf`, and,
+ * once the snapshot stamps them from the table's declarations alone
+ * (`domain/freshness.ts` `withDeclaredFreshness`), its window, fallback and
+ * max. This is what the publisher retains at bind so the serve path can
+ * re-evaluate `age vs window` per query (see {@link ../freshness}). A
+ * `{ tableName }`-only value is structurally assignable here (the freshness
+ * fields are optional), so callers that only know a table name — e.g. the
+ * post-build auto-load — bind entries the snapshot then stamps.
  *
  *  - `dataAsOf`   the artifact's data-as-of instant (snapshot start); the age
- *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale.
- *  - `freshnessWindowSeconds`  the version's effective window. Absent ⇒ un-gated.
- *  - `freshnessFallback`       per-version read-time policy when stale.
+ *                 anchor. `age = now - dataAsOf`. Absent ⇒ never stale. The
+ *                 one freshness fact a wire entry gives.
+ *  - `freshnessWindowSeconds`  the declared window. Absent ⇒ un-gated.
+ *  - `freshnessFallback`       what the source answers past the bound
+ *                              (`live`, `refuse`; the retired `stale_ok` reads as `refuse`).
  */
 export interface FreshnessAwareManifestEntry {
    tableName: string;
@@ -188,7 +192,12 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: "live" | "refuse" | "stale_ok";
+   /**
+    * The table's declared `freshness.max`, in seconds, once a snapshot
+    * stamps it (`domain/freshness.ts` `withDeclaredFreshness`).
+    */
+   freshnessMaxSeconds?: number;
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -220,6 +229,12 @@ export interface FreshnessAwareManifestEntry {
     */
    testGateSkipped?: boolean;
    /**
+    * The wire entry's `mergeKeyNotUnique`: the newest check of an incremental
+    * source's `merge_key=` found a key repeated, raised as a package warning
+    * while it is bound, on every replica that binds it.
+    */
+   mergeKeyNotUnique?: MergeKeyNotUnique;
+   /**
     * The wire entry's `ledger` and `builtFrom`, as an incremental extension's
     * standalone refresh reads them: which build of its parent's table it last
     * read (run/incremental_upstream.ts, `boundParentReads`).
@@ -233,6 +248,12 @@ export interface FreshnessAwareManifestEntry {
    contract?: unknown;
    /** The wire entry's `builtAt`: which build of the table a verdict judged. */
    builtAt?: string;
+   /**
+    * The wire entry's `builtAddress`: the content address its table was
+    * built at. A bind declines an entry whose `builtAddress` is not its key
+    * (`address_moved`, serve/bind.ts `addressMoved`).
+    */
+   builtAddress?: string;
 }
 
 /** See {@link FreshnessAwareManifestEntry.heldRead}. */
@@ -284,7 +305,7 @@ export interface KeyUniqueness {
  * warehouse (DuckDB's spelling, as {@link FreshnessAwareManifestEntry.schema}),
  * or why they could not be read, in which case the table answers live.
  */
-export type ObservedColumns =
+export type ObservedColumns = (
    | {
         /**
          * Each column, `type` absent for one whose warehouse type Malloy
@@ -325,7 +346,31 @@ export type ObservedColumns =
          * `isTransientDatabaseError`).
          */
         transient?: true;
-     };
+        /**
+         * This server's own session broker turned the read away (no free
+         * session within its wait: `sessionBrokerRefusal`), so it says
+         * nothing of the table: a check that could not finish, never a
+         * verdict. Internal, never on the API.
+         */
+        brokerRefused?: true;
+        /**
+         * Publisher refused the read's statement as a bad request
+         * (`isRefusedRead`: an extract-bound connection's statement gate,
+         * say), so reading again gets the same refusal: never retried.
+         * Internal, never on the API.
+         */
+        refused?: true;
+     }
+) & {
+   /**
+    * The path the package's model SQL names the table at, rendered for its
+    * dialect, when that is not where it was built: a managed connection's
+    * table read through the package's extract-bound view, on the storage
+    * destination's session, at the destination's name for it
+    * (`destinationTablePath`). The served copy reads it there.
+    */
+   servedAt?: string;
+};
 
 /**
  * Why a table's columns could not be read, at plan time (an upstream table's
@@ -355,7 +400,20 @@ export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
  */
 export type RunManifestLoad =
    | { loaded: true }
-   | { loaded: false; step: "reload" | "bind"; error: string };
+   | {
+        loaded: false;
+        step: "reload" | "bind";
+        error: string;
+        /**
+         * A host owns what the package or version serves, so none of the
+         * run's tables are served and its `error` says so: no consequence
+         * of the failed step is appended to it.
+         */
+        hostOwned?: true;
+     };
+
+/** The step of a run's manifest load that did not take. */
+export type ManifestLoadStep = "reload" | "bind" | "timeout";
 
 /** Why a table a run replaced is kept rather than reclaimed, and listed. */
 export type KeptTableReason =

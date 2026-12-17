@@ -464,7 +464,7 @@ describe("EXTERNALS", () => {
       ].sort();
    }
 
-   it("are all server dependencies, bar the two nobody declares", () => {
+   it("are all server dependencies, bar the three nobody declares", () => {
       const manifest = JSON.parse(
          fs.readFileSync(
             path.resolve(import.meta.dir, "../../../package.json"),
@@ -475,6 +475,7 @@ describe("EXTERNALS", () => {
          (name) =>
             name !== "pg-native" &&
             name !== "@duckdb/node-bindings" &&
+            name !== "@databricks/sql" &&
             !(name in manifest.dependencies),
       );
       expect(missing).toEqual([]);

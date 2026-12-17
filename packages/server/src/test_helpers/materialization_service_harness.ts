@@ -109,6 +109,7 @@ export function createMocks(
       path: "/test",
       createdAt: new Date(),
       updatedAt: new Date(),
+      revision: 1,
    });
    setPackage(environmentStore, { getBuildPlan: () => null });
 
@@ -244,6 +245,7 @@ export const UNVERSIONED_ENVIRONMENT = {
    // Nothing configured is refused, and nothing is stale.
    publishRefusedConfiguredPackage: async () => undefined,
    getRefusedReloads: () => new Map<string, unknown>(),
+   getBuildRefusingReloads: () => new Set<string>(),
    // Every package a spec names is loaded.
    hasLoadedPackage: () => true,
 };

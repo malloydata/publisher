@@ -9,7 +9,15 @@
  */
 
 import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
+import {
+   MODEL_READ_INCLUDES,
+   type ModelReadInclude,
+} from "../controller/model.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    liveReloadEventData,
@@ -21,7 +29,11 @@ import { readBypassAuthorize } from "../authorize_bypass_header";
 import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
 import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
-import { BadRequestError, ServiceUnavailableError } from "../errors";
+import {
+   AdmissionRefusedError,
+   BadRequestError,
+   ServiceUnavailableError,
+} from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
@@ -31,6 +43,7 @@ import {
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   includeHiddenParam,
    createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
@@ -59,10 +72,20 @@ import {
    parsePackageRef,
    VersionRef,
 } from "../service/identity";
+import { requestTimeoutMs } from "../query_request_timeout";
+import { isRestIncludeHiddenFilesAndSources } from "../config";
+import { assertTestSeam } from "../test_seam";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
 const MAX_SSE_CONNECTIONS = 1000;
+let maxSseConnections = MAX_SSE_CONNECTIONS;
+
+/** Lower the live-reload stream cap, so a spec can reach it; undefined restores it. */
+export function setMaxSseConnectionsForTests(max: number | undefined): void {
+   assertTestSeam("setMaxSseConnectionsForTests");
+   maxSseConnections = max ?? MAX_SSE_CONNECTIONS;
+}
 
 export function registerApiRoutes(
    app: express.Express,
@@ -192,8 +215,8 @@ function registerWatchModeRoutes(
          return;
       }
 
-      if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         const full = new ServiceUnavailableError(
+      if (sseConnectionCount >= maxSseConnections) {
+         const full = new AdmissionRefusedError(
             "Too many live-reload connections; try again shortly.",
          );
          sendRouteError(res, full, logRefusal(req, full));
@@ -285,7 +308,7 @@ function registerEnvironmentRoutes(
          if (reload) {
             // Deprecated: re-reads the config file's environment block. No
             // client calls it, v1 has no environment reload, and removal waits
-            // on this count reading zero (#1540).
+            // on this count reading zero.
             res.set("Deprecation", "true");
             recordDeprecatedUsage("environment_reload");
          }
@@ -467,21 +490,37 @@ function registerConnectionRoutes(
          req: express.Request,
          packageName: string | undefined,
          versionId: VersionRef,
+         signal: AbortSignal,
       ) => Promise<unknown>,
    ) => {
+      // A client that goes away cancels the statement it started, where the
+      // driver allows. A statement the driver cannot stop keeps the slot until
+      // it settles (holdQuerySlotUntil, through raceStatementAbort).
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) => handler(req, undefined, VersionRef.LATEST)),
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  undefined,
+                  VersionRef.LATEST,
+                  disconnectSignal(res),
+               ),
+            ),
          ),
       );
       app.post(
          `${pkgConn}${suffix}`,
          querySlots.middleware,
          querySlots.guard(
-            apiRoute((req) =>
-               handler(req, req.params.packageName, versionRefOf(req)),
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  req.params.packageName,
+                  versionRefOf(req),
+                  disconnectSignal(res),
+               ),
             ),
          ),
       );
@@ -502,16 +541,17 @@ function registerConnectionRoutes(
          ),
       ),
    );
-   bothScopes("/sqlSource", (req, packageName, versionId) =>
+   bothScopes("/sqlSource", (req, packageName, versionId, signal) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
          req.params.connectionName,
          req.body.sqlStatement as string,
          packageName,
          versionId,
+         signal,
       ),
    );
-   bothScopes("/sqlQuery", (req, packageName, versionId) =>
+   bothScopes("/sqlQuery", (req, packageName, versionId, signal) =>
       connectionController.getConnectionQueryData(
          req.params.environmentName,
          req.params.connectionName,
@@ -524,9 +564,10 @@ function registerConnectionRoutes(
          },
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
-   bothScopes("/sqlTemporaryTable", (req, packageName, versionId) =>
+   bothScopes("/sqlTemporaryTable", (req, packageName, versionId, signal) =>
       connectionController.getConnectionTemporaryTable(
          req.params.environmentName,
          req.params.connectionName,
@@ -534,6 +575,7 @@ function registerConnectionRoutes(
          packageName,
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
 }
@@ -602,60 +644,92 @@ function registerPackageRoutes(
    );
    app.post(
       `${env}/packages`,
-      apiRoute(async (req) => {
-         const dryRun = booleanParam(req, "dryRun");
-         if (dryRun) {
-            return packageController.dryRunPackage(
-               req.params.environmentName,
-               req.body,
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // One deadline from the request's arrival to the commit, which
+            // the client's going away also cancels (package_load_deadline.ts).
+            const startedAt = performance.now();
+            const dryRun = booleanParam(req, "dryRun");
+            // Only a label for the load's messages: the controller validates
+            // the name itself, so a body that is not a string answers 400.
+            const packageName = loadLabelOf(req.body?.name);
+            const load = <T>(fn: () => Promise<T>) =>
+               withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
+            if (dryRun) {
+               return load(() =>
+                  packageController.dryRunPackage(
+                     req.params.environmentName,
+                     req.body,
+                     optionalBooleanParam(req, "strict"),
+                  ),
+               );
+            }
+            const added = await load(() =>
+               packageController.addPackage(
+                  req.params.environmentName,
+                  req.body,
+                  optionalBooleanParam(req, "strict"),
+               ),
             );
-         }
-         const added = await packageController.addPackage(
-            req.params.environmentName,
-            req.body,
-         );
-         // The same metadata as before for a package with no versions; a
-         // published version also carries the package's current `latest`.
-         if (!added) return undefined;
-         const environment = await environmentStore.getEnvironment(
-            parseEnvironmentName(req.params.environmentName),
-            false,
-         );
-         // A publish also answers what the version reads and the contract
-         // it captured (docs/inputs.md, §2).
-         return {
-            ...(await environment.describePackage(added)),
-            ...added.inputsAnswer(),
-         };
-      }),
+            // The same metadata as before for a package with no versions; a
+            // published version also carries the package's current `latest`.
+            if (!added) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.environmentName),
+               false,
+            );
+            // A publish also answers what the version reads and the contract
+            // it captured (docs/inputs.md, §2).
+            return {
+               ...(await environment.describePackage(added)),
+               ...added.inputsAnswer(),
+            };
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // A package's published versions, their lifecycle and its `latest`.
    registerVersionRoutes(app, pkg, versionController);
    app.get(
       pkg,
-      apiRoute((req) => {
-         const reload = booleanParam(req, "reload");
-         // A reload's input-contract requests (docs/inputs.md, §2), passed
-         // only when asked for.
-         const strict = booleanParam(req, "strict");
-         const contractLocation = requestContractLocation(
-            req.query.contractLocation,
-         );
-         return strict || contractLocation
-            ? packageController.getPackage(
-                 req.params.environmentName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-                 { strict, contractLocation },
-              )
-            : packageController.getPackage(
-                 req.params.environmentName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-              );
-      }),
+      apiRoute(
+         (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            // A reload's input-contract requests (docs/inputs.md, §2), passed
+            // only when asked for.
+            const strict = booleanParam(req, "strict");
+            const contractLocation = requestContractLocation(
+               req.query.contractLocation,
+            );
+            const get = () =>
+               strict || contractLocation
+                  ? packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                       { strict, contractLocation },
+                    )
+                  : packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                    );
+            // A reload is a load: one deadline from the request's arrival,
+            // which the client's going away also cancels.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
    app.patch(
@@ -682,9 +756,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return modelController.listModels(
             req.params.environmentName,
@@ -695,13 +769,21 @@ function registerPackageRoutes(
    );
    app.get(
       `${pkg}/models/*?`,
-      apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+      apiRoute(async (req, res) => {
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          const givens = givensParam(req);
-         return modelController.getModel(
+         // Absent: every part, as a read has always been answered; empty
+         // (`include=`): no larger part; else the parts it lists.
+         const include =
+            req.query.include === undefined
+               ? undefined
+               : req.query.include === ""
+                 ? new Set<ModelReadInclude>()
+                 : includeParam(req, MODEL_READ_INCLUDES);
+         const model = await modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
             wildcardParam(req),
@@ -709,8 +791,15 @@ function registerPackageRoutes(
                includeHiddenFilesAndSources,
                versionId: versionRefOf(req),
                ...(givens ? { givens } : {}),
+               ...(include ? { include } : {}),
             },
          );
+         // A conditional read (v1's rule): Express tags the body (`ETag`) and
+         // answers a matching `If-None-Match` 304 with no body; this has a
+         // client or cache ask again before reusing it, since the model under
+         // one version can change with a reload.
+         res.setHeader("Cache-Control", "private, no-cache");
+         return model;
       }),
    );
 
@@ -764,9 +853,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/entities`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return packageController.getPackageEntities(
             req.params.environmentName,
@@ -905,10 +994,13 @@ function registerQueryRoutes(
       querySlots.middleware,
       querySlots.guard(async (req: express.Request, res: express.Response) => {
          let includeHiddenFilesAndSources: boolean;
+         let timeoutMs: number | undefined;
          try {
-            includeHiddenFilesAndSources =
-               optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
-               false;
+            includeHiddenFilesAndSources = includeHiddenParam(
+               req,
+               isRestIncludeHiddenFilesAndSources(),
+            );
+            timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          } catch (error) {
             await recordRefusal(req, error as Error);
             sendRouteError(
@@ -956,6 +1048,7 @@ function registerQueryRoutes(
                bypassAuthorize: readBypassAuthorize(req),
                includeHiddenFilesAndSources,
                clientSignal: disconnected.signal,
+               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                // For the access record: who the gateway says is asking, and the
                // trace this request belongs to. See docs/access-record.md.
                identity: accessIdentityOf(req.headers),

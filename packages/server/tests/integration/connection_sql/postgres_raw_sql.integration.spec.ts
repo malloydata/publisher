@@ -77,6 +77,15 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
          path.join(pkg.dir, "publisher.json"),
          JSON.stringify({ name: "p", version: "1.0.0", description: "x" }),
       );
+      // A model for the disconnect case. The sleep is in the query, not the
+      // source, so no load-time read of the source runs it.
+      fs.writeFileSync(
+         path.join(pkg.dir, "m.malloy"),
+         `source: one is pg.sql("""SELECT 1 AS n""") extend {\n` +
+            `  dimension: z is pg_sleep!number(60)\n` +
+            `  view: slow is { select: z, marker is 'model_disconnect_marker' }\n` +
+            `}\n`,
+      );
       server = await spawnServer({
          config: {
             frozenConfig: false,
@@ -334,5 +343,85 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       expect(out.status).toBeGreaterThanOrEqual(400);
       expect(out.status).toBeLessThan(500);
       expect(JSON.stringify(out.body)).toContain("SELEC");
+   });
+
+   /** The backend running a statement whose text holds `marker`, if any. */
+   const runningPid = async (marker: string): Promise<number | undefined> => {
+      const rows = (await pgDirect(
+         `SELECT pid FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%${marker}%' AND query NOT LIKE '%pg_stat_activity%'`,
+      )) as { pid: number }[];
+      return rows[0]?.pid;
+   };
+
+   const cancelledRecords = () =>
+      server
+         .stdout()
+         .split("\n")
+         .filter(
+            (line) =>
+               line.includes("Access record") &&
+               /"outcome":\s*"cancelled"/.test(line) &&
+               /"status":\s*499/.test(line),
+         ).length;
+
+   /**
+    * A client that goes away while its statement runs on a brokered session:
+    * the statement is cancelled on the database (not left running), the
+    * access record says cancelled/499, and no late 200 is written.
+    */
+   const disconnectCancels = async (
+      path: string,
+      body: object,
+      marker: string,
+   ) => {
+      const before = cancelledRecords();
+      const ac = new AbortController();
+      const answered = fetch(`${server.baseUrl}${path}`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify(body),
+         signal: ac.signal,
+      }).then(
+         (res) => res.status,
+         () => "aborted" as const,
+      );
+      let pid: number | undefined;
+      for (let i = 0; i < 100 && pid === undefined; i++) {
+         pid = await runningPid(marker);
+         if (pid === undefined) await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(pid).toBeDefined();
+      ac.abort();
+      expect(await answered).toBe("aborted");
+      // Cancelled on the database, long before pg_sleep(60) ends.
+      let still: number | undefined = pid;
+      for (let i = 0; i < 50 && still !== undefined; i++) {
+         await new Promise((r) => setTimeout(r, 100));
+         still = await runningPid(marker);
+      }
+      expect(still).toBeUndefined();
+      for (let i = 0; i < 50 && cancelledRecords() === before; i++) {
+         await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(cancelledRecords()).toBe(before + 1);
+   };
+
+   it("cancels a raw statement on the database when its client goes away", async () => {
+      await disconnectCancels(
+         "/api/v0/environments/e1/connections/pg/sqlQuery",
+         {
+            sqlStatement:
+               "SELECT pg_sleep(60) AS z, 'raw_disconnect_marker' AS marker",
+         },
+         "raw_disconnect_marker",
+      );
+   });
+
+   it("cancels a model query on the database when its client goes away", async () => {
+      await disconnectCancels(
+         "/api/v0/environments/e1/packages/p/models/m.malloy/query",
+         { query: "run: one -> slow" },
+         "model_disconnect_marker",
+      );
    });
 });

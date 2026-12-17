@@ -35,6 +35,7 @@
  * fail-closed deny.
  */
 
+import type { IndexFreshnessFact } from "../service/materialization/domain/freshness_facts";
 import type { CheckFile, VersionContract } from "../service/inputs/contract";
 import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -133,9 +134,13 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * `LoadPackageResult.inputs` and `UpstreamSchemasRequest.current`
  * (docs/inputs.md).
  *
- * 20: `SerializedModel.testInventory`.
+ * 20: `LoadPackageResult.indexFreshness`.
+ *
+ * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
+ *
+ * 22: `SerializedModel.testInventory`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 20;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
 
 /**
  * What a load does about a published version's input contracts
@@ -158,7 +163,7 @@ export interface LoadInputsRequest {
    /** The check file of the contract's declared inputs, written on the main thread. */
    checkFile?: CheckFile;
    /**
-    * `INPUT_CHECK_MODE`: under `observe`, every input compiles live, as
+    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
     * before contracts; under `enforce`, every input the contract holds
     * compiles against it.
     */
@@ -179,6 +184,11 @@ export interface LoadInputsResult {
     * only: nothing is refused.
     */
    findings?: FindingDraft[];
+   /**
+    * The inputs the check read, by connection and handle: one it did not
+    * read (no compiled model reads it) keeps the verdict it had.
+    */
+   checked?: { connectionName: string; handle: string }[];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -207,6 +217,24 @@ export interface ConnectionMetadata {
    remoteConnectionType?: string;
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
+   /**
+    * The qualified addresses (`<destination>.<schema>.<address>`, lower
+    * case) the connection answers its package's extract targets at: present
+    * only on a connection bound to the package's extracts. A table answered
+    * at one of these is the extract binder's, which the binding check does
+    * not read; any other table answered at another path than the one asked
+    * (a DuckLake table read under its catalog, a table a managed connection
+    * moves) is an input like any other.
+    */
+   extractAddresses?: string[];
+   /**
+    * How the connection moves an ordinary table to its storage destination
+    * (`destinationTablePath`): present only on a connection bound to its
+    * package's extracts that has a destination. The worker derives from it
+    * the path a table is read at, so the version's contract answers that
+    * read under enforce.
+    */
+   movesTo?: { destination: string; schemas: string[] };
    digest: string;
    /**
     * Identifies the main thread's connection instance, so the worker's schema
@@ -284,6 +312,13 @@ export interface LoadPackageRequest {
     * package it then refuses. Needs `computeBuildPlan`.
     */
    refuseInvalidAnnotations?: boolean;
+   /**
+    * Walk the compiled models' `#(index)` dimensions for the freshness
+    * checks a package compile runs (`LoadPackageResult.indexFreshness`).
+    * Only a compile reads them, so a served load skips the walk. Needs
+    * `computeBuildPlan`.
+    */
+   withIndexFreshness?: boolean;
    /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
@@ -550,6 +585,15 @@ export interface LoadPackageResult {
     * thread walks any source it lacks.
     */
    indexReach?: WorkerIndexReach;
+   /**
+    * Each `#(index)` dimension the compiled models declare, with its
+    * freshness keys and whether its source has a stored table, for the
+    * freshness checks a package compile runs (`indexFreshnessFactsOf`),
+    * walked here rather than on the main thread. Absent when the job did
+    * not ask for it (`withIndexFreshness`) or the worker derived no build
+    * plan.
+    */
+   indexFreshness?: IndexFreshnessFact[];
    /**
     * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
     * `models` empty: what the main thread fails the load with.

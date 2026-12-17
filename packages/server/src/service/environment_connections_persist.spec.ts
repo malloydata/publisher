@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -98,6 +98,179 @@ async function connectionNames(current: EnvironmentStore) {
       .map((c) => c.name)
       .sort();
 }
+
+/** The arguments of each call repositoryCalls recorded, in order. */
+let changes: unknown[][] = [];
+
+/** Every repository method `run` calls on `store`'s real repository, in order. */
+async function repositoryCalls(
+   store: EnvironmentStore,
+   run: () => Promise<unknown>,
+): Promise<string[]> {
+   changes = [];
+   const manager = store.storageManager;
+   const real = manager.getRepository();
+   const calls: string[] = [];
+   const recording = new Proxy(real, {
+      get: (target, key, receiver) => {
+         const value = Reflect.get(target, key, receiver);
+         if (typeof value !== "function") return value;
+         return (...args: unknown[]) => {
+            calls.push(String(key));
+            changes.push(args);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+         };
+      },
+   });
+   const original = manager.getRepository;
+   manager.getRepository = () => recording;
+   try {
+      await run();
+   } finally {
+      manager.getRepository = original;
+   }
+   return calls;
+}
+
+describe("an environment PATCH writes what it carried, and nothing else", () => {
+   it("a readme alone writes the environment's change and no connection, destination or package row", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a"), pg("b")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+      // The change carries the readme alone, not the lists the body left out.
+      expect(Object.keys(changes[0][1] as object)).toEqual(["description"]);
+   });
+
+   it("a connection list writes that list, in one change", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a"), pg("b")],
+         } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+      expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
+   });
+
+   it("a reload of an unchanged environment leaves its row's revision where it was", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "same",
+      } as never);
+      const repository = first.storageManager.getRepository();
+      const before = (await repository.getEnvironmentByName(ENV))!.revision;
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      expect((await repository.getEnvironmentByName(ENV))!.revision).toBe(
+         before,
+      );
+   });
+
+   it("a create stores its readme as the row's description however slowly README.md reads, so a reload moves no revision", async () => {
+      const first = await openStore();
+      // A slow disk (a loaded CI runner): the environment's README.md read
+      // lands after its row is written unless the create waits for it.
+      const readFile = fs.promises.readFile;
+      const slowReadme = spyOn(fs.promises, "readFile").mockImplementation(
+         (async (file: fs.PathLike, ...rest: unknown[]) => {
+            if (String(file).endsWith("README.md")) {
+               await new Promise((resolve) => setTimeout(resolve, 200));
+            }
+            return (readFile as (...a: unknown[]) => Promise<unknown>)(
+               file,
+               ...rest,
+            );
+         }) as never,
+      );
+      try {
+         await first.addEnvironment({
+            name: ENV,
+            connections: [pg("a")],
+            readme: "same",
+         } as never);
+      } finally {
+         slowReadme.mockRestore();
+      }
+      const repository = first.storageManager.getRepository();
+      const created = (await repository.getEnvironmentByName(ENV))!;
+      // Past any read still in flight, as the reload in CI was.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      const reloaded = (await repository.getEnvironmentByName(ENV))!;
+      expect([created.description, reloaded.revision]).toEqual([
+         "same",
+         created.revision,
+      ]);
+   });
+
+   it("a change that does not save leaves README.md and memory as they were", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "before",
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      const before = fs.readFileSync(readmePath, "utf-8");
+      const repository = first.storageManager.getRepository();
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
+         Promise.reject(new Error("disk full"));
+      try {
+         await first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "after",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined);
+      } finally {
+         repository.applyEnvironmentChange = original;
+      }
+      expect(fs.readFileSync(readmePath, "utf-8")).toBe(before);
+      expect(env.metadata.readme).not.toBe("after");
+      expect(await connectionNames(first)).toEqual(["a"]);
+   });
+
+   it("a README that cannot be written writes nothing to the store", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      // A directory where the file goes: the write fails.
+      fs.rmSync(readmePath, { force: true });
+      fs.mkdirSync(readmePath);
+      const calls = await repositoryCalls(first, () =>
+         first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "x",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined),
+      );
+      expect(calls).toEqual([]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
+   });
+});
 
 describe("environment connection list persistence", () => {
    it("keeps a connection a PATCH removed gone after a restart", async () => {
@@ -396,20 +569,20 @@ describe("environment connection list persistence", () => {
          return originalExclusive.call(this, fn) as Promise<T>;
       };
 
-      // The PATCH's sync reads row "a" after it has snapshotted the in-memory
-      // list. Right there, run the POST, and let it go as far as it can: to
-      // the end when nothing serializes it, which forces the bad interleaving
-      // (its row lands between the snapshot and the pruning listing).
+      // The PATCH writes its list after it has taken the in-memory one.
+      // Right there, run the POST, and let it go as far as it can: to the end
+      // when nothing serializes it, which forces the bad interleaving (its
+      // row lands before the list that does not hold it is written).
       let post: Promise<void> | undefined;
       let armed = false;
-      const originalGet = repository.getConnectionByName;
-      repository.getConnectionByName = async (environmentId, name) => {
-         if (armed && name === "a") {
+      const originalApply = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = async (environmentId, change) => {
+         if (armed) {
             armed = false;
             post = service.addConnection(ENV, "b", pg("b"));
             await Promise.race([post, blocked]);
          }
-         return originalGet.call(repository, environmentId, name);
+         return originalApply.call(repository, environmentId, change);
       };
 
       try {
@@ -421,7 +594,7 @@ describe("environment connection list persistence", () => {
          expect(post).toBeDefined();
          await post;
       } finally {
-         repository.getConnectionByName = originalGet;
+         repository.applyEnvironmentChange = originalApply;
          Environment.prototype.runConnectionUpdateExclusive = originalExclusive;
       }
 
@@ -434,15 +607,15 @@ describe("environment connection list persistence", () => {
       expect(await connectionNames(second)).toEqual(["a", "b"]);
    });
 
-   it("fails the update when the connection write fails, instead of answering success", async () => {
+   it("fails the update and changes nothing when its write fails, instead of answering success", async () => {
       const first = await openStore();
       await first.addEnvironment({
          name: ENV,
          connections: [pg("a")],
       } as never);
       const repository = first.storageManager.getRepository();
-      const original = repository.createConnection;
-      repository.createConnection = () =>
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
          Promise.reject(new Error("disk full"));
       try {
          const failure = await first
@@ -455,15 +628,19 @@ describe("environment connection list persistence", () => {
                (error: unknown) => error,
             );
          expect(failure).toBeInstanceOf(ConnectionSaveError);
-         expect((failure as Error).message).toContain('"b"');
+         expect((failure as Error).message).toContain("nothing changed");
          // The storage error is logged, not sent.
          expect((failure as Error).message).not.toContain("disk full");
          expect(
             internalErrorToHttpError(failure as Error, { log: false }).status,
          ).toBe(500);
       } finally {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       }
+      // Memory is as it was, and so is what a restart reads back.
+      expect(await connectionNames(first)).toEqual(["a"]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
    });
 });
 
@@ -472,7 +649,7 @@ describe("environment connection list persistence", () => {
  * memory has already changed, and an environment whose package rows were
  * never written comes back from a restart with no packages.
  */
-describe("a connection row that fails to save", () => {
+describe("connection and destination lists that fail to save", () => {
    let harness: MetricsHarness;
 
    beforeEach(async () => {
@@ -523,20 +700,20 @@ describe("a connection row that fails to save", () => {
          packages: [{ name: "sales", location: packageDir() }],
       }) as never;
 
-   /** Fail the first write of connection "a"'s row; let every other through. */
-   function failRowOfAOnce(current: EnvironmentStore) {
+   /** Fail the first write of the environment's lists; let every other through. */
+   function failListsOnce(current: EnvironmentStore) {
       const repository = current.storageManager.getRepository();
-      const original = repository.createConnection;
+      const original = repository.applyEnvironmentChange;
       let failed = false;
-      repository.createConnection = (data) => {
-         if (!failed && data.name === "a") {
+      repository.applyEnvironmentChange = (environmentId, change) => {
+         if (!failed) {
             failed = true;
             return Promise.reject(new Error("disk full"));
          }
-         return original.call(repository, data);
+         return original.call(repository, environmentId, change);
       };
       return () => {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       };
    }
 
@@ -556,9 +733,9 @@ describe("a connection row that fails to save", () => {
       };
    }
 
-   it("on a request, still writes the other rows, then fails naming the connection", async () => {
+   it("on a create, writes the package rows and none of the lists, then fails naming the connections", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      const restore = failListsOnce(current);
       try {
          const failure = await current
             .addEnvironment(environmentPayload())
@@ -569,15 +746,17 @@ describe("a connection row that fails to save", () => {
          expect(failure).toBeInstanceOf(ConnectionSaveError);
          expect((failure as ConnectionSaveError).connectionNames).toEqual([
             "a",
+            "b",
          ]);
-         expect((failure as Error).message).toContain('"a"');
+         expect((failure as Error).message).not.toContain("disk full");
       } finally {
          restore();
       }
 
+      // The lists are one transaction: neither half of them is written.
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(
@@ -596,14 +775,11 @@ describe("a connection row that fails to save", () => {
       } as never);
       // A reload syncs the config's list, which this store has none for:
       // stand in a config that declares "a", and fail the write of its row.
-      const repository = current.storageManager.getRepository();
-      const original = repository.updateConnection;
       const env = await current.getEnvironment(parseEnvironmentName(ENV));
       const originalUpdate = env.update.bind(env);
       env.update = (payload) =>
          originalUpdate({ ...payload, connections: [pg("a")] });
-      repository.updateConnection = () =>
-         Promise.reject(new Error("disk full"));
+      const restore = failListsOnce(current);
       let reloaded: Environment;
       try {
          reloaded = await current.getEnvironment(
@@ -611,7 +787,7 @@ describe("a connection row that fails to save", () => {
             true,
          );
       } finally {
-         repository.updateConnection = original;
+         restore();
          env.update = originalUpdate;
       }
 
@@ -630,9 +806,19 @@ describe("a connection row that fails to save", () => {
       ).toBe(0);
    });
 
-   it("at boot, loads the environment and writes the other rows", async () => {
+   it("a repeated create writes a row for a package that has none, as a first one whose package row failed leaves", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      await current.addEnvironment(environmentPayload());
+      const db = current.storageManager.getDuckDbConnection();
+      await db.run("DELETE FROM packages");
+      expect((await storedRows(current)).packages).toEqual([]);
+      await current.addEnvironment(environmentPayload());
+      expect((await storedRows(current)).packages).toEqual(["sales"]);
+   });
+
+   it("at boot, loads the environment and writes the package rows", async () => {
+      const current = await openStore();
+      const restore = failListsOnce(current);
       let loaded: Environment;
       try {
          // The boot paths (config load, database restore) pass
@@ -648,8 +834,8 @@ describe("a connection row that fails to save", () => {
       ]);
       expect(current.getLoadedEnvironments()).toContain(loaded);
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(

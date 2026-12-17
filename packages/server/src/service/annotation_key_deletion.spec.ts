@@ -136,9 +136,14 @@ describe("one -key policy on every route", () => {
                .replace("#(materialize) -bogus", "")}`,
          );
          expect(
-            (loads.getPackageMetadata().warnings ?? []).map(
-               (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
-            ),
+            (loads.getPackageMetadata().warnings ?? [])
+               // The fixture's sources build one SQL with different
+               // windows on purpose; that table's freshness check is not
+               // about deletions.
+               .filter((w) => w.code !== "freshness-shared-table-mismatch")
+               .map(
+                  (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
+               ),
          ).toEqual(["warn annotation-deleted-key-reset line 18"]);
       },
       { timeout: 60000 },
@@ -564,6 +569,17 @@ describe("annotation-deleted-key-reset", () => {
       expect(
          codes("#(filter) -required\n#(filter) required", "filter"),
       ).toEqual([]);
+   });
+
+   it("never reads a reserved or retired route", () => {
+      for (const route of ["pipeline", "contract", "dbt", "ingest"]) {
+         const text = `#(${route}) -dbt\n#(${route}) dbt="model.shop.orders"`;
+         expect([route, codes(text, route)]).toEqual([route, []]);
+      }
+      // A route that is read still is.
+      expect(
+         codes('#(materialize) -name\n#(materialize) name="u"', "materialize"),
+      ).toEqual([["annotation-deleted-key-reset", "unservable", 1]]);
    });
 
    it("never reads Malloy's render tags", () => {

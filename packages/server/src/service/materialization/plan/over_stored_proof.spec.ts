@@ -12,7 +12,7 @@
 import type { PersistSource } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
-import { overStoredProven } from "./over_stored_proof";
+import { overStoredProven, storedTablesRead } from "./over_stored_proof";
 
 const BASE_ADDRESS = "base-address";
 const ROLLUP_ADDRESS = "rollup-address";
@@ -126,5 +126,54 @@ describe("overStoredProven over a #(materialize) base", () => {
             }),
          ),
       ).toBe(false);
+   });
+});
+
+describe("storedTablesRead", () => {
+   const orders = fakeSource({
+      name: "orders__mat",
+      sourceEntityId: "orders-address",
+      sql: "SELECT cat, amt FROM raw_orders",
+   });
+   const regions = fakeSource({
+      name: "regions__mat",
+      sourceEntityId: "regions-address",
+      sql: "SELECT region, label FROM raw_regions",
+   });
+
+   it("counts a base whose table the render selects, and not a base the SQL never names", () => {
+      const rollup = fakeSource({
+         name: "orders__rollup",
+         sourceEntityId: "rollup-address",
+         onGetSQL: (sqlOpts) => {
+            const entries = (
+               sqlOpts as {
+                  buildManifest: {
+                     entries: Record<string, { tableName: string }>;
+                  };
+               }
+            ).buildManifest.entries;
+            const from = entries["orders-address"]?.tableName ?? "raw_orders";
+            return `SELECT cat, SUM(amt) FROM ${from} GROUP BY 1`;
+         },
+      });
+      expect(storedTablesRead(rollup, [orders, regions])).toEqual([
+         true,
+         false,
+      ]);
+   });
+
+   it("counts a base read under a key the manifest misses, so the proof refuses the rollup", () => {
+      // The render ignores the manifest: the base's table is filed under a key
+      // the compiler does not look up, and its own build SQL is inlined.
+      const rollup = fakeSource({
+         name: "orders__rollup",
+         sourceEntityId: "rollup-address",
+         sql: "SELECT cat, SUM(amt) FROM (SELECT cat, amt FROM raw_orders) AS base GROUP BY 1",
+      });
+      expect(storedTablesRead(rollup, [orders, regions])).toEqual([
+         true,
+         false,
+      ]);
    });
 });

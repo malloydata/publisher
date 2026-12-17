@@ -32,6 +32,28 @@ import {
    type SpawnedServer,
 } from "../../harness/spawn_server";
 
+/**
+ * A 409's reason as 0.24.x named it, from the body: an extract's refusal
+ * answers SOURCE_REFUSED since 0.25.0, told apart by its finding
+ * (`load-table-unbuilt`, `load-table-expired`, or the extract's own code),
+ * and carries no `detail` since 0.26.0.
+ */
+function extractReasonOf(body: unknown): unknown {
+   const b = body as {
+      reason?: unknown;
+      finding?: { code?: string };
+      extract?: unknown;
+   };
+   expect(b ?? {}).not.toHaveProperty("detail");
+   if (b?.reason !== "SOURCE_REFUSED") return b?.reason;
+   const code = b.finding?.code;
+   if (code === "load-table-expired") return "EXTRACT_EXPIRED";
+   if (!b.extract) return b.reason;
+   return code === "load-table-unbuilt"
+      ? "EXTRACT_AWAITING_BUILD"
+      : "EXTRACT_REFUSED";
+}
+
 setDefaultTimeout(300_000);
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -136,7 +158,8 @@ interface Run {
 
 type Entry = Record<string, unknown> & {
    physicalTableName: string;
-   extract: { generation: number; snapshot?: number; address: string };
+   generation: number;
+   extract: { snapshot?: number; address: string };
 };
 
 describe.skipIf(!url)("extract runs, end to end", () => {
@@ -501,7 +524,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "hosted.malloy",
          "run: orders -> { aggregate: n }",
       );
-      expect([before.status, before.body.reason]).toEqual([
+      expect([before.status, extractReasonOf(before.body)]).toEqual([
          409,
          "EXTRACT_AWAITING_BUILD",
       ]);
@@ -661,7 +684,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          Object.values(stale.manifest?.entries ?? {}).some(
             (e) =>
                (e as Entry).extract?.address === address &&
-               (e as Entry).extract.generation === 3,
+               (e as Entry).generation === 3,
          ),
       ).toBe(false);
       // And the rolled-back generation still answers.
@@ -703,7 +726,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          null,
       ]);
       const [entry] = Object.values(first.manifest!.entries!) as Entry[];
-      expect(entry.extract.generation).toBe(1);
+      expect(entry.generation).toBe(1);
       const count = async () =>
          (
             await query(
@@ -762,7 +785,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
                expect(e.rowCount).toBe(0);
                expect(typeof e.extract.snapshot).toBe("number");
             }
-            generations.push(entries.map((e) => e.extract.generation).sort());
+            generations.push(entries.map((e) => e.generation).sort());
             for (const source of sources) {
                const answer = await query(
                   pkg,
@@ -795,7 +818,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          entries.map((e) => [e.extract.target, e]),
       );
       const up = byTarget["credible.duck_orders"];
-      expect(up.extract).toMatchObject({ generation: 1 });
+      expect(up.generation).toBe(1);
       expect(up.extract.upstreams).toBeUndefined();
       // Each chained extract, through .table() or through the upstream's
       // target by name, records the upstream generation it read, and its
@@ -815,7 +838,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          {
             kind: "extract",
             target: "credible.duck_view",
-            generation: view.extract.generation,
+            generation: view.generation,
          },
       ]);
       expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);

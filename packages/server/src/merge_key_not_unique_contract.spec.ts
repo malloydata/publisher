@@ -48,4 +48,14 @@ describe("the mergeKeyNotUnique contract", () => {
          expect(required).not.toContain("mergeKeyNotUnique");
       });
    }
+
+   it("api-doc.v1.yaml: an external manifest carries it and lateRows, which a host passes through as written", () => {
+      // A host's manifest leaves the read-only fields out, and every replica
+      // warns from the bound manifest, so neither finding may be read-only.
+      const fields = propertiesOf(schemasOf("api-doc.v1.yaml").ManifestEntry);
+      expect(fields.mergeKeyNotUnique).toBeDefined();
+      expect(fields.lateRows).toBeDefined();
+      expect(fields.mergeKeyNotUnique?.readOnly).toBeUndefined();
+      expect(fields.lateRows?.readOnly).toBeUndefined();
+   });
 });

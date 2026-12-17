@@ -85,4 +85,42 @@ describe("the gate's carry-forward", () => {
       const out = await carry({}, { orchestrated: true });
       expect(out.entries[EXTRACT]).toBeUndefined();
    });
+
+   it("reads the previous entries once per run, for the walk's extracts and the carry alike", async () => {
+      const service = mocks.service as unknown as {
+         committer: {
+            mostRecentEntries: () => Promise<Record<string, unknown>>;
+            boundManifestEntries: () => Promise<undefined>;
+         };
+         gatePrevious: (
+            run: unknown,
+            target: unknown,
+         ) => Promise<(address: string) => unknown>;
+      };
+      let reads = 0;
+      service.committer.mostRecentEntries = async () => {
+         reads++;
+         return { [EXTRACT]: previous };
+      };
+      service.committer.boundManifestEntries = async () => undefined;
+      const run = { id: "run-3", packageName: "p", orchestrated: false };
+      const target = {
+         environmentId: "env-1",
+         reader: {},
+         pkg: {
+            boundTables: () => ({
+               boundDatabaseEntries: () => ({}),
+               boundExtractEntries: () => [],
+            }),
+         },
+      };
+      const first = await service.gatePrevious.call(service, run, target);
+      const second = await service.gatePrevious.call(service, run, target);
+      expect(reads).toBe(1);
+      expect(first(EXTRACT)).toMatchObject({ physicalTableName: "orders_g1" });
+      expect(second("other-address")).toBeUndefined();
+      // Another run reads its own.
+      await service.gatePrevious.call(service, { ...run, id: "run-4" }, target);
+      expect(reads).toBe(2);
+   });
 });

@@ -135,6 +135,9 @@ export async function buildDatabaseDelta(
       ...(request.signal && !transactsInScriptingBlock(dialect)
          ? { abortSignal: request.signal }
          : {}),
+      // Checked before the delta commits on every warehouse, Snowflake
+      // too: a cancel that arrived before the script starts stops it.
+      ...(request.signal ? { runSignal: request.signal } : {}),
    });
    return refreshOneSourceIncrementally({
       ...incrementalRefresh,
@@ -143,5 +146,6 @@ export async function buildDatabaseDelta(
       target: { ...target, ...gated },
       manifest,
       upstreamReuse: request.upstreamReuse,
+      schemaReader: connection,
    });
 }

@@ -50,7 +50,7 @@ async function load(
    loaded = await loadTempPackage(
       typeof model === "string" ? { "model.malloy": model } : model,
    );
-   return loaded.pkg.getServedBuildPlan();
+   return loaded.pkg.getBuildPlan();
 }
 
 /** The plan's `indexes` entry for `sourceName`.`fieldName`. */

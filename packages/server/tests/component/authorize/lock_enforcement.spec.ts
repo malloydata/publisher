@@ -912,6 +912,10 @@ source: outer_joiner is duckdb.table('customers') extend {
             // A run target the caller declares over the joiner: also fails
             // closed, since the scan reads the joins of model sources only.
             "source: mine is joiner\nrun: mine -> { group_by: base_locked.name }",
+            // After a block comment opener that never closes, which Malloy
+            // reads as `/`, `*` and then code.
+            "run: plain -> { aggregate: c } /* base_locked",
+            "run: plain -> { aggregate: c }\n/* x\nrun: plain -> { group_by: base_locked.name }",
          ]) {
             await expect(
                runGated("rt_locked.malloy", query, { DENY: ["y"] }),
@@ -1657,14 +1661,14 @@ source: cp_joiner is duckdb.table('customers') extend {
       ).rejects.toBeInstanceOf(AccessDeniedError);
       await expect(
          model.assertAuthorizedForRunnable(gatedRunnable, { ROLE: "analyst" }),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(gatedRunnable as never);
       // Ungated compiled source -> unrestricted.
       const openRunnable = {
          getPreparedQuery: async () => ({ _query: { structRef: "open_src" } }),
       };
       await expect(
          model.assertAuthorizedForRunnable(openRunnable, {}),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(openRunnable as never);
    });
 
    it("assertAuthorizedForRunnable does NOT gate a joined source on the /compile path", async () => {
@@ -1683,7 +1687,7 @@ source: cp_joiner is duckdb.table('customers') extend {
       };
       await expect(
          model.assertAuthorizedForRunnable(joinerRunnable, {}),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(joinerRunnable as never);
    });
 });
 

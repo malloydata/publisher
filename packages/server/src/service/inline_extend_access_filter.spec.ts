@@ -281,10 +281,12 @@ describe("an inline extend cannot widen the access filter", () => {
 
 /** Why each access denial during `run` was made, as the model logs it. */
 async function denialReasons(run: () => Promise<unknown>): Promise<string[]> {
-   const spy = spyOn(logger, "debug");
+   // A gate that fails to attach logs its denial at warn (it denies every
+   // query of the gate, so an operator must see it).
+   const spy = spyOn(logger, "warn");
    try {
       await run();
-      // `logger.debug(message, meta)`: winston's overloads type one argument.
+      // `logger.warn(message, meta)`: winston's overloads type one argument.
       return (spy.mock.calls as unknown[][])
          .filter(([message]) => String(message).endsWith("; denying"))
          .map(([, meta]) => String((meta as { error?: unknown }).error));

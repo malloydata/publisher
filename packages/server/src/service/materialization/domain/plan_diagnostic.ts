@@ -45,11 +45,13 @@ export const PLAN_FINDING_CODES = [
    // A source refused because a table it reads could not be read from its
    // warehouse's catalog (`upstream_unread`).
    "upstream_unread",
-   // The author model's own `#@ persist` targets could not be planned, so
-   // the sources the `#(materialize)` leg refused are left out of the name
-   // fold: a source sharing a build with one of them may move address
-   // (and rebuild once).
-   "fold_siblings_unplanned",
+   // A source left out of the plan, not refused, because this server's
+   // session broker turned away the catalog read of a table it reads, which
+   // has no earlier reading (`upstream_check_incomplete`).
+   "upstream_check_incomplete",
+   // A build did not compile over the tables of the stored sources it
+   // joins, so it reads them from their origins (`joinedStored` dropped).
+   "joined_side_not_rerooted",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 

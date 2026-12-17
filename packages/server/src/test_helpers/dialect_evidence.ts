@@ -66,6 +66,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
+   caseSensitiveCollationNames: false,
 });
 
 const POSTGRES_SPEC = "tests/conformance/postgres.conformance.spec.ts";
@@ -170,6 +171,9 @@ export const EVIDENCE: Readonly<
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
       ),
+      caseSensitiveCollationNames: pg(
+         "caseSensitiveCollationNames: two collation names that differ only by case are two collations",
+      ),
       describesWithoutRunning: {
          unverified:
             "db-postgres's fetchSelectSchema reads the row descriptor of a LIMIT 0 (read from the connector's source)",
@@ -264,6 +268,7 @@ export const EVIDENCE: Readonly<
       tableOwnership: NO_DATABRICKS,
       castsToIntegerType: NO_DATABRICKS,
       foldsTableNameCase: NO_DATABRICKS,
+      naiveWatermarkExact: NO_DATABRICKS,
       leafBudget: NO_DATABRICKS,
    },
    trino: {
@@ -300,6 +305,10 @@ export const EVIDENCE: Readonly<
          "tableOwnership: the ownership mark's comment reads back with its location",
       ),
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
+      naiveWatermarkExact: probe(
+         "tests/integration/extracts/extract_mysql_origin.integration.spec.ts",
+         "bounds a naive timestamp watermark in UTC at the origin: an incremental generation reads the rows at or past the mark",
+      ),
    },
    sqlserver: {
       caseBlindColumnNames: NO_SQLSERVER,

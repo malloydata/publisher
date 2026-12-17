@@ -5,22 +5,13 @@
  * A failed reload (refetching the schemas) and a failed publish keep the
  * previous package serving. A stored table whose upstream they could not
  * read for a TRANSIENT reason (here, the database out of sessions) keeps
- * serving too (`upstream_unread`): withdrawing it would send its queries to
- * a database that just failed a read, and keep them there after it
- * recovered. A permanent read failure still withdraws, as
- * upstream_read_failed_env_hold.component.spec.ts pins. The read is retried:
+ * serving within its bound (docs/inputs.md, §5):
  *
- * - the failure says which tables could not be read, and that their
- *   sources keep serving, and `/status` reports the package with
- *   `transient: true`, the sources and the last error, in one entry;
+ * - `/status` reports a failed reload as stale, with its error alone, and
+ *   never reports the package transient for the unread upstream;
  * - a manifest rebind and a plan refresh (a connection edit's) with the
  *   read still failing keep `side` serving its stored table;
- * - once the read succeeds and finds `up_side` unchanged, `side` is no
- *   longer reported unread, and serves on.
- *
- * A read that finds the upstream changed stops serving it: that, and the
- * background re-read, are covered over a real Postgres in
- * transient_connection_errors.component.spec.ts.
+ * - once the read succeeds, `side` serves on.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone. The reload is failed by a
@@ -282,48 +273,40 @@ for (const failure of ["reload", "publish"] as const) {
 
       it("keeps side serving its stored table over the unread upstream", async () => {
          await expectSideStored();
-         expect(pkg.keptUnreadSources()).toEqual(["side"]);
+         const stale = env.getStaleCompileErrors().get(PKG)?.message;
          if (failure === "reload") {
-            const stale = env.getStaleCompileErrors().get(PKG)?.message ?? "";
-            expect(stale).toContain(
-               "Upstream table up_side could not be read (upstream_unread)",
-            );
-            expect(stale).toContain("side keep serving their stored tables");
+            expect(stale).toBeDefined();
+            expect(stale).not.toContain("could not be read");
          }
-         // One /status entry for the package, still serving.
+         // The package serves: /status reports at most the failed reload,
+         // never a transient entry for the unread upstream.
          const problems = packageLoadProblems("e1", env);
-         expect(problems).toEqual([
-            expect.objectContaining({
-               package: PKG,
-               stale: true,
-               transient: true,
-               sources: ["side"],
-               lastError: expect.stringContaining("too many clients"),
-            }),
-         ]);
+         expect(problems).toEqual(
+            failure === "reload"
+               ? [expect.objectContaining({ package: PKG, stale: true })]
+               : [],
+         );
+         expect(problems.filter((p) => p.transient)).toEqual([]);
       });
 
       it("keeps side serving across a manifest rebind and a plan refresh while the read fails", async () => {
          // The first may recompile; the second binds an unchanged manifest
-         // without recompiling, and reads the upstream again.
+         // without recompiling.
          await rebind(true);
          expect(await rebind(true)).toBe(false);
-         expect(pkg.keptUnreadSources()).toEqual(["side"]);
          await refreshPlan();
          await expectSideStored();
       });
 
       it("keeps side serving once every file compiles again, while the read fails", async () => {
          await rebind(false);
-         expect(pkg.keptUnreadSources()).toEqual(["side"]);
          await refreshPlan();
          await expectSideStored();
       });
 
-      it("reports side read once a read finds up_side unchanged, and serves it on", async () => {
+      it("serves side on once the read succeeds", async () => {
          fault.on = false;
          await rebind(true);
-         expect(pkg.keptUnreadSources()).toEqual([]);
          expect(
             packageLoadProblems("e1", env).filter((p) => p.transient),
          ).toEqual([]);

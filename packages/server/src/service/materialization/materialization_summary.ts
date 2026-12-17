@@ -3,22 +3,28 @@
 
 /**
  * A package's materialization summary: one row per materialized source,
- * persisted view or query, and rollup, joining the build plan's refusals, the
+ * persisted view or query, rollup, and `#(extract)`, joining the build plan's refusals, the
  * last build's failures, the bound tables and the serve verdicts. The digest
  * `GET /status` carries is cut from the same rows.
  *
  * Pure: it reads what its caller hands it and computes no verdict itself.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import type { components } from "../../api";
+import {
+   extractFindingOf,
+   type PlannedExtract,
+} from "./domain/extract_generation";
 import type { PersistedViewName, RefusedRollup } from "./domain/package_plan";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    originOf,
+   viewSubject,
 } from "./domain/table_plans";
 import type { BuildPlan } from "./domain/types";
-import type { ServeVerdict } from "./serve/serve_verdict";
+import { type ServeVerdict, verdictReasonFacts } from "./serve/serve_verdict";
 
 export type MaterializationSummary =
    components["schemas"]["MaterializationSummary"];
@@ -59,26 +65,28 @@ export interface MaterializationSummaryInput {
     * `table` and `builtAt` facts are `predicted`, since no table exists.
     */
    simulatedFacts?: ReadonlyMap<string, MaterializationItem["facts"]>;
+   /**
+    * The package's `#(extract)`s as planned, and which have a generation
+    * bound now (by {@link extractBoundKey}). Absent: none are summarized (a
+    * compile's draft plans none).
+    */
+   extracts?: {
+      planned: readonly PlannedExtract[];
+      bound: ReadonlySet<string>;
+   };
 }
 
-/**
- * The `live` verdicts no build changes, judged on an item with no table: a
- * connection that cannot hold it, the served copy switched off, an upstream
- * that cannot be read. A run skips such an item, so it is `not_buildable`,
- * never `awaiting_build`.
- */
-const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
-   "connection_cannot_hold_table",
-   "materialization_off",
-   "upstream_unread",
-]);
+/** The key an extract's bound generation is found by: its target and address. */
+export function extractBoundKey(target: string, address: string): string {
+   return `${target.toLowerCase()}\u0000${address}`;
+}
 
 const FAILED_FIX =
    "Fix what the failure names, then build again (POST …/materializations, or the CLI).";
 
 /**
  * One summary row per item: the planned ones in the plan's order, then the
- * refused ones in the order the plan lists its refusals.
+ * refused ones in the order the plan lists its refusals, then the extracts.
  */
 export function materializationSummary(
    input: MaterializationSummaryInput,
@@ -97,6 +105,9 @@ export function materializationSummary(
       // A rollup's refusal may sit beside its own plan entry, already listed.
       if (sourceID in sources) continue;
       items.push(refusedItem(sourceID, refusal, verdicts.get(sourceID), input));
+   }
+   for (const planned of input.extracts?.planned ?? []) {
+      items.push(extractItem(planned, verdicts.get(planned.sourceID), input));
    }
    if (items.length === 0) return undefined;
    return { mode: input.mode, counts: countsOf(items), items };
@@ -162,11 +173,11 @@ function identityOf(
          name: view.viewName,
          kind: "view",
          source: view.sourceName,
-         queries: [`${view.sourceName} -> ${view.viewName}`],
+         queries: [viewSubject(view)],
       };
    }
    if (isPersistedQuerySourceID(sourceID) || origin === "query") {
-      const name = planName.replace(/__query$/, "");
+      const name = queryNameOfBuildName(planName);
       return { name, kind: "query", queries: [name] };
    }
    if (isRollupOrigin(origin) || rollup) {
@@ -242,6 +253,35 @@ function plannedItem(
       serves: servesOf(refusedAtBind, verdict, !!failure),
       ...whyOf(state, verdict, failure),
       ...(facts.length > 0 && { facts }),
+      ...freshnessOf(verdict),
+   };
+}
+
+/** A planned table's freshness status, as its verdict carries it. */
+function freshnessOf(
+   verdict: ServeVerdict | undefined,
+): Pick<
+   MaterializationItem,
+   | "freshnessWindow"
+   | "freshnessOrigin"
+   | "freshnessState"
+   | "nextDueAt"
+   | "lastSkipReason"
+> {
+   if (!verdict) return {};
+   const {
+      freshnessWindow,
+      freshnessOrigin,
+      freshnessState,
+      nextDueAt,
+      lastSkipReason,
+   } = verdict;
+   return {
+      ...(freshnessWindow !== undefined && { freshnessWindow }),
+      ...(freshnessOrigin !== undefined && { freshnessOrigin }),
+      ...(freshnessState !== undefined && { freshnessState }),
+      ...(nextDueAt !== undefined && { nextDueAt }),
+      ...(lastSkipReason !== undefined && { lastSkipReason }),
    };
 }
 
@@ -259,7 +299,7 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      UNBUILDABLE_REASONS.has(verdict.reason)
+      verdictReasonFacts(verdict.reason)?.unbuildable
    ) {
       return "not_buildable";
    }
@@ -334,5 +374,68 @@ function refusedItem(
       ...(verdict?.fixes &&
          verdict.fixes.length > 0 && { fixes: verdict.fixes }),
       ...(verdict?.readsThrough && { readsThrough: verdict.readsThrough }),
+   };
+}
+
+/**
+ * An `#(extract)`'s row: `refused` with its load refusal, `failed` with
+ * this server's last build failure, `bound` while a generation of it is
+ * bound, else `awaiting_build`. Its queries read its copy and are never
+ * answered live: until a generation is bound they fail 409
+ * `EXTRACT_AWAITING_BUILD`, and a refused one's fail `EXTRACT_REFUSED`.
+ */
+function extractItem(
+   planned: PlannedExtract,
+   verdict: ServeVerdict | undefined,
+   input: MaterializationSummaryInput,
+): MaterializationItem {
+   const name = planned.queryName;
+   const queries =
+      planned.targetKind === "view" && planned.sourceName && planned.viewName
+         ? [`${planned.sourceName} -> ${planned.viewName}`]
+         : [
+              planned.targetKind === "source"
+                 ? (planned.sourceName ?? name)
+                 : name,
+           ];
+   const base = {
+      name,
+      kind: "extract" as const,
+      ...(planned.targetKind === "view" && planned.sourceName
+         ? { source: planned.sourceName }
+         : {}),
+      queries,
+      sourceID: planned.sourceID,
+      modelPath: planned.modelPath,
+      tier: "extract" as const,
+      destination: planned.destination?.name ?? planned.connection,
+      mode: input.mode,
+   };
+   const finding = extractFindingOf(planned);
+   if (finding) {
+      return {
+         ...base,
+         state: "refused",
+         serves: "not_judged",
+         reason: "extract_finding",
+         message: `${finding.code}: ${finding.message}`,
+      };
+   }
+   const failure = input.failures?.[planned.sourceEntityId];
+   const bound = !!input.extracts?.bound.has(
+      extractBoundKey(planned.target, planned.address),
+   );
+   const state: MaterializationItem["state"] = failure
+      ? "failed"
+      : bound
+        ? "bound"
+        : "awaiting_build";
+   return {
+      ...base,
+      sourceEntityId: planned.sourceEntityId,
+      state,
+      // Never `live`: until a generation is bound, its queries fail.
+      serves: !verdict ? "not_judged" : bound ? "serves" : "after_build",
+      ...whyOf(state, verdict, failure),
    };
 }

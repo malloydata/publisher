@@ -30,6 +30,7 @@ import {
    InvalidArgumentError,
    PackageNotFoundError,
    PayloadTooLargeError,
+   QueryTimeoutError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -2228,6 +2229,31 @@ describe("ConnectionController.getConnectionQueryData statement rejection", () =
             {},
          ),
       ).rejects.toBeInstanceOf(InvalidArgumentError);
+   });
+
+   it("answers a statement Postgres cancelled for its statement timeout as a timeout (504)", async () => {
+      const { controller } = buildController(
+         sinon
+            .stub()
+            .rejects(
+               Object.assign(
+                  new Error("canceling statement due to statement timeout"),
+                  { code: "57014" },
+               ),
+            ),
+      );
+      await expect(
+         controller.getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT pg_sleep(60)",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         ),
+      ).rejects.toBeInstanceOf(QueryTimeoutError);
    });
 
    it("answers a table the statement names but Postgres lacks as not found, on this path too", async () => {

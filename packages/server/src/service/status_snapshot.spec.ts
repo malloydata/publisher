@@ -19,6 +19,7 @@ import {
 } from "./versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
+import { pendingDuckDBReleases } from "./duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).
@@ -36,6 +37,13 @@ import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
 
 const GOOD = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
 const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is nope }\n`;
+
+/**
+ * A memory ceiling every DuckDB instance overruns, so each body carries
+ * `duckdbMemoryOvercommit` and the comparison covers it whatever the host's
+ * memory, not only on a runner small enough to overcommit.
+ */
+const REPORT_OVERCOMMIT = { PUBLISHER_MEMORY_MAX_BYTES: String(1024 * 1024) };
 
 let root: string;
 let store: EnvironmentStore | undefined;
@@ -124,18 +132,39 @@ async function environmentOf(name: string): Promise<Environment> {
    return store!.getEnvironment(parseEnvironmentName(name), false);
 }
 
-/** The body without what differs between any two calls (the clock). */
+/**
+ * The body without what differs between any two calls: the clock, and
+ * `duckdbMemoryOvercommit`'s process-wide counts (overcommitInstances).
+ */
 function comparable(body: unknown): unknown {
    const parsed = JSON.parse(JSON.stringify(body)) as {
       timestamp?: number;
       environments: Array<{ name?: string }>;
+      duckdbMemoryOvercommit?: { instances?: number; committedBytes?: number };
    };
    delete parsed.timestamp;
+   if (parsed.duckdbMemoryOvercommit) {
+      delete parsed.duckdbMemoryOvercommit.instances;
+      delete parsed.duckdbMemoryOvercommit.committedBytes;
+   }
    // The old computation pushes environments as their listings settle.
    parsed.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
    );
    return parsed;
+}
+
+/**
+ * `duckdbMemoryOvercommit.instances`. It counts every DuckDB instance open in
+ * the process when the body is built, so an instance another spec opens or
+ * closes between the snapshot's read and the listing's changes it though
+ * neither body is wrong (a macOS gate saw 13 against 11 at boot). What this
+ * store adds to it, its package copies whose sandbox is not yet open, is
+ * compared on its own.
+ */
+function overcommitInstances(body: unknown): number | undefined {
+   return (body as { duckdbMemoryOvercommit?: { instances: number } })
+      .duckdbMemoryOvercommit?.instances;
 }
 
 function misses(): number {
@@ -157,6 +186,26 @@ async function settleLoads(): Promise<void> {
 }
 
 /**
+ * Wait until no DuckDB release is still under way. A load reads its models'
+ * string capabilities without waiting (recordStringCapabilitiesAtLoad), and
+ * a copy released while that statement runs (an unload, a delete, an
+ * environment's delete) keeps its instance open until the statement
+ * returns. `duckdbMemoryOvercommit` counts the open instances when it is
+ * read, so an instance closing between the snapshot's read and the
+ * listing's differs though neither is wrong (a macOS release gate saw 24
+ * against 23 after the environment's delete).
+ */
+async function settleDuckDBReleases(): Promise<void> {
+   const deadline = Date.now() + 30_000;
+   while (pendingDuckDBReleases() > 0) {
+      if (Date.now() > deadline) {
+         throw new Error("DuckDB releases still under way after 30 s");
+      }
+      await new Promise((r) => setTimeout(r, 5));
+   }
+}
+
+/**
  * The snapshot answers what the old computation answers, building nothing.
  * `inFlight`: the step holds a load open on purpose, so none is waited for.
  */
@@ -165,8 +214,11 @@ async function expectSnapshotEqualsFresh(
    inFlight = false,
 ): Promise<void> {
    if (!inFlight) await settleLoads();
+   await settleDuckDBReleases();
    for (const includeLoading of [false, true]) {
       const before = misses();
+      const unopenedAtSnapshot =
+         store!.loadedPackageCopiesWithUnopenedSandbox();
       const snapshot = await store!.getStatus({ includeLoading });
       expect({ step, includeLoading, misses: misses() - before }).toEqual({
          step,
@@ -174,11 +226,27 @@ async function expectSnapshotEqualsFresh(
          misses: 0,
       });
       const fresh = await store!.computeStatusFromListings({ includeLoading });
+      const unopenedAtFresh = store!.loadedPackageCopiesWithUnopenedSandbox();
       expect({ step, includeLoading, body: comparable(snapshot) }).toEqual({
          step,
          includeLoading,
          body: comparable(fresh),
       });
+      expect({ step, includeLoading, unopened: unopenedAtSnapshot }).toEqual({
+         step,
+         includeLoading,
+         unopened: unopenedAtFresh,
+      });
+      for (const instances of [
+         overcommitInstances(snapshot),
+         overcommitInstances(fresh),
+      ]) {
+         // Absent without REPORT_OVERCOMMIT's ceiling; `comparable` keeps
+         // the block's other fields, so both bodies agree on that.
+         if (instances === undefined) continue;
+         // This store's unopened sandboxes, plus the metadata store.
+         expect(instances).toBeGreaterThanOrEqual(unopenedAtFresh + 1);
+      }
    }
 }
 
@@ -223,6 +291,7 @@ for (const inline of ["on", "off"]) {
                // versions.
                PUBLISHER_WATCH: "alpha,beta",
                PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+               ...REPORT_OVERCOMMIT,
             },
          );
          const alpha = await environmentOf("alpha");
@@ -306,6 +375,7 @@ for (const inline of ["on", "off"]) {
          await boot([{ name: "org", packages: ["anchor"] }], {
             PUBLISHER_VERSION_PROMOTION: "explicit",
             PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+            ...REPORT_OVERCOMMIT,
          });
          let org = await environmentOf("org");
          let versions = org.getVersionService() as VersionService<Package>;
@@ -536,7 +606,12 @@ describe("/status snapshot version rows", () => {
    });
 
    it("primes a new environment's version rows without reading any", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {});
+      // REPORT_OVERCOMMIT keeps the overcommit block present in both reads:
+      // without its ceiling, the block's presence turns on the process-wide
+      // DuckDB instance count, which another spec can move between them.
+      await boot([{ name: "org", packages: ["anchor"] }], {
+         ...REPORT_OVERCOMMIT,
+      });
       const repository = (
          store as unknown as {
             storageManager: {
@@ -644,5 +719,17 @@ describe("StatusSnapshot", () => {
          versions: [version("1.0.0")],
       }));
       expect(snapshot.dirtyPackages()).toEqual([]);
+   });
+
+   it("keeps a package dirty when an older read lands after a newer one failed", async () => {
+      const snapshot = new StatusSnapshot("env");
+      const slow = gate<StatusVersionRecords>();
+      const older = snapshot.refreshVersionRecords("p", () => slow.promise);
+      await snapshot.refreshVersionRecords("p", async () => {
+         throw new Error("busy");
+      });
+      slow.open({ latest: null, versions: [version("1.0.0")] });
+      expect(await older).toBe(true);
+      expect(snapshot.dirtyPackages()).toEqual(["p"]);
    });
 });

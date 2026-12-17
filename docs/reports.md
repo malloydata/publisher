@@ -802,7 +802,10 @@ query has one `timezone:`.
 Malloy's result metadata is wrong in three of those places as of Malloy 0.0.438: a pipeline's root reads
 as drillable, a dimension declared in a joined source carries code that reads the root source's fields, and
 an unnamed truncation in a view loses its truncation. Publisher's server corrects all three before it sends
-a result, so a client reading the metadata gets the right rows or none. It then adds a
+a result, so a client reading the metadata gets the right rows or none. A computed dimension of the
+query's own source is written by its back-quoted name, never its definition, so no reader is sent how
+it is computed (a `private:` column included); a view's own field that reads a `private:` or `internal:`
+field carries no code and offers no rows. It then adds a
 `#(malloy) drill_metadata_corrected` tag to the result's root, and the SDK offers rows only on a result
 that carries it. Against a Publisher older than the correction, the SDK offers no rows rather than wrong
 ones.
@@ -1117,7 +1120,7 @@ down; so does a resize. Nothing is pulled up to fill a gap until you ask: **Arra
 holds **Pack tiles upward**, which slides every tile up into the space above it, and **Let tiles flow**,
 which clears every tile's place and keeps its size. While a tile of a placed report is selected, the
 rows and columns show faintly behind the tiles, so empty space reads as somewhere to put one; with
-Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. The
+Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. On a grid report whose tiles flow (no `row`/`col`), Option/Alt with Left or Up moves the selected tile one place earlier and Right or Down one place later, keeping the rows' shape, as a drag does. The
 fewest rows offered are 3 for a chart (it needs room to draw its plot), 2 for value cards or a table, and 1
 for a text tile; which a query tile is comes from what it draws. A row of
 value cards in a tile set shorter than it needs is drawn compact (smaller figures, tighter cards, more

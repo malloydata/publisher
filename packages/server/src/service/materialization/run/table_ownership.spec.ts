@@ -15,7 +15,7 @@ import {
    packageTableSuffix,
    versionedTableName,
    versionTableSuffix,
-} from "../../versions/materialization_scope";
+} from "../../../test_helpers/legacy_table_names";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import {
    databaseTableSite,
@@ -414,7 +414,6 @@ describe("whose name a table is", () => {
          { physicalTableName: "s.named_t" },
          { connectionName: "wh2" },
          { storageDestinationName: "lake" },
-         { error: "boom" },
       ]) {
          expect(packageRecordsName([run(entry)], target)).toBe(false);
       }

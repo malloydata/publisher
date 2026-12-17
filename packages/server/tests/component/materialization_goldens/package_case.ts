@@ -128,7 +128,10 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             const pkg = loader.pkg;
             normalizer.addRoot(pkg.getPackagePath(), "<pkg>");
             const loadWarnings = pkg.getPackageMetadata().warnings ?? [];
-            const wirePlan = pkg.getBuildPlan();
+            // The one plan, every kind's entries (a content address that
+            // moved in it fails these goldens), less its `indexes`, which
+            // index_upstreams.golden.json pins.
+            const { indexes: _indexes, ...wirePlan } = pkg.getBuildPlan();
 
             // The plan again, on this thread, for the internals and the generated text.
             let compiled:
@@ -147,7 +150,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             learnAddresses(normalizer, addresses);
 
             plan = {
-               wirePlan: wirePlan && {
+               wirePlan: {
                   ...wirePlan,
                   sources: Object.fromEntries(
                      Object.entries(wirePlan.sources).map(([id, s]) => [

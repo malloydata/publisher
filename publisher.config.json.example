@@ -1,10 +1,12 @@
 {
   "frozenConfig": false,
-  "servingApiEnabled": true,
+  "role": "serve",
   "adminApiEnabled": true,
   "port": null,
   "host": null,
   "rateLimit": 0,
+  "refuseOnDrift": true,
+  "strictPublish": true,
   "contractLargeColumns": 5000,
   "contractLocationRoots": [],
   "frameAncestors": "'self'",
@@ -12,6 +14,9 @@
   "versionPromotion": "on-publish",
   "packageInlineFields": "off",
   "modelPage": "explorer",
+  "rest": {
+    "includeHiddenFilesAndSources": false
+  },
   "theme": null,
   "environments": null,
   "mcp": {
@@ -37,19 +42,18 @@
       "keyId": null,
       "secret": null,
       "region": null,
-      "endpoint": null
+      "endpoint": null,
+      "accountName": null
     }
   },
   "query": {
     "maxRows": 100000,
     "maxResponseBytes": 50000000,
     "defaultRowLimit": 1000,
-    "timeoutMs": 300000,
+    "timeoutMs": null,
+    "maxTimeoutMs": null,
     "maxConcurrent": 32,
     "metadataEnabled": false
-  },
-  "postgres": {
-    "poolMax": 5
   },
   "memory": {
     "maxBytes": 0,
@@ -62,12 +66,29 @@
   },
   "packageLoad": {
     "workers": 1,
-    "jobTimeoutMs": 120000,
+    "jobTimeoutMs": null,
+    "timeoutMs": null,
     "schemaCacheBytes": 16777216
+  },
+  "sessions": {
+    "perDatabase": 5,
+    "total": 64,
+    "waitMs": 10000,
+    "queueMax": 100,
+    "idleMs": 10000,
+    "maxLifetimeMs": 1800000,
+    "loginsPerSecond": 5,
+    "loginBurst": 5,
+    "statementsPerDatabase": null,
+    "breaker": true,
+    "queryStatementTimeoutMs": null,
+    "buildStatementTimeoutMs": 3600000,
+    "metadataStatementTimeoutMs": 30000
   },
   "duckdb": {
     "extensionFetchPolicy": "on-demand",
     "memoryLimit": null,
+    "memoryBudgetInstances": 8,
     "threads": null,
     "sessionsPerDestination": null,
     "destinationMemoryLimit": null,
@@ -83,7 +104,9 @@
     "targetFileSizeBytes": null
   },
   "store": {
-    "onUnusable": "refuse"
+    "onUnusable": "refuse",
+    "backend": "duckdb",
+    "postgresUrl": null
   },
   "materialization": {
     "schedulerEnabled": false,
@@ -93,7 +116,8 @@
     "proxyConnections": false,
     "duckdbSetupSql": false,
     "unverifiedSshHostKey": false,
-    "s3CredentialChain": "any"
+    "s3CredentialChain": "any",
+    "azureCredentialChain": "any"
   },
   "authorize": {
     "bypassSecret": null,
@@ -127,6 +151,7 @@
       "location": null,
       "queryPrefix": null,
       "documentPrefix": null,
+      "timeoutMs": null,
       "apiKey": null,
       "model": null,
       "baseUrl": null,

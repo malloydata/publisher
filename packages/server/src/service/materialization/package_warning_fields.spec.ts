@@ -10,6 +10,7 @@ import { describe, expect, it } from "bun:test";
 import {
    asOfBuildWarnings,
    dataInliningWarnings,
+   incrementalCheckStates,
    PERSIST_READS_CURRENT_TIME_CODE,
    verdictWarnings,
 } from "./package_warnings";
@@ -115,5 +116,49 @@ describe("ducklake-data-inlining-on", () => {
    it("warns nothing where no catalog was found recording a limit above 0", () => {
       expect(dataInliningWarnings(plan, () => undefined)).toEqual([]);
       expect(dataInliningWarnings(null, () => 10)).toEqual([]);
+   });
+});
+
+describe("the incremental checks a package warns of", () => {
+   const notUnique = { check: "merge_key", outcome: "not_unique" } as const;
+   const failed = (check: "merge_key" | "delta_types") =>
+      ({ check, outcome: "failed", errorCode: "E1" }) as const;
+
+   it("takes a repeated key from the bound manifest, never from this server's memory", () => {
+      // Bound by any replica: warned of, whatever this server ran.
+      expect(incrementalCheckStates(new Map(), new Map([["a", {}]]))).toEqual(
+         new Map([["a", { merge_key: notUnique }]]),
+      );
+      // Only in memory (a run whose manifest is not bound here): left to
+      // the manifest, which clears it once a later check passes.
+      expect(
+         incrementalCheckStates(
+            new Map([["a", { merge_key: notUnique }]]),
+            new Map(),
+         ),
+      ).toEqual(new Map());
+   });
+
+   it("keeps a check that could not run from memory, a bound repeat standing over a merge-key one", () => {
+      expect(
+         incrementalCheckStates(
+            new Map([
+               ["a", { merge_key: failed("merge_key") }],
+               ["b", { delta_types: failed("delta_types") }],
+            ]),
+            new Map([["b", {}]]),
+         ),
+      ).toEqual(
+         new Map([
+            ["a", { merge_key: failed("merge_key") }],
+            ["b", { delta_types: failed("delta_types"), merge_key: notUnique }],
+         ]),
+      );
+      expect(
+         incrementalCheckStates(
+            new Map([["a", { merge_key: failed("merge_key") }]]),
+            new Map([["a", {}]]),
+         ),
+      ).toEqual(new Map([["a", { merge_key: notUnique }]]));
    });
 });

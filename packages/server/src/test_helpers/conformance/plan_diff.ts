@@ -32,7 +32,8 @@
 
 import { createHash } from "crypto";
 import {
-   narrowestFreshness,
+   freshnessWindowSeconds,
+   refusesPastBound,
    type DeclaredFreshness,
 } from "../../service/materialization/domain/freshness";
 import type {
@@ -340,6 +341,43 @@ function foldedWithE1(
       b.freshness,
       ...all.map((other) => base.sources[other]?.freshness),
    ] as (DeclaredFreshness | null | undefined)[]);
+}
+
+/**
+ * The fold a planner before freshness v1 applied to the sources sharing one
+ * table: the narrowest window, and `refuse` when any refuses, else `live`
+ * when any declares a fallback. Kept here so a diff against such a
+ * baseline still explains the difference; the planner folds nothing now.
+ */
+function narrowestFreshness(
+   declarations: readonly (DeclaredFreshness | null | undefined)[],
+): DeclaredFreshness | null {
+   let window: string | undefined;
+   for (const d of declarations) {
+      if (d?.window === undefined) continue;
+      const seconds = freshnessWindowSeconds(d.window);
+      const at =
+         window === undefined ? undefined : freshnessWindowSeconds(window);
+      if (
+         window === undefined ||
+         (seconds !== undefined && (at === undefined || seconds < at))
+      ) {
+         window = d.window;
+      }
+   }
+   const fallbacks = declarations.flatMap((d) =>
+      d?.fallback === undefined ? [] : [d.fallback],
+   );
+   const fallback = fallbacks.some((f) => refusesPastBound(f))
+      ? "refuse"
+      : fallbacks.length > 0
+        ? "live"
+        : undefined;
+   if (window === undefined && fallback === undefined) return null;
+   return {
+      ...(window !== undefined ? { window } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
+   };
 }
 
 /** Whether `c`'s freshness is `b`'s folded with the E1 sources at its address. */
@@ -1334,7 +1372,8 @@ function durationSeconds(text: unknown): number | undefined {
 /**
  * Whether a freshness moved looser: a window that grew or was dropped (or
  * cannot be compared), or a fallback that serves staler answers
- * (`live` never serves stale rows; `stale_ok` does).
+ * (`refuse` answers nothing past its bound, `live` answers from the
+ * origin, and the retired `stale_ok` served stale rows).
  */
 function freshnessLoosened(before: unknown, after: unknown): boolean {
    const b = (before ?? {}) as { window?: string; fallback?: string };
@@ -1345,7 +1384,13 @@ function freshnessLoosened(before: unknown, after: unknown): boolean {
       if (was === undefined || now === undefined || now > was) return true;
    }
    const rank = (f: string | undefined) =>
-      f === undefined ? undefined : f === "stale_ok" ? 0 : 1;
+      f === undefined
+         ? undefined
+         : f === "stale_ok"
+           ? 0
+           : f === "refuse"
+             ? 2
+             : 1;
    if (b.fallback !== undefined && a.fallback === undefined) return true;
    if (a.fallback !== undefined) {
       const was = rank(b.fallback);

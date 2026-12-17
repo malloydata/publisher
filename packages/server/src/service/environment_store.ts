@@ -1,8 +1,24 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { observeRefusedHandles } from "./inputs/inputs_metrics";
+import {
+   configuredOnThisBoot,
+   findRowlessPackageFolders,
+   looksReset,
+   lostRowFolders,
+   rowsMissingMessage,
+   STORE_ROWS_MISSING_CODE,
+   STORE_ROWS_MISSING_LOAD_CODE,
+   type RowlessPackageFolder,
+} from "./store_rows_missing";
 import type { VersionContractStore } from "../storage/DatabaseInterface";
-import { codesOfLines } from "./annotation_reader";
+import {
+   enterLoadPhase,
+   packageLoadSignal,
+   throwIfLoadAborted,
+} from "./package_load_deadline";
+import { codesOfLines, joinLoadMessages } from "./annotation_reader";
 import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
@@ -14,6 +30,7 @@ import {
    getProcessedPublisherConfig,
    getPublisherConfigDir,
    getModelPageMode,
+   isRestIncludeHiddenFilesAndSources,
    getUnresolvedPublisherConfigPath,
    getVersionPromotionMode,
    isMcpIncludeHiddenFilesAndSources,
@@ -36,6 +53,7 @@ import {
    PackageNotFoundError,
    PublisherConfigError,
    withFilesystemPath,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -45,14 +63,18 @@ import {
    assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
+   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
-   type ConnectionRecord,
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
-import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   isRemoteCatalogFailure,
+   StorageConfig,
+   StorageManager,
+} from "../storage/StorageManager";
 import {
    countRecreation,
    hasInterruptedSetAside,
@@ -86,6 +108,7 @@ import {
    Environment,
    STAGING_DIR_NAME,
    type PackageListingOptions,
+   type EnvironmentUpdate,
 } from "./environment";
 import {
    builtinDirectoryOwner,
@@ -111,6 +134,11 @@ import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
 import { destinationSessionsReady } from "./destination_sessions";
+import {
+   duckDBMemoryOvercommit,
+   warnIfDuckDBMemoryOvercommitted,
+} from "./duckdb_memory_budget";
+import type { UnloadCandidate } from "./duckdb_memory_release";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -131,6 +159,7 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -222,11 +251,13 @@ export function unrecoverableEntries(
  *   carries `transient`, `attempts` and `lastError`.
  * - A package that serves, but not from the current state (`stale: true`):
  *   its latest reload failed to compile, or a recompile kept a file's last
- *   good model; a version's rebind or a manifest bind a transient error
- *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
- *   its stored tables serve over an upstream a transient error left unread
- *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
- *   per package: its messages joined, `transient` when any part is.
+ *   good model; or a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
+ *   entry per package, and one per version (with its `versionId`): its
+ *   messages joined, `transient` when any part is.
+ * - A version whose rebind or bind failed that way and whose copy has since
+ *   gone: an entry with its `versionId` and no `stale`, until the version
+ *   loads or binds again.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -236,7 +267,6 @@ export function packageLoadProblems(
       | "getFailedExtractFindings"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
-      | "getKeptUnreadUpstreams"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -261,32 +291,43 @@ export function packageLoadProblems(
          ...(load ? transientFields(load.failure) : {}),
       });
    }
-   // Serving, but not from the current state: one entry per package.
+   // Serving, but not from the current state: one entry per package, and
+   // one per version; and a version that stopped serving after its rebind
+   // or bind failed, one entry without `stale`.
    const serving = new Map<string, LoadError>();
-   const add = (packageName: string, part: LoadError) => {
-      const entry = serving.get(packageName);
+   const add = (
+      packageName: string,
+      part: LoadError,
+      versionId?: string,
+      stale = true,
+   ) => {
+      const key = JSON.stringify([packageName, versionId ?? null, stale]);
+      const entry = serving.get(key);
       if (!entry) {
-         serving.set(packageName, {
+         serving.set(key, {
             environment: environmentName,
             package: packageName,
-            stale: true,
+            ...(versionId !== undefined ? { versionId } : {}),
+            ...(stale ? { stale: true } : {}),
+            // A part's own coded lines, though it is the entry's only part.
+            ...codesField(part.message ?? ""),
             ...part,
          });
          return;
       }
-      entry.message = [entry.message, part.message]
-         .filter((m) => m !== undefined && m !== "")
-         .join(" ");
+      entry.message = joinLoadMessages(
+         [entry.message, part.message].filter(
+            (m): m is string => m !== undefined,
+         ),
+      );
+      // Every part's codes, wherever its coded line landed.
+      const codes = codesField(entry.message).codes;
+      if (codes) entry.codes = codes;
       if (part.transient) {
          entry.transient = true;
          entry.lastError = part.lastError ?? entry.lastError;
          if (part.attempts !== undefined) {
             entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
-         }
-         if (part.sources !== undefined) {
-            entry.sources = [
-               ...new Set([...(entry.sources ?? []), ...part.sources]),
-            ].sort();
          }
       }
       entry.failedAt ??= part.failedAt;
@@ -305,92 +346,56 @@ export function packageLoadProblems(
       });
    }
    for (const t of transient) {
-      if (!t.serving) continue;
+      if (t.work === "load") continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
-      const message =
+      // Only the last failure is kept, so only it is described: the attempts
+      // before it may have failed another way. A recompile that ran out of
+      // time is said as such, not as a database's error.
+      const last =
+         t.failure.lastErrorObject instanceof PackageLoadTimeoutError
+            ? "its last attempt's recompile ran out of time"
+            : "its last attempt failed on a transient database error";
+      const expired = `the retry window expired (${tried}) and ${last}`;
+      const failed =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
-      add(t.packageName, {
-         message,
-         failedAt: t.failure.failedAt,
-         ...transientFields(t.failure),
-      });
-   }
-   for (const kept of environment.getKeptUnreadUpstreams()) {
-      add(kept.packageName, {
-         message:
-            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
-            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
-            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
-            `unchecked against the warehouse, until a read succeeds.`,
-         failedAt: kept.since,
-         transient: true,
-         sources: kept.sources,
-         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
-      });
+            ? `Version ${t.versionId} could not be rebound from the store`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}`;
+      const outcome = !t.serving
+         ? "and the version has since stopped serving; it is listed until it loads or binds again"
+         : t.work === "rebind"
+           ? "so it keeps serving the binding it had"
+           : "so it serves as it did before the bind (bind_failed)";
+      const message = `${failed}: ${expired}, ${outcome}. Last error: ${t.failure.lastError}`;
+      // A version no longer serving is not stale: it does not serve at all.
+      add(
+         t.packageName,
+         {
+            message,
+            ...(t.serving ? { failedAt: t.failure.failedAt } : {}),
+            ...transientFields(t.failure),
+         },
+         t.versionId,
+         t.serving,
+      );
    }
    loadErrors.push(...serving.values());
    return loadErrors;
 }
 
-/**
- * The connection rows one sync could not bring in line with memory. Each was
- * logged where it failed; this is what the caller surfaces afterwards.
- */
-interface ConnectionSaveFailures {
-   /** Connections whose row could not be written: lost on a restart. */
-   unsaved: string[];
-   /** Removed connections whose row could not be deleted: back on a restart. */
-   unremoved: string[];
-   /** The stored rows could not be listed, so none were pruned. */
-   unlisted: boolean;
-}
-
-function hasConnectionSaveFailures(failures: ConnectionSaveFailures): boolean {
-   return (
-      failures.unsaved.length > 0 ||
-      failures.unremoved.length > 0 ||
-      failures.unlisted
-   );
-}
-
-/**
- * The answer to a sync whose connection rows did not all save. Composed here,
- * from connection names only: the storage error itself is logged, not sent.
- */
-function connectionSaveError(
-   environmentName: string,
-   failures: ConnectionSaveFailures,
-): ConnectionSaveError {
-   const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
-   const problems: string[] = [];
-   if (failures.unsaved.length > 0) {
-      problems.push(
-         `could not save connection(s) ${quote(failures.unsaved)}, which serve now but will be missing after a restart`,
-      );
-   }
-   if (failures.unremoved.length > 0) {
-      problems.push(
-         `could not delete removed connection(s) ${quote(failures.unremoved)}, which will return after a restart`,
-      );
-   }
-   if (failures.unlisted) {
-      problems.push(
-         "could not read its stored connections, so any connection this change removed will return after a restart",
-      );
-   }
-   return new ConnectionSaveError(
-      `Environment "${environmentName}" was updated, but the server ${problems.join("; and ")}. Retry the change to save them.`,
-      [...failures.unsaved, ...failures.unremoved],
-   );
+/** A connection or destination list entry as its row stores it. */
+function namedSettingsOf(list: ApiConnection[]) {
+   return list.map((entry) => ({
+      name: entry.name as string,
+      type: entry.type as string,
+      config: entry as Record<string, unknown>,
+   }));
 }
 
 /**
  * What triggered an environment's sync to the database: a `request` that
  * changed it (create, PATCH), the `boot` load, or a read that loaded it
  * (`load`) or reloaded it (`reload`) from config. Only a `request` fails when
- * a connection row does not save (see addEnvironmentToDatabase).
+ * a connection row does not save (see writeEnvironmentRows).
  */
 type EnvironmentSyncPath = "request" | "boot" | "load" | "reload";
 
@@ -490,10 +495,14 @@ export function formatReadinessLine(counts: {
 }): string {
    const host = displayHost(settings.get("host"));
    const port = settings.get("port");
-   const mcpPort = settings.get("mcp.port");
+   // A build process binds no MCP server, so it names none.
+   const mcp =
+      settings.get("role") === "build"
+         ? ""
+         : `mcp=http://${host}:${settings.get("mcp.port")} `;
    return (
       `PUBLISHER_READY url=http://${host}:${port} ` +
-      `mcp=http://${host}:${mcpPort} ` +
+      mcp +
       `environments=${counts.environments} packages=${counts.packages} ` +
       `load_errors=${counts.loadErrors}`
    );
@@ -525,6 +534,17 @@ interface EnvironmentHooks {
            packageName: string,
            versionId: string,
         ) => void)
+      | null;
+   /**
+    * An unarchive is about to put a version back in service. Takes the
+    * Environment itself, as {@link owedReclaim} does.
+    */
+   versionUnarchived:
+      | ((
+           environment: Environment,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
       | null;
    /**
     * Takes the Environment itself: a configured package publishes while the
@@ -594,6 +614,11 @@ const ATTACH_HOOK: {
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
       ),
+   versionUnarchived: (env, hook) =>
+      env.setVersionUnarchivedHook(
+         hook &&
+            ((packageName, versionId) => hook(env, packageName, versionId)),
+      ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
          hook &&
@@ -608,11 +633,12 @@ const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
+   "versionUnarchived",
    "owedReclaim",
 ] as const;
 
 /**
- * Seams for tests: replace the metadata store, or the git, GCS or S3 client
+ * Seams for tests: replace the metadata store, or the git, GCS, S3 or Azure client
  * the package sources use.
  */
 export interface EnvironmentStoreDeps extends PackageSourceClients {
@@ -622,6 +648,24 @@ export interface EnvironmentStoreDeps extends PackageSourceClients {
     * warehouse, so no version it loads captures an inferred contract.
     */
    captureContracts?: boolean;
+}
+
+/**
+ * The Postgres URL the store opens, or undefined for publisher.db: only with
+ * store.backend=postgres, so a URL set alone never moves the records (a set
+ * URL under duckdb is ignored, with a warning). Startup refuses postgres
+ * without a URL (settings/combinations.ts).
+ */
+function storePostgresUrl(): string | undefined {
+   const url = settings.get("store.postgresUrl") || undefined;
+   if (settings.get("store.backend") === "postgres") return url;
+   if (url) {
+      logger.warn(
+         "store.postgresUrl is set but store.backend is duckdb: the store stays in publisher.db. Set store.backend=postgres to use the Postgres database.",
+         { code: "store_postgres_url_ignored" },
+      );
+   }
+   return undefined;
 }
 
 export class EnvironmentStore
@@ -663,13 +707,29 @@ export class EnvironmentStore
     * this `/status` reads as still starting. Reported as `initError`.
     */
    private initError: string | null = null;
+   /**
+    * Package folders under `publisher_data/` that the store has no row for,
+    * found at boot when the store looks reset (a lost or torn WAL, #2345).
+    * Each is a `/status` `loadErrors` entry until its package is registered
+    * again. The crash cleanup keeps such folders while this is non-empty.
+    */
+   private storeRowsMissing: RowlessPackageFolder[] = [];
 
    /**
     * The store this boot could not use and did not recreate, when that is
     * why initialization failed.
     */
    public storeUnusable: StoreUnusableError | undefined;
+   /**
+    * One mutex per environment while any caller holds or waits on it, keyed
+    * by the folded name (lockKeyOf): environment names are unique without
+    * regard to case, so `Sales` and `sales` queue on one mutex. Every load,
+    * reload, create, update and delete of the environment takes it (see
+    * {@link withEnvironmentLock}), so none of them interleaves with another.
+    */
    private environmentMutexes = new Map<string, Mutex>();
+   /** The reload of each name in flight, which a concurrent reload shares. */
+   private environmentReloads = new Map<string, Promise<Environment>>();
    /**
     * Read in the constructor, not after storage opens: write paths check it
     * before they wait for initialization, so a write during a slow first
@@ -687,7 +747,7 @@ export class EnvironmentStore
    private started = false;
    private isInitialized: boolean = false;
    public storageManager: StorageManager;
-   /** Brings a package location (git, GCS, S3, local, zip) to disk. */
+   /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
    private hooks: EnvironmentHooks = {
@@ -695,6 +755,7 @@ export class EnvironmentStore
       packageRetiring: null,
       versionArchived: null,
       versionDeleted: null,
+      versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
       environmentDeleted: null,
@@ -715,6 +776,14 @@ export class EnvironmentStore
    constructor(serverRootPath: string, deps: EnvironmentStoreDeps = {}) {
       this.serverRootPath = serverRootPath;
       this.captureContracts = deps.captureContracts !== false;
+      // The inputs bound to the refusal provider, read per scrape.
+      observeRefusedHandles(() => {
+         let n = 0;
+         for (const environment of this.environments.values()) {
+            n += environment.refusedInputCount();
+         }
+         return n;
+      });
       this.packageSources = new PackageSources(deps, (location) =>
          this.resolveLocalPath(location),
       );
@@ -731,6 +800,7 @@ export class EnvironmentStore
          duckdb: {
             path: path.join(serverRootPath, "publisher.db"),
          },
+         postgresUrl: storePostgresUrl(),
       };
       this.storageManager =
          deps.storageManager ?? new StorageManager(storageConfig);
@@ -856,6 +926,17 @@ export class EnvironmentStore
       | null = null;
 
    /**
+    * Attach (or detach with `null`) the callback an unarchive runs before it
+    * puts a version back in service, which re-checks the storage-destination
+    * tables its kept runs name.
+    */
+   public setVersionUnarchivedHook(
+      hook: EnvironmentHooks["versionUnarchived"],
+   ): void {
+      this.setHook("versionUnarchived", hook);
+   }
+
+   /**
     * Attach (or detach with `null`) the callback a publish runs before it
     * creates a version's row, which reclaims what a deleted version of the
     * same id still owes.
@@ -894,6 +975,14 @@ export class EnvironmentStore
       for (const env of this.environments.values()) {
          this.attachHooks(env, [name]);
       }
+   }
+
+   /** The package hooks, and the row a request's package change writes. */
+   private attachPackageHooks(env: Environment): void {
+      this.attachHooks(env, PACKAGE_HOOKS);
+      env.setPackageRowHook((packageName) =>
+         this.addPackageToDatabase(env.getEnvironmentName(), packageName),
+      );
    }
 
    private attachHooks(
@@ -948,7 +1037,7 @@ export class EnvironmentStore
     * Publish each configured package as the version its publisher.json
     * declares (see addConfiguredEnvironment). A local location (a directory
     * or a .zip) is published straight from where it is, so it is copied
-    * once. The remote ones (GitHub, gs://, s3://) are mounted first, by the
+    * once. The remote ones (GitHub, gs://, s3://, Azure) are mounted first, by the
     * loop an unversioned environment mounts its packages with
     * (loadEnvironmentIntoDisk), into a folder under the environment's
     * `.staging`: a location holding several packages is downloaded once, with
@@ -1190,6 +1279,59 @@ export class EnvironmentStore
    }
 
    /**
+    * The row with the path this server root holds it at. A row stores the
+    * absolute path its environment was created at, so after the whole server
+    * root moves (a volume reattached at another mount point) that path is
+    * gone while `<root>/publisher_data/<name>` holds the environment (#2222).
+    * Then the derived path is served and written back to the row, as a
+    * configured environment's is; a write that fails is logged and the
+    * derived path still served. A row whose stored path exists, or whose
+    * derived one does not, is returned as it is.
+    */
+   private async environmentRowAtThisRoot(
+      dbEnvironment: DbEnvironment,
+      repository: ResourceRepository,
+   ): Promise<DbEnvironment> {
+      const exists = (p: string) =>
+         fs.promises
+            .access(p)
+            .then(() => true)
+            .catch(() => false);
+      if (await exists(dbEnvironment.path)) return dbEnvironment;
+      let derived: string;
+      try {
+         derived = safeJoinUnderRoot(
+            this.serverRootPath,
+            PUBLISHER_DATA_DIR,
+            dbEnvironment.name,
+         );
+      } catch {
+         return dbEnvironment;
+      }
+      if (
+         path.resolve(derived) === path.resolve(dbEnvironment.path) ||
+         !(await exists(derived))
+      ) {
+         return dbEnvironment;
+      }
+      logger.info(
+         `Environment "${dbEnvironment.name}" is not at its stored path; serving it from this server root`,
+         { storedPath: dbEnvironment.path, path: derived },
+      );
+      try {
+         await repository.updateEnvironment(dbEnvironment.id, {
+            path: derived,
+         });
+      } catch (error) {
+         logger.warn(
+            `Could not record environment "${dbEnvironment.name}"'s path at this server root`,
+            { code: errorCodeOf(error) },
+         );
+      }
+      return { ...dbEnvironment, path: derived };
+   }
+
+   /**
     * Rebuild one environment the database holds: its connections,
     * destinations and seeded package statuses, or, when its directory has
     * gone, re-add it from the config. A failure is recorded and the
@@ -1312,7 +1454,7 @@ export class EnvironmentStore
             environmentInstance.markStorageDestinationsUnknown();
          }
          environmentInstance.setMemoryGovernor(this.memoryGovernor);
-         this.attachHooks(environmentInstance, PACKAGE_HOOKS);
+         this.attachPackageHooks(environmentInstance);
          // Its version rules, with the storage-binding resolver every package
          // here restores its serve bindings through.
          await this.bindVersionRegistry(environmentInstance, dbEnvironment.id);
@@ -1376,6 +1518,25 @@ export class EnvironmentStore
             "operator",
          );
          const mode = settings.get("store.onUnusable");
+         if (isRemoteCatalogFailure(error)) {
+            // The Postgres catalog refused: setting publisher.db and the
+            // package copies aside would move healthy local files and leave
+            // the catalog as it is.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+            );
+         }
+         if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
+            // A set-aside moves the package copies with publisher.db, and a
+            // Postgres catalog's records still name them.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
+            );
+         }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
             throw new StoreUnusableError(
                reason,
@@ -1440,7 +1601,13 @@ export class EnvironmentStore
 
          let existingEnvironments: DbEnvironment[] = [];
          if (!reInit) {
-            existingEnvironments = await repository.listEnvironments();
+            // Each at the path this server root holds it at, before anything
+            // reads the path (the built-in check below included).
+            existingEnvironments = await Promise.all(
+               (await repository.listEnvironments()).map((row) =>
+                  this.environmentRowAtThisRoot(row, repository),
+               ),
+            );
          }
          // The rows the built-in logs environment wrote are the server's,
          // not the operator's: a database holding only those is empty, so
@@ -1455,6 +1622,18 @@ export class EnvironmentStore
             (builtin ? builtinRows : operatorRows).push(row);
          }
          declaredEnvironments += operatorRows.length;
+         if (!reInit) {
+            // Before any restore runs the crash cleanup, which would remove
+            // the very folders a lost WAL left without rows.
+            await this.checkStoreRowsMissing(
+               existingEnvironments,
+               configuredOnThisBoot(
+                  environmentManifest.environments,
+                  operatorRows.length > 0,
+                  operatorRows.map((row) => row.name),
+               ),
+            );
+         }
 
          if (operatorRows.length > 0) {
             await Promise.all(
@@ -1501,6 +1680,11 @@ export class EnvironmentStore
          // Every environment's destinations are registered now: one check
          // of their sessions against the native pool, not one per load.
          destinationSessionsReady();
+         // Every configured package is loaded now: one sum of the DuckDB
+         // instances' memory caps against the ceiling.
+         warnIfDuckDBMemoryOvercommitted(
+            this.loadedPackageCopiesWithUnopenedSandbox(),
+         );
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -1699,6 +1883,81 @@ export class EnvironmentStore
    }
 
    /**
+    * Look for package folders the store has no row for (#2345), and when
+    * they say the store lost rows, keep them and say so: an error-level log
+    * line coded {@link STORE_ROWS_MISSING_CODE}, a `/status` `loadErrors`
+    * entry for each, counted in PUBLISHER_READY. Refuses nothing. Only for
+    * a catalog in publisher.db, whose WAL is what can be lost. A failed scan
+    * is logged and the boot goes on as before. `configured` is what this
+    * boot registers from the config ({@link configuredOnThisBoot}).
+    */
+   private async checkStoreRowsMissing(
+      existingEnvironments: DbEnvironment[],
+      configured: Map<string, Set<string>>,
+   ): Promise<void> {
+      if (!this.storageManager.catalogIsEmbedded()) return;
+      try {
+         const repository = this.storageManager.getRepository();
+         const stored = new Map<string, Set<string>>();
+         for (const row of existingEnvironments) {
+            const packages = await repository.listPackages(row.id);
+            stored.set(row.name, new Set(packages.map((p) => p.name)));
+         }
+         const found = await findRowlessPackageFolders(
+            this.serverRootPath,
+            stored,
+            configured,
+         );
+         const previous = this.storageManager.previousCloseState();
+         if (!looksReset(found, previous)) return;
+         this.storeRowsMissing = lostRowFolders(found);
+         logger.error(
+            "publisher.db has no rows for package folders under publisher_data/: the store lost commits its write-ahead log held (publisher.db.wal missing or torn). The server serves what the store holds; the folders are kept. Restore publisher.db with its .wal, or publish the packages again.",
+            {
+               code: STORE_ROWS_MISSING_CODE,
+               previousClose: previous,
+               storedEnvironments: existingEnvironments.length,
+               packages: this.storeRowsMissing.map(
+                  (f) => `${f.environment}/${f.package}`,
+               ),
+            },
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not check publisher_data/ against the store's rows",
+            { code: errorCodeOf(error) },
+         );
+      }
+   }
+
+   /**
+    * Retire the {@link storeRowsMissing} records whose package loaded and
+    * serves again: its recovery succeeded, so a later delete of the package or
+    * its environment does not bring the record back. A record not recovered
+    * stays, and so does one whose package is only registered or mid-load: a
+    * read can begin loading the folder and then fail, which recovers nothing.
+    */
+   private retireRecoveredRowsMissing(): void {
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) =>
+            !this.environments
+               .get(folder.environment)
+               ?.isPackageServing(folder.package),
+      );
+   }
+
+   /** The `/status` entries for {@link storeRowsMissing}: each until its package serves again. */
+   private storeRowsMissingEntries(): LoadError[] {
+      this.retireRecoveredRowsMissing();
+      return this.storeRowsMissing.map((folder) => ({
+         environment: folder.environment,
+         package: folder.package,
+         message: rowsMissingMessage(folder),
+         codes: [STORE_ROWS_MISSING_LOAD_CODE],
+      }));
+   }
+
+   /**
     * Printed exactly once, right after markReady(), so it fires at the same
     * moment as every other readiness signal and never for a failed boot.
     */
@@ -1707,7 +1966,8 @@ export class EnvironmentStore
       // PUBLISHER_CHECK_OK / PUBLISHER_CHECK_FAILED line takes this one's place.
       if (settings.get("check")) return;
       let packages = 0;
-      let loadErrors = this.failedEnvironments.size;
+      let loadErrors =
+         this.failedEnvironments.size + this.storeRowsMissingEntries().length;
       for (const environment of this.environments.values()) {
          packages += environment.getServingPackageCount();
          loadErrors += environment.getFailedPackages().size;
@@ -1774,21 +2034,26 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         // The package row and retrieval's rows for it go in one commit.
-         purgeWithPackageRow: async (packageName, tx) => {
-            const hook = this.hooks.packageDeleted;
-            if (!hook) return;
-            try {
-               await hook(environmentName, packageName, tx);
-            } catch (error) {
-               this.reportPurgeFailure(
-                  "package",
-                  { environmentName, packageName },
-                  error,
-               );
-               throw error;
-            }
-         },
+         // The package row and retrieval's rows for it go in one commit,
+         // when both are in publisher.db. On a Postgres catalog this is not
+         // offered, so the purge is never attempted on the catalog's
+         // transaction and packageRemoved cleans publisher.db after.
+         purgeWithPackageRow: !this.storageManager.catalogIsEmbedded()
+            ? undefined
+            : async (packageName, tx) => {
+                 const hook = this.hooks.packageDeleted;
+                 if (!hook) return;
+                 try {
+                    await hook(environmentName, packageName, tx);
+                 } catch (error) {
+                    this.reportPurgeFailure(
+                       "package",
+                       { environmentName, packageName },
+                       error,
+                    );
+                    throw error;
+                 }
+              },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
             // never attempted), not after one that failed and was counted.
@@ -1829,6 +2094,14 @@ export class EnvironmentStore
          await new VersionStore(environment.getEnvironmentPath()).cleanup(
             owned,
             packagesWithRows,
+            // A store that lost this environment's rows: the folders no row
+            // owns are what is left of them, so none is removed (#2345).
+            // Another environment's loss keeps nothing here.
+            {
+               keepUnowned: this.storeRowsMissing.some(
+                  (folder) => folder.environment === environmentName,
+               ),
+            },
          );
       } catch (error) {
          logger.warn("Could not clean up package version folders", {
@@ -1849,27 +2122,36 @@ export class EnvironmentStore
       packageLocation: string,
       targetPath: string,
    ): Promise<void> {
+      // A package load's fetch, cancelled with the load.
+      enterLoadPhase("fetching the package");
       await this.packageSources.fetchForPublish(
          environmentName,
          packageName,
          packageLocation,
          targetPath,
+         packageLoadSignal(),
       );
+      throwIfLoadAborted();
    }
 
    /**
-    * Mirror an environment into the database. Every step runs even when an
-    * earlier one could not save a connection row, because memory has already
-    * changed and a skipped package sync would bring the environment back with
-    * no packages after a restart. A connection that did not save is surfaced
-    * only after all of them. Only a `request` that changed the environment
-    * (a create or PATCH) fails, with a {@link ConnectionSaveError} naming it.
-    * At `boot`, and on a `load` or `reload` from config that a read triggered,
-    * the environment still loads and the failure is logged and counted: at
-    * boot nothing is waiting for an answer, and a read changed nothing a
-    * retry of it could save.
+    * Write the rows of an environment a request creates or the config
+    * declares (a boot, a load or reload a read triggered, a restore): its row
+    * (bound first, in its own write, so it is bound before it is served),
+    * then its connection and storage destination lists together in one
+    * transaction, then a row for each registered package that has none. A
+    * create whose lists fail to save stays served with its row, as before,
+    * and a retry of the create writes them. A list marked a fallback
+    * (the config standing in for a missing directory, or one a load could not
+    * read) is written without deleting the rows it lacks. The packages are
+    * loaded first, as before, so a load answers with them resident.
+    *
+    * A list that does not save is surfaced after the package rows are
+    * written. Only a `request` (a create) fails, with a ConnectionSaveError;
+    * at `boot`, and on a `load` or `reload` a read triggered, the environment
+    * still loads and the failure is logged and counted.
     */
-   public async addEnvironmentToDatabase(
+   public async writeEnvironmentRows(
       environment: Environment,
       {
          syncPath = "request",
@@ -1880,48 +2162,81 @@ export class EnvironmentStore
          row?: { id: string };
       } = {},
    ): Promise<void> {
-      if (!environment) {
-         logger.error("Cannot sync: environment is null or undefined");
-         return;
-      }
-
       const environmentName = environment.metadata?.name;
       if (!environmentName) {
          throw new Error("Environment name is required but not found");
       }
-
       const repository = this.storageManager.getRepository();
       const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
 
-      const connectionFailures = await this.addConnections(
-         environment,
-         dbEnvironment.id,
-         repository,
-      );
-      await this.syncStorageDestinations(
-         environment,
-         dbEnvironment.id,
-         repository,
-      );
-      await this.addPackages(environment, dbEnvironment.id, repository);
+      let listsFailed: unknown;
+      try {
+         // Under the connection lock, so a connection added while this runs
+         // is either in the list written or written after it.
+         await environment.runConnectionUpdateExclusive(() =>
+            repository.applyEnvironmentChange(dbEnvironment.id, {
+               connections: namedSettingsOf(environment.listApiConnections()),
+               storageDestinations: namedSettingsOf(
+                  environment.listStorageDestinations(),
+               ),
+               prune: {
+                  connections: environment.hasAuthoritativeConnections(),
+                  storageDestinations:
+                     environment.hasAuthoritativeStorageDestinations(),
+               },
+            }),
+         );
+      } catch (error) {
+         listsFailed = error;
+      }
+      await this.writePackageRows(environment, dbEnvironment.id);
 
-      if (!hasConnectionSaveFailures(connectionFailures)) {
-         logger.info(`Synced environment "${environmentName}" to database`);
+      if (listsFailed === undefined) {
+         logger.info(`Wrote environment "${environmentName}" to the store`);
          return;
       }
-      connectionSaveFailureCounter().add(1, {
-         path: syncPath,
-      });
-      const error = connectionSaveError(environmentName, connectionFailures);
-      if (syncPath === "request") throw error;
+      connectionSaveFailureCounter().add(1, { path: syncPath });
+      const error = new ConnectionSaveError(
+         `Environment "${environmentName}"'s connections and storage destinations were not saved. The environment serves them now, but they will be missing after a restart. Retry the request to save them.`,
+         environment.listApiConnections().map((c) => c.name as string),
+      );
       logger.error(
-         `Loaded environment "${environmentName}", but its connections did not all save to the database`,
+         syncPath === "request"
+            ? `Environment "${environmentName}" was created, but its connections did not save`
+            : `Loaded environment "${environmentName}", but its connections did not save to the store`,
          {
             environmentName,
-            connections: error.connectionNames,
-            message: error.message,
+            code: errorCodeOf(listsFailed),
+            ...extractErrorDataFromError(listsFailed),
          },
       );
+      if (syncPath === "request") throw error;
+   }
+
+   /**
+    * A row for each package the environment lists that has none, each under
+    * the package's lock so a delete of it cannot interleave. A row is never
+    * written over, so a versioned package's (the registry's) is untouched.
+    */
+   private async writePackageRows(
+      environment: Environment,
+      environmentId: string,
+   ): Promise<void> {
+      await environment.loadRegisteredPackages();
+      const repository = this.storageManager.getRepository();
+      for (const pkg of await environment.listPackages()) {
+         const name = pkg.name;
+         if (!name) continue;
+         try {
+            await environment.withPackageLock(name, () =>
+               repository.ensurePackage(environmentId, name),
+            );
+         } catch (error) {
+            logger.warn(`Failed to write package ${name}'s row`, {
+               error: (error as Error).message,
+            });
+         }
+      }
    }
 
    /**
@@ -1991,19 +2306,24 @@ export class EnvironmentStore
          name: environmentName,
          path: environmentPath,
          description: environmentDescription,
-         metadata: environment.metadata || {},
       };
       const existingEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       let dbEnvironment: { id: string; name: string; created: boolean };
       if (existingEnvironment) {
-         const updateData = {
-            description: environmentDescription,
-            metadata: environment.metadata || {},
-         };
-
-         await repository.updateEnvironment(existingEnvironment.id, updateData);
+         // Only a readme that differs: an unchanged load writes nothing, so
+         // the row's revision (v1's ETag) does not move under a client.
+         // No README and an empty one are the same description.
+         if (
+            environmentDescription !== undefined &&
+            (environmentDescription || null) !==
+               (existingEnvironment.description || null)
+         ) {
+            await repository.updateEnvironment(existingEnvironment.id, {
+               description: environmentDescription,
+            });
+         }
          dbEnvironment = {
             id: existingEnvironment.id,
             name: environmentName,
@@ -2017,339 +2337,6 @@ export class EnvironmentStore
       return dbEnvironment;
    }
 
-   private async addPackages(
-      environment: Environment,
-      environmentId: string,
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<void> {
-      // Loads what is registered but not resident, then lists it: the sync
-      // below writes each package's metadata, so a name-only entry would
-      // overwrite its row.
-      await environment.loadRegisteredPackages();
-      const packages = await environment.listPackages();
-
-      for (const pkg of packages) {
-         if (!pkg.name) {
-            logger.warn("Skipping package with undefined name");
-            continue;
-         }
-         const name = pkg.name;
-         // Under the package's lock, so a first versioned publish (which
-         // takes it) cannot commit between the check and the write.
-         await environment.withPackageLock(name, async () => {
-            if (await this.isVersionedPackage(environment, name)) return;
-            await this.addPackage(pkg, environmentId, repository);
-         });
-      }
-   }
-
-   /**
-    * Whether a package has published versions. Its row is the version
-    * registry's (its `latest` pointer, and the description a request set),
-    * so a sync from the listing, which shows its latest version, must not
-    * write over it.
-    */
-   private async isVersionedPackage(
-      environment: Environment,
-      packageName: string,
-   ): Promise<boolean> {
-      const versions = environment.getVersionService();
-      return versions !== null && (await versions.isVersioned(packageName));
-   }
-
-   private async addPackage(
-      pkg: components["schemas"]["Package"],
-      environmentId: string,
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<void> {
-      const pkgs = pkg as {
-         name: string;
-         description?: string;
-         manifestPath?: string;
-         metadata?: Record<string, unknown>;
-      };
-
-      const packageData = {
-         environmentId,
-         name: pkgs.name,
-         description: pkgs.description ?? undefined,
-         manifestPath: pkgs.manifestPath ?? "",
-         metadata: pkgs.metadata ?? {},
-      };
-
-      try {
-         await repository.createPackage(packageData);
-         logger.info(`Synced package: ${pkg.name}`);
-      } catch (err: unknown) {
-         const error = err as Error;
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
-            await this.updatePackage(
-               pkgs.name,
-               environmentId,
-               packageData,
-               repository,
-            );
-         } else {
-            logger.warn(`Failed to sync package ${pkg.name}:`, error.message);
-         }
-      }
-   }
-
-   private async updatePackage(
-      packageName: string,
-      environmentId: string,
-      packageData: {
-         description: string | undefined;
-         manifestPath: string;
-         metadata: Record<string, unknown>;
-      },
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<void> {
-      const existingPackage = await repository.getPackageByName(
-         environmentId,
-         packageName,
-      );
-
-      if (existingPackage) {
-         await repository.updatePackage(existingPackage.id, packageData);
-         logger.info(`Updated existing package: ${packageName}`);
-      }
-   }
-
-   /**
-    * Mirror an environment's connection list into the database so it survives
-    * a restart. The list has replace semantics (an environment PATCH replaces
-    * it wholesale), so rows the environment no longer holds are deleted too:
-    * a left-behind row would resurrect a removed connection on the next load,
-    * which restores connections from these rows.
-    *
-    * A failed row write does not stop the others, nor the rest of the sync:
-    * the in-memory list has already changed, so each step still mirrors what
-    * it can. The failures come back for the caller to surface once every
-    * step has run (see {@link addEnvironmentToDatabase}).
-    *
-    * Runs under the environment's connection lock, which ConnectionService
-    * holds while it writes a connection's row and then its in-memory entry.
-    * Unlocked, a connection added between this snapshot of the list and the
-    * listing of stored rows would have its fresh row pruned: it would serve
-    * until the restart and then be gone. No caller holds the lock here, and
-    * it is taken before any package lock, per the order Environment declares.
-    */
-   private async addConnections(
-      environment: Environment,
-      environmentId: string,
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<ConnectionSaveFailures> {
-      return environment.runConnectionUpdateExclusive(() =>
-         this.reconcileConnectionRows(environment, environmentId, repository),
-      );
-   }
-
-   private async reconcileConnectionRows(
-      environment: Environment,
-      environmentId: string,
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<ConnectionSaveFailures> {
-      const environmentName = environment.metadata?.name;
-      const failures: ConnectionSaveFailures = {
-         unsaved: [],
-         unremoved: [],
-         unlisted: false,
-      };
-      const kept = new Set<string>();
-      for (const conn of environment.listApiConnections()) {
-         if (!conn.name) {
-            logger.warn("Skipping connection with undefined name");
-            continue;
-         }
-         kept.add(conn.name);
-         try {
-            const existingConn = await repository.getConnectionByName(
-               environmentId,
-               conn.name,
-            );
-            if (existingConn) {
-               await this.updateConnection(conn, environmentId, repository);
-            } else {
-               await this.addConnection(conn, environmentId, repository);
-            }
-         } catch (err: unknown) {
-            logger.error(
-               `Could not save connection "${conn.name}" of environment "${environmentName}"`,
-               extractErrorDataFromError(err),
-            );
-            failures.unsaved.push(conn.name);
-         }
-      }
-
-      // Prune only against a list that IS the desired state, as for
-      // destinations: a fallback list (the config standing in for a missing
-      // directory) would delete every connection registered over the API.
-      if (!environment.hasAuthoritativeConnections()) {
-         logger.warn(
-            `Not reconciling stored connections for "${environmentName}": the in-memory list is a fallback, not the desired state`,
-         );
-         return failures;
-      }
-
-      let stored: Awaited<ReturnType<typeof repository.listConnections>>;
-      try {
-         stored = await repository.listConnections(environmentId);
-      } catch (err: unknown) {
-         logger.error(
-            `Could not list the stored connections of environment "${environmentName}", so none it removed were deleted`,
-            extractErrorDataFromError(err),
-         );
-         failures.unlisted = true;
-         return failures;
-      }
-      // One transaction: a prune that fails part-way removes none of its rows,
-      // so the next boot reads back the state this one started from, not a
-      // half-pruned one.
-      const removed = stored.filter((row) => !kept.has(row.name));
-      if (removed.length === 0) return failures;
-      try {
-         await repository.deleteConnections(removed.map((row) => row.id));
-         for (const row of removed) {
-            logger.info(
-               `Removed connection ${row.name} from environment ${environmentName}`,
-            );
-         }
-      } catch (err: unknown) {
-         logger.error(
-            `Could not delete the removed connections ${removed.map((row) => `"${row.name}"`).join(", ")} of environment "${environmentName}"`,
-            extractErrorDataFromError(err),
-         );
-         failures.unremoved.push(...removed.map((row) => row.name));
-      }
-      return failures;
-   }
-
-   /**
-    * Mirror an environment's destination list into the database so it
-    * survives a restart. Like {@link addConnections} it also deletes rows the
-    * environment no longer holds: the list has replace semantics, so a
-    * left-behind row would resurrect a removed destination on the next load.
-    */
-   private async syncStorageDestinations(
-      environment: Environment,
-      environmentId: string,
-      repository: ReturnType<typeof this.storageManager.getRepository>,
-   ): Promise<void> {
-      try {
-         const destinations = environment.listStorageDestinations();
-         const kept = new Set<string>();
-
-         for (const destination of destinations) {
-            if (!destination.name || !destination.type) {
-               continue;
-            }
-            kept.add(destination.name);
-            await repository.upsertStorageDestination({
-               environmentId,
-               name: destination.name,
-               type: destination.type,
-               config: destination,
-            });
-         }
-
-         // Prune only against a list that IS the desired state. After a failed
-         // read the list is unknown, and pruning would permanently delete every
-         // registration over a transient error.
-         if (!environment.hasAuthoritativeStorageDestinations()) {
-            logger.warn(
-               `Not reconciling stored storage destinations for "${environment.metadata?.name}": this environment's destinations were never read, so the in-memory list is not the desired state`,
-            );
-            return;
-         }
-
-         const stored = await repository.listStorageDestinations(environmentId);
-         // One transaction: a prune that fails part-way removes none of them.
-         const removed = stored.filter((row) => !kept.has(row.name));
-         if (removed.length > 0) {
-            await repository.deleteStorageDestinations(
-               removed.map((row) => row.id),
-            );
-            for (const row of removed) {
-               logger.info(
-                  `Removed storage destination ${row.name} from environment ${environment.metadata?.name}`,
-               );
-            }
-         }
-      } catch (err: unknown) {
-         const error = err as Error;
-         logger.error(
-            `Error syncing storage destinations for "${environment.metadata?.name}":`,
-            error,
-         );
-      }
-   }
-
-   public async addConnection(
-      conn: ApiConnection,
-      environmentId: string,
-      repository: ResourceRepository,
-   ): Promise<void> {
-      if (!conn.name) {
-         logger.warn("Skipping connection with undefined name");
-         return;
-      }
-
-      const connectionData = {
-         environmentId,
-         name: conn.name,
-         type: conn.type as ConnectionRecord["type"],
-         config: conn,
-      };
-
-      try {
-         await repository.createConnection(connectionData);
-         logger.info(`Created connection: ${conn.name}`);
-      } catch (err: unknown) {
-         const error = err as Error;
-         logger.error(`Failed to create connection ${conn.name}:`, error);
-         throw error;
-      }
-   }
-
-   public async updateConnection(
-      conn: ApiConnection,
-      environmentId: string,
-      repository: ResourceRepository,
-   ): Promise<void> {
-      if (!conn.name) {
-         throw new Error("Connection name is required for update");
-      }
-
-      const existingConn = await repository.getConnectionByName(
-         environmentId,
-         conn.name,
-      );
-
-      if (!existingConn) {
-         logger.error(`Connection "${conn.name}" not found in environment`);
-      }
-
-      const connectionData = {
-         type: conn.type as ConnectionRecord["type"],
-         config: conn,
-      };
-
-      try {
-         if (existingConn) {
-            await repository.updateConnection(existingConn.id, connectionData);
-         }
-         logger.info(`Updated connection: ${conn.name}`);
-      } catch (err: unknown) {
-         const error = err as Error;
-         logger.error(`Failed to update connection ${conn.name}:`, error);
-         throw error;
-      }
-   }
-
    public async addPackageToDatabase(
       environmentName: string,
       packageName: string,
@@ -2359,39 +2346,30 @@ export class EnvironmentStore
          false,
       );
       const repository = this.storageManager.getRepository();
-
-      const dbEnvironment =
-         await repository.getEnvironmentByName(environmentName);
-
-      if (!dbEnvironment) {
-         logger.error(`Environment "${environmentName}" not found in database`);
-         throw new Error(
-            `Environment "${environmentName}" not found in database`,
-         );
-      }
-
-      // This package's entry alone, read before its lock is taken (a load
-      // takes it): no other package is described, loaded or recorded as
-      // failed by a write to this one.
+      const environmentId = await this.catalogIdOf(
+         environment,
+         environmentName,
+      );
+      // This package's entry alone: no other package is loaded or written.
       const pkg = await environment.loadListedPackage(packageName);
       if (!pkg) {
          logger.warn(`Package "${packageName}" not found in environment`);
          return;
       }
-      // Under the package's lock, as addPackages does, so a first versioned
-      // publish (which takes it) cannot commit between the check and the
-      // write and have its row written over.
-      const synced = await environment.withPackageLock(
-         packageName,
-         async () => {
-            if (await this.isVersionedPackage(environment, packageName)) {
-               return false;
-            }
-            await this.addPackage(pkg, dbEnvironment.id, repository);
-            return true;
-         },
-      );
-      if (synced) logger.info(`Synced package "${packageName}" to database`);
+      // Its row, if it has none, under its lock: never written over, so a
+      // versioned package's row is untouched. The package change has applied
+      // already, so a row that does not save is logged, and the next
+      // environment write retries it, as before.
+      try {
+         await environment.withPackageLock(packageName, () =>
+            repository.ensurePackage(environmentId, packageName),
+         );
+      } catch (error) {
+         logger.warn(`Failed to write package "${packageName}"'s row`, {
+            environmentName,
+            error: (error as Error).message,
+         });
+      }
    }
 
    public async deletePackageFromDatabase(
@@ -2427,6 +2405,13 @@ export class EnvironmentStore
          await purgeAlone();
          return [];
       }
+      // A package with its row again was recovered (#2345): its record goes
+      // now, before the delete unregisters it and would bring it back.
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) =>
+            folder.environment !== environmentName ||
+            folder.package !== packageName,
+      );
       // The package's row and retrieval's rows for it go in one commit: a
       // crash leaves both or neither, never retrieval's rows (stored warehouse
       // values among them) with nothing left to collect them.
@@ -2478,7 +2463,9 @@ export class EnvironmentStore
     * and the delete is repeated without it: retrieval's rows are derived data,
     * and a purge that cannot run must not keep the package from being deleted.
     * A repository that does not run `within` (it found no row to delete) gets
-    * the purge on its own afterwards.
+    * the purge on its own afterwards. On a Postgres catalog, whose
+    * transactions cannot reach publisher.db where retrieval's rows are, the
+    * purge runs on its own before the delete.
     */
    private async deleteRowsWithPurge<T>(
       kind: RetrievalPurgeKind,
@@ -2489,6 +2476,14 @@ export class EnvironmentStore
       ) => Promise<T>,
    ): Promise<T> {
       if (!purge) return deleteRows();
+      if (!this.storageManager.catalogIsEmbedded()) {
+         // Retrieval's rows are in publisher.db and the catalog's in
+         // Postgres: no transaction holds both. The purge goes first, so a
+         // crash between the two loses only rows the models rebuild, never
+         // leaves a deleted package's indexed values behind.
+         await this.purgeAlone(kind, names, purge);
+         return deleteRows();
+      }
       let ran = false;
       let failed = false;
       const within = async (tx: TransactionQueries): Promise<void> => {
@@ -2713,12 +2708,22 @@ export class EnvironmentStore
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
       status.modelPage = getModelPageMode();
+      // Whether REST accepts includeHiddenFilesAndSources=true, so the Console
+      // offers a hidden file's Code view only where it would be answered.
+      status.includeHiddenFilesAndSources =
+         isRestIncludeHiddenFilesAndSources();
       return status;
    }
 
    /** Load errors, stale packages, and why the server is empty or failed. */
    private addStatusProblems(status: ServerStatusBody): void {
-      const loadErrors = this.getLoadProblems();
+      // A store that lost rows (#2345) reads as these entries here and in
+      // PUBLISHER_READY's count, but not in getLoadProblems: the strict
+      // readiness probe is not failed by it in a patch release.
+      const loadErrors = [
+         ...this.getLoadProblems(),
+         ...this.storeRowsMissingEntries(),
+      ];
       // Absent, not empty, when nothing failed.
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
@@ -2726,6 +2731,11 @@ export class EnvironmentStore
       const unrecoverable = this.getUnrecoverable();
       if (unrecoverable.length > 0) {
          status.unrecoverable = unrecoverable;
+      }
+      // Absent, not empty, while no brokered database is held.
+      const databases = sessionBroker().status();
+      if (databases.length > 0) {
+         status.databases = databases;
       }
       // The binding check's findings (docs/inputs.md, §4): reported only.
       // Absent, not empty, when every checked version matches its contract.
@@ -2738,6 +2748,29 @@ export class EnvironmentStore
       if (inputFindings.length > 0) {
          status.inputFindings = inputFindings;
       }
+      // The versions serving with refused sources (docs/inputs.md, §6).
+      // Absent, not empty, when nothing is refused.
+      const degraded = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .degradedForStatus()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (degraded.length > 0) {
+         status.degraded = degraded;
+      }
+      // Where a held version may be missing from `environments` because its
+      // rows could not be read: absence there is unknown, not deleted.
+      // Absent, not empty, when every row is read.
+      const versionsUnread = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .unreadVersionRows()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (versionsUnread.length > 0) {
+         status.versionsUnread = versionsUnread;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2745,6 +2778,59 @@ export class EnvironmentStore
       if (this.initError) {
          status.initError = this.initError;
       }
+      const overcommit = duckDBMemoryOvercommit(
+         this.loadedPackageCopiesWithUnopenedSandbox(),
+      );
+      if (overcommit) {
+         status.duckdbMemoryOvercommit = overcommit;
+      }
+   }
+
+   /**
+    * Package copies held in memory across every environment whose sandbox
+    * is built but not yet open (Environment.loadedPackageCopiesWithUnopenedSandbox).
+    * Loads nothing.
+    */
+   public loadedPackageCopiesWithUnopenedSandbox(): number {
+      let copies = 0;
+      for (const environment of this.environments.values()) {
+         copies += environment.loadedPackageCopiesWithUnopenedSandbox();
+      }
+      return copies;
+   }
+
+   /**
+    * Every loaded version memory pressure might unload, across environments,
+    * with what pins it (Environment.versionUnloadCandidates). Loads and reads
+    * nothing.
+    */
+   public versionUnloadCandidates(): UnloadCandidate[] {
+      const candidates: UnloadCandidate[] = [];
+      for (const [environmentName, environment] of this.environments) {
+         for (const version of environment.versionUnloadCandidates()) {
+            candidates.push({
+               environmentName,
+               packageName: version.packageName,
+               versionId: version.versionId,
+               lastUsedAt: version.lastUsedAt,
+               mayBeLatest: version.mayBeLatest,
+               pinned: version.pinned,
+            });
+         }
+      }
+      return candidates;
+   }
+
+   /** Unload one loaded version to free its memory (Environment.unloadVersionForMemory). */
+   public unloadVersionForMemory(
+      candidate: Pick<
+         UnloadCandidate,
+         "environmentName" | "packageName" | "versionId"
+      >,
+   ): void {
+      this.environments
+         .get(candidate.environmentName)
+         ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
    /** Why initialization failed, or null when it did not (or has not yet). */
@@ -2841,19 +2927,16 @@ export class EnvironmentStore
          return environment;
       }
 
-      // Serialize so concurrent requests do not create the environment twice.
-      let environmentMutex = this.environmentMutexes.get(environmentName);
-      if (environmentMutex?.isLocked()) {
-         await environmentMutex.waitForUnlock();
-         const existingEnvironment = this.environments.get(environmentName);
-         if (existingEnvironment && !reload) {
-            return existingEnvironment;
-         }
-      }
-      environmentMutex = new Mutex();
-      this.environmentMutexes.set(environmentName, environmentMutex);
+      // A reload while one is in flight shares it: one config read, one
+      // connection sync and one environment build for every caller.
+      const inFlight = reload
+         ? this.environmentReloads.get(environmentName)
+         : undefined;
+      if (inFlight) return inFlight;
 
-      return environmentMutex.runExclusive(async () => {
+      // Serialize so concurrent requests do not create the environment twice,
+      // nor load it while a create, update or delete of it runs.
+      const run = this.withEnvironmentLock(environmentName, async () => {
          const existingEnvironment = this.environments.get(environmentName);
          if (existingEnvironment !== undefined && !reload) {
             return existingEnvironment;
@@ -2903,9 +2986,45 @@ export class EnvironmentStore
                // A read: a connection row that does not save is logged and
                // counted, not answered with a 500 the caller cannot act on.
                syncPath: reload ? "reload" : "load",
+               environmentLockHeld: true,
             },
          );
       });
+      if (reload) this.environmentReloads.set(environmentName, run);
+      const settled = () => {
+         if (this.environmentReloads.get(environmentName) === run) {
+            this.environmentReloads.delete(environmentName);
+         }
+      };
+      run.then(settled, settled);
+      return run;
+   }
+
+   /**
+    * Run `fn` holding the environment's mutex (see `environmentMutexes`).
+    * Not reentrant. The mutex is dropped once nobody holds or waits on it, so
+    * a name that never resolves leaves nothing behind; a later caller makes a
+    * new one, which no caller of this one can be holding.
+    */
+   private withEnvironmentLock<T>(
+      environmentName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const key = lockKeyOf(environmentName);
+      let environmentMutex = this.environmentMutexes.get(key);
+      if (!environmentMutex) {
+         environmentMutex = new Mutex();
+         this.environmentMutexes.set(key, environmentMutex);
+      }
+      const mutex = environmentMutex;
+      const run = mutex.runExclusive(fn);
+      const settled = () => {
+         if (!mutex.isLocked() && this.environmentMutexes.get(key) === mutex) {
+            this.environmentMutexes.delete(key);
+         }
+      };
+      run.then(settled, settled);
+      return run;
    }
 
    /**
@@ -2914,18 +3033,39 @@ export class EnvironmentStore
     * because this method syncs before it returns.
     *
     * `syncPath` decides how a connection row that did not save is surfaced
-    * (see {@link addEnvironmentToDatabase}). It defaults from
+    * (see {@link writeEnvironmentRows}). It defaults from
     * `skipInitialization`, which only the boot paths (the config load and the
     * database restore) set: `boot` there, where the environment must still
     * load, and `request`, a failed request, otherwise. A read that loads or
     * reloads from config passes its own.
+    *
+    * It holds the environment's mutex (see `environmentMutexes`), so a create
+    * never interleaves with another create of the name, in any letter case,
+    * nor with its update or delete: a second create of `Sales` or `sales`
+    * meets the first one's environment, as it would had it come after.
+    * `environmentLockHeld` is for the caller already holding it.
     */
    public addEnvironment(
       ...args: Parameters<EnvironmentStore["addEnvironmentUncounted"]>
    ): ReturnType<EnvironmentStore["addEnvironmentUncounted"]> {
+      const [environment, skipInitialization = false, options = {}] = args;
       // Counted for the memory governor: its packages download and load
       // before the environment joins the map packageLoadsInFlight reads.
-      return trackBackgroundWork(() => this.addEnvironmentUncounted(...args));
+      return trackBackgroundWork(async () => {
+         if (options.environmentLockHeld) {
+            return this.addEnvironmentUncounted(...args);
+         }
+         // Before the mutex: the boot's own adds, which initialization
+         // waits for, take it too.
+         if (!skipInitialization) await this.finishedInitialization;
+         // A name that is not a string is refused by the body as a 400; it
+         // is never coerced here, where a hostile one could throw.
+         const lockName =
+            typeof environment?.name === "string" ? environment.name : "";
+         return this.withEnvironmentLock(lockName, () =>
+            this.addEnvironmentUncounted(...args),
+         );
+      });
    }
 
    /** {@link addEnvironment}'s body. */
@@ -2943,6 +3083,14 @@ export class EnvironmentStore
          syncPath = (skipInitialization
             ? "boot"
             : "request") as EnvironmentSyncPath,
+         // Read by addEnvironment: the caller holds the environment's mutex.
+         environmentLockHeld: _environmentLockHeld = false,
+      }: {
+         storageDestinationsAreFallback?: boolean;
+         connectionsAreFallback?: boolean;
+         configuredPackagesPublished?: boolean;
+         syncPath?: EnvironmentSyncPath;
+         environmentLockHeld?: boolean;
       } = {},
    ) {
       if (!skipInitialization) {
@@ -2989,6 +3137,34 @@ export class EnvironmentStore
          }
       }
       if (existingEnvironment) {
+         if (
+            syncPath === "request" &&
+            !connectionsAreFallback &&
+            !storageDestinationsAreFallback
+         ) {
+            // A create of a name already loaded is a request: it writes what
+            // its body carried, as a PATCH does, before memory changes.
+            const environmentId = await this.catalogIdOf(
+               existingEnvironment,
+               environmentName,
+            );
+            const updatedEnvironment = await existingEnvironment.update(
+               environment,
+               {
+                  persist: (change) =>
+                     this.persistEnvironmentUpdate(
+                        environmentName,
+                        environmentId,
+                        change,
+                     ),
+               },
+            );
+            this.environments.set(environmentName, updatedEnvironment);
+            // Loads its packages, and writes a row for any that has none (a
+            // first create whose package row did not save): never over one.
+            await this.writePackageRows(updatedEnvironment, environmentId);
+            return updatedEnvironment;
+         }
          const updatedEnvironment =
             await existingEnvironment.update(environment);
          this.environments.set(environmentName, updatedEnvironment);
@@ -2998,9 +3174,7 @@ export class EnvironmentStore
          if (connectionsAreFallback) {
             updatedEnvironment.markConnectionsUnknown();
          }
-         await this.addEnvironmentToDatabase(updatedEnvironment, {
-            syncPath,
-         });
+         await this.writeEnvironmentRows(updatedEnvironment, { syncPath });
          return updatedEnvironment;
       }
       const environmentManifest =
@@ -3034,7 +3208,7 @@ export class EnvironmentStore
          environment.storageDestinations || [],
       );
       newEnvironment.setMemoryGovernor(this.memoryGovernor);
-      this.attachHooks(newEnvironment, PACKAGE_HOOKS);
+      this.attachPackageHooks(newEnvironment);
 
       if (!newEnvironment.metadata) newEnvironment.metadata = {};
       newEnvironment.metadata.location = absoluteEnvironmentPath;
@@ -3078,7 +3252,7 @@ export class EnvironmentStore
       if (connectionsAreFallback) {
          newEnvironment.markConnectionsUnknown();
       }
-      await this.addEnvironmentToDatabase(newEnvironment, {
+      await this.writeEnvironmentRows(newEnvironment, {
          syncPath,
          row,
       });
@@ -3108,16 +3282,106 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      const existingEnvironment = this.environments.get(environmentName);
-      if (!existingEnvironment) {
-         throw new EnvironmentNotFoundError(
-            `Environment ${environmentName} not found`,
+      // Under the environment's mutex, so a delete either lands first (and
+      // this answers 404) or waits for it: an update never brings a deleted
+      // environment, or its rows, back.
+      return this.withEnvironmentLock(environmentName, async () => {
+         const existingEnvironment = this.environments.get(environmentName);
+         if (!existingEnvironment) {
+            throw new EnvironmentNotFoundError(
+               `Environment ${environmentName} not found`,
+            );
+         }
+         const environmentId = await this.catalogIdOf(
+            existingEnvironment,
+            environmentName,
+         );
+         // Writes only what the body carried, before memory changes: a readme
+         // alone writes the description, and no connection or package.
+         const updatedEnvironment = await existingEnvironment.update(
+            environment,
+            {
+               persist: (change) =>
+                  this.persistEnvironmentUpdate(
+                     environmentName,
+                     environmentId,
+                     change,
+                  ),
+            },
+         );
+         this.environments.set(environmentName, updatedEnvironment);
+         // v0 answers with the environment's packages loaded, as before.
+         await updatedEnvironment.loadRegisteredPackages();
+         return updatedEnvironment;
+      });
+   }
+
+   /**
+    * The id of an environment's catalog row: the loaded environment's own, or,
+    * for one not yet bound, its row read by name.
+    */
+   private async catalogIdOf(
+      environment: Environment,
+      environmentName: string,
+   ): Promise<string> {
+      const id =
+         environment.catalogId() ??
+         (
+            await this.storageManager
+               .getRepository()
+               .getEnvironmentByName(environmentName)
+         )?.id;
+      if (!id) {
+         throw new Error(
+            `Environment "${environmentName}" not found in database`,
          );
       }
-      const updatedEnvironment = await existingEnvironment.update(environment);
-      this.environments.set(environmentName, updatedEnvironment);
-      await this.addEnvironmentToDatabase(updatedEnvironment);
-      return updatedEnvironment;
+      return id;
+   }
+
+   /**
+    * One environment request's change, written in one transaction. A failure
+    * changes nothing, in the database or (the caller has not applied it yet)
+    * in memory, and answers a ConnectionSaveError the caller can retry.
+    */
+   private async persistEnvironmentUpdate(
+      environmentName: string,
+      environmentId: string,
+      change: EnvironmentUpdate,
+   ): Promise<void> {
+      try {
+         await this.storageManager
+            .getRepository()
+            .applyEnvironmentChange(environmentId, {
+               ...(change.readme !== undefined
+                  ? { description: change.readme }
+                  : {}),
+               ...(change.connections
+                  ? { connections: namedSettingsOf(change.connections) }
+                  : {}),
+               ...(change.storageDestinations
+                  ? {
+                       storageDestinations: namedSettingsOf(
+                          change.storageDestinations,
+                       ),
+                    }
+                  : {}),
+            });
+      } catch (error) {
+         connectionSaveFailureCounter().add(1, { path: "request" });
+         logger.error(
+            `Environment "${environmentName}" was not updated: its change could not be saved`,
+            {
+               environmentName,
+               code: errorCodeOf(error),
+               ...extractErrorDataFromError(error),
+            },
+         );
+         throw new ConnectionSaveError(
+            `Environment "${environmentName}" was not updated: its change could not be saved, and nothing changed. Retry the request.`,
+            (change.connections ?? []).map((c) => c.name as string),
+         );
+      }
    }
 
    public async deleteEnvironment(
@@ -3131,6 +3395,17 @@ export class EnvironmentStore
       // server skips, would own their tables.
       refuseUnderSimulation("deleting an environment");
       assertSafePackageName(environmentName);
+      // Under the environment's mutex: an update, load or create of it in
+      // flight finishes first, and none starts until the delete is done.
+      return this.withEnvironmentLock(environmentName, () =>
+         this.deleteEnvironmentLocked(environmentName),
+      );
+   }
+
+   /** {@link deleteEnvironment}, holding the environment's mutex. */
+   private async deleteEnvironmentLocked(
+      environmentName: string,
+   ): Promise<Environment | undefined> {
       const environment = this.environments.get(environmentName);
       if (!environment) {
          return;
@@ -3141,6 +3416,11 @@ export class EnvironmentStore
       await environment.closeAllConnections();
 
       this.environments.delete(environmentName);
+      // Its lost-row records (#2345) go with it: a recovered package's would
+      // read as lost again, and the folders the others name are removed below.
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) => folder.environment !== environmentName,
+      );
       await this.deleteEnvironmentFromDatabase(environmentName);
       if (environmentPath) {
          try {
@@ -3260,8 +3540,10 @@ export class EnvironmentStore
       packageNames: string[],
       mountErrors: Map<string, string>,
    ): void {
+      // Without a query or fragment, where a token would be (an Azure SAS
+      // token, which the fetch refuses, arrives here as written).
       logger.error(
-         `Failed to download or mount location "${location}"`,
+         `Failed to download or mount location "${location.replace(/[?#].*$/s, "")}"`,
          extractErrorDataFromError(error),
       );
       const message = redactSecrets(
@@ -3569,7 +3851,7 @@ export class EnvironmentStore
          targetPath,
       );
       if (!selected) {
-         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
+         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS, S3, Azure Blob Storage or GitHub URI.`;
          logger.error(errorMsg, { environmentName, location });
          throw new PackageNotFoundError(errorMsg);
       }

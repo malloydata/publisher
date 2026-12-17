@@ -44,7 +44,7 @@ const DATA = {
 // import.
 const BASE = `##! experimental { persistence givens }
 given: REGION :: string
-#@ persist name="q_db"
+#@ persist name="q_db" freshness.window="1h" freshness.fallback="live"
 source: q_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
@@ -327,9 +327,8 @@ describe("a stored query-shaped source reached through an import of an import", 
                tableName: fixture?.tables[entry.sourceEntityId],
                connectionName: "duckdb",
                contract: contractFor(),
+               // Past q_db's declared window and its bound.
                dataAsOf: "2020-01-01T00:00:00Z",
-               freshnessWindowSeconds: 60,
-               freshnessFallback: "live",
             },
          } as never,
       });

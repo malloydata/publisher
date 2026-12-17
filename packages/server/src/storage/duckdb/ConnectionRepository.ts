@@ -3,11 +3,17 @@
 
 import { logger } from "../../logger";
 import { ConnectionRecord } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { newId, Row, rowTimestamps, updateRow } from "./rows";
+import type { CatalogDriver } from "../catalog_driver";
+import type { RevisionedWrite } from "../revision";
+import {
+   deleteEnvironmentSecrets,
+   deleteSecret,
+   writeSettings,
+} from "../secrets";
+import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 export class ConnectionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listConnections(environmentId: string): Promise<ConnectionRecord[]> {
       try {
@@ -43,30 +49,44 @@ export class ConnectionRepository {
    }
 
    async createConnection(
-      connection: Omit<ConnectionRecord, "id" | "createdAt" | "updatedAt">,
+      connection: Omit<
+         ConnectionRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<ConnectionRecord> {
       const id = newId();
       const now = new Date();
 
       try {
-         await this.db.run(
-            `INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at)
+         // The row, its settings and its secret in one transaction.
+         await this.db.transaction(async (tx) => {
+            await tx.run(
+               `INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
+               [
+                  id,
+                  connection.environmentId,
+                  connection.name,
+                  connection.type,
+                  JSON.stringify(connection.config),
+                  now.toISOString(),
+                  now.toISOString(),
+               ],
+            );
+            await writeSettings(
+               tx,
+               "connections",
                id,
-               connection.environmentId,
-               connection.name,
-               connection.type,
-               JSON.stringify(connection.config),
+               connection.config,
                now.toISOString(),
-               now.toISOString(),
-            ],
-         );
+            );
+         });
 
          return {
             id,
             ...connection,
             createdAt: now,
+            revision: 1,
             updatedAt: now,
          };
       } catch (err: unknown) {
@@ -79,26 +99,48 @@ export class ConnectionRepository {
    async updateConnection(
       id: string,
       updates: Partial<ConnectionRecord>,
+      options: RevisionedWrite = {},
    ): Promise<ConnectionRecord> {
       const existing = await this.getConnectionById(id);
       if (!existing) {
          throw new Error(`Connection with id ${id} not found`);
       }
 
-      await updateRow(this.db, "connections", id, {
-         name: updates.name,
-         type: updates.type,
-         config:
-            updates.config !== undefined
-               ? JSON.stringify(updates.config)
-               : undefined,
+      await this.db.transaction(async (tx) => {
+         await updateRow(
+            tx,
+            "connections",
+            id,
+            {
+               name: updates.name,
+               type: updates.type,
+               config:
+                  updates.config !== undefined
+                     ? JSON.stringify(updates.config)
+                     : undefined,
+            },
+            [],
+            options,
+         );
+         if (updates.config !== undefined) {
+            await writeSettings(
+               tx,
+               "connections",
+               id,
+               updates.config,
+               new Date().toISOString(),
+            );
+         }
       });
 
       return this.getConnectionById(id) as Promise<ConnectionRecord>;
    }
 
    async deleteConnection(id: string): Promise<void> {
-      await this.db.run("DELETE FROM connections WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await deleteSecret(tx, "connections", id);
+         await tx.run("DELETE FROM connections WHERE id = ?", [id]);
+      });
    }
 
    /** One transaction, so a prune that fails part-way removes none of its rows. */
@@ -106,15 +148,17 @@ export class ConnectionRepository {
       if (ids.length === 0) return;
       await this.db.transaction(async (tx) => {
          for (const id of ids) {
+            await deleteSecret(tx, "connections", id);
             await tx.run("DELETE FROM connections WHERE id = ?", [id]);
          }
       });
    }
 
    async deleteConnectionsByEnvironmentId(id: string): Promise<void> {
-      await this.db.run("DELETE FROM connections WHERE environment_id = ?", [
-         id,
-      ]);
+      await this.db.transaction(async (tx) => {
+         await deleteEnvironmentSecrets(tx, "connections", id);
+         await tx.run("DELETE FROM connections WHERE environment_id = ?", [id]);
+      });
    }
 }
 
@@ -126,5 +170,6 @@ function mapToConnection(row: Row): ConnectionRecord {
       type: row.type as ConnectionRecord["type"],
       config: JSON.parse(row.config as string),
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }

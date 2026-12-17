@@ -103,10 +103,9 @@ export interface MaterializationMetadata {
     * What initiated the run. `scheduler` = the standalone scheduler fired the
     * package's `materialization.schedule` cron; `on_demand` (default) = an
     * explicit API/UI create. Recorded on the run so a scheduled rebuild is
-    * distinguishable from a manual one. Servers before 0.15 wrote
-    * `SCHEDULER` and `ON_DEMAND`; read with {@link isScheduledRun}.
+    * distinguishable from a manual one; read with {@link isScheduledRun}.
     */
-   trigger?: "on_demand" | "scheduler" | "ON_DEMAND" | "SCHEDULER";
+   trigger?: "on_demand" | "scheduler";
    sourcesBuilt?: number;
    sourcesReused?: number;
    /**
@@ -181,9 +180,9 @@ export function parseMetadata(
    return (materialization.metadata ?? {}) as MaterializationMetadata;
 }
 
-/** Whether the scheduler fired the run, in either spelling a server wrote. */
+/** Whether the scheduler fired the run. */
 export function isScheduledRun(meta: MaterializationMetadata): boolean {
-   return meta.trigger === "scheduler" || meta.trigger === "SCHEDULER";
+   return meta.trigger === "scheduler";
 }
 
 /** Human label for how a run was initiated. */

@@ -23,6 +23,7 @@
  */
 
 import { captureDatabaseContract } from "./column_contract_capture";
+import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { recordedTableKey } from "../domain/physical_table";
@@ -42,6 +43,7 @@ import type {
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
+   MergeKeyNotUnique,
 } from "../domain/types";
 import {
    collectIncrementalDeclarations,
@@ -71,10 +73,10 @@ import {
    probeServerVersion,
    lineageMatchColumns,
    seedCoveredThrough,
+   throwIfCancelled,
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type IncrementalStep,
    type RecordedBoundary,
    type SqlRunner,
@@ -85,8 +87,8 @@ import {
    coordinateWithParent,
    ledgerParentOf,
    type ParentStep,
-   type UnprovenGeneration,
 } from "./incremental_upstream";
+import type { LedgerParent, UnprovenGeneration } from "../domain/incremental";
 import {
    INCREMENTAL_LATE_ROWS_CODE,
    INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE,
@@ -128,7 +130,12 @@ export interface IncrementalRunContext {
    environmentId: string;
    packageName: string;
    materializationId: string;
-   forceRefresh: boolean;
+   /**
+    * The run's `reseed`: every incremental source rebuilds in full. Not the
+    * run's `forceRefresh`, which every scheduled fire sets and which only
+    * defeats skip-if-unchanged: an incremental source still takes a delta.
+    */
+   reseed: boolean;
    now: Date;
    /** sourceID -> the source's resolved declaration. */
    declarations: Record<string, IncrementalDeclaration>;
@@ -145,12 +152,17 @@ export interface IncrementalRunContext {
     */
    callerLedger?: ReadonlyMap<string, RecordedBoundary>;
    /**
-    * The defect of each entry the controller dropped from {@link callerLedger}
-    * as malformed, by the `physicalTableName` it named. Its source seeds as
-    * any source with no entry does, under `ledger_entry_malformed` rather than
-    * `no_boundary`, so a corrupted entry is told apart from a missing one.
+    * Each entry dropped from {@link callerLedger} at create, by the
+    * `physicalTableName` it named: what was wrong with it, and, for a stale
+    * one, its reason. Its source seeds as any source with no entry does,
+    * under `ledger_entry_malformed` (or the stale entry's `lineage_changed`)
+    * rather than `no_boundary`, so a dropped entry is told apart from a
+    * missing one.
     */
-   malformedCallerLedger?: ReadonlyMap<string, string>;
+   malformedCallerLedger?: ReadonlyMap<
+      string,
+      { defect: string; reasonCode?: "lineage_changed" | "table_renamed" }
+   >;
    /**
     * The `lateRows` the package's bound manifest reports, by content address:
     * what earlier deltas' late-row checks found and no rebuild has cleared.
@@ -176,6 +188,35 @@ export interface IncrementalRunContext {
     * ({@link mergeKeyNotUniqueFields}).
     */
    repeatedMergeKeys?: Set<string>;
+   /**
+    * The sources whose merge key this run checked, whatever it found, by
+    * content address: an entry of any other carries
+    * {@link priorMergeKeysNotUnique} forward.
+    */
+   checkedMergeKeys?: Set<string>;
+   /**
+    * The `mergeKeyNotUnique` the package's bound manifest reports, by
+    * content address, each with the run that advanced the build it is of
+    * (that entry's `ledger.advancedBy`), both read from one bound snapshot.
+    * A refresh that does not check the key again carries it onto its entry,
+    * so the warning, built from the bound manifest on every replica, stays
+    * until a check passes; only for a source in {@link boundIsPriorBuild}.
+    * Defensive: a repeat records no boundary, so no refresh starts from its
+    * build today.
+    */
+   priorMergeKeysNotUnique?: ReadonlyMap<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >;
+   /**
+    * The sources whose refresh starts from the build their
+    * {@link priorMergeKeysNotUnique} finding is of (that build's
+    * `advancedBy` is the recorded boundary's), by content address, filled as
+    * each is planned. A caller's ledger, or a newer store entry, can name
+    * another build, whose check may have passed, so a finding is carried
+    * only for these.
+    */
+   boundIsPriorBuild?: Set<string>;
    /**
     * Each incremental source's step in this run, by content address, filled
     * as it is planned: what an extension over it reads to follow it
@@ -235,7 +276,6 @@ export interface IncrementalRunContext {
 const KNOWN_LEDGER_KEYS: ReadonlySet<string> = new Set([
    "connectionName",
    "physicalTableName",
-   "storageDestinationName",
    "coveredThrough",
    "coveredThroughType",
    "markRule",
@@ -271,7 +311,6 @@ export function indexCallerLedger(
       index.set(
          recordedTableKey({
             connectionName: entry.connectionName,
-            storageDestinationName: entry.storageDestinationName,
             physicalTableName: entry.physicalTableName,
          }),
          {
@@ -284,7 +323,6 @@ export function indexCallerLedger(
             derivedStrategy: entry.strategy,
             physicalTableName: entry.physicalTableName,
             connectionName: entry.connectionName,
-            storageDestinationName: entry.storageDestinationName,
             ...(extensions ? { extensions } : {}),
          },
       );
@@ -416,14 +454,14 @@ export async function planSourceRefresh(params: {
    columns: string[];
    /**
     * This source's `BuildInstruction.reseed`, OR-ed with the run-level
-    * `forceRefresh`, so one source can rebuild while the rest advance by delta.
+    * `reseed`, so one source can rebuild while the rest advance by delta.
     */
    reseed?: boolean;
    /** The source's name, for what the run reports about it. */
    sourceName?: string;
 }): Promise<IncrementalStep> {
    const { context, lineage, target } = params;
-   const forceRefresh = context.forceRefresh || params.reseed === true;
+   const reseed = context.reseed || params.reseed === true;
 
    let ledgerEntry: RecordedBoundary | null = null;
    if (context.callerLedger) {
@@ -432,15 +470,31 @@ export async function planSourceRefresh(params: {
       // exists. No entry means the ordinary `no_boundary` seed, unless the
       // caller sent one the controller dropped as malformed.
       ledgerEntry = context.callerLedger.get(recordedTableKey(lineage)) ?? null;
-      const defect = context.malformedCallerLedger?.get(
-         lineage.physicalTableName,
-      );
-      if (ledgerEntry === null && defect !== undefined && !forceRefresh) {
-         return {
-            mode: "seed",
-            reasonCode: "ledger_entry_malformed",
-            reason: `the supplied ledger entry for this table was malformed (${defect}) and was dropped`,
-         };
+      // A stale entry's reason holds for its own connection's table; a
+      // malformed entry's, whose connection may be unreadable, for the
+      // table on any.
+      const dropped =
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(
+               lineage.connectionName ?? "",
+               lineage.physicalTableName,
+            ),
+         ) ??
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(undefined, lineage.physicalTableName),
+         );
+      if (ledgerEntry === null && dropped !== undefined && !reseed) {
+         return dropped.reasonCode
+            ? {
+                 mode: "seed",
+                 reasonCode: dropped.reasonCode,
+                 reason: `the supplied ledger entry for this table was stale (${dropped.defect}) and was dropped`,
+              }
+            : {
+                 mode: "seed",
+                 reasonCode: "ledger_entry_malformed",
+                 reason: `the supplied ledger entry for this table was malformed (${dropped.defect}) and was dropped`,
+              };
       }
    } else {
       try {
@@ -458,7 +512,7 @@ export async function planSourceRefresh(params: {
    }
    const unheld =
       ledgerEntry !== null &&
-      !forceRefresh &&
+      !reseed &&
       !context.callerLedger &&
       !heldForDelta(context, lineage);
    // Keyed on the TARGET dialect, because the version floor is about where the
@@ -508,7 +562,7 @@ export async function planSourceRefresh(params: {
             target,
             lineage,
             ledgerEntry,
-            forceRefresh,
+            forceRefresh: reseed,
             now: context.now,
             columns: params.columns,
             postgresVersionNum,
@@ -545,7 +599,7 @@ export async function planSourceRefresh(params: {
 
 /**
  * Whether the run's pre-run read held the table `lineage` names, the same
- * name in the same destination, for a delta to advance
+ * name in its connection's own warehouse, for a delta to advance
  * ({@link IncrementalRunContext.heldAdvanced}). True when the run keeps no
  * such set (a caller-supplied ledger, or a run that reads none).
  */
@@ -558,8 +612,8 @@ function heldForDelta(
    return (
       held !== undefined &&
       held.physicalTableName === lineage.physicalTableName &&
-      (held.storageDestinationName ?? undefined) ===
-         (lineage.storageDestinationName ?? undefined)
+      // A retained pre-0.19 entry in a storage destination is another table.
+      (held.storageDestinationName ?? undefined) === undefined
    );
 }
 
@@ -633,7 +687,7 @@ function recordedAdvancedBy(
  * for a delta or a rebuild; the recorded one, for a refresh that applied
  * nothing. Reported on the ledger entry (`advancedBy`).
  */
-export function advancedByOf(
+function advancedByOf(
    context: IncrementalRunContext,
    lineage: IncrementalLineage,
    did: "delta" | "full" | "none" | undefined,
@@ -659,6 +713,13 @@ function noteStep(
    const boundIsPrior =
       priorAdvancedBy !== undefined &&
       bound?.ledger?.advancedBy === priorAdvancedBy;
+   const finding = context.priorMergeKeysNotUnique?.get(lineage.sourceEntityId);
+   if (
+      priorAdvancedBy !== undefined &&
+      finding?.advancedBy === priorAdvancedBy
+   ) {
+      (context.boundIsPriorBuild ??= new Set()).add(lineage.sourceEntityId);
+   }
    // The caller's echoed entry carries its history; the local store keeps
    // none, so a standalone run reads it off the bound entry.
    const priorChain = recorded
@@ -744,7 +805,6 @@ async function advanceLedger(params: {
          derivedStrategy: lineage.strategy,
          physicalTableName: lineage.physicalTableName,
          connectionName: lineage.connectionName,
-         storageDestinationName: lineage.storageDestinationName,
          advancedByMaterializationId: context.materializationId,
       });
    } catch (err) {
@@ -843,6 +903,7 @@ function judgeMergeKey(
       });
       // Unknown now, as the package warning says: no repeat to report.
       context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (found.repeated) {
@@ -859,6 +920,7 @@ function judgeMergeKey(
          outcome: "not_unique",
       });
       (context.repeatedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
+      noteMergeKeyChecked(context, lineage);
       return false;
    }
    if (phase === "rebuild") notePassedMergeKey(context, lineage);
@@ -875,21 +937,42 @@ function notePassedMergeKey(
       outcome: "passed",
    });
    context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+   noteMergeKeyChecked(context, lineage);
+}
+
+/** Note on the run that it checked a source's merge key, whatever it found. */
+function noteMergeKeyChecked(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+): void {
+   (context.checkedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
 }
 
 /**
  * The manifest entry's `mergeKeyNotUnique` field: present when this run's
  * newest check of the source's `merge_key=` found a key repeated in its
  * rows (its delta rolled back, or its rebuilt table holding a key twice),
- * the finding the `incremental-merge-key-not-unique` warning names.
+ * the finding the `incremental-merge-key-not-unique` warning names. A run
+ * that did not check the key (a skip) carries the bound entry's forward when
+ * it refreshed from the build that entry describes, so the warning stays
+ * until a check passes; one whose check could not run
+ * reports none, as the warning it raises instead says.
  */
 export function mergeKeyNotUniqueFields(
    context: IncrementalRunContext | undefined,
    lineage: IncrementalLineage | undefined,
-): { mergeKeyNotUnique: { mergeKeys: string[] } } | Record<never, never> {
-   return lineage && context?.repeatedMergeKeys?.has(lineage.sourceEntityId)
-      ? { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } }
-      : {};
+): { mergeKeyNotUnique: MergeKeyNotUnique } | Record<never, never> {
+   if (!lineage || !context || lineage.strategy !== "merge") return {};
+   const id = lineage.sourceEntityId;
+   if (context.repeatedMergeKeys?.has(id)) {
+      return { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } };
+   }
+   if (context.checkedMergeKeys?.has(id)) return {};
+   // Only over the build the bound finding is of: a refresh from another
+   // (a newer one a caller's ledger names) does not inherit it.
+   if (!context.boundIsPriorBuild?.has(id)) return {};
+   const carried = context.priorMergeKeysNotUnique?.get(id)?.finding;
+   return carried ? { mergeKeyNotUnique: carried } : {};
 }
 
 /**
@@ -972,6 +1055,9 @@ export async function advanceLedgerAfterSeed(params: {
    runner: SqlRunner;
    dialect: string;
 }): Promise<WatermarkBound | undefined> {
+   // Not under the run's signal: the swap is done, so a cancelled read here
+   // would leave no boundary (resetLedger dropped the old one) and the next run
+   // would reseed.
    if (!(await seededKeyIsUnique(params))) return undefined;
    const boundary = await seedCoveredThrough(
       params.runner,
@@ -1087,6 +1173,12 @@ export async function applyIncrementalStep(params: {
       if (deltaSQL !== undefined) {
          await target.beforeApply?.(staged?.rowsSQL ?? deltaSQL);
       }
+      // Last check before the table changes, as a full build checks before its
+      // swap (database_build_strategy.ts): an abort that arrived while the
+      // delta was staged, probed or gated stops the run here, with the table
+      // and its boundary as they were. One that arrives while the script runs
+      // can still commit.
+      throwIfCancelled(target.runSignal ?? target.abortSignal);
       // One call, so the range replace's DELETE and INSERT commit or roll
       // back together (see deltaScript). A failure leaves the table and the
       // boundary as they were; the next run recomputes the same range.
@@ -1259,7 +1351,7 @@ async function reportLateRows(params: {
  * The manifest entry's `lateRows` field: what the late-row check found below
  * this run's delta, or nothing when it found nothing or did not run.
  */
-export function lateRowsFields(
+function lateRowsFields(
    lateRows: LateRows | undefined,
 ): { lateRows: LateRows } | Record<never, never> {
    return lateRows ? { lateRows } : {};
@@ -1273,7 +1365,7 @@ export function lateRowsFields(
  * a planned delta that fails is not counted and the delta:seed ratio does not
  * read high exactly when the feature is failing.
  */
-export function reportIncrementalStep(params: {
+function reportIncrementalStep(params: {
    step: Extract<IncrementalStep, { mode: "seed" | "skip" }>;
    sourceName: string;
    packageName: string;
@@ -1364,11 +1456,6 @@ export function ledgerFields(
          ...extensions,
          connectionName: lineage.connectionName,
          physicalTableName: lineage.physicalTableName,
-         // Absent (not undefined) for a database table: absence MEANS database
-         // on the wire.
-         ...(lineage.storageDestinationName
-            ? { storageDestinationName: lineage.storageDestinationName }
-            : {}),
          coveredThrough: bound.value,
          coveredThroughType: bound.malloyType,
          markRule: rule,
@@ -1477,7 +1564,7 @@ function carriedLedgerExtensions(
       | undefined,
    reseed: boolean | undefined,
 ): Record<string, unknown> | undefined {
-   if (!refresh || reseed || refresh.context.forceRefresh) return undefined;
+   if (!refresh || reseed || refresh.context.reseed) return undefined;
    const carried = refresh.context.callerLedger?.get(
       recordedTableKey(refresh.lineage),
    )?.extensions;
@@ -1498,7 +1585,7 @@ export function incrementalRunContext(
       environmentId: string;
       packageName: string;
       materializationId: string;
-      forceRefresh: boolean;
+      reseed: boolean;
       now: Date;
       /**
        * The caller-supplied ledger. Undefined means the local store; present
@@ -1529,11 +1616,7 @@ export function incrementalRunContext(
          ? { callerLedger: indexCallerLedger(ledger) }
          : {}),
       ...(ledger !== undefined && malformedLedger?.length
-         ? {
-              malformedCallerLedger: new Map(
-                 malformedLedger.map((m) => [m.physicalTableName, m.defect]),
-              ),
-           }
+         ? { malformedCallerLedger: indexDroppedLedger(malformedLedger) }
          : {}),
    };
 }
@@ -1562,6 +1645,8 @@ export async function refreshOneSourceIncrementally(params: {
     * absent field reads as "no persisted upstream".
     */
    upstreamReuse: Pick<ManifestEntry, "upstreamReuse">;
+   /** The table's connection, whose schema reader reads its columns back. */
+   schemaReader?: Pick<ReadConnectionSource, "fetchSchemaForTables">;
 }): Promise<ManifestEntry | undefined> {
    const { context, lineage, persistSource, instruction, target } = params;
    const sourceEntityId = instruction.sourceEntityId;
@@ -1598,6 +1683,22 @@ export async function refreshOneSourceIncrementally(params: {
       dialect: target.dialect,
       sourceName: persistSource.name,
    });
+   // Its columns, which every built entry carries, read as a full build
+   // reads them (database_schema_capture.ts): a delta or a skip writes an
+   // entry too. Never written without them.
+   const schema = await builtTableSchema({
+      ...(params.schemaReader ? { connection: params.schemaReader } : {}),
+      physicalTableName: target.logicalTablePath,
+      dialect: target.dialect,
+      sourceName: persistSource.name,
+      ...(nativeSchema?.length ? { nativeSchema } : {}),
+      declared: persistSource,
+   });
+   if (!schema?.length) {
+      throw new Error(
+         `the columns of the table refreshed for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
+      );
+   }
    type ReadConnection = Pick<ReadConnectionSource, "runSQL">;
    // Its column contract, read again after the delta: a delta writes in
    // place, outside any transaction, and never changes the column set, so a
@@ -1642,6 +1743,37 @@ export async function refreshOneSourceIncrementally(params: {
       ...refreshFields(outcome.refresh),
       ...lateRowsFields(outcome.lateRows),
       ...mergeKeyNotUniqueFields(context, lineage),
+      schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
+}
+
+/**
+ * The ledger entries a create dropped, as a run reads them
+ * ({@link IncrementalRunContext.malformedCallerLedger}).
+ */
+export function indexDroppedLedger(
+   dropped: readonly MalformedLedgerEntry[],
+): NonNullable<IncrementalRunContext["malformedCallerLedger"]> {
+   return new Map(
+      dropped.map((m) => [
+         droppedEntryKey(m.connectionName, m.physicalTableName),
+         {
+            defect: m.defect,
+            ...(m.reasonCode ? { reasonCode: m.reasonCode } : {}),
+         },
+      ]),
+   );
+}
+
+/**
+ * A dropped ledger entry's key: its connection and table, or the table
+ * alone (`connectionName` undefined) for an entry whose connection is not
+ * known.
+ */
+function droppedEntryKey(
+   connectionName: string | undefined,
+   physicalTableName: string,
+): string {
+   return JSON.stringify([connectionName ?? null, physicalTableName]);
 }

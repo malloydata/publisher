@@ -1,0 +1,98 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "totals@<hammer>/v1r/v1r.malloy": []
+        },
+        "order": [
+          "totals@<hammer>/v1r/v1r.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "totals@<hammer>/v1r/v1r.malloy": "materialize"
+    },
+    "materializePlans": {
+      "totals@<hammer>/v1r/v1r.malloy": {
+        "buildSourceName": "totals__mat",
+        "columns": [
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "totals"
+        },
+        "sourceID": "totals@<hammer>/v1r/v1r.malloy",
+        "sourceName": "totals",
+        "storedColumns": [
+          {
+            "name": "total",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "totals@<hammer>/v1r/v1r.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "totals@<hammer>/v1r/v1r.malloy": "v1r.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "totals@<hammer>/v1r/v1r.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "totals@<hammer>/v1r/v1r.malloy": {
+        "annotationFields": {
+          "name": "totals"
+        },
+        "columns": [
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "v1r.malloy",
+        "name": "totals",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "a7384ce325a9dee91415a382bc56f636eb74c5dbb71d8f894aab2edaf99e5258",
+        "sourceID": "totals@<hammer>/v1r/v1r.malloy",
+        "sql": "sha256:ade51531968bcd42"
+      }
+    }
+  }
+}

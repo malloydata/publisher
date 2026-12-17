@@ -428,7 +428,7 @@ describe("answerReportApi", () => {
       expect(answer).toEqual({ status: 200, data: { result: "{}" } });
       const [request, options] = calls[0] as [
          Record<string, unknown>,
-         { querySlotLabel?: string },
+         { querySlotLabel?: string; surface?: string },
       ];
       expect(request).toMatchObject({
          environmentName: "examples",
@@ -444,7 +444,10 @@ describe("answerReportApi", () => {
       });
       expect(String(request.versionId)).toContain("1.2.0");
       // Taken inside the access record, so a refusal at the cap is recorded.
-      expect(options).toEqual({ querySlotLabel: "mcp:reportPanel" });
+      expect(options).toEqual({
+         querySlotLabel: "mcp:reportPanel",
+         surface: "mcp",
+      });
    });
 
    it("runs a query on the version the body pins, and refuses two different ones", async () => {

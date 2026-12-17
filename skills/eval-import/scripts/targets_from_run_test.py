@@ -42,6 +42,29 @@ class SentTargets(unittest.TestCase):
         self.assertEqual(tfr.sent_targets([call("q", [t])], "q"), [t])
 
 
+class SentScopes(unittest.TestCase):
+    """The scope a search was sent under is part of the search: the same words return other fields
+    inside one model file than across the package (paid run 8, item 5)."""
+    PACKAGE = [{"environment": "e", "package": "p"}]
+    SOURCE = [{"environment": "e", "package": "p", "model_path": "m.malloy", "source": "orders"}]
+
+    def test_the_scope_of_the_first_call_that_sent_a_target(self):
+        listing = {**call("q", []), "scopes": self.SOURCE}
+        events = [listing, {**call("q", [REV]), "scopes": self.PACKAGE}, {**call("q", [CAT]), "scopes": self.SOURCE}]
+        self.assertEqual(tfr.sent_scopes(events, "q"), self.PACKAGE)
+        # Only the first attempt, as for the targets.
+        events = [{**call("q", [CAT], sample=1), "scopes": self.SOURCE},
+                  {**call("q", [REV], sample=0), "scopes": self.PACKAGE}]
+        self.assertEqual(tfr.sent_scopes(events, "q"), self.PACKAGE)
+
+    def test_none_when_no_target_was_sent_or_no_scope_was_recorded(self):
+        self.assertIsNone(tfr.sent_scopes([{**call("q", []), "scopes": self.PACKAGE}], "q"))
+        self.assertIsNone(tfr.sent_scopes([call("q", [REV])], "q"))
+        self.assertIsNone(tfr.sent_scopes([{**call("q", [REV], error="500"), "scopes": self.PACKAGE}], "q"))
+        # A call that named no scope at all is kept as it was sent.
+        self.assertEqual(tfr.sent_scopes([{**call("q", [REV]), "scopes": []}], "q"), [])
+
+
 class Write(unittest.TestCase):
     def setUp(self):
         self.d = pathlib.Path(tempfile.mkdtemp())

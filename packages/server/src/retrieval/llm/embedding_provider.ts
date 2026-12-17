@@ -10,11 +10,14 @@ import {
 } from "../../service/http_retry";
 import { loadedRetrievalConfig } from "../config";
 import { credentialStatus, type CredentialStatus } from "./credential_file";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "./embedding_http";
 import { createEmbeddingModel } from "./registry";
 import type { EmbeddingModel } from "./types";
+import { assertTestSeam } from "../../test_seam";
 
 export {
    EMBEDDING_BATCH_TIMEOUT_MS,
+   MAX_BULK_EMBED_ROWS,
    MAX_EMBED_INPUT_CHARS,
    prepareEmbeddingInput,
 } from "./embedding_http";
@@ -23,9 +26,20 @@ export {
 export { EmbeddingProvider, MAX_EMBED_BATCH_SIZE } from "./openai_embedding";
 
 /**
- * Timeout for the per-request query embedding. Shorter than the bulk timeout
- * because it is on every semantic `get_context` call's latency path; a slow
- * endpoint must degrade to lexical quickly.
+ * The deadline of one bulk (index-build) embedding request:
+ * `retrieval.embedding.timeoutMs`, else {@link EMBEDDING_BATCH_TIMEOUT_MS}.
+ */
+export function embeddingBatchTimeoutMs(): number {
+   return (
+      loadedRetrievalConfig()?.embedding?.timeoutMs ??
+      EMBEDDING_BATCH_TIMEOUT_MS
+   );
+}
+
+/**
+ * Timeout for the per-request query embedding. Shorter than the default bulk
+ * timeout because it is on every semantic `get_context` call's latency path;
+ * a slow endpoint must degrade to lexical quickly.
  */
 export const EMBEDDING_QUERY_TIMEOUT_MS = 5_000;
 
@@ -110,10 +124,12 @@ export function embeddingCredential(): CredentialStatus | undefined {
 export function _setEmbeddingProviderForTests(
    provider: EmbeddingModel | null,
 ): void {
+   assertTestSeam("_setEmbeddingProviderForTests");
    testOverride = { provider };
 }
 
 export function _clearEmbeddingProviderForTests(): void {
+   assertTestSeam("_clearEmbeddingProviderForTests");
    testOverride = null;
    cached = null;
 }

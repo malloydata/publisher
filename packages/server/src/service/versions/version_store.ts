@@ -12,6 +12,7 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
+import { noteLoadFailure } from "../package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
 import { isSemver, versionDirName } from "./semver";
 import {
@@ -111,6 +112,9 @@ export class VersionStore {
             description: manifest.description,
          };
       } catch (err) {
+         // Before the cleanup's awaits: a cancel during them must not
+         // replace this failure (a failed clone, say) with the cancel.
+         noteLoadFailure(err);
          await removeQuietly(stagingPath);
          throw err;
       }
@@ -380,6 +384,11 @@ export class VersionStore {
    async cleanup(
       versionedPackages: Map<string, Set<string>>,
       packagesWithRows?: Set<string>,
+      /**
+       * Keep the version and package folders no row owns: the store lost
+       * rows (#2345), so they may be all that is left of what it held.
+       */
+      options: { keepUnowned?: boolean } = {},
    ): Promise<void> {
       const allHeld = (await this.listHeldLegacy()).sort(heldLastFirst);
       const newest = new Map<string, (typeof allHeld)[number]>();
@@ -416,6 +425,16 @@ export class VersionStore {
          }
       }
 
+      if (options.keepUnowned) {
+         logger.warn(
+            "Keeping the version and package folders no row owns: the store lost rows",
+            {
+               code: "store_rows_missing",
+               environmentPath: this.environmentPath,
+            },
+         );
+         return;
+      }
       for (const [packageName, owned] of versionedPackages) {
          let entries: fs.Dirent[];
          try {

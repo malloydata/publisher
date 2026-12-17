@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ModelPolicy } from "./model_policy";
 import { runInternalSQL } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Stats } from "fs";
 import fs from "fs/promises";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import sinon from "sinon";
 import { PackageNotFoundError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
@@ -102,6 +104,90 @@ describe("service/package", () => {
       expect(pkg).toBeInstanceOf(Package);
    });
 
+   describe("a data file's row count beside a gated source (K-1)", () => {
+      const listed = async (model: string) => {
+         await fs.writeFile(join(testPackageDirectory, "m.malloy"), model);
+         const pkg = await Package.create(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            new Map(),
+         );
+         try {
+            return pkg.listDatabases().find((d) => d.path === "database.csv")
+               ?.info;
+         } finally {
+            await pkg.releaseConnections();
+            await fs.rm(join(testPackageDirectory, "m.malloy"));
+         }
+      };
+
+      it(
+         "is withheld when any source carries a gate, which the count is read past",
+         async () => {
+            const info = await listed(
+               [
+                  "##! experimental { givens }",
+                  "given: NAMES :: string[]",
+                  "#(access_filter) Name in $NAMES",
+                  "source: s is duckdb.table('database.csv')",
+               ].join("\n"),
+            );
+            expect(info?.columns?.map((c) => c.name)).toEqual([
+               "Name",
+               "Value",
+            ]);
+            expect(info).not.toHaveProperty("rowCount");
+         },
+         { timeout: 30000 },
+      );
+
+      it("is withheld beside a model that did not compile, whose gates cannot be read", () => {
+         const counted = {
+            path: "database.csv",
+            type: "embedded" as const,
+            info: { name: "database.csv", columns: [], rowCount: 3 },
+         };
+         const placeholder = Model.fromCompilationError(
+            "testPackage",
+            "m.malloy",
+            "model",
+            new Error("does not compile"),
+            { policy: ModelPolicy.standalone() },
+         );
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map([["m.malloy", placeholder]]),
+         );
+         expect(pkg.listDatabases()[0].info).not.toHaveProperty("rowCount");
+         // The control: a package of no model lists its count.
+         const empty = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [counted],
+            new Map(),
+         );
+         expect(empty.listDatabases()[0].info?.rowCount).toBe(3);
+      });
+
+      it(
+         "is listed when no source carries one",
+         async () => {
+            const info = await listed(
+               "source: s is duckdb.table('database.csv')",
+            );
+            expect(info?.rowCount).toBe(3);
+         },
+         { timeout: 30000 },
+      );
+   });
+
    describe("per-package sandbox extension pinning", () => {
       let restoreSettings: (() => void) | undefined;
       afterEach(() => {
@@ -142,6 +228,68 @@ describe("service/package", () => {
          },
          { timeout: 30000 },
       );
+   });
+
+   describe("importedModelPaths", () => {
+      const urlOf = (rel: string) =>
+         pathToFileURL(join(testPackageDirectory, rel)).toString();
+      const modelImporting = (imports: string[]) =>
+         ({
+            getModelDef: () => ({
+               imports: imports.map((importURL) => ({ importURL })),
+            }),
+         }) as unknown as Model;
+
+      it("names a model's direct imports by their paths under the package, once each, in order", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     urlOf("lib/airports.malloy"),
+                     urlOf("broken.malloy"),
+                     urlOf("lib/airports.malloy"),
+                  ]),
+               ],
+               ["lib/airports.malloy", modelImporting([])],
+            ]),
+         );
+         // broken.malloy is not among the package's models (it did not
+         // compile), and is still named by its path under the package.
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([
+            "lib/airports.malloy",
+            "broken.malloy",
+         ]);
+         expect(pkg.importedModelPaths("lib/airports.malloy")).toEqual([]);
+         expect(pkg.importedModelPaths("missing.malloy")).toEqual([]);
+      });
+
+      it("never names a file outside the package, or a URL that is not a file", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     pathToFileURL(
+                        join(testPackageDirectory, "..", "x.malloy"),
+                     ).toString(),
+                     "https://example.com/y.malloy",
+                  ]),
+               ],
+            ]),
+         );
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([]);
+      });
    });
 
    describe("instance methods", () => {
@@ -669,7 +817,9 @@ describe("service/package", () => {
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-eligible": { tableName: '"t_eligible"' },
          });
       });
@@ -684,7 +834,7 @@ describe("service/package", () => {
          });
 
          expect(
-            pkg.materialization().getBuildManifestEntries(),
+            pkg.materialization().binding.getBuildManifestEntries(),
          ).toBeUndefined();
       });
 
@@ -701,7 +851,9 @@ describe("service/package", () => {
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-known": { tableName: '"t_known"' },
          });
       });

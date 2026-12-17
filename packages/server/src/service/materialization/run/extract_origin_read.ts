@@ -3,8 +3,7 @@
 
 /**
  * How an extract's rows are read from its origin, beyond the passthrough's
- * own conversion: which origins a build reads ({@link ORIGIN_BUILDS}), and
- * each origin's exact read ({@link originReadFor}), the SQL it runs, the
+ * own conversion: each origin's exact read ({@link originReadFor}), the SQL it runs, the
  * check columns it adds, and the findings those checks fail the build with
  * before anything commits ({@link refuseOnFindings}).
  */
@@ -13,33 +12,33 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
+import { MYSQL } from "../../dialects/mysql";
 import { POSTGRES } from "../../dialects/postgres";
+import { DATABRICKS } from "../../dialects/databricks";
 import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
+import { TRINO } from "../../dialects/trino";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
    ExtractColumn,
    PlannedExtract,
 } from "../domain/extract_generation";
-import { extractTargetFormOf } from "../domain/extract_generation";
-import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
+import { databricksOriginRead } from "./databricks_origin_read";
 import { duckdbOriginRead } from "./duckdb_origin_read";
+import { mysqlOriginRead } from "./mysql_origin_read";
 import { snowflakeOriginRead } from "./snowflake_origin_read";
 import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
 import { sqlserverOriginRead } from "./sqlserver_origin_read";
+import { checkColumn, lostAt, precisionLost } from "./origin_read_checks";
+import { trinoOriginRead } from "./trino_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
-
-/** The origin types whose rows a build reads: the passthrough warehouses. */
-export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
-   PASSTHROUGH_SOURCE_TYPES,
-);
 
 /** The prefix of every column a build's read adds beside the query's own. */
 const RESERVED_PREFIX = "__publisher_";
@@ -66,6 +65,8 @@ export function refuseReservedOutputs(names: Iterable<string>): void {
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
    DUCKDB.type,
    SQLSERVER.type,
+   DATABRICKS.type,
+   TRINO.type,
 ]);
 
 /**
@@ -74,6 +75,7 @@ export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
  */
 export const DESCRIBED_PASSTHROUGHS: ReadonlySet<string> = new Set([
    SNOWFLAKE.type,
+   MYSQL.type,
 ]);
 
 /**
@@ -155,7 +157,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
    if (watched.length === 0) return plainRead();
    // By position: an identifier is cut at 63 bytes, so a check named after
    // its column could be cut, or meet another's.
-   const checkOf = (i: number) => `__publisher_nan_${i}`;
+   const checkOf = (i: number) => checkColumn("nan", i);
    const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
    // Whether a NaN value may not be held: true unless its type is proven a
    // float at bottom (a float4 or float8, a domain over one followed to its
@@ -183,29 +185,22 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
          .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
          .join(", ")} ${nested.from}`;
    };
-   const label = planned.label ?? planned.queryName;
    return {
       wrap,
       checks: watched.map((_, i) => checkOf(i)),
       findings: (row) =>
          watched
             // min() of an empty read is NULL: no row, no NaN.
-            .filter((_, i) => {
-               const v = row[checkOf(i)];
-               return v !== null && v !== undefined && Number(v) === 0;
-            })
-            .map((c) => ({
-               code: "extract-precision-lost",
-               severity: "error",
-               location: {
-                  file: planned.modelPath,
-                  line: planned.line,
-                  ...extractTargetFormOf(planned),
-               },
-               message: `${label}.${c.name} holds NaN on ${planned.originConnection}, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
-               why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
-               fix: [],
-            })),
+            .filter((_, i) => lostAt(row[checkOf(i)]))
+            .map((c) =>
+               precisionLost(planned, {
+                  column: c.name,
+                  value: "NaN",
+                  what: "a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+                  why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
+                  locateColumn: false,
+               }),
+            ),
    };
 }
 
@@ -215,6 +210,9 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
    [DUCKDB.type, duckdbOriginRead],
    [SNOWFLAKE.type, snowflakeOriginRead],
    [SQLSERVER.type, sqlserverOriginRead],
+   [MYSQL.type, mysqlOriginRead],
+   [DATABRICKS.type, databricksOriginRead],
+   [TRINO.type, trinoOriginRead],
 ]);
 
 /**

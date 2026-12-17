@@ -22,7 +22,6 @@ import type { FederatedSourceType } from ".";
 const NO_PASSTHROUGH = [
    "trino",
    "databricks",
-   "mysql",
    "sqlserver",
    "duckdb",
    "motherduck",
@@ -71,6 +70,9 @@ describe("the passthrough is dispatched by type", () => {
       expect(wrap("snowflake")).toBe(
          "SELECT * FROM snowflake_query('SELECT ''x'' AS y', 'h''andle')",
       );
+      expect(wrap("mysql")).toBe(
+         "SELECT * FROM mysql_query('h''andle', 'SELECT ''x'' AS y')",
+      );
    });
 
    it("refuses to wrap or federate every other type", async () => {
@@ -106,5 +108,16 @@ describe("the passthrough is dispatched by type", () => {
             snowflakeConnection: { account: "a", username: "u" },
          }),
       ).toBe("Snowflake privateKey or password is required for: src");
+      expect(await federationError("mysql", { mysqlConnection: {} })).toBe(
+         "MySQL connection configuration missing its host for: src",
+      );
+      expect(
+         await federationError("mysql", {
+            mysqlConnection: { host: "h" },
+            proxy: { type: "ssh" },
+         }),
+      ).toBe(
+         "Connection 'src' reaches MySQL through a proxy, which an extract's read cannot use",
+      );
    });
 });

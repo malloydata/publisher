@@ -34,6 +34,8 @@
  * the build source, not the rollup, against the plan's addresses.
  */
 
+import type { SqlBuildSource } from "../../governance/governed_runnable";
+import { buildSQL, declaredBuild, buildTargetsOf } from "../../build_statement";
 import { mkSourceID } from "../../source_identity";
 import type {
    Model as MalloyModel,
@@ -63,8 +65,8 @@ import {
    rollupKeyCheckQuery,
    type JoinedKeyNeed,
    type ParentKeyNeed,
-   type RollupRefusal,
 } from "./rollup_plan";
+import type { RollupRefusal } from "./refusal";
 import {
    generateRollupBuildFile,
    packageRelativeSourceID,
@@ -74,10 +76,10 @@ import {
    rollupBuildCopyText,
 } from "../text/read_text";
 import { overlayKey } from "../../overlay_key";
-import { ROLLUP_NOT_BUILT_CODE } from "../../annotation_reader";
 import type { PersistSource } from "@malloydata/malloy";
 import type { AnnotationsDef } from "../../annotations";
 import { plannedSources } from "./addressing";
+import { storedTablesRead } from "./over_stored_proof";
 import { SourceMap } from "../text/source_map";
 import type { Omission } from "../domain/omitted_sources";
 import {
@@ -219,19 +221,20 @@ function rollupBuildCopies(
       for (const plan of of) {
          refused.push({
             plan,
-            outcome: "unservable",
-            code: ROLLUP_NOT_BUILT_CODE,
-            message: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
+            kind: "rollup",
+            reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
             sourceName: plan.baseSourceName,
-            refused: measureRefusalKey(
-               plan.baseSourceID,
-               plan.baseDeclaredName,
-               undefined,
-               // A given-reading `where:` the build copy could not leave
-               // out, as `#(materialize)` names it.
-               plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
-               { grain: plan.grainDimensions },
-            ),
+            outcome: {
+               refused: measureRefusalKey(
+                  plan.baseSourceID,
+                  plan.baseDeclaredName,
+                  undefined,
+                  // A given-reading `where:` the build copy could not leave
+                  // out, as `#(materialize)` names it.
+                  plan.readTimeTerms?.length ? "reads_given" : "hidden_field",
+                  { grain: plan.grainDimensions },
+               ),
+            },
          });
       }
    }
@@ -284,17 +287,18 @@ function strictRollupRefusals(
       if (why === undefined || reason === undefined) continue;
       out.push({
          plan,
-         outcome: "unservable",
-         code: ROLLUP_NOT_BUILT_CODE,
-         message: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
+         kind: "rollup",
+         reason: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
          sourceName: plan.baseSourceName,
-         refused: measureRefusalKey(
-            plan.baseSourceID,
-            plan.baseDeclaredName,
-            undefined,
-            reason,
-            { grain: plan.grainDimensions },
-         ),
+         outcome: {
+            refused: measureRefusalKey(
+               plan.baseSourceID,
+               plan.baseDeclaredName,
+               undefined,
+               reason,
+               { grain: plan.grainDimensions },
+            ),
+         },
       });
    }
    return out;
@@ -567,7 +571,7 @@ async function compileOverStoredBases(args: {
       }
       const compiled = await files.compile(url, overlay);
       const sources = plannedSources(
-         await compiled.runtime.getBuildTargets(compiled.model),
+         await buildTargetsOf(compiled.runtime, compiled.model),
       );
       // Each rollup base's stored bases, each with its build source as this
       // compile holds it.
@@ -598,8 +602,11 @@ async function compileOverStoredBases(args: {
          if (!overStored.rollups.has(source.sourceID)) continue;
          const base = baseOf.get(source.sourceID) as string;
          if (!overStored.stored.has(base)) continue;
-         const bases = copies.has(base) ? built.get(base) : undefined;
-         if (!bases?.length || bases.some((b) => !b.buildSource)) continue;
+         const declared = copies.has(base) ? built.get(base) : undefined;
+         if (!declared?.length || declared.some((b) => !b.buildSource)) {
+            continue;
+         }
+         const bases = basesRead(source, declared);
          const [first, ...rest] = bases;
          out.set(source.sourceID, {
             source,
@@ -608,6 +615,28 @@ async function compileOverStoredBases(args: {
          });
       }
    }
+}
+
+/**
+ * Of a rollup's declared stored bases, the ones its build SQL reads: each
+ * base whose table, alone in the manifest, the build renders a read of
+ * ({@link storedTablesRead}). A base the rollup's base only joins, with no
+ * field of the build reading it, is not recorded, so the rollup neither
+ * waits on its table nor is refused without it. A base read only by a `where:`
+ * or a gate the build keeps is read. When the render cannot tell, or reads
+ * none, the declared set is kept, and the plan's proof decides as before.
+ */
+function basesRead<T extends { buildSource?: PersistSource }>(
+   source: PersistSource,
+   declared: readonly T[],
+): readonly T[] {
+   const read = storedTablesRead(
+      source,
+      declared.map((b) => b.buildSource!),
+   );
+   if (read === undefined) return declared;
+   const kept = declared.filter((_, k) => read[k]);
+   return kept.length > 0 ? kept : declared;
 }
 
 /**
@@ -637,9 +666,8 @@ function warnWarehouse(modelPath: string, error: unknown): void {
  * join-to-rollup branch reads that source's key as unknown and declines.
  */
 export function parentKeyCheckCompiler(materializer: {
-   loadQuery(text: string): {
+   loadQuery(text: string): SqlBuildSource & {
       getPreparedQuery(): Promise<unknown>;
-      getSQL(): Promise<string>;
    };
 }): (text: string) => Promise<string> {
    return async (text) => {
@@ -652,7 +680,7 @@ export function parentKeyCheckCompiler(materializer: {
                : "the check reads a given, so it would describe one caller's rows, not each caller's",
          );
       }
-      return query.getSQL();
+      return buildSQL(declaredBuild(query));
    };
 }
 
@@ -966,7 +994,9 @@ async function compileRollupKeyChecks(
       const keyColumn = plan.grainDimensions[0];
       if (text === undefined || keyColumn === undefined) continue;
       try {
-         const sql = await materializer.loadQuery(text).getSQL();
+         const sql = await buildSQL(
+            declaredBuild(materializer.loadQuery(text)),
+         );
          plan.keyCheck = { keyColumn, sql };
       } catch (error) {
          reportPlanDiagnostic(

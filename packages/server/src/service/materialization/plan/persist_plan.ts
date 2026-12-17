@@ -25,7 +25,7 @@ import {
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { declaredNotes } from "../../governance/ir/declared_notes";
-import { refusalKey } from "./refusal_key";
+import { refusalKey } from "./refusal";
 import {
    materializeNotes,
    readNotes,
@@ -113,7 +113,6 @@ export function persistLineFindings(
    return findings;
 }
 
-/** Each of a source's own `#@` lines that does not parse, as a finding. */
 function unparseableFindings(
    notes: readonly { text: string; at?: unknown }[],
    name: string,

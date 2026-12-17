@@ -87,6 +87,9 @@
  * the first that answers is used.
  */
 
+import { compileFacts } from "../../compile_facts";
+import { surfaceOf } from "../../surface_view";
+import { activeName, fieldNameOf } from "../../governance/ir/fields";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -193,7 +196,6 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
-   underCompilerKeys,
 } from "../domain/binding";
 import {
    isDeclineOf,
@@ -320,6 +322,37 @@ interface CompiledVariant {
 }
 
 /** One model's rollup variants. */
+
+/**
+ * A decline for what the query's source does that no rollup reproduces,
+ * from the query alone: its own time zone, or raw SQL.
+ */
+function sourceShapeDecline(query: RollupQuery): LegDecline | undefined {
+   // A source with its own `timezone:` truncated and compared its times in
+   // that zone when the rollup was built; the variant redeclares it over
+   // the rollup without one, so a time grain dimension would be read, and
+   // a grafted gate or a caller's filter on it compared, in another zone:
+   // live's answer would differ, and a truncation gate would admit groups
+   // live refuses.
+   if (query.timeZoned) {
+      return new LegDecline(
+         "rollup_time_zone",
+         "the query's source sets its own time zone, which the rollup's stored times are not read in",
+         { shapeCheck: true },
+      );
+   }
+   // A view's `where: sql_boolean("${TABLE}.region = …")` reads a column
+   // no field reference names, so no grain check sees it.
+   if (query.rawSql) {
+      return new LegDecline(
+         "rollup_missing_field",
+         "the query reads raw SQL (`sql_*`), whose columns the rollup may not keep",
+         { shapeCheck: true },
+      );
+   }
+   return undefined;
+}
+
 export class RollupVariantServe {
    private packagePath?: string;
    private packageConfig?: ModelConnectionInput;
@@ -921,8 +954,8 @@ export class RollupVariantServe {
       }
       // Another join_one the query reads, known not to keep its key unique:
       // live's rows repeat through it, and re-pointing this join changes how
-      // Malloy aggregates over those repeats, so the answers part (known
-      // limitation 29). Unknown is served.
+      // Malloy aggregates over those repeats, so the answers part. Unknown is
+      // served.
       const repeating = this.nonUniqueJoinOneRead(
          q.struct,
          name,
@@ -936,7 +969,7 @@ export class RollupVariantServe {
          );
       }
       const childFields = new Map(
-         (childDef?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
+         (childDef?.fields ?? []).map((f) => [activeName(f), f]),
       );
       const isBareColumn = (
          f: { e?: unknown; join?: unknown } | undefined,
@@ -975,9 +1008,7 @@ export class RollupVariantServe {
             return (
                inner !== undefined &&
                isBareColumn(
-                  innerFields.find(
-                     (f) => String(f.as ?? f.name) === operand[1],
-                  ),
+                  innerFields.find((f) => activeName(f) === operand[1]),
                )
             );
          },
@@ -1050,9 +1081,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         q.args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(q.args.queryString);
       const databaseTable =
          table.sourceEntityId !== undefined
             ? q.args.pinned.compilerManifest.entries[table.sourceEntityId]
@@ -1063,13 +1094,10 @@ export class RollupVariantServe {
       }
       let result;
       try {
-         result = await runnable.getPreparedResult({
+         result = await compileFacts(runnable, {
             ...(q.args.givens ? { givens: q.args.givens as never } : {}),
             buildManifest: manifestUnderCompilerKey(
-               underCompilerKeys(
-                  q.args.pinned.compilerManifest,
-                  q.args.pinned.snapshot.compilerKeys,
-               ),
+               q.args.pinned.store.file(q.args.pinned.compilerManifest),
                table.keyedTable,
             ),
          } as never);
@@ -1079,7 +1107,7 @@ export class RollupVariantServe {
             notCompiledDetail(variant),
          );
       }
-      if (!result.sql.includes(databaseTable)) {
+      if (!result.sqlIncludes(databaseTable)) {
          throw new LegDecline(
             "rollup_not_built",
             "the rollup has no fresh table",
@@ -1144,32 +1172,12 @@ export class RollupVariantServe {
    ): Promise<RollupAnswer> {
       const { localName } = query;
       // Past an entry-point gate, only a rollup whose base gate is enforced
-      // at read (built for it: rows 1 and 21) is offered.
+      // at read (built for it) is offered.
       if (query.gates && !this.host.rollupGateEnforcedAtRead(plan)) {
          throw contractSkip();
       }
-      // A source with its own `timezone:` truncated and compared its times in
-      // that zone when the rollup was built; the variant redeclares it over
-      // the rollup without one, so a time grain dimension would be read, and
-      // a grafted gate or a caller's filter on it compared, in another zone:
-      // live's answer would differ, and a truncation gate would admit groups
-      // live refuses.
-      if (query.timeZoned) {
-         throw new LegDecline(
-            "rollup_time_zone",
-            "the query's source sets its own time zone, which the rollup's stored times are not read in",
-            { shapeCheck: true },
-         );
-      }
-      // A view's `where: sql_boolean("${TABLE}.region = …")` reads a column
-      // no field reference names, so no grain check sees it.
-      if (query.rawSql) {
-         throw new LegDecline(
-            "rollup_missing_field",
-            "the query reads raw SQL (`sql_*`), whose columns the rollup may not keep",
-            { shapeCheck: true },
-         );
-      }
+      const shape = sourceShapeDecline(query);
+      if (shape) throw shape;
       const measures = new Set(plan.rollupMeasures.map((m) => m.name));
       // An extension's dimensions over the grain alone are re-declared on the
       // variant, and read as grain dimensions here.
@@ -1203,9 +1211,20 @@ export class RollupVariantServe {
             "the query's source extends one whose `where:` reads a given, which only that source's own rollup re-applies",
          );
       }
+      // With no table to compile over (not built, or past its bound), the
+      // same coverage check the table path runs, on the caller's own compile:
+      // a missing table declines as covering (and so may refuse the query,
+      // model_serving.ts refusingCoveringTable) only for a query the table
+      // would have answered.
+      const levels = queryLevelFacts(
+         await readPreparedQuery(args.authorRunnable),
+      );
       const table = this.tableOf(plan, args.pinned);
       if (!table) {
-         throw this.noFreshTable(plan, args.pinned);
+         throw (
+            coverageDeclineOf(plan, levels, read.declared) ??
+            this.noFreshTable(plan, args.pinned)
+         );
       }
       // A gate that reads a stored column no read gives live's values (the
       // bind's, or the read plan's) could not be grafted on the variant: the
@@ -1254,9 +1273,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(args.queryString);
       // A database rollup is read through the build manifest: built and
       // fresh only when the manifest holds its entry.
       const databaseTable =
@@ -1265,11 +1284,14 @@ export class RollupVariantServe {
                  ?.tableName
             : undefined;
       if (!table.virtualMap && !databaseTable) {
-         throw this.noFreshTable(plan, args.pinned, table.sourceEntityId);
+         throw (
+            coverageDeclineOf(plan, levels, read.declared) ??
+            this.noFreshTable(plan, args.pinned, table.sourceEntityId)
+         );
       }
       let result;
       try {
-         result = await runnable.getPreparedResult({
+         result = await compileFacts(runnable, {
             ...(table.virtualMap ? { virtualMap: table.virtualMap } : {}),
             ...(args.givens ? { givens: args.givens as never } : {}),
             // Explicit even beside a virtualMap: an undefined manifest reads
@@ -1278,10 +1300,7 @@ export class RollupVariantServe {
             buildManifest: table.virtualMap
                ? EMPTY_BUILD_MANIFEST
                : manifestUnderCompilerKey(
-                    underCompilerKeys(
-                       args.pinned.compilerManifest,
-                       args.pinned.snapshot.compilerKeys,
-                    ),
+                    args.pinned.store.file(args.pinned.compilerManifest),
                     table.keyedTable,
                  ),
          } as never);
@@ -1300,7 +1319,7 @@ export class RollupVariantServe {
       if (query.gates) proveGates(plan, query, routed, variant.modelDef);
       proveGivenTerms(query, routed, variant.modelDef);
       // The compiled SQL must read the table, never recompute the rollup.
-      const readsTable = result.sql.includes(
+      const readsTable = result.sqlIncludes(
          (table.virtualMap ? table.quotedPath : databaseTable) ?? "\u0000",
       );
       if (!readsTable) {
@@ -1450,7 +1469,7 @@ export class RollupVariantServe {
 
    /**
     * The rollup has no table to read at the pin: `rollup_stale` when it has
-    * one past its freshness window (an entry bound but left out of the
+    * one past its freshness bound (an entry bound but left out of the
     * pinned manifest), else
     * `rollup_not_built`.
     */
@@ -1468,12 +1487,29 @@ export class RollupVariantServe {
          sourceEntityId !== undefined &&
          Object.hasOwn(pinned.snapshot.entries, sourceEntityId) &&
          !Object.hasOwn(pinned.compilerManifest.entries, sourceEntityId);
-      return lookup?.state === "stale" || staleDatabase
+      const plannedId =
+         sourceEntityId ??
+         (sourceID !== undefined
+            ? this.host.catalog()?.planned.get(sourceID)?.sourceEntityId
+            : undefined);
+      const expiredId = staleDatabase
+         ? sourceEntityId
+         : lookup?.state === "expired"
+           ? lookup.binding.virtualHandle
+           : undefined;
+      return expiredId !== undefined
          ? new LegDecline(
               "rollup_stale",
-              "the rollup's table is past its freshness window",
+              "the rollup's table is past its freshness bound",
+              // Which table expired: its fallback decides whether the
+              // query it would have answered is refused (model_serving.ts).
+              { tableIds: [expiredId] },
            )
-         : new LegDecline("rollup_not_built", "the rollup has no fresh table");
+         : new LegDecline("rollup_not_built", "the rollup has no fresh table", {
+              // Its planned table: a `refuse` fallback refuses the query it
+              // covers rather than let the base answer live (model_serving.ts).
+              ...(plannedId !== undefined ? { tableIds: [plannedId] } : {}),
+           });
    }
 
    /** The rollup's planned table at the pin. */
@@ -2139,7 +2175,7 @@ function turtleNamed(
    const fields = (struct as { fields?: unknown[] } | undefined)?.fields;
    if (!Array.isArray(fields)) return undefined;
    return (fields as { type?: unknown; name?: unknown; as?: unknown }[]).find(
-      (f) => f.type === "turtle" && (f.as ?? f.name) === name,
+      (f) => f.type === "turtle" && activeName(f) === name,
    ) as { pipeline?: unknown } | undefined;
 }
 
@@ -2527,8 +2563,8 @@ async function variantAdditions(
    }[];
    const turtles = new Map<string, (typeof fields)[number]>();
    for (const f of fields) {
-      const name = f.as ?? f.name;
-      if (f.type === "turtle" && typeof name === "string") turtles.set(name, f);
+      const name = fieldNameOf(f);
+      if (f.type === "turtle" && name !== undefined) turtles.set(name, f);
    }
    const declared: string[] = [];
    const done = new Set<string>();
@@ -2679,7 +2715,7 @@ function storedRollupReads(
    modelDef: unknown,
    /**
     * The columns the rollup's build source declares, by name: the type each
-    * stored column must serve as (`boundTableTypeFindings` reads the same).
+    * stored column must serve as (`storedColumnReadPlan` reads the same).
     */
    declared: ReadonlyMap<string, string>,
 ): StoredRollupReads {
@@ -2689,9 +2725,7 @@ function storedRollupReads(
            fields?: { name?: unknown; as?: unknown; type?: unknown }[];
         }
       | undefined;
-   const fields = new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
-   );
+   const fields = new Map((base?.fields ?? []).map((f) => [activeName(f), f]));
    // Matched as the served copy matches, by a unique case fold too: a
    // warehouse that folded the build's quoted aliases.
    const grain = grainColumns(plan, modelDef);
@@ -2836,6 +2870,28 @@ function storedReadSkip(refusal: string): LegDecline {
       "rollup_missing_field",
       `the stored rollup cannot answer with live's columns: ${refusal}`,
    );
+}
+
+/**
+ * {@link checkCoverage}'s decline for `levels`, or undefined when it passes
+ * or the levels could not be read (a missing table then refuses, failing
+ * closed). The one coverage check, run on the caller's own compile when the
+ * rollup has no table to compile its variant over, as on the variant's
+ * compile when it has: it reads only the query's levels and the plan.
+ */
+function coverageDeclineOf(
+   plan: RollupVariantPlan,
+   levels: QueryLevelFacts | undefined,
+   declared: readonly DerivedMeasure[],
+): LegDecline | undefined {
+   if (!levels) return undefined;
+   try {
+      checkCoverage(plan, levels, declared);
+   } catch (error) {
+      if (error instanceof LegDecline) return error;
+      throw error;
+   }
+   return undefined;
 }
 
 /** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */

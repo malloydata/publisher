@@ -169,7 +169,7 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
     unfiltered rows, so a caller re-running someone else's query passes theirs.
 
     A result the server's default row limit cut off raises RowCapped: a
-    truncated result compared with a key or a hash would pass or fail on
+    truncated result compared with a golden or a hash would pass or fail on
     rows nobody saw.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
@@ -199,7 +199,7 @@ def try_query(base: str, environment: str, package: str, model: str,
 
     The error string is for a human and a judge to read, so it carries the
     server's own words rather than a class name. A result the default row
-    limit cut off is an error here: a key or a check needs every row.
+    limit cut off is an error here: a golden or a check needs every row.
     """
     rows, err, cap = try_query_cut(base, environment, package, model, malloy, timeout=timeout,
                                    givens=givens, version=version)
@@ -250,8 +250,11 @@ def timed_query(base: str, environment: str, package: str, model: str,
     which REST can do and the MCP tools cannot.
 
     A refused query also carries `httpStatus` and, when the error body names
-    one, its `errorReason` (`EXTRACT_AWAITING_BUILD`, ...): a caller branches
-    on that, never on the message.
+    them, its `errorReason` (`SOURCE_REFUSED`, ...), its finding's code
+    (`errorFindingCode`, `load-table-unbuilt`, ...), `errorExtract` (True when
+    the body carries an `extract` object, so an extract refused the query): a
+    caller branches on the reason, the finding's code and `errorExtract`,
+    never on the message.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
@@ -274,11 +277,21 @@ def timed_query(base: str, environment: str, package: str, model: str,
         out["error"] = f"HTTP {exc.code}: {text[:300]}"
         out["httpStatus"] = exc.code
         try:
-            reason = json.loads(text).get("reason")
+            parsed = json.loads(text)
+            reason = parsed.get("reason")
+            # Since 0.25.0 Publisher answers an extract's refusal as
+            # SOURCE_REFUSED, with its `finding` and an `extract` object.
+            finding = parsed.get("finding")
+            code = finding.get("code") if isinstance(finding, dict) else None
+            extract = isinstance(parsed.get("extract"), dict)
         except (ValueError, AttributeError):
-            reason = None
+            reason, code, extract = None, None, False
         if isinstance(reason, str) and reason:
             out["errorReason"] = reason
+        if isinstance(code, str) and code:
+            out["errorFindingCode"] = code
+        if extract:
+            out["errorExtract"] = True
         return out
     except Exception as exc:                        # noqa: BLE001
         out["error"] = f"{exc}"[:300] or exc.__class__.__name__
@@ -293,6 +306,41 @@ def timed_query(base: str, environment: str, package: str, model: str,
             out[k] = payload.get(k)
     out["rowsCapped"] = row_cap(payload, out["rows"])
     return out
+
+
+def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
+                 givens: dict[str, Any] | None = None, version: str | None = None) -> tuple[str | None, str | None]:
+    """The SQL Publisher compiles a query to, and None or why not. Never raises.
+
+    The query route returns no SQL, so this asks the compile route
+    (`POST …/models/{model}/compile`, scope `append`, `includeSql`) with the
+    same text, givens and `versionId`. That route compiles with the package's
+    connections and its fresh build manifest, the persist routing execution
+    uses (compile_source.ts), so a query answered live compiles to the SQL
+    it ran. Returns (sql, None), or (None, the reason): an HTTP error, no
+    `sql` in the answer (the text holds no runnable query, or an older
+    server), or a compile error."""
+    url = _query_url(base, environment, package, model).removesuffix("/query") + "/compile" + (
+        f"?versionId={urllib.parse.quote(version)}" if version else "")
+    body: dict[str, Any] = {"source": malloy, "scope": "append", "includeSql": True}
+    if givens:
+        body["givens"] = givens
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **auth_headers(url)})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            payload = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        return None, f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}"
+    except Exception as exc:                        # noqa: BLE001
+        return None, f"{exc}"[:200] or exc.__class__.__name__
+    sql = payload.get("sql") if isinstance(payload, dict) else None
+    if isinstance(sql, str) and sql:
+        return sql, None
+    errors = [p.get("message") for p in (payload.get("problems") or []) if isinstance(p, dict)
+              and p.get("severity") == "error"] if isinstance(payload, dict) else []
+    return None, ("compile error: " + "; ".join(map(str, errors))[:200] if errors
+                  else "the compile route returned no sql")
 
 
 def server_version(base: str) -> str | None:
@@ -315,7 +363,7 @@ def materialization_state(base: str, environment: str, package: str,
     ones it refuses), `GET …/status` (`manifestBindingStatus`,
     `manifestEntryCount`, `storageServeBindings`) and the newest
     `GET …/materializations` entry, whose manifest gives `builds`: what each
-    built table cost (`build_costs`). A key the server could not answer is absent.
+    built table cost (`build_costs`). A golden the server could not answer is absent.
 
     `persistSources` with `bound` false is the state to warn about: the model
     declares persisted tables, and queries still compute live, because no build

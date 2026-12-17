@@ -1,8 +1,10 @@
 # The build runner
 
-> **Status: proposed skeleton; nothing here ships.** A build runner is a Publisher started for
-> exactly one build. This page records what existing docs already say about an instructed build,
-> and lists everything else as an open decision for the maintainers. It invents no design.
+> **Status: Decision 1 is decided, and its `role: build` process ships; the rest is a proposed skeleton.**
+> A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
+> already say about an instructed build, and lists everything else as an open decision for the
+> maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
+> answer, each still open.
 
 ## 1. What it is
 
@@ -25,7 +27,11 @@ on a serving Publisher, and a runner would keep it:
 
 - **The host decides what is built.** An instructed run builds what its instructions name, and
   every instructed source ends in exactly one of the manifest's `entries` or `failures`; an
-  instruction the run's own plan refuses is a failure carrying the plan's reason
+  instruction the run's own plan refuses is a failure carrying the plan's reason. One exception
+  is proposed: a run of the [dbt child](dbt.md) also builds the parents of each injection point
+  it is instructed to build, parents outside the plan included. In place it writes their
+  relations in place; in generations mode it builds them in the new generation, which binds with
+  the run. [dbt §4](dbt.md#4-plan-run-and-manifest) says how those parents are reported
   ([every build is strict](materialization.md#every-build-is-strict)).
 - **An instructed run stamps no freshness.** The manifest a host binds is read as the host wrote
   it, and the plan reports each source's resolved declaration under `freshness` for the host to
@@ -51,9 +57,9 @@ on a serving Publisher, and a runner would keep it:
 
 | Input | Today | Open |
 | --- | --- | --- |
-| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)) | how a runner receives it: a flag, an environment variable, or a request body (Decision 1) |
+| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes (Decision 1); a signed `https://` link for a runner with no cloud credentials is a separate change (#2641) | none |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
-| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | the same shape, passed how (Decision 1) |
+| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
 
 ## 4. Outputs
@@ -88,9 +94,16 @@ Decision 4:
   origins, and nothing a serving replica needs.
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
-- **The dlt child process.** An ingest runs dlt, which executes Python the package supplies. Whether
-  that child process runs in a runner, under which of the controls above, is the security question
-  this page answers once Decision 4 is decided.
+- **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
+  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source the
+  operator installed, or a built-in one; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
+  Relayed, to confirm: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
+  the child's identity holds only its target connection's credential, with no lake key; its egress
+  reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
+  and result-download endpoints its driver needs), since its deps are vendored; and parsing never
+  runs on a serving worker. For a dlt child, whether it runs only in a runner, and under which of
+  the controls above, stays open, as Decision 4
+  ([external pipelines §5](external-pipelines.md#5-where-a-child-runs) says the same).
 
 ## 7. Database sessions
 
@@ -105,42 +118,127 @@ From the database-sessions design, proposed in
   Admitting runners per connection is the host's decision (Decision 8).
 - **A runner may run a whole run's plan with internal parallelism,** within its broker's cap.
   Whether a runner runs one source or a whole plan stays open (Decision 6).
-- **A DuckDB attach to Postgres reserves 2 sessions.** A build whose DuckDB session attaches to a
-  Postgres origin reserves 2 sessions from the runner's broker for that attach.
+- **A DuckDB attach to Postgres reserves 1 session.** A build whose DuckDB session attaches to a
+  Postgres origin reserves 1 session from the runner's broker for that attach.
 
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, and ingest (proposed). Each would go through the same plan entry, instruction, run,
+rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
 ## 9. Open decisions
 
-**Decision 1 (open, for the maintainers): how a runner is started.** Options: (a) a command-line
-mode of the server, like the existing one-shot check mode, given the version location and the
-instructions; (b) a server that accepts one run request and exits when it settles; (c) another
-entry point.
+**Decision 1 (decided): how a runner is started.** A Publisher server the host starts for one build
+with `role: build`. `role` is `serve` (the default, which serves queries and the whole API),
+`build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
+on or `PUBLISHER_ADMIN_CATALOG_DATABASE` set, since the admin API's catalog credential reaches every catalog. The host drives it over today's
+API: it publishes the version from a location the host names and starts the run with
+`buildInstructions` in the run request body. A location that is a signed `https://` link, for a runner with no cloud
+credentials, ships separately (#2641). With `role: build` a method-and-path allowlist,
+`BUILD_ROUTES` (`routes/role_guard.ts`), keeps open exactly the routes a host drives a build through,
+and every other route answers 403 `ROLE_NOT_SERVING`:
+
+| Method and path | What for |
+| --- | --- |
+| `GET /health`, `/health/liveness`, `/health/readiness`, `/metrics` | health and metrics reads |
+| `GET /api/v0/status` | the server status, read after an install |
+| `POST /api/v0/environments`, `PATCH …/environments/{env}` | the environment push, and a re-push of a storage destination |
+| `POST …/environments/{env}/packages` | the package publish |
+| `GET …/packages/{pkg}/build-plan` | the plan a host reads before it builds |
+| `PUT …/packages/{pkg}/versions/{version}/manifest` | the manifest bind |
+| `POST …/packages/{pkg}/materializations`, `GET` and `POST …/materializations/{id}` | the run's start, read and cancel |
+
+This is closest to option (b), except that the host ends the process rather than the process exiting
+when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
+gets its version and instructions over the API rather than at start, the runner binds the main API
+listener (behind the role guard, with no MCP and no Console), it does not exit when its run settles,
+and it binds a manifest if the host sends one, while still serving no query. Options considered and
+not taken: (a) a command-line mode of the server, like the existing one-shot check mode; (c)
+another entry point.
+
+*Open (publisher-v1.md, step 4):* v1 moves the manifest bind into `PATCH …/versions/{v}`, beside
+`archived` and `pinned`, so a method-and-path allowlist cannot admit the v1 bind alone: it would
+admit `archived` and `pinned` with it. The rule that admits only the bind (for example one that
+reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
+stays method and path until then.
 
 **Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
 location the host names on the instructions, and the process exit code; (b) to the host by a
 callback; (c) to the store a serving replica reads.
 
+*Proposed (by the ingest design's authors; see [ingest
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* nowhere new. The host reads the manifest and the
+run status from the runner's run API (v0 `Materialization`, v1 `Run`), as it reads a serving
+Publisher's today, and ends the process only once it has stored the manifest and distributed it.
+§4's concern that a runner has no API to poll after it exits goes away: it does not exit until the
+host has read it.
+
 **Decision 3 (open, for the maintainers): who emits "new data arrived".** Options: (a) the runner,
 once at the end of its run; (b) the host, from the manifest it distributes; (c) both, deduplicated
-by run.
+by run. For a dbt run the batch's content is set either way, once, at the run's end, by the
+outcome mapping in [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the
+run wrote whose node succeeded (a `no-op` node excluded), `failed[]` names every node that failed
+(a failing error-severity test fails its tested model), and `asOf` is the run's start.
+
+*Proposed (by the ingest design's authors; see [ingest
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* (a). An ingest is a plan entry of its package's
+run ([ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one batch [inputs
+§6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run does.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
-runner.
+runner. For dbt, it is decided that a hosted run needs runner isolation; the specifics are relayed,
+to confirm: a hosted dbt child runs only in a runner, after the dlt prerequisites, with
+its target credential only and egress to the warehouse only ([§6](#6-isolation)). A dbt runner
+holds a warehouse credential, not a lake-only identity, until dbt writes into the managed lake
+([dbt, future work](dbt.md#future-work)).
+
+*Proposed (by the ingest design's authors; see
+[ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):*
+
+- **Credentials.** The floor is the environment's connections, a lake credential no wider than the
+  storage of the tenant the build belongs to (a host's narrowest unit may hold several
+  environments), and the catalog's own role; narrowing the lake credential toward the destination
+  is the next step. A build resolves its origins by name when its plan runs, so a host
+  cannot mint credentials scoped to its origins before the run, and it cannot narrow a warehouse
+  credential at all. A runner holds no cloud identity of its own.
+- **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
+  public addresses plus the private destinations the host names; an egress host allowlist is the
+  path to narrowing it to its origins and destinations.
+- **Image.** The runner runs the plain Publisher image with `role: build`; a dlt child runs the
+  `-dlt` variant, which adds Python and `uv`.
+- **The dlt child runs only in a runner** behind a host, in its own container, mount and PID
+  namespace, behind a network boundary that allows public addresses only, and under the rules of
+  [ingest Appendix F](ingest-design.md#appendix-f-the-dlt-childs-own-part). A host runs no dlt child until
+  it provides this isolation.
 
 **Decision 5 (open, for the maintainers): cancellation and lease.** Options: (a) a process signal
 only; (b) a lease the runner renews with the host, and abandons the build when it cannot; (c) both.
 And who drops a killed runner's staging tables: the next runner, the host, or a reclaimer.
 
+*Proposed (by the ingest design's authors; see [ingest
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* closest to (a), with no lease. A running build is
+cancelled by today's stop call, then the host ends the process (a signal, then a kill after a grace
+period); a runner whose run has not started is ended by the signal alone. The bound is the host's
+maximum run duration: a limit the host sets and enforces by ending the process. Publisher sets no
+deadline of its own. So the run leases [publisher-v1](publisher-v1.md#concurrency-and-leases)
+proposes are not needed for runners. A killed runner's tables are the host's to collect, by the
+reclaim it already runs ([standalone vs.
+hosted](materialization.md#standalone-vs-hosted-control-plane-deployments), "Physical-table GC").
+
 **Decision 6 (open, for the maintainers): which builds move.** Whether extracts, `#(materialize)`,
 rollups and ingest all move to runners, which stay on the serving pool, and whether a standalone
-Publisher keeps building in process. Also whether a runner runs one source or a whole run's plan
+Publisher keeps building in process. Hosted dbt runs move (Decision 4; relayed, to confirm). A
+standalone Publisher runs its dbt child as a child of its own process
+([external pipelines §5](external-pipelines.md#5-where-a-child-runs)). Also whether a runner runs one source or a whole run's plan
 (with internal parallelism, within its session broker's cap).
+
+*Proposed (by the ingest design's authors; see [ingest
+§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* every kind moves, decided per deployment: a host
+with runners builds every kind on them, and a host without builds on a serving replica and refuses
+ingest. A standalone Publisher keeps building in process.
 
 **Decision 7 (open, for the maintainers): the input contract a runner checks against.** Whether a runner
 reads `contractLocation`, infers a contract, or checks nothing beyond the strict build of today.

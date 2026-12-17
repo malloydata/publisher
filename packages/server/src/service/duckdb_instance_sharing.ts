@@ -46,13 +46,19 @@ import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { getDuckDBThreads } from "../config";
+import {
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBMemoryLimit,
+   getDuckDBThreads,
+} from "../config";
 import {
    ConnectionSetupCrashedError,
    DUCKDB_DRAIN_OVERDUE_MESSAGE,
+   DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { fatalErrorType } from "./duckdb_fatal";
 import {
@@ -82,13 +88,16 @@ import {
    recordInstancePin,
    relativeReadEntries,
    removeInstanceSecretDirectory,
+   runAsInternalStatement,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
 import {
    refuseSetupLeftTransactionOpen,
    rollBackFailedSetup,
 } from "./duckdb_open_transaction";
 import { sqlString } from "./quoting";
+import { assertTestSeam } from "../test_seam";
 
 /** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
 async function refuseOpenSetupTransaction(
@@ -117,6 +126,49 @@ async function rollingBackFailedSetup(
          );
       }
       throw error;
+   }
+}
+
+let setupCapReadFailureLogged = false;
+
+const SETUP_MEMORY_LIMIT_SQL =
+   "SELECT current_setting('memory_limit') AS memory_limit";
+
+/**
+ * When a connection's setupSQL may have set the instance's `memory_limit`,
+ * record the limit in effect after it (duckdb_instance_caps.ts), so the
+ * memory sum counts the operator's cap rather than the one the instance
+ * opened with. Run in the setup, before any lock refuses a read of it.
+ * Best effort: a read that fails records nothing.
+ */
+async function recordSetupMemoryLimit(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!/memory_limit|max_memory/i.test(connection.normalized.setupSQL ?? "")) {
+      return;
+   }
+   try {
+      const result = await runAsInternalStatement(SETUP_MEMORY_LIMIT_SQL, () =>
+         connection.runDuckDBQuery(SETUP_MEMORY_LIMIT_SQL),
+      );
+      const rows = (result as { rows?: { memory_limit?: unknown }[] }).rows;
+      const limit = rows?.[0]?.memory_limit;
+      if (typeof limit === "string") {
+         recordRenderedDuckDBInstanceMemoryLimit(
+            activeDBOf(connection)?.instance,
+            limit,
+         );
+      }
+   } catch (error) {
+      // The sum keeps the instance's own default. Said once a process: every
+      // setup that reads it fails the same way.
+      if (!setupCapReadFailureLogged) {
+         setupCapReadFailureLogged = true;
+         logger.warn(
+            "Could not read the memory_limit a connection's setupSQL set; the memory sum counts its instance at the default, and this is not logged again",
+            { connection: connection.name, errorCode: errorCodeOf(error) },
+         );
+      }
    }
 }
 
@@ -223,6 +275,23 @@ const openedSecretDirectory = new WeakMap<object, string>();
  * exit leaves it, and nothing reads it again).
  */
 const secretDirectoryOf = new WeakMap<object, string>();
+/** Instances holding a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. Keyed by the instance, which outlives a join that replaces its file entry. */
+const retiredInstances = new WeakSet<DuckDBActiveInstance>();
+/** A deleted connection's file not yet moved aside (it was open where an open file cannot be renamed, as on Windows): any open of the path moves it first, or is refused. */
+const pendingMoves = new Map<string, () => Promise<void>>();
+/** How many opens each pending move has failed for (see DELETED_FILE_MOVE_ATTEMPTS). */
+const failedMoves = new WeakMap<() => Promise<void>, number>();
+/**
+ * The opens a deleted connection's file may fail to move for with the
+ * retryable refusal. A move that fails this often is not a file still
+ * closing (the reopen waits for the retired instance first) but one that
+ * cannot be moved, so the opens after it are refused for what it is: the
+ * file must be removed, or the server restarted, which moves it at startup.
+ * Every open still tries the move, so one that comes free is taken.
+ */
+const DELETED_FILE_MOVE_ATTEMPTS = 3;
+/** Wrappers refused because a deleted file could not be moved: replaced on the next lookup, so it tries the move again. */
+const refusedUnmoved = new WeakSet<object>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -348,7 +417,7 @@ export async function heldDownRefusal(
       : undefined;
 }
 
-/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining, or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
+/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining or for a deleted file it could not move aside (the next lookup tries again), or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
 export function mustEvictDuckDBConnection(
    connection: DuckDBConnection,
 ): boolean {
@@ -356,6 +425,7 @@ export function mustEvictDuckDBConnection(
    return (
       isInvalidatedDuckDBConnection(connection) ||
       refusedWhileDraining(connection) ||
+      refusedUnmoved.has(connection) ||
       (overdueOn !== undefined && closedAfterOverdue.has(overdueOn))
    );
 }
@@ -514,7 +584,9 @@ export function installDuckDBInstanceSharing(): void {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
       return {
-         ...withThreadCap(buildInstanceOptions.call(this, opts)),
+         ...withInstanceMemoryBounds(
+            withThreadCap(buildInstanceOptions.call(this, opts)),
+         ),
          ...lockdown,
       };
    };
@@ -619,6 +691,7 @@ export function installDuckDBInstanceSharing(): void {
                }
             });
             await refuseOpenSetupTransaction(this);
+            await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
          return;
@@ -642,6 +715,7 @@ export function installDuckDBInstanceSharing(): void {
             this.connectionSetupRan = false;
             throw error;
          });
+         await recordSetupMemoryLimit(this);
       });
    };
 
@@ -774,8 +848,51 @@ export function installDuckDBInstanceSharing(): void {
          // Never aliased across scopes, and never a second instance of one
          // file: another environment, package or connection reaches this
          // file (through a symlink, or a path differing only in case).
+         // Refused before any wait on a retired instance, as it is refused
+         // when no connection of it was deleted.
          this.setupError = new DuckDBFileScopeConflictError(file);
          return Promise.resolve();
+      }
+      if (open && retiredInstances.has(open.activeDB)) {
+         // Its connection was deleted: never joined, and never a second
+         // instance of the path while it is open. Wait for the deleted
+         // generation to drain, then open the path afresh.
+         const held = open;
+         return releasedWithin(held, lockedReopenWaitMs).then((released) => {
+            if (!released) {
+               this.setupError = new DuckDBInstanceReplacingError();
+               return;
+            }
+            return proto.init.call(this);
+         });
+      }
+      const moveAside = open ? undefined : pendingMoves.get(file);
+      if (moveAside) {
+         // The deleted database is moved before the path opens, never opened.
+         return moveAside().then(
+            () => {
+               if (pendingMoves.get(file) === moveAside) {
+                  pendingMoves.delete(file);
+               }
+               return proto.init.call(this);
+            },
+            (error: unknown) => {
+               const failures = (failedMoves.get(moveAside) ?? 0) + 1;
+               failedMoves.set(moveAside, failures);
+               if (failures < DELETED_FILE_MOVE_ATTEMPTS) {
+                  this.setupError = new DuckDBInstanceReplacingError();
+                  return;
+               }
+               logger.error(
+                  "A deleted connection's DuckDB file cannot be moved aside, so its path is not opened",
+                  { file, failures, errorCode: errorCodeOf(error) },
+               );
+               refusedUnmoved.add(this);
+               this.setupError = new DuckDBInstanceUnrecoverableError(
+                  DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
+               );
+            },
+         );
       }
       if (open && open.instanceKey !== instanceKey) {
          if (differsOnlyInLockedSetup(open.instanceKey, instanceKey)) {
@@ -895,6 +1012,71 @@ export function installDuckDBInstanceSharing(): void {
 }
 
 let bindingWarned = false;
+
+/**
+ * Retire a deleted connection's file. The instance still holding it, if one
+ * is open, keeps serving the calls its draining generation still runs, but no
+ * later connection joins it, so a connection recreated under the same name
+ * never reads the deleted database: a later open of `databasePath` waits for
+ * it to close. Until `moveAside` succeeds, an open of the path runs it first
+ * (after any retired instance closes), and is refused when it fails. An open
+ * of the file in flight is waited for first, so the instance it registers is
+ * retired too. Returns what forgets the pending move once the caller has
+ * moved the file itself, and whether its move is still the pending one.
+ *
+ * `owner` names the deleted connection (its isolation root and name). When
+ * the instance holding the file was opened for another connection (one
+ * whose path reaches the same file, through a symlink or a name differing
+ * only in case), the file is that connection's: nothing is retired or moved,
+ * and `ownedByAnother` says so.
+ */
+export async function retireDuckDBFile(
+   databasePath: string,
+   moveAside: () => Promise<void>,
+   owner?: { root: string; connection: string },
+): Promise<RetiredDuckDBFile> {
+   const file = canonicalDuckDBFile(databasePath);
+   if (!file) return { forget: () => {}, isCurrent: () => true };
+   await pendingOpens.get(file)?.catch(() => undefined);
+   const open = openFiles.get(file);
+   if (open && isLive(open)) {
+      if (owner && heldForAnother(open.scope, owner)) {
+         return {
+            forget: () => {},
+            isCurrent: () => false,
+            ownedByAnother: true,
+         };
+      }
+      retiredInstances.add(open.activeDB);
+   }
+   pendingMoves.set(file, moveAside);
+   return {
+      forget: () => {
+         if (pendingMoves.get(file) === moveAside) pendingMoves.delete(file);
+      },
+      isCurrent: () => pendingMoves.get(file) === moveAside,
+   };
+}
+
+/** Whether an instance opened for `scope` serves a connection other than `owner`; an unscoped one names no connection, so it is not known to. */
+function heldForAnother(
+   scope: string,
+   owner: { root: string; connection: string },
+): boolean {
+   if (scope === UNSCOPED) return false;
+   const held = describeScope(scope);
+   return held.root !== owner.root || held.connection !== owner.connection;
+}
+
+/** A retired file's pending move, as {@link retireDuckDBFile} registered it. */
+export interface RetiredDuckDBFile {
+   /** The live instance holding the file serves another connection: nothing was retired, and the caller must not move the file. */
+   ownedByAnother?: boolean;
+   /** Drop the pending move: the caller moved the file itself. */
+   forget(): void;
+   /** Whether the move is still pending: not yet run by a reopen, and not superseded by a later retirement of the same path. */
+   isCurrent(): boolean;
+}
 
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
 function bindHandle(
@@ -1179,6 +1361,12 @@ export function openDuckDBInstances(): {
    }
 }
 
+/** The owner of the isolation scope `activeDB` was opened for, out of the cache or not (`unscoped` for none). */
+export function duckDBInstanceOwner(activeDB: DuckDBActiveInstance): string {
+   const scope = instanceScopes.get(activeDB);
+   return scope === undefined ? UNSCOPED : describeScope(scope).owner;
+}
+
 /**
  * Hold `activeDB` open for a reader's own native connection, as a joining
  * open is held ({@link pinInstance}): a connect or statement racing the last
@@ -1205,6 +1393,7 @@ export function heldDownConnections(): HeldDownConnection[] {
 
 /** Test seam: forget every listed connection (the refused keys and files stay refused). */
 export function resetHeldDownConnectionsForTests(): void {
+   assertTestSeam("resetHeldDownConnectionsForTests");
    heldDownScopes.clear();
    setupCrashes.clear();
 }
@@ -1357,6 +1546,29 @@ export function withThreadCap(
 }
 
 /**
+ * `options` with the memory bounds every instance opens with, each only when
+ * the connection set none: `memory_limit` ({@link getDuckDBMemoryLimit}, unset
+ * under `off`) and the allocator's bulk-deallocation flush threshold. Set at
+ * open because an instance Malloy locks as it opens (a package sandbox, an
+ * environment connection with setupSQL) takes no `SET` afterwards, so the
+ * session funnel cannot reach it.
+ */
+// MALLOY-GAP(unfiled): DuckDBConnectionOptions passthrough for DuckDB instance options (allocator_bulk_deallocation_flush_threshold); set through the patched private buildInstanceOptions until then
+export function withInstanceMemoryBounds(
+   options: Record<string, string>,
+): Record<string, string> {
+   const memoryLimit = getDuckDBMemoryLimit();
+   if (options["memory_limit"] === undefined && memoryLimit !== undefined) {
+      options["memory_limit"] = memoryLimit;
+   }
+   if (options["allocator_bulk_deallocation_flush_threshold"] === undefined) {
+      options["allocator_bulk_deallocation_flush_threshold"] =
+         getDuckDBBulkDeallocationFlushThreshold();
+   }
+   return options;
+}
+
+/**
  * Whether `@malloydata/db-duckdb` still has the internals this module patches:
  * an instance cache keyed by share key, and the per-connection `init` and
  * `detachInstance` it wraps.
@@ -1496,16 +1708,19 @@ export function serializeAttachRun<T>(
 export function duckDBIsolationScopeKeyForTesting(
    connection: unknown,
 ): string | undefined {
+   assertTestSeam("duckDBIsolationScopeKeyForTesting");
    return connectionScopes.get(connection as object);
 }
 
 /** Test seam: how many connections hold attachment records on open instances. */
 export function attachmentOwnerCountForTesting(): number {
+   assertTestSeam("attachmentOwnerCountForTesting");
    return ownersWithAttachments.size;
 }
 
 /** Test seam: the files this process holds open through shared instances. */
 export function openDuckDBFilesForTesting(): string[] {
+   assertTestSeam("openDuckDBFilesForTesting");
    for (const [file, open] of openFiles) {
       if (!isLive(open)) openFiles.delete(file);
    }
@@ -1514,11 +1729,13 @@ export function openDuckDBFilesForTesting(): string[] {
 
 /** Test seam: the files whose dead instance has not closed yet. */
 export function deadDuckDBFilesForTesting(): string[] {
+   assertTestSeam("deadDuckDBFilesForTesting");
    return [...deadFiles.keys()];
 }
 
 /** Test seam: shorten how long a close waits for an open; undefined resets. */
 export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
+   assertTestSeam("setDuckDBCloseWaitMsForTesting");
    closeWaitMs = ms ?? CLOSE_WAIT_MS;
 }
 
@@ -1526,6 +1743,7 @@ export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
 export function setDuckDBLockedReopenWaitMsForTesting(
    ms: number | undefined,
 ): void {
+   assertTestSeam("setDuckDBLockedReopenWaitMsForTesting");
    lockedReopenWaitMs = ms ?? LOCKED_REOPEN_WAIT_MS;
 }
 

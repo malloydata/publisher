@@ -25,6 +25,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -455,10 +456,27 @@ export type SqlRunner = (
    options?: {
       /** A row limit past the connection's default (as few as ten rows). */
       rowLimit?: number;
-      /** The run's cancel signal, for the delta's own statement only. */
+      /** The run's cancel signal, for the statements a cancelled run must stop. */
       abortSignal?: AbortSignal;
    },
 ) => Promise<{ rows: unknown[] }>;
+
+/** `runner` with every statement under `signal`: cancelled on the database, not only abandoned. */
+export function cancellableRunner(
+   runner: SqlRunner,
+   signal: AbortSignal | undefined,
+): SqlRunner {
+   if (!signal) return runner;
+   return (sql, options) =>
+      withCancelSignal(signal, () =>
+         runner(sql, { ...options, abortSignal: signal }),
+      );
+}
+
+/** A read cancelled mid-flight is caught into an `error` by its prober, so check before its outcome is used. */
+export function throwIfCancelled(signal: AbortSignal | undefined): void {
+   if (signal?.aborted) throw new BuildCancelledError();
+}
 
 /**
  * The raw identifier segments of the target table, as its catalog stores
@@ -486,14 +504,6 @@ function probeRows(rows: unknown[]): Record<string, unknown>[] {
    return rows.filter(
       (r): r is Record<string, unknown> => typeof r === "object" && r !== null,
    );
-}
-
-/**
- * A probe's output alias, dialect-quoted so the key read back is stable:
- * Snowflake folds a bare alias to UPPERCASE.
- */
-function probeAlias(name: string, dialect: string): string {
-   return quoteIdentifier(name, dialect);
 }
 
 /**
@@ -590,13 +600,13 @@ export async function probeMaxWatermark(
    const asText =
       malloyType === "number"
          ? `, ${numberTextSql(dialect, max)} AS ` +
-           probeAlias("watermark_text", dialect)
+           quoteIdentifier("watermark_text", dialect)
          : time
-           ? `, COUNT(${column}) AS ${probeAlias("watermark_rows", dialect)}`
+           ? `, COUNT(${column}) AS ${quoteIdentifier("watermark_rows", dialect)}`
            : "";
    const sql = probeSelect(
       dialect,
-      `SELECT ${read} AS ${probeAlias("watermark_max", dialect)}` +
+      `SELECT ${read} AS ${quoteIdentifier("watermark_max", dialect)}` +
          `${asText} ` +
          fromSubselect(innerSelect, "__w"),
    );
@@ -655,7 +665,7 @@ export async function probeStoredWatermark(params: {
    const sql = probeSelect(
       dialect,
       `SELECT ${watermarkTextSql(dialect, type, `MAX(${column})`)} AS ` +
-         `${probeAlias("watermark_max", dialect)} ` +
+         `${quoteIdentifier("watermark_max", dialect)} ` +
          `FROM ${params.quotedTablePath} ` +
          `WHERE ${column} <= ${renderSqlBound(atOrBelow, dialect)}`,
    );
@@ -950,7 +960,7 @@ export function mergeKeyNullProbeSql(
    }
    return probeSelect(
       dialect,
-      `SELECT 1 AS ${probeAlias("null_key", dialect)} FROM (${deltaSQL}) AS __n ` +
+      `SELECT 1 AS ${quoteIdentifier("null_key", dialect)} FROM (${deltaSQL}) AS __n ` +
          `WHERE ${mergeKeyNullSql(dialect, mergeKeys)} LIMIT 1`,
    );
 }
@@ -1103,8 +1113,9 @@ export function deltaScript(statements: string[]): string {
    return statements.map((s) => `${s};`).join("\n");
 }
 
-/** What DuckDB answers a ROLLBACK when nothing was open: the usual case, not a failure. */
-export const NO_TRANSACTION = /no transaction is active/i;
+/** What DuckDB, or SQL Server (error 3903), answers a ROLLBACK when nothing was open, as after a cancelled script's session closed: not a failure. */
+export const NO_TRANSACTION =
+   /no transaction is active|no corresponding BEGIN TRANSACTION/i;
 
 /**
  * Run a delta's statements, rolling back the session if they fail.
@@ -1141,8 +1152,9 @@ export async function applyDeltaScript(
       // effect on any other connection. Its SELECT is the source's compiled
       // query, the one the full build's CTAS ran through the whole gate,
       // bounded to a range; the load held its author SQL to one SELECT.
+      // Under the signal alone: the rollback below runs outside it.
       await runAsInternalStatement(script, () =>
-         runner(script, abortSignal ? { abortSignal } : undefined),
+         cancellableRunner(runner, abortSignal)(script),
       );
    } catch (err) {
       if (statements.length > 1) {
@@ -1174,17 +1186,10 @@ export async function applyDeltaScript(
 export interface IncrementalLineage {
    /**
     * Logical (unquoted) physical table name, as the manifest records it. With
-    * `connectionName` and `storageDestinationName`, the table this boundary
-    * belongs to.
+    * `connectionName`, the table this boundary belongs to.
     */
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Compared, because a table in a
-    * destination is another table at the same name and content address.
-    */
-   storageDestinationName?: string;
    /**
     * The source's CONTENT address (a fingerprint of the build SQL, not the
     * caller-assigned `BuildInstruction.sourceEntityId`). Compared, not keyed on,
@@ -1228,8 +1233,8 @@ export interface IncrementalLineage {
 }
 
 /**
- * The parent table an incremental extension's build reads (extension chains,
- * case 2), as the run holds it when the extension builds.
+ * The parent table an incremental extension's build reads, as the run holds
+ * it when the extension builds.
  */
 export interface ExtensionParent {
    /** The parent's content address (its manifest key). */
@@ -1245,8 +1250,6 @@ export interface ExtensionParent {
    /** Whether this run built the parent's table. */
    builtThisRun: boolean;
 }
-
-export type { LedgerParent } from "../domain/incremental";
 
 /**
  * A recorded boundary as the plan reads it: the value, plus the table and the
@@ -1265,7 +1268,6 @@ export type RecordedBoundary = Pick<
    | "derivedStrategy"
    | "physicalTableName"
    | "connectionName"
-   | "storageDestinationName"
 > & {
    /**
     * The keys of a caller-returned wire entry this release does not know,
@@ -1285,7 +1287,7 @@ export type RecordedBoundary = Pick<
 export function ledgerLineageMismatch(
    entry: RecordedBoundary,
    lineage: IncrementalLineage,
-): { reasonCode: IncrementalStepReasonCode; reason: string } | undefined {
+): { reasonCode: IncrementalStepReason; reason: string } | undefined {
    // `table_renamed`, not `lineage_changed`: the boundary was measured on a
    // different TABLE, possibly under an unchanged definition. Either a host
    // assigns a generational physical name per run, or two sources share one
@@ -1303,22 +1305,6 @@ export function ledgerLineageMismatch(
             `either this table was renamed between runs, or another source ` +
             `shares this source's content address and advanced the boundary ` +
             `against its own table`,
-      };
-   }
-   // A different STORE is a different table, so this is also `table_renamed`.
-   // A table in a destination keeps both name and content address, so
-   // nothing else here can tell.
-   if (
-      (entry.storageDestinationName ?? undefined) !==
-      (lineage.storageDestinationName ?? undefined)
-   ) {
-      return {
-         reasonCode: "table_renamed",
-         reason:
-            `the recorded boundary belongs to a table in ` +
-            `${entry.storageDestinationName ? `storage destination "${entry.storageDestinationName}"` : "the source warehouse"}` +
-            `, while this refresh writes to ` +
-            `${lineage.storageDestinationName ? `storage destination "${lineage.storageDestinationName}"` : "the source warehouse"}`,
       };
    }
    const changed = (reason: string) =>
@@ -1375,18 +1361,11 @@ export function ledgerLineageMismatch(
    return undefined;
 }
 
-/**
- * Why a refresh seeded or skipped, as a BOUNDED code for the step metric's
- * `reason` label — the free-text `reason` names specifics (columns, versions,
- * boundary values) that a metric label cannot carry.
- */
-type IncrementalStepReasonCode = IncrementalStepReason;
-
 /** What one source's refresh should do. */
 export type IncrementalStep =
    | {
         mode: "seed";
-        reasonCode: IncrementalStepReasonCode;
+        reasonCode: IncrementalStepReason;
         /** Why a full rebuild, for the log. */
         reason: string;
         /**
@@ -1397,7 +1376,7 @@ export type IncrementalStep =
      }
    | {
         mode: "skip";
-        reasonCode: IncrementalStepReasonCode;
+        reasonCode: IncrementalStepReason;
         reason: string;
         /**
          * The recorded boundary, still in force because nothing was applied;
@@ -1450,12 +1429,13 @@ async function ownDeltaStart(
 ): Promise<{ bound: WatermarkBound; error?: undefined } | { error: string }> {
    if (!isTimeWatermark(recorded.malloyType)) return { bound: recorded };
    const stored = await probeStoredWatermark({
-      runner: target.runner,
+      runner: cancellableRunner(target.runner, target.abortSignal),
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
       column: lineage.watermarkName,
       atOrBelow: recorded,
    });
+   throwIfCancelled(target.abortSignal);
    if (stored.error !== undefined) {
       if (stored.unparseable) {
          // Otherwise this source rebuilds in full on every refresh with no
@@ -1487,7 +1467,7 @@ async function ownDeltaStart(
 
 /**
  * What an incremental extension table's refresh may do over its parent's
- * table in this run (extension chains, case 2), as the run decided it from
+ * table in this run, as the run decided it from
  * the parent's step and the generation the extension last read:
  *  - `startAtMost`: the parent's own delta start this run; the extension's
  *    range starts no later, so every row the parent restated is read again
@@ -1502,7 +1482,7 @@ export interface UpstreamBounds {
    startAtMost?: WatermarkBound;
    endAtMost?: WatermarkBound;
    reseed?: {
-      reasonCode: IncrementalStepReasonCode;
+      reasonCode: IncrementalStepReason;
       reason: string;
       /**
        * Unproven only because the parent was refreshed more often than its
@@ -1551,8 +1531,14 @@ export interface DeltaTarget {
    dialect: string;
    /** The connection holding the table: every probe and the DML run here. */
    runner: SqlRunner;
-   /** The run's cancel signal, given to the delta's script alone. */
+   /** The run's cancel signal: the delta's script and the reads before it, never the rollback. */
    abortSignal?: AbortSignal;
+   /**
+    * The run's cancel signal, checked once before the delta commits, also on a
+    * target whose statements do not take {@link abortSignal} (Snowflake's
+    * scripting block, see incremental_delta_strategy.ts).
+    */
+   runSignal?: AbortSignal;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */
@@ -1642,6 +1628,8 @@ export function warehouseDeltaTarget(params: {
    sourceSQL: string;
    /** The run's cancel signal, for the delta's script. */
    abortSignal?: AbortSignal;
+   /** The run's cancel signal, checked before the delta commits ({@link DeltaTarget.runSignal}). */
+   runSignal?: AbortSignal;
 }): DeltaTarget {
    const { dialect, runner, lineage, sourceSQL } = params;
    const { watermarkName } = lineage;
@@ -1653,18 +1641,25 @@ export function warehouseDeltaTarget(params: {
       quotedTablePath: params.quotedTablePath,
       logicalTablePath: lineage.physicalTableName,
       deltaRows: async (start, end) => range(start, end),
+      // The range alone, not the delta's NULL disjunct: a NULL-watermark row
+      // is in no window, so it is never late.
       windowRows: async (start, end, columns) =>
          `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
-         `FROM (${range(start, end)}) AS __c`,
-      probeSourceFrontier: () =>
-         probeMaxWatermark(
-            runner,
+         `${fromSubselect(sourceSQL, "__c")} ` +
+         `WHERE ${rangeSql(quoteIdentifier(watermarkName, dialect), boundRange(start, end, dialect))}`,
+      probeSourceFrontier: async () => {
+         const frontier = await probeMaxWatermark(
+            cancellableRunner(runner, params.abortSignal),
             dialect,
             sourceSQL,
             watermarkName,
             lineage.watermarkType,
-         ),
+         );
+         throwIfCancelled(params.abortSignal);
+         return frontier;
+      },
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+      ...(params.runSignal ? { runSignal: params.runSignal } : {}),
       deltaColumnTypes: async (deltaSQL, columns) => {
          const read = deltaColumnTypesSql(dialect, deltaSQL, columns);
          if (!read) return {};
@@ -2022,7 +2017,7 @@ export async function probeRepeatedKey(
    const keys = matchNames.map((k) => quoteIdentifier(k, dialect)).join(", ");
    const sql = probeSelect(
       dialect,
-      `SELECT 1 AS ${probeAlias("repeated", dialect)} FROM ${quotedTablePath} ` +
+      `SELECT 1 AS ${quoteIdentifier("repeated", dialect)} FROM ${quotedTablePath} ` +
          `GROUP BY ${keys} HAVING COUNT(*) > 1 LIMIT 1`,
    );
    try {
@@ -2062,7 +2057,7 @@ export async function probeRepeatedKeyInRange(params: {
       `WHERE ${deltaRange({ dialect, watermarkName: params.watermark, start: params.start, end: params.end })}`;
    const sql = probeSelect(
       dialect,
-      `SELECT 1 AS ${probeAlias("repeated", dialect)} FROM ` +
+      `SELECT 1 AS ${quoteIdentifier("repeated", dialect)} FROM ` +
          `${params.quotedTablePath} AS __t JOIN (${touched}) AS __s ON ` +
          `${nullSafeKeyMatch(keys, "__t", "__s")} ` +
          `GROUP BY ${keys.map((k) => `__t.${k}`).join(", ")} ` +
@@ -2119,7 +2114,7 @@ export function lateRowsSql(params: {
    const q = (name: string) => quoteIdentifier(name, dialect);
    const w = q(params.watermark);
    const inWindow = rangeSql(w, boundRange(params.from, params.to, dialect));
-   const alias = probeAlias("late_rows", dialect);
+   const alias = quoteIdentifier("late_rows", dialect);
    if (matchColumns.length === 0) {
       return probeSelect(
          dialect,
@@ -2203,11 +2198,18 @@ export async function countLateRows(params: {
       lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage) : [];
    const timeoutMs = params.timeoutMs ?? LATE_ROWS_CHECK_TIMEOUT_MS;
    const abort = new AbortController();
+   // The run's stop reaches the statement as well as the check's own deadline.
+   const signal = target.abortSignal
+      ? AbortSignal.any([abort.signal, target.abortSignal])
+      : abort.signal;
    const check = (async () => {
       const windowSQL = await windowRows(windowFrom, start, [
          ...new Set([watermark, ...matchColumns]),
       ]);
-      const result = await target.runner(
+      const result = await cancellableRunner(
+         target.runner,
+         signal,
+      )(
          withStatementTimeout(
             target.dialect,
             lateRowsSql({
@@ -2221,7 +2223,6 @@ export async function countLateRows(params: {
             }),
             timeoutMs,
          ),
-         { abortSignal: abort.signal },
       );
       return Number(probeRows(result.rows)[0]?.["late_rows"]);
    })();
@@ -2250,6 +2251,8 @@ export async function countLateRows(params: {
          },
       };
    } catch (err) {
+      // The run was stopped, which is not the check's own failure.
+      if (target.abortSignal?.aborted) return kept;
       if (abort.signal.aborted) {
          // Interrupted: let the statement wind down, briefly, so the
          // session or connection it held is free for the run's next one.

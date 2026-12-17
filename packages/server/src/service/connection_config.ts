@@ -24,6 +24,7 @@ import { simulationActive } from "./simulation";
 import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import { MAX_STATEMENT_TIMEOUT_MS } from "./sessions/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -50,6 +51,14 @@ export type EnvironmentConnectionMetadata = {
    databasePath?: string;
    workingDirectory: string;
    proxy?: ApiConnection["proxy"];
+   /**
+    * A connection test's probe: its sessions log in fresh and are never
+    * lent from, or kept in, the connection's pool, so a test proves the
+    * credentials it was given.
+    */
+   probe?: boolean;
+   /** The environment the connection belongs to, as /status names it. */
+   environmentName?: string;
 };
 
 export type AssembledEnvironmentConnections = {
@@ -436,6 +445,50 @@ function validateProxyShape(
    }
 }
 
+/**
+ * A connection's session fields (docs/database-sessions.md): `sessionLimit`,
+ * a whole number of sessions of at least 1, and `pooler`, `none` or
+ * `transaction`.
+ */
+function validateSessionFields(connection: ApiConnection): void {
+   const limit: unknown = connection.sessionLimit;
+   if (
+      limit !== undefined &&
+      limit !== null &&
+      !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+      );
+   }
+   const build: unknown = connection.buildStatementTimeoutMs;
+   if (
+      build !== undefined &&
+      build !== null &&
+      !(
+         typeof build === "number" &&
+         Number.isInteger(build) &&
+         build >= 0 &&
+         build <= MAX_STATEMENT_TIMEOUT_MS
+      )
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds from 0 (none) to ${MAX_STATEMENT_TIMEOUT_MS}.`,
+      );
+   }
+   const pooler: unknown = connection.pooler;
+   if (
+      pooler !== undefined &&
+      pooler !== null &&
+      pooler !== "none" &&
+      pooler !== "transaction"
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has pooler ${JSON.stringify(pooler)}: expected "none" or "transaction".`,
+      );
+   }
+}
+
 function validateConnectionShape(
    connection: ApiConnection,
    origin: ConnectionOrigin = "connection",
@@ -474,6 +527,7 @@ function validateConnectionShape(
          connection.postgresConnection,
       );
    }
+   validateSessionFields(connection);
 
    // Type-specific shape checks; postgres and mysql have none of their own.
    connectionDialectOf(connection.type)?.validateShape?.(connection, origin);
@@ -705,8 +759,8 @@ export function validateStorageDestinations(
          // The full credential check, which validateConnectionShape cannot
          // afford (its throw fails a whole environment): a destination is only
          // attached at its first BUILD, so a missing credential would surface
-         // hours after the config change. Both arms, in the attach path's
-         // precedence (attachDuckLakeWithMode takes s3 over gcs).
+         // hours after the config change. Every arm, in the attach path's
+         // precedence (attachDuckLakeWithMode takes s3 over gcs over azure).
          const storage = destination.ducklakeConnection?.storage;
          if (storage?.s3Connection) {
             resolveCloudStorageCredentials(
@@ -726,6 +780,16 @@ export function validateStorageDestinations(
                type: "gcs",
                gcsConnection: storage.gcsConnection,
             });
+         } else if (storage?.azureConnection) {
+            resolveCloudStorageCredentials(
+               {
+                  name,
+                  type: "azure_storage",
+                  azureStorageConnection: storage.azureConnection,
+               },
+               // The operator's own configuration, as for S3 above.
+               "storage-destination",
+            );
          }
       } catch (error) {
          rejected.push({ name, reason: (error as Error).message });

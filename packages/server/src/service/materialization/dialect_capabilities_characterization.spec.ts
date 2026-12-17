@@ -24,10 +24,8 @@ import {
 } from "./plan/incremental_policy";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import { planModelMaterialize } from "./plan/materialize_plan";
-import {
-   capturedDatabaseSchema,
-   swapIntoPlace,
-} from "./run/database_build_strategy";
+import { swapIntoPlace } from "./run/database_build_strategy";
+import { capturedDatabaseSchema } from "./run/database_schema_capture";
 import {
    planIncrementalStep,
    type DeltaTarget,
@@ -38,10 +36,14 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./run/incremental_build";
-import { relationProbeSql } from "./run/warehouse_sql";
+import { sqlOf } from "../dialects/sql";
+
 import { ownedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const DIALECTS = [
    "duckdb",
@@ -140,7 +142,7 @@ async function probesServerVersion(dialect: string): Promise<boolean> {
       environmentId: "env",
       packageName: "pkg",
       materializationId: "m1",
-      forceRefresh: false,
+      reseed: false,
       now: new Date("2024-07-01T00:00:00Z"),
       declarations: {},
       ledger: {

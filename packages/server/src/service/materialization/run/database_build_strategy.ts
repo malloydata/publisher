@@ -18,8 +18,9 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
+import { isTableNotFound } from "../../../relation_errors";
 import { TablePath } from "../../quoting";
-import { storedColumnsOfOutput } from "../stored_column_types";
+import { builtTableSchema } from "./database_schema_capture";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
@@ -45,6 +46,7 @@ import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { dropStagingAfterFailure } from "./staging_table";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -71,7 +73,7 @@ async function assertContainerExists(args: {
    const reading = await readTargetContainerOrUnread(
       async () => args.connection,
       target,
-      { runOptions: args.runOptions },
+      { runOptions: args.runOptions, throwPoolExhausted: true },
    );
    if ("notFound" in reading || "otherLocation" in reading) {
       throw new ContainerNotFoundError(
@@ -206,7 +208,6 @@ export class DatabaseTier {
          instruction,
          connection,
          manifest,
-         buildSQL,
          runOptions,
          incrementalRefresh,
          signal,
@@ -224,6 +225,21 @@ export class DatabaseTier {
          dialect,
       );
 
+      // Before any statement, and before the boundary is dropped: a
+      // container the warehouse does not hold fails every attempt the same
+      // way, and a precheck that fails writes nothing, so the next refresh
+      // keeps its delta.
+      await assertContainerExists({
+         connection,
+         physicalTableName,
+         connectionName: persistSource.connectionName,
+         sourceName: persistSource.name,
+         runOptions,
+      });
+
+      // Before the boundary is dropped: a run stopped here keeps its delta.
+      if (signal?.aborted) throw new BuildCancelledError();
+
       // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
       // a boundary for data that no longer exists for the next delta to trust.
       if (incrementalRefresh) {
@@ -233,17 +249,16 @@ export class DatabaseTier {
          );
       }
 
-      // Before any statement: a container the warehouse does not hold fails
-      // every attempt the same way, and the plan's read of it may have
-      // failed open, or it was dropped since.
-      await assertContainerExists({
-         connection,
-         physicalTableName,
-         connectionName: persistSource.connectionName,
-         sourceName: persistSource.name,
-         runOptions,
-      });
-
+      // A build that stops before the swap drops its staging table and
+      // leaves the previous table serving.
+      const dropStaging = () =>
+         dropStagingAfterFailure({
+            connection,
+            runOptions,
+            dialect,
+            stagingTableName,
+            connectionName: persistSource.connectionName,
+         });
       const startTime = performance.now();
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quotedStaging}`,
@@ -253,25 +268,9 @@ export class DatabaseTier {
       // Undefined on backends that do not report one.
       let buildCostBytes: number | undefined;
       try {
-         // A run cancelled before its read starts reads nothing; a driver
-         // that honours the signal cancels the read in flight.
-         if (signal?.aborted) throw new BuildCancelledError();
-         const ctas = await connection.runSQL(
-            `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-            signal ? { ...runOptions, abortSignal: signal } : runOptions,
-         );
-         buildCostBytes = ctas?.runStats?.queryCostBytes;
-         // Cancelled while it read (a driver that ignores the signal): the
-         // staging table is dropped and never swapped into place.
-         if (signal?.aborted) throw new BuildCancelledError();
+         buildCostBytes = await createStaging(request, quotedStaging);
       } catch (err) {
-         await dropStagingAfterFailure({
-            connection,
-            runOptions,
-            dialect,
-            stagingTableName,
-            connectionName: persistSource.connectionName,
-         });
+         await dropStaging();
          throw err;
       }
       // The column contract, read over the staging table before the swap:
@@ -289,16 +288,18 @@ export class DatabaseTier {
             declared: persistSourceDeclaredColumns(persistSource),
          });
       } catch (err) {
-         await dropStagingAfterFailure({
-            connection,
-            runOptions,
-            dialect,
-            stagingTableName,
-            connectionName: persistSource.connectionName,
-         });
+         await dropStaging();
          throw err;
       }
       await gateStaging(request, stagingTableName, contract);
+      // Last check before the served table changes: an abort that arrived
+      // after the CTAS's own check (while the contract was read) stops the
+      // run here, with the previous table still serving. One that arrives
+      // during the swap can still land.
+      if (signal?.aborted) {
+         await dropStaging();
+         throw new BuildCancelledError();
+      }
       await swapIntoPlace({
          connection,
          runOptions,
@@ -315,15 +316,6 @@ export class DatabaseTier {
       manifest.update(sourceEntityId, { tableName: quotedPhysical });
 
       const durationMs = Math.round(performance.now() - startTime);
-      // A database `#@ persist` table is bound on the served copy with the
-      // columns its build wrote, captured here (the v1 cutover's).
-      const schema = await capturedDatabaseSchema({
-         connection,
-         physicalTableName,
-         dialect,
-         sourceName: persistSource.name,
-      });
-
       // Each column's type as the warehouse names it, so the served copy
       // reads a big-integer column through a cast to exactly that type and
       // never narrows one. Captured on every build: a
@@ -335,6 +327,24 @@ export class DatabaseTier {
          dialect,
          sourceName: persistSource.name,
       });
+
+      // The columns its build wrote, which every built entry carries (a
+      // host's binder requires them): read back, else spelled from the
+      // native types, else derived from the build source. An entry is
+      // never written without them: the build fails instead.
+      const schema = await builtTableSchema({
+         connection,
+         physicalTableName,
+         dialect,
+         sourceName: persistSource.name,
+         ...(nativeSchema?.length ? { nativeSchema } : {}),
+         declared: persistSource,
+      });
+      if (!schema?.length) {
+         throw new Error(
+            `the columns of the table built for ${persistSource.name} could not be read or derived, so no manifest entry is written for it`,
+         );
+      }
 
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
@@ -380,7 +390,7 @@ export class DatabaseTier {
          buildDurationMs: durationMs,
          // The recurring warehouse cost of keeping this source materialized.
          queryCostBytes: buildCostBytes ?? null,
-         ...(schema?.length ? { schema } : {}),
+         schema,
          ...(nativeSchema?.length ? { nativeSchema } : {}),
          ...request.upstreamReuse,
          contract,
@@ -388,62 +398,24 @@ export class DatabaseTier {
    }
 }
 
-/**
- * The columns of a database table just built, read back from its warehouse
- * through the connection's own schema reader and spelled in DuckDB's names
- * (`storedColumnsOfOutput`). Undefined when the
- * read fails or yields nothing: the build stands, and the served copy derives
- * the columns from the compiled source instead (`persistStoredColumnsOf`,
- * serve/bind.ts).
- */
-export async function capturedDatabaseSchema(args: {
-   connection: Pick<MalloyConnection, "fetchSchemaForTables">;
-   physicalTableName: string;
-   dialect: string;
-   sourceName: string;
-}): Promise<{ name: string; type: string }[] | undefined> {
-   const key = args.physicalTableName;
-   // Read as the build CREATEd it: quoted for the dialect, so a name a
-   // case-folding warehouse (Snowflake) keeps in its case is found.
-   const tablePath = TablePath.renderManifest(key, args.dialect);
-   try {
-      const read = await args.connection.fetchSchemaForTables(
-         { [key]: tablePath },
-         { refreshTimestamp: Date.now() },
-      );
-      const fields = read.schemas[key]?.fields;
-      if (!fields?.length) {
-         logger.warn(
-            "Could not read a database table's columns after its build; the served copy derives them",
-            {
-               sourceName: args.sourceName,
-               physicalTableName: key,
-               // The driver's message stays off the log.
-               code:
-                  read.errors[key] !== undefined
-                     ? "schema_read_failed"
-                     : "no_columns",
-            },
-         );
-         return undefined;
-      }
-      const columns = storedColumnsOfOutput(fields, {
-         nested: capabilitiesOf(args.dialect).nestedColumns,
-         bigint: true,
-         timestamptz: true,
-      });
-      return columns.length > 0 ? columns : undefined;
-   } catch (err) {
-      logger.warn(
-         "Could not read a database table's columns after its build; the served copy derives them",
-         {
-            sourceName: args.sourceName,
-            physicalTableName: key,
-            code: errorCodeOf(err),
-         },
-      );
-      return undefined;
-   }
+/** The staging CTAS, under the run's signal; its cost in bytes where the backend reports one. */
+async function createStaging(
+   { connection, buildSQL, runOptions, signal }: DatabaseBuildRequest,
+   quotedStaging: string,
+): Promise<number | undefined> {
+   // A run cancelled before its read starts reads nothing; a driver
+   // that honours the signal cancels the read in flight.
+   if (signal?.aborted) throw new BuildCancelledError();
+   const ctas = await withCancelSignal(signal, () =>
+      connection.runSQL(
+         `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
+         signal ? { ...runOptions, abortSignal: signal } : runOptions,
+      ),
+   );
+   // Cancelled while it read (a driver that ignores the signal): the
+   // staging table is dropped and never swapped into place.
+   if (signal?.aborted) throw new BuildCancelledError();
+   return ctas?.runStats?.queryCostBytes;
 }
 
 interface SwapArgs {
@@ -551,23 +523,7 @@ export function dependedOn(err: unknown): boolean {
    );
 }
 
-/**
- * Whether a statement failed because the table it names does not exist.
- * Liberal by design: the swap reads a not-found as "nothing there" only where
- * being wrong makes a later rename onto an occupied name fail, never a table
- * be dropped (see {@link swapByRenamingAside}). Snowflake's "does not exist or
- * not authorized" is one such case.
- */
-export function isTableNotFound(err: unknown): boolean {
-   const code = (err as { code?: unknown } | null)?.code;
-   // Postgres's undefined_table; MySQL's ER_NO_SUCH_TABLE.
-   if (code === "42P01" || code === "ER_NO_SUCH_TABLE" || code === 1146) {
-      return true;
-   }
-   return /does not exist|doesn't exist|not found|cannot be found|no such table|invalid object name|TABLE_OR_VIEW_NOT_FOUND/i.test(
-      errMessage(err),
-   );
-}
+export { isTableNotFound };
 
 /**
  * The swap where DDL is not transactional: the served table is renamed aside

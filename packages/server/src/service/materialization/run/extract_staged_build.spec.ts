@@ -11,6 +11,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -24,7 +25,8 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
 import { SUBSELECTS, type SqlSubselect } from "../subselect";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 
 let lake: FileLake;
 let duck: DuckDBConnection;
@@ -122,7 +124,7 @@ async function build(
                   ? {
                        mode: "incremental" as const,
                        base: {
-                          generation: base.extract!.generation,
+                          generation: base.generation!,
                           entry: base,
                        },
                     }
@@ -434,13 +436,10 @@ describe("a staged incremental build", () => {
       expect(g1.failure).toBeUndefined();
       await duck.runSQL("INSERT INTO order_of VALUES (2, 2)");
       const events: string[] = [];
-      // On the base class, as other specs spy: a restored spy on a subclass
-      // would leave an own method shadowing theirs.
+      // On the class that defines it (spyOnDuckDB): a restored spy anywhere
+      // below leaves an own method shadowing other specs' spies.
       const real = DuckDBConnection.prototype.runSQL;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: DuckDBConnection,
          sql: string,
          ...rest: unknown[]

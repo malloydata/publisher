@@ -9,12 +9,25 @@
  * dialect does not tell DuckDB from DuckLake.
  */
 
-/** Source connection types the query passthrough reads. */
+/**
+ * Source connection types the query passthrough reads, and so the origins an
+ * extract build reads: MySQL through DuckDB's `mysql` extension, the others
+ * through their warehouse's own. Each one's registry entry must carry a
+ * passthrough (`service/dialects/types.ts`, `FederatedSourceType`).
+ */
 export const PASSTHROUGH_SOURCE_TYPES = [
    "bigquery",
    "snowflake",
    "postgres",
+   "mysql",
 ] as const;
+
+/** Whether `type` is one of {@link PASSTHROUGH_SOURCE_TYPES}. */
+export function isPassthroughSourceType(
+   type: unknown,
+): type is (typeof PASSTHROUGH_SOURCE_TYPES)[number] {
+   return (PASSTHROUGH_SOURCE_TYPES as readonly unknown[]).includes(type);
+}
 
 /**
  * Why a source that carries author SQL is refused

@@ -34,8 +34,10 @@ import { trackBackgroundWork } from "../../background_work";
 import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
+import { ConnectionPoolExhaustedError } from "../../../errors";
 import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
 import { capabilitiesOf } from "../domain/dialect";
 import {
    type TargetContainer,
@@ -66,15 +68,40 @@ export async function readTargetContainers(args: {
    const distinct = new Map(
       args.containers.map((c) => [targetContainerKey(c), c]),
    );
+   let started = 0;
+   // Resolves as the last read starts: from then on no read needs a slot.
+   let lastStarted!: () => void;
+   const allStarted = new Promise<void>((r) => (lastStarted = r));
    const tasks = [...distinct].map(([key, target]) => async () => {
-      out[key] = await readTargetContainerOrUnread(
+      started++;
+      if (started === tasks.length) lastStarted();
+      const { reading, settled } = await readHolding(
          () => args.connection(target.connectionName),
          target,
          { timeoutMs: args.timeoutMs },
       );
+      out[key] = reading;
+      // A read answered at its timeout may run on (a BigQuery getMetadata
+      // takes no cancel): while reads are still to start, it keeps its slot
+      // until it settles, so no more than CONTAINER_READ_CONCURRENCY run at
+      // once. Once the last read has started, nothing waits for the slot,
+      // so the batch answers as soon as every reading is known.
+      await settled(allStarted);
    });
    await runBounded(tasks, CONTAINER_READ_CONCURRENCY);
    return out;
+}
+
+/** How {@link readTargetContainerOrUnread} reads one container. */
+interface ContainerReadOptions {
+   runOptions?: RunSQLOptions;
+   timeoutMs?: number;
+   /**
+    * A build's precheck: the session broker refusing the read (no free
+    * session) is thrown, so the build fails as retryable rather than
+    * going on to its DDL as though the container were read.
+    */
+   throwPoolExhausted?: boolean;
 }
 
 /**
@@ -84,28 +111,108 @@ export async function readTargetContainers(args: {
 export async function readTargetContainerOrUnread(
    connection: () => Promise<TargetContainerConnection>,
    target: TargetContainer,
-   options: { runOptions?: RunSQLOptions; timeoutMs?: number } = {},
+   options: ContainerReadOptions = {},
 ): Promise<TargetContainerReading> {
+   return (await readHolding(connection, target, options)).reading;
+}
+
+/**
+ * {@link readTargetContainerOrUnread}'s reading, and when the read itself
+ * settles: at once, unless it was answered at its timeout and runs on.
+ */
+async function readHolding(
+   connection: () => Promise<TargetContainerConnection>,
+   target: TargetContainer,
+   options: ContainerReadOptions,
+): Promise<{
+   reading: TargetContainerReading;
+   /** When the read settles, or `stop` resolves first. */
+   settled: (stop?: Promise<void>) => Promise<void>;
+}> {
+   const timeoutMs = options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS;
+   const startedAt = performance.now();
+   let read: Promise<TargetContainerReading> | undefined;
    try {
-      // Counted for the memory governor until the read itself settles: the
-      // timeout answers without cancelling it.
-      return await withTimeout(
-         trackBackgroundWork(async () =>
-            readTargetContainer(
-               await connection(),
-               target.container,
-               options.runOptions,
-            ),
-         ),
-         options.timeoutMs ?? CONTAINER_READ_TIMEOUT_MS,
+      // Counted for the memory governor until the read itself settles. At
+      // the timeout, its statement on a brokered session is cancelled.
+      const reading = await withTimeout(
+         () =>
+            (read = trackBackgroundWork(async () =>
+               readTargetContainer(
+                  await connection(),
+                  target.container,
+                  options.runOptions,
+               ),
+            )),
+         timeoutMs,
       );
+      return { reading, settled: () => Promise.resolve() };
    } catch (err) {
+      if (options.throwPoolExhausted) {
+         if (err instanceof ConnectionPoolExhaustedError) throw err;
+         // Timed out still queued for a session: the pool was full too.
+         if (err instanceof ContainerReadTimeout && err.waitingForSession) {
+            throw new ConnectionPoolExhaustedError(
+               `Connection '${target.connectionName}' has no free database session for its metadata lane: none came free within ${timeoutMs / 1000} s, so the build's container check could not run.`,
+            );
+         }
+      }
       logger.warn(
          "A table's container could not be read; nothing is refused or stopped for it",
          { connectionName: target.connectionName, code: errorCodeOf(err) },
       );
-      return { unread: true };
+      return {
+         reading: { unread: true },
+         settled: (stop) =>
+            settledWithin(
+               read,
+               startedAt,
+               timeoutMs,
+               target.connectionName,
+               stop,
+            ),
+      };
    }
+}
+
+/**
+ * When `read` settles, or `stop` resolves (nothing waits for the slot any
+ * more), or, with a warning, twice `timeoutMs` after it started if neither
+ * has: a read on a dead connection must not keep its slot for good.
+ */
+function settledWithin(
+   read: Promise<unknown> | undefined,
+   startedAt: number,
+   timeoutMs: number,
+   connectionName: string,
+   stop?: Promise<void>,
+): Promise<void> {
+   if (read === undefined) return Promise.resolve();
+   const boundMs = 2 * timeoutMs;
+   return new Promise<void>((resolve) => {
+      const done = () => {
+         clearTimeout(backstop);
+         resolve();
+      };
+      const backstop = setTimeout(
+         () => {
+            logger.warn(
+               "Releasing a container read's slot though its read has not settled: it may still be running in the database",
+               {
+                  connectionName,
+                  boundMs,
+                  elapsedMs: Math.round(performance.now() - startedAt),
+               },
+            );
+            resolve();
+         },
+         Math.max(0, startedAt + boundMs - performance.now()),
+      );
+      // Never hold up graceful shutdown for the backstop alone.
+      backstop.unref?.();
+      read.then(done, done);
+      void stop?.then(done);
+   });
 }
 
 /**
@@ -320,19 +427,25 @@ function unquoted(segment: string): string {
 
 /** A read that outlived its bound. */
 class ContainerReadTimeout extends Error {
-   constructor(ms: number) {
+   constructor(
+      ms: number,
+      /** Still waiting for a session of this server's own: the pool was full, not the database slow. */
+      readonly waitingForSession = false,
+   ) {
       super(`the container read timed out after ${ms}ms`);
       this.name = "ContainerReadTimeout";
    }
 }
 
-/** `promise`, or a rejection after `ms`. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-         timer = setTimeout(() => reject(new ContainerReadTimeout(ms)), ms);
-      }),
-   ]).finally(() => clearTimeout(timer));
+/**
+ * `read`, in the `metadata` lane, or a {@link ContainerReadTimeout} after
+ * `ms`, at which a statement on a brokered session is cancelled on the
+ * database.
+ */
+function withTimeout<T>(read: () => Promise<T>, ms: number): Promise<T> {
+   return withStatementDeadline(
+      ms,
+      () => inMetadataLane("container", read),
+      (waitingForSession) => new ContainerReadTimeout(ms, waitingForSession),
+   );
 }

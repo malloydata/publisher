@@ -157,8 +157,3 @@ export const COMMON_COLUMNS: readonly Column[] = [
 export const SERVER_TABLES: readonly string[] = Object.values(EVENT_TABLES).map(
    (t) => t.table,
 );
-
-/** The attribute that fills `column` of `name`'s table. */
-export function attributeOf(name: EventName, column: string): string {
-   return `${EVENT_TABLES[name].prefix}.${column}`;
-}

@@ -21,6 +21,7 @@ import {
    buildEnvironmentMalloyConfig,
 } from "./connection";
 import { federateSourceForPassthrough } from "./dialects";
+import { installSettings } from "../test_helpers/settings_env";
 import { isInstanceLocked, runInternalSQL } from "./duckdb_lockdown";
 import { wrapPassthrough } from "./materialization/run/materialization_build_session";
 
@@ -81,7 +82,15 @@ describe.skipIf(!PG_URL)(
          throw new Error(`expected a refusal: ${sql}`);
       }
 
+      let restoreSettings = () => {};
+      afterAll(() => restoreSettings());
+
       beforeAll(async () => {
+         // One connection attaches the test database twice (as fields and as
+         // a URI): room for both long-lived attaches above the query floor.
+         restoreSettings = installSettings({
+            env: { PUBLISHER_SESSIONS_PER_DATABASE: "10" },
+         }).restore;
          const u = new URL(PG_URL!);
          password = decodeURIComponent(u.password);
          fields = {
@@ -221,12 +230,17 @@ describe.skipIf(!PG_URL)(
 
       it("a federated Postgres build source passes through and shows no credential", async () => {
          const session = new DuckDBConnection("federate", ":memory:", root);
+         // The federation holds a reservation of the database's sessions
+         // until its handle closes, as a build session closes it.
+         let close: (() => Promise<void>) | undefined;
          try {
-            const { handle } = await federateSourceForPassthrough(
+            const federated = await federateSourceForPassthrough(
                session,
                "postgres",
                { name: "src", postgresConnection: fields },
             );
+            close = federated.close;
+            const { handle } = federated;
             expect(
                rowsOf(
                   await session.runSQL(
@@ -240,6 +254,7 @@ describe.skipIf(!PG_URL)(
             ).toEqual([3]);
             await expectNoCredential(session);
          } finally {
+            await close?.();
             await session.close();
          }
       });

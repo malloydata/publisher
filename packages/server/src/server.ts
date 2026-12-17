@@ -7,6 +7,7 @@
 import { assertSupportedNodeVersion } from "./node_version_check";
 import { printHelpIfAsked } from "./cli_args";
 import { externalEnv, Settings, SettingsError } from "./settings";
+import { settingCombinationErrors } from "./settings/combinations";
 import {
    CHECK_COULD_NOT_RUN,
    checkErrorLine,
@@ -34,7 +35,9 @@ Settings.install(loaded);
 // since none of its settings can be trusted to have their defaults. Checked
 // before the logger loads, because the logger reads two settings when it
 // loads, and one of them may be the bad value.
-const failures = loaded.fileError ? [loaded.fileError] : loaded.errors();
+const failures = loaded.fileError
+   ? [loaded.fileError]
+   : [...loaded.errors(), ...settingCombinationErrors(loaded)];
 if (failures.length > 0) {
    for (const warning of loaded.warnings) {
       process.stderr.write(`warn: ${warning.message}\n`);
@@ -104,11 +107,12 @@ if (simulationRefusal !== undefined) {
 // before anything binds or opens storage. Imported here, after the version check,
 // because config.ts brings the logger and the rest of the application with it.
 const { getServerApiSettings } = await import("./config");
-const { assertServerApis } = await import("./server_apis");
+const { assertServerApis, roleWarnings } = await import("./server_apis");
 const apis = getServerApiSettings();
 assertServerApis(apis);
+for (const warning of roleWarnings(apis.role)) logger.warn(warning);
 
-if (apis.servingApiEnabled) {
+if (apis.role !== "admin") {
    // The composition root: builds every service once, then binds REST, MCP
    // and (when configured) admin.
    const { startMainServer } = await import("./main_server");

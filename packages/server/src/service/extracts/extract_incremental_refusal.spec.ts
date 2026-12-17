@@ -231,11 +231,11 @@ describe("an incremental extract's load refusals", () => {
       const r = incrementalRefusal(
          decl({ incrementalBuild: { watermark: "naive" } }),
          columns,
-         "my",
-         "mysql",
+         "pr",
+         "presto",
       );
       expect(r?.message).toBe(
-         'orders_x\'s watermark="naive" is a timestamp without a time zone on my, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly',
+         'orders_x\'s watermark="naive" is a timestamp without a time zone on pr, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly',
       );
       expect(
          incrementalRefusal(
@@ -243,6 +243,15 @@ describe("an incremental extract's load refusals", () => {
             columns,
             "pg",
             "postgres",
+         ),
+      ).toBeUndefined();
+      // MySQL's read pins its session's zone to UTC.
+      expect(
+         incrementalRefusal(
+            decl({ incrementalBuild: { watermark: "naive" } }),
+            columns,
+            "my",
+            "mysql",
          ),
       ).toBeUndefined();
    });

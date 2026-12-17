@@ -43,6 +43,7 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
+import { withheldFatalMessage } from "../../duckdb_fatal";
 import { redactSecrets } from "../../../redaction";
 import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
@@ -51,6 +52,7 @@ import {
    strictMissReason,
    failedUpstreamsOf,
    type FailedUpstream,
+   brokerRefusalFields,
 } from "./build_failure_class";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { managedWriteConfigs } from "./managed_build";
@@ -70,6 +72,7 @@ import {
 } from "../domain/table_plans";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { reportSourceFailed } from "./run_telemetry";
+import type { MechanismBuilder } from "./run_walk";
 
 /** One instructed run: what `InstructedBuild.run` reads. */
 export interface InstructedBuildOptions {
@@ -152,6 +155,31 @@ export interface InstructedBuildOptions {
       instruction: BuildInstruction,
       authorNamed: boolean,
    ) => void;
+   /**
+    * The builders of the run's tables of other mechanisms (an extract's
+    * generations, run_walk.ts), each made over a view of the stored tables
+    * this run has built so far: one walk orders every table after every
+    * table it reads, whatever its kind. Their entries and failures join
+    * the run's. Absent: the run builds its stored tables alone.
+    */
+   otherBuilders?: (stored: StoredSoFar) => readonly MechanismBuilder[];
+}
+
+/**
+ * The stored tables an instructed run has built or carried so far, read
+ * live by a builder of another mechanism while the walk runs.
+ */
+export interface StoredSoFar {
+   /** Each carried or built entry, by `sourceEntityId`. */
+   entries(): Readonly<Record<string, ManifestEntry>>;
+   /** See {@link InstructedRun.readFrom}. */
+   readFrom(): ReadonlyMap<string, readonly string[]> | undefined;
+   /**
+    * The addresses the build gate refused so far (`tests_failed`): each
+    * keeps serving its previous table, which a later table in the walk
+    * reads in its place.
+    */
+   refusedByGate?(): ReadonlySet<string>;
 }
 
 /** The eligibility gate a source was cleared by. */
@@ -260,8 +288,6 @@ export interface PendingRefusal {
    /** The address the refusal would fail. */
    failedKey: string;
    failure: SourceFailure;
-   /** The `ManifestEntry.error` mirror of `failure`, for the deprecation window. */
-   errorEntry: ManifestEntry;
    /** The same refusal, per source, for the run's `refusedSources` metadata. */
    refused: RefusedSource;
    /**
@@ -576,17 +602,22 @@ export function recordInstructedBuildFailure(
    // than leak.
    // A managed connection's build writes with a storage destination's
    // credentials (managed_build.ts), so those are redacted too.
-   let reason: string;
-   try {
-      reason = redactConnectionSecrets(
-         errMessage(buildErr),
-         ...managedWriteConfigs(
-            run.environment.getApiConnection(persistSource.connectionName),
-            run.environment.listStorageDestinations?.() ?? [],
-         ),
-      );
-   } catch {
-      reason = redactSecrets(errMessage(buildErr));
+   // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
+   // records it: the build session keeps its instance alive past one, so the
+   // hard close never rewrites it, and its text can quote a value or a path.
+   let reason = withheldFatalMessage(buildErr) ?? redactedReason();
+   function redactedReason(): string {
+      try {
+         return redactConnectionSecrets(
+            errMessage(buildErr),
+            ...managedWriteConfigs(
+               run.environment.getApiConnection(persistSource.connectionName),
+               run.environment.listStorageDestinations?.() ?? [],
+            ),
+         );
+      } catch {
+         return redactSecrets(errMessage(buildErr));
+      }
    }
    // Classified against the upstreams that already failed in this run: a
    // dependent refused because its upstream failed fails for the upstream's
@@ -664,19 +695,13 @@ export function recordInstructedBuildFailure(
       ...(buildErr instanceof BuildTestsFailedError
          ? { failedTests: buildErr.failedTests }
          : {}),
+      // The session broker refused one of its statements: when to try again,
+      // and why, as the 503 says it.
+      ...(run.signal?.aborted ? {} : (brokerRefusalFields(buildErr) ?? {})),
    };
-   // Deprecated mirror into `entries` for consumers that read the failure
-   // from `ManifestEntry.error`; without it they would see the source as
-   // absent ("nothing to report"), the fail-dangerous reading. Overwrites
-   // rather than merges: a seeded entry names the PRIOR generation's table,
-   // which a serve binding would serve as fresh. Remove with the field.
-   run.entries[sourceEntityId] = {
-      sourceEntityId,
-      sourceName: persistSource.name,
-      physicalTableName: instruction.physicalTableName,
-      materializedTableId: instruction.materializedTableId,
-      error: reason,
-   } as ManifestEntry;
+   // A failed source has no entry: a seeded one names the PRIOR
+   // generation's table, which a serve binding would serve as fresh.
+   delete run.entries[sourceEntityId];
 }
 
 /**

@@ -47,6 +47,8 @@ const ALLOWED: Record<string, Record<string, string>> = {
    "plan/materialize_compile.ts": {
       "const plan = byName.get(source.name);":
          "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
+      "if (listed.has(plan.sourceName)) {":
+         "a file's export { … } list names its sources, so whether one is exported is read by name, within that one file",
    },
    "plan/build_plan.ts": {
       "const plan = planByName.get(source.name);":

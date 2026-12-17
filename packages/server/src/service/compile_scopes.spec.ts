@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { BadRequestError, CompileRefusedError } from "../errors";
+import {
+   BadRequestError,
+   CompileRefusedError,
+   PackageLoadTimeoutError,
+} from "../errors";
+import { PackageLoadPool } from "../package_load/package_load_pool";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 
@@ -66,6 +71,62 @@ describe("compile scopes (compileSource)", () => {
       includeSql = false,
    ) =>
       env.compileSource("pkg", modelPath, source, includeSql, undefined, scope);
+
+   // -- includeSql: SQL only from what governance admitted (K-1) ----------
+
+   it("file: returns the governed query's SQL in a package that serves a model", async () => {
+      const { sql, problems } = await compile(
+         "tracks.malloy",
+         `${TRACKS_MODEL}\nrun: tracks -> v`,
+         "file",
+         true,
+      );
+      expect(sql).toContain("SELECT");
+      expect(problems.some((p) => p.code === "compile-sql-withheld")).toBe(
+         false,
+      );
+   });
+
+   it("file: withholds the SQL, and says so, in a package that serves no model", async () => {
+      await env.installPackage("empty", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "data.txt": "nothing to model" }),
+      );
+      const { sql, problems } = await env.compileSource(
+         "empty",
+         "new.malloy",
+         `source: s is duckdb.sql("select 1 as x")\nrun: s -> { select: x }`,
+         true,
+         undefined,
+         "file",
+      );
+      expect(sql).toBeUndefined();
+      expect(
+         problems.filter((p) => p.code === "compile-sql-withheld"),
+      ).toMatchObject([{ severity: "warn" }]);
+   });
+
+   it("file: still binds the givens when it withholds the SQL: one with no value is an error", async () => {
+      await env.installPackage("empty", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "data.txt": "nothing to model" }),
+      );
+      const { sql, problems } = await env.compileSource(
+         "empty",
+         "new.malloy",
+         [
+            "##! experimental { givens }",
+            "given: LIMIT_N :: number",
+            `source: s is duckdb.sql("select 1 as x")`,
+            "run: s -> { select: x; where: x < $LIMIT_N }",
+         ].join("\n"),
+         true,
+         undefined,
+         "file",
+      );
+      expect(sql).toBeUndefined();
+      expect(
+         problems.filter((p) => p.code === "compiler-given-no-value"),
+      ).toMatchObject([{ severity: "error" }]);
+   });
 
    // -- scope "file": the edit validator ----------------------------------
 
@@ -281,6 +342,34 @@ source: tracks is base_source extend {
             refused: problems.filter((p) => p.code === "rollup-not-mergeable")
                .length,
          }).toEqual({ spelled, refused: 1 });
+      }
+   });
+
+   it("file: names the exhausted budget when the load's checks ran out of time", async () => {
+      const timedOut = spyOn(
+         PackageLoadPool.prototype,
+         "loadPackage",
+      ).mockRejectedValue(
+         new PackageLoadTimeoutError(
+            "pkg",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            60_000,
+         ),
+      );
+      try {
+         const summed = AVG_ROLLUP.replace("n.avg()", "n.max()");
+         const { problems } = await compile("tracks.malloy", summed, "file");
+         const skipped = problems.filter(
+            (p) => p.severity === "warn" && p.message.includes("did not run"),
+         );
+         expect(skipped).toHaveLength(1);
+         expect(skipped[0].message).toContain("packageLoad.jobTimeoutMs");
+         expect(skipped[0].message).not.toContain(
+            "the package did not compile with this file in it",
+         );
+      } finally {
+         timedOut.mockRestore();
       }
    });
 

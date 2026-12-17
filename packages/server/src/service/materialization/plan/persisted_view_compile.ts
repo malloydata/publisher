@@ -24,6 +24,7 @@
  * onto its source's own table.
  */
 
+import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import {
    boundInvocationReason,
@@ -63,10 +64,11 @@ import { pipelineReadsCurrentTime } from "./persist_dynamic_terms";
 import {
    planModelPersistedQueries,
    planModelPersistedViews,
+   queryRefusal,
    READS_A_GIVEN,
-   type PersistedQueryRefusal,
-   type PersistedViewRefusal,
+   viewRefusal,
 } from "./persisted_view";
+import type { QueryRefusal, ViewRefusal } from "./refusal";
 import {
    generatePersistedResultFile,
    persistedViewCompanionHref,
@@ -88,7 +90,6 @@ import {
 import { SourceMap } from "../text/source_map";
 import {
    storedBaseBuildSource,
-   PASS_THROUGH_DEPTH,
    storedBaseCopies,
    storedMaterializeUpstreams,
    type MaterializedBases,
@@ -474,7 +475,7 @@ async function persistedQueryRefusalReason(
    // has no value at build, so the companion that declares the query's build
    // source would not compile, leaving out every persisted view and query of
    // the model. One with a default is refused by the build target's own
-   // check (persisted_view.ts, `persistedQueryReadsGivenRefusal`).
+   // check (build_plan.ts, `companionBuilds`).
    const declared = (modelDef as { givens?: Record<string, unknown> } | null)
       ?.givens;
    const unvalued = (givens ?? []).some(
@@ -560,19 +561,6 @@ async function persistedQueryRefusalReason(
    return undefined;
 }
 
-/** A planned query's refusal record. */
-function queryRefusalOf(
-   plan: PersistedQueryPlan,
-   refusal: { reason: string; refusal: RefusedReason },
-): PersistedQueryRefusal {
-   return {
-      queryName: plan.queryName,
-      ...refusal,
-      declaringURL: plan.declaringURL,
-      ...(plan.spelling ? { spelling: plan.spelling } : {}),
-   };
-}
-
 /** Why a persisted query over a gated source is not built, naming its gates' kinds. */
 function gatedQueryReason(routes: readonly (string | undefined)[]): string {
    return `it reaches an ${gateKindsName(routes)} gate, and a persisted query is never built over a gated source; it is answered live under the gate`;
@@ -595,8 +583,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    materialized?: MaterializedBases;
 }): Promise<{
    generated?: GeneratedPersistedViews;
-   refused: PersistedViewRefusal[];
-   refusedQueries: PersistedQueryRefusal[];
+   refused: ViewRefusal[];
+   refusedQueries: QueryRefusal[];
    /** The views and queries a failure left out of the plan (see omitted_sources). */
    omitted?: Omission[];
    /** Why the companion failed, for the caller to report. */
@@ -606,8 +594,8 @@ export async function tryCompilePersistedViewCompanion(args: {
    const companionHref = persistedViewCompanionHref(
       pathToFileURL(modelFile).href,
    );
-   const refused: PersistedViewRefusal[] = [];
-   const refusedQueries: PersistedQueryRefusal[] = [];
+   const refused: ViewRefusal[] = [];
+   const refusedQueries: QueryRefusal[] = [];
    // The build sources admitted so far; until planned a failure cannot name them.
    let plannedNames: string[] | undefined;
    try {
@@ -623,11 +611,9 @@ export async function tryCompilePersistedViewCompanion(args: {
          );
          if (reason === undefined) plans.push(plan);
          else {
-            refused.push({
-               ...plan,
-               reason: reason.reason,
-               outcome: { refused: reason.refusal },
-            });
+            refused.push(
+               viewRefusal(plan, reason.reason, { refused: reason.refusal }),
+            );
          }
       }
       const plannedQueries = planModelPersistedQueries(
@@ -649,7 +635,11 @@ export async function tryCompilePersistedViewCompanion(args: {
                  args.materializer,
               );
          if (refusal === undefined) queries.push(plan);
-         else refusedQueries.push(queryRefusalOf(plan, refusal));
+         else {
+            refusedQueries.push(
+               queryRefusal(plan, refusal.reason, refusal.refusal),
+            );
+         }
       }
       plannedNames = [
          ...plans.map((p) => p.buildSourceName),
@@ -669,10 +659,10 @@ export async function tryCompilePersistedViewCompanion(args: {
             "a source-level `#@` line in its files could not be set aside, so its build would read a stored table";
          const refusal = "generated_build_failed" as const;
          for (const plan of plans) {
-            refused.push({ ...plan, reason, outcome: { refused: refusal } });
+            refused.push(viewRefusal(plan, reason, { refused: refusal }));
          }
          for (const plan of queries) {
-            refusedQueries.push(queryRefusalOf(plan, { reason, refusal }));
+            refusedQueries.push(queryRefusal(plan, reason, refusal));
          }
          return { refused, refusedQueries };
       }
@@ -689,7 +679,6 @@ export async function tryCompilePersistedViewCompanion(args: {
          modelFile,
          args.materialized,
       );
-      const cutOff = new Map<string, string>();
       const overStoredSources = await compileOverStoredUpstreams({
          files,
          modelDef: args.modelDef,
@@ -699,7 +688,6 @@ export async function tryCompilePersistedViewCompanion(args: {
          queries,
          overStored,
          materialized: args.materialized,
-         cutOff,
       });
       return {
          generated: {
@@ -712,10 +700,7 @@ export async function tryCompilePersistedViewCompanion(args: {
             overStoredSources,
             overStoredCandidates: overStored.candidates,
             overStoredUpstreams: overStored.upstreams,
-            overStoredUnusable: new Map<string, string>([
-               ...overStored.unusable,
-               ...cutOff,
-            ]),
+            overStoredUnusable: overStored.unusable,
          },
          refused,
          refusedQueries,
@@ -740,12 +725,10 @@ export async function tryCompilePersistedViewCompanion(args: {
  * `#@ persist` synonym), in this model's file or another model file of the
  * package, with the stored bases it reads ({@link storedMaterializeUpstreams},
  * `stored`, by the build sourceID; each base's copy re-rooted on its build
- * source). A `#(materialize)` base declared in another file is substituted
- * only when this model imports that file itself: one reached only through
- * another file's import is not, and its downstream is refused. A `#@
- * persist` base reached that way is read through pass-through copies of
- * the files between (`passThroughCopies`, stored_base_copy.ts). Those
- * over a stored upstream whose table they cannot read (another zone, a
+ * source). A stored base declared in another file is substituted only when
+ * this model imports that file itself: one reached only through another
+ * file's import is not, and its downstream is refused. Those over a stored
+ * upstream whose table they cannot read (another zone, a
  * missing copy, a refused base) are `unusable`, and refused at plan.
  */
 function overStoredUpstreamNotes(
@@ -824,8 +807,6 @@ async function compileOverStoredUpstreams(args: {
    queries: readonly PersistedQueryPlan[];
    overStored: ReturnType<typeof overStoredUpstreamNotes>;
    materialized: MaterializedBases | undefined;
-   /** Why a candidate's stored base is out of reach, by its sourceID. */
-   cutOff: Map<string, string>;
 }): Promise<ReadonlyMap<string, OverStoredBase>> {
    const { overStored } = args;
    const groups = new Map<string, string[]>();
@@ -840,15 +821,6 @@ async function compileOverStoredUpstreams(args: {
    const out = new Map<string, OverStoredBase>();
    for (const ids of groups.values()) {
       const inputs = await overStoredInputs(args, ids[0] as string);
-      if (inputs === "cut-off") {
-         const names = (overStored.stored.get(ids[0] as string) ?? [])
-            .filter((b) => b.modelFile !== args.modelFile)
-            .map((b) => `'${b.plan.sourceName}'`)
-            .join(", ");
-         for (const id of ids)
-            args.cutOff.set(id, passThroughCutOffReason(names));
-         continue;
-      }
       if (!inputs) continue;
       let found = await compileOverStoredGroup(args, inputs, ids);
       if (!found && ids.length > 1) {
@@ -879,7 +851,6 @@ async function overStoredInputs(
         bases?: readonly StoredMaterializeBase[];
         copy?: StoredBaseCopy;
      }
-   | "cut-off"
    | undefined
 > {
    const { overStored, files, modelFile } = args;
@@ -889,20 +860,15 @@ async function overStoredInputs(
       const bases = overStored.stored.get(buildSourceID);
       if (!bases?.length) return { kept };
       const key = storedKeyOf(bases);
-      let cutOff = false;
       const copy = (
          await storedBaseCopies(
             new Map([[key, bases]]),
             modelFile,
             async (url) =>
                kept.get(overlayKey(url)) ?? (await files.readIfAny(url)),
-            () => {
-               cutOff = true;
-            },
          )
       ).get(key);
-      if (copy) return { kept, bases, copy };
-      return cutOff ? "cut-off" : undefined;
+      return copy ? { kept, bases, copy } : undefined;
    } catch {
       return undefined;
    }
@@ -914,10 +880,7 @@ async function overStoredInputs(
  */
 async function compileOverStoredGroup(
    args: Parameters<typeof compileOverStoredUpstreams>[0],
-   inputs: Exclude<
-      Awaited<ReturnType<typeof overStoredInputs>>,
-      "cut-off" | undefined
-   >,
+   inputs: Exclude<Awaited<ReturnType<typeof overStoredInputs>>, undefined>,
    ids: readonly string[],
 ): Promise<Map<string, OverStoredBase> | undefined> {
    const { overStored, files, modelFile } = args;
@@ -945,7 +908,7 @@ async function compileOverStoredGroup(
       overlay.set(args.url.href, text);
       const compiled = await files.compile(args.url, overlay);
       const sources = plannedSources(
-         await compiled.runtime.getBuildTargets(compiled.model),
+         await buildTargetsOf(compiled.runtime, compiled.model),
       );
       const built = bases.map((base) => ({
          base,
@@ -980,18 +943,4 @@ async function compileOverStoredGroup(
    } catch {
       return undefined;
    }
-}
-
-/**
- * Why a persisted view or query is not built over a `#@ persist` base
- * (`names`) whose file is further from its model than a pass-through copy
- * follows ({@link PASS_THROUGH_DEPTH}).
- */
-function passThroughCutOffReason(names: string): string {
-   return (
-      `it reads persisted upstream ${names} through more than ` +
-      `${PASS_THROUGH_DEPTH - 1} files of imports, more than its build ` +
-      `follows, so its build cannot read that table; import a file nearer ` +
-      `the upstream's from the model`
-   );
 }

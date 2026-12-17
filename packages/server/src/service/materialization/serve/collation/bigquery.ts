@@ -16,12 +16,14 @@
  * that bind serves; nothing expires on a clock. This module keeps none.
  */
 
+import { StandardSQLDialect } from "@malloydata/malloy";
 import {
    type ForwardedCollations,
    RELAYED_COLUMNS_CUT,
    TOO_MANY_FIELD_PATHS,
 } from "../../../dialects/types";
-import { quoteIdentifier } from "../../../quoting";
+import { quoteIdentifier, TablePath } from "../../../quoting";
+import { BACKSLASH, stringLiteral } from "../../domain/sql_literal";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -95,10 +97,7 @@ async function bigqueryCollatedDatasets(
 }
 
 /** A string literal for BigQuery SQL. */
-function bqString(s: string): string {
-   // MALLOY-GAP(unfiled): Dialect.sqlLiteralString in a form Publisher's bounded statement reader reads the same way
-   return `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-}
+const bqString = (s: string): string => stringLiteral(s, BACKSLASH);
 
 /**
  * The type (`BASE TABLE`, `VIEW`, …) of each of `tables` (dataset, name) that
@@ -512,20 +511,9 @@ export interface PlacedTable {
    readonly name: string;
 }
 
-/**
- * A BigQuery path's dotted segments, backquotes removed. A domain-scoped
- * project ID (`example.com:proj`, written `` `example.com:proj`.ds.t ``)
- * holds dots of its own: the segment holding the colon runs to the first dot
- * after it.
- */
-export function bqPathSegments(path: string): string[] {
-   const text = path.split("`").join("");
-   const colon = text.indexOf(":");
-   if (colon < 0) return text.split(".");
-   const dot = text.indexOf(".", colon);
-   if (dot < 0) return [text];
-   return [text.slice(0, dot), ...text.slice(dot + 1).split(".")];
-}
+/** A BigQuery path's dotted segments ({@link TablePath.segments}). */
+const bqPathSegments = (path: string): string[] =>
+   TablePath.segments(path, new StandardSQLDialect().name);
 
 /** `path` placed under the job's `projects`, or undefined when it cannot be. */
 export function placeTable(

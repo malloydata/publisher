@@ -58,7 +58,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -92,7 +92,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
@@ -106,6 +106,22 @@ source: opps is raw_opps -> { select: * } extend {
     visible_amount is amount.sum() { where: visible }
     hidden is count() { where: not visible }
     total_amount is amount.sum()
+}
+
+-- ==== <hammer>/pvj/pvj.malloy.0.materialize-level.malloy
+##! experimental { persistence givens }
+import { accounts__mat__base is accounts } from 'pvj.malloy.0.materialize-build.malloy'
+import { grants__mat__base is grants } from 'pvj.malloy.1.materialize-build.malloy'
+import { ORG_ID, USER_ID } from 'pvj.malloy'
+
+#@ persist name="pvj_accounts_t"
+source: accounts__mat is accounts__mat__base extend {
+  where: org_id = $ORG_ID
+}
+
+#@ persist name="pvj_grants_t" freshness.fallback="live" freshness.window="1h"
+source: grants__mat is grants__mat__base extend {
+  where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
 -- ==== <hammer>/pvj/pvj.malloy.1.materialize-build.malloy
@@ -126,7 +142,7 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
+                                                                              
 source: grants is raw_grants -> { select: * } extend {
   where: true
 }
@@ -142,10 +158,21 @@ source: opps is raw_opps -> { select: * } extend {
     total_amount is amount.sum()
 }
 
+-- ==== <hammer>/pvj/pvj.malloy.1.materialize-level.malloy
+##! experimental { persistence givens }
+import { opps__mat__base is opps } from 'pvj.malloy.2.materialize-build.malloy'
+import { ORG_ID } from 'pvj.malloy'
+
+#@ persist name="pvj_opps_t"
+source: opps__mat is opps__mat__base extend {
+  where: org_id = $ORG_ID
+}
+
 -- ==== <hammer>/pvj/pvj.malloy.2.materialize-build.malloy
 ##! experimental.persistence
 ##! experimental.givens
 
+import { grants__mat } from 'pvj.malloy.0.materialize-level.malloy'
 given:
   ORG_ID  :: number is 1
   USER_ID :: number is 7
@@ -160,10 +187,8 @@ source: accounts is raw_accounts -> { select: * } extend {
   measure: account_count is count()
 }
 
-                              
-source: grants is raw_grants -> { select: * } extend {
-  where: org_id = $ORG_ID and user_id = $USER_ID
-}
+                                                                              
+source: grants is grants__mat
 
                             
 source: opps is raw_opps -> { select: * } extend {
@@ -177,23 +202,6 @@ source: opps is raw_opps -> { select: * } extend {
 }
 
 -- ==== <hammer>/pvj/pvj.malloy.materialize.malloy
-##! experimental { persistence givens }
-import { accounts__mat__base is accounts } from 'pvj.malloy.0.materialize-build.malloy'
-import { grants__mat__base is grants } from 'pvj.malloy.1.materialize-build.malloy'
-import { opps__mat__base is opps } from 'pvj.malloy.2.materialize-build.malloy'
-import { ORG_ID, USER_ID } from 'pvj.malloy'
-
-#@ persist name="pvj_accounts_t"
-source: accounts__mat is accounts__mat__base extend {
-  where: org_id = $ORG_ID
-}
-
-#@ persist name="pvj_grants_t"
-source: grants__mat is grants__mat__base extend {
-  where: org_id = $ORG_ID and user_id = $USER_ID
-}
-
-#@ persist name="pvj_opps_t"
-source: opps__mat is opps__mat__base extend {
-  where: org_id = $ORG_ID
-}
+##! experimental.persistence
+import { accounts__mat, grants__mat } from 'pvj.malloy.0.materialize-level.malloy'
+import { opps__mat } from 'pvj.malloy.1.materialize-level.malloy'

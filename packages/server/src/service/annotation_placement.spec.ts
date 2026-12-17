@@ -476,7 +476,7 @@ describe("the reserved routes", () => {
    const scan = (text: string) => annotationNearMisses([{ text }]);
 
    it("are owned, read by nothing, and checked for nothing", async () => {
-      for (const route of ["dbt", "ingest", "contract"]) {
+      for (const route of ["pipeline", "contract"]) {
          expect(PUBLISHER_ROUTES[route]?.reserved).toBe(true);
          expect(
             scan(`#(${route}) anything at all ="`).map((f) => f.code),
@@ -489,7 +489,7 @@ describe("the reserved routes", () => {
       }
       // A package that already used one as its own tag still loads.
       expect(
-         await failures(`#(dbt) mine
+         await failures(`#(pipeline) mine
 source: s is raw extend {
   #(contract) mine too
   dimension: d is a
@@ -500,8 +500,11 @@ source: s is raw extend {
 
    it("are what a near miss of one is pointed at, as a warning", () => {
       for (const [text, meant] of [
-         ["#(dbtt) x", "#(dbt)"],
-         ["#(ingests) x", "#(ingest)"],
+         ["#(pipline) x", "#(pipeline)"],
+         ["#(pipelines) x", "#(pipeline)"],
+         // A near miss of a route retired for #(pipeline) points there.
+         ["#(dbtt) x", "#(pipeline)"],
+         ["#(ingests) x", "#(pipeline)"],
          ["#(contracts) x", "#(contract)"],
       ]) {
          const [finding] = scan(text);
@@ -514,7 +517,7 @@ source: s is raw extend {
    });
 
    it("glued, stay the malformed prefix they were, a warning", () => {
-      for (const route of ["dbt", "ingest", "contract"]) {
+      for (const route of ["pipeline", "contract"]) {
          expect(scan(`#(${route})x`).map((f) => [f.code, f.outcome])).toEqual([
             [ANNOTATION_MALFORMED_ROUTE_CODE, "unservable"],
          ]);

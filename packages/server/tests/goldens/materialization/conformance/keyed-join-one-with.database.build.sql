@@ -59,13 +59,36 @@ source: order_facts is orders_raw -> {
   join_one: c is cust with customer_id
 }
 
--- ==== <pkg>/m.malloy.materialize.malloy
+-- ==== <pkg>/m.malloy.0.materialize-build.malloy
+##! experimental { persistence }
+import { cust__mat } from 'm.malloy.0.materialize-level.malloy'
+import "raw.malloy"
+
+                      
+source: cust is cust__mat
+
+                             
+source: order_facts is orders_raw -> {
+  select: id, customer_id, region, amount
+} extend {
+  join_one: c is cust with customer_id
+}
+
+-- ==== <pkg>/m.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { cust__mat__base is cust } from 'm.malloy'
-import { order_facts__mat__base is order_facts } from 'm.malloy'
 
 #@ persist name="cust"
 source: cust__mat is cust__mat__base
 
+-- ==== <pkg>/m.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { order_facts__mat__base is order_facts } from 'm.malloy.0.materialize-build.malloy'
+
 #@ persist name="order_facts"
 source: order_facts__mat is order_facts__mat__base
+
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { cust__mat } from 'm.malloy.0.materialize-level.malloy'
+import { order_facts__mat } from 'm.malloy.1.materialize-level.malloy'

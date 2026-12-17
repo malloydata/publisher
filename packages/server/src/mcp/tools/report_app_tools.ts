@@ -19,7 +19,7 @@
 //   bundle would make every resource read several megabytes.
 
 import type { GivenValue } from "@malloydata/malloy";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { components } from "../../api";
 import type { McpServices } from "../../app_services";
@@ -372,7 +372,7 @@ export async function answerReportApi(
                      clientSignal: extra?.signal,
                      identity: accessIdentityOf(extra?.requestInfo?.headers),
                   },
-                  { querySlotLabel: "mcp:reportPanel" },
+                  { querySlotLabel: "mcp:reportPanel", surface: "mcp" },
                ),
             };
          }

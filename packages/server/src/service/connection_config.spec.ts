@@ -1011,6 +1011,19 @@ describe("SSH proxy validation", () => {
       },
    );
 
+   it.each([-1, 1.5, 2147483648])(
+      "rejects buildStatementTimeoutMs %p, past what Postgres accepts too",
+      (value) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               { ...directPg({}), buildStatementTimeoutMs: value },
+            ]),
+         ).toThrow(
+            `Connection 'pg-direct' has buildStatementTimeoutMs ${JSON.stringify(value)}: expected a whole number of milliseconds from 0 (none) to 2147483647.`,
+         );
+      },
+   );
+
    it.each([1, 30000, 2147483647])(
       "accepts statementTimeoutMilliseconds %p",
       (value) => {
@@ -1720,6 +1733,49 @@ describe("assembleEnvironmentConnections — S3 credential shape at config load"
          expect(pojo.connections["tier"]).toBeDefined();
       });
 
+      // Azure the same way: only what is wrong on its face fails the
+      // environment; a missing provider or account fails when used.
+      it.each([
+         ["no account", { provider: "credential_chain" }],
+         [
+            "an account name Azure refuses",
+            { provider: "credential_chain", accountName: "MyLake" },
+         ],
+         ["no provider", { accountName: "mylake" }],
+         [
+            "a service principal with no clientSecret",
+            {
+               provider: "service_principal",
+               accountName: "mylake",
+               tenantId: "t",
+               clientId: "c",
+            },
+         ],
+      ])("still LOADS an Azure storage root with %s", (_label, azure) => {
+         const { pojo } = assembleEnvironmentConnections([
+            {
+               name: "tier",
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog: {
+                     postgresConnection: {
+                        host: "h",
+                        port: 5432,
+                        userName: "u",
+                        password: "p",
+                        databaseName: "d",
+                     },
+                  },
+                  storage: {
+                     bucketUrl: "abfss://lake@mylake.dfs.core.windows.net/",
+                     azureConnection: azure,
+                  },
+               },
+            } as unknown as ApiConnection,
+         ]);
+         expect(pojo.connections["tier"]).toBeDefined();
+      });
+
       it("rejects a key supplied alongside chain auth at load", () => {
          expect(() =>
             assembleEnvironmentConnections([
@@ -1830,6 +1886,51 @@ describe("validateStorageDestinations — S3 credential, checked in full", () =>
       ]);
       expect(rejected).toHaveLength(0);
       expect(accepted).toHaveLength(1);
+   });
+
+   // The Azure arm too: a destination is checked whole when it is configured.
+   const azureDestination = (azureConnection: Record<string, unknown>) =>
+      ({
+         name: "credible",
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "h",
+                  port: 5432,
+                  userName: "u",
+                  password: "p",
+                  databaseName: "d",
+               },
+            },
+            storage: {
+               bucketUrl: "abfss://ducklake@acct.dfs.core.windows.net/",
+               azureConnection,
+            },
+         },
+      }) as unknown as ApiConnection;
+
+   it("accepts an Azure destination on the host's identity, and refuses a partial service principal", () => {
+      const ok = validateStorageDestinations([
+         azureDestination({
+            provider: "credential_chain",
+            accountName: "acct",
+            chain: "workload_identity",
+         }),
+      ]);
+      expect(ok.rejected).toHaveLength(0);
+      expect(ok.accepted).toHaveLength(1);
+      const partial = validateStorageDestinations([
+         azureDestination({
+            provider: "service_principal",
+            accountName: "acct",
+            tenantId: "t",
+         }),
+      ]);
+      expect(partial.accepted).toHaveLength(0);
+      expect(partial.rejected[0].reason).toMatch(
+         /tenantId, clientId and clientSecret are required/,
+      );
    });
 
    // The GCS arm is the same late failure, so it gets the same treatment.

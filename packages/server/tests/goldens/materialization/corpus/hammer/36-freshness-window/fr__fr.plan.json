@@ -31,6 +31,8 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "live",
+          "freshness.window": "1h",
           "name": "fr_daily"
         },
         "sourceID": "daily@<hammer>/fr/fr.malloy",
@@ -94,7 +96,10 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live",
+          "window": "1h"
+        },
         "modelPath": "fr.malloy",
         "name": "daily",
         "origin": "materialize",

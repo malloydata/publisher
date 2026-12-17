@@ -316,6 +316,37 @@ describe("readiness while the memory governor is stuck", () => {
       ]);
    });
 
+   it("fails plain and strict readiness while the catalog is unreachable, leaves liveness up, and passes again once it is back", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      let reachable = true;
+      health.setCatalogReachableProbe(() => reachable);
+      const app = appFor(health, { loadProblems: () => [] });
+      expect(await probes(app)).toEqual({
+         health: [200, "UP"],
+         liveness: [200, "UP"],
+         readiness: [200, "UP"],
+      });
+
+      reachable = false;
+      expect(await probes(app)).toEqual({
+         health: [200, "DOWN"],
+         liveness: [200, "UP"],
+         readiness: [503, "DOWN"],
+      });
+      const plain = await request(app).get("/health/readiness");
+      expect(plain.body.reason).toBe("POSTGRES_STORE_UNREACHABLE");
+      const strict = await request(app).get("/health/readiness?strict=true");
+      expect([strict.status, strict.body.reason]).toEqual([
+         503,
+         "POSTGRES_STORE_UNREACHABLE",
+      ]);
+
+      reachable = true;
+      expect((await request(app).get("/health/readiness")).status).toBe(200);
+      health.setCatalogReachableProbe(null);
+   });
+
    it("passes again once the governor is no longer stuck", async () => {
       const health = await freshHealth();
       health.markReady();
@@ -386,11 +417,13 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       const exits: number[] = [];
       let shutdowns = 0;
       const exitCodes: number[] = [];
+      let exitCodesAtShutdown: number[] | undefined;
       health.exitStuckProcess(
          1,
          15,
          async () => {
             shutdowns += 1;
+            exitCodesAtShutdown = [...exitCodes];
          },
          {
             exit: (code) => exits.push(code),
@@ -400,11 +433,23 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       );
       expect(shutdowns).toBe(1);
       // Set before the shutdown starts, so no early exit can read 0.
+      expect(exitCodesAtShutdown).toEqual([1]);
       expect(exitCodes).toEqual([1]);
       expect(exits).toEqual([]);
       expect(timers.map((t) => t.ms)).toEqual([(15 + 60) * 1000]);
       timers[0].fn();
       expect(exits).toEqual([1]);
+   });
+
+   it("clamps the backstop to the largest delay a timer takes, never firing it at once", async () => {
+      const health = await freshHealth();
+      const timers: number[] = [];
+      health.exitStuckProcess(1, 3_000_000, async () => undefined, {
+         exit: () => undefined,
+         setTimer: (_fn, ms) => timers.push(ms),
+         setExitCode: () => undefined,
+      });
+      expect(timers).toEqual([2 ** 31 - 1]);
    });
 
    it("leaves a shutdown already under way to finish", async () => {
@@ -458,8 +503,16 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          0,
       );
       expect(onSigterm).toBeDefined();
+      // A shutdown-begin hook (the scheduler's stop) runs as SIGTERM's
+      // shutdown begins, before the drain; one that throws stops nothing.
+      const began: Array<string | undefined> = [];
+      health.onShutdownBegin(() => {
+         throw new Error("hook failed");
+      });
+      health.onShutdownBegin(() => began.push(health.getOperationalState()));
 
       const shutdown = onSigterm!();
+      const beganAtOnce = [...began];
 
       // Observed during the drain window, asserted once shutdown has settled
       // so a failure here cannot leave it running into the next test.
@@ -475,6 +528,7 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 
       await shutdown;
 
+      expect(beganAtOnce).toEqual(["draining"]);
       // Draining window: readiness fails, liveness holds, requests still served.
       expect(stateWhileDraining).toBe("draining");
       expect(probesWhileDraining).toEqual({
@@ -490,6 +544,11 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
       const refused = await request(app).get("/api/v0/status");
       expect(refused.status).toBe(503);
       expect(refused.body.message).toBe("Service is draining");
+      // Every 503 names its reason (docs/api-overview.md).
+      expect(refused.body).toMatchObject({
+         code: 503,
+         reason: "SERVER_DRAINING",
+      });
       expect((await request(app).get("/health/liveness")).status).toBe(200);
       expect((await request(app).get("/metrics")).status).toBe(200);
       expect(closed.sort()).toEqual(["main", "mcp"]);

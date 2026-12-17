@@ -67,7 +67,9 @@ describe("a package's extracts in its build plan", () => {
          sql: "SELECT id FROM orders",
          columns: [{ name: "id", type: "number" }],
          refresh: "incremental",
-         freshness: { window: "1h" },
+         // Resolved as every entry's: an extract's fallback is `refuse`,
+         // fixed, and `neverLive` is derived from it (divergence 2).
+         freshness: { window: "1h", fallback: "refuse" },
          freshnessMaxSeconds: 86400,
          modelPath: "a.malloy",
          extract: {
@@ -151,6 +153,7 @@ describe("a package's extracts in its build plan", () => {
       expect(plan.refusedSources?.["tagged_extract@a.malloy"]).toMatchObject({
          // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
          neverLive: true,
+         freshness: { fallback: "refuse" },
          reason: "extract_finding",
          tier: "extract",
          origin: "query",

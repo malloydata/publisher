@@ -39,7 +39,8 @@
           "counts@<hammer>/dcr/dcr.malloy": [],
           "daily@<hammer>/dcr/dcr.malloy": [],
           "rollup@<hammer>/dcr/dcr.malloy": [
-            "daily@<hammer>/dcr/dcr.malloy"
+            "daily@<hammer>/dcr/dcr.malloy",
+            "counts@<hammer>/dcr/dcr.malloy"
           ]
         },
         "order": [
@@ -101,6 +102,26 @@
             "dimension": "total_amount"
           }
         ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/dcr/dcr.malloy"
+            },
+            "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+            "sourceName": "counts"
+          }
+        ],
         "persist": {
           "name": "dcr_daily"
         },
@@ -150,6 +171,25 @@
             "column": "orders",
             "computed": false,
             "dimension": "orders"
+          }
+        ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/dcr/dcr.malloy"
+            },
+            "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+            "sourceName": "counts"
           }
         ],
         "persist": {
@@ -209,7 +249,8 @@
             },
             {
               "dependsOn": [
-                "daily@<hammer>/dcr/dcr.malloy"
+                "daily@<hammer>/dcr/dcr.malloy",
+                "counts@<hammer>/dcr/dcr.malloy"
               ],
               "sourceID": "rollup@<hammer>/dcr/dcr.malloy"
             }

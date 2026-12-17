@@ -31,7 +31,7 @@ source: orders is orders_raw extend {
 describe("a refused rollup's serve verdict", () => {
    let restore: () => void = () => {};
    beforeAll(async () => {
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       await freshLoadPool();
    });
    afterAll(async () => {

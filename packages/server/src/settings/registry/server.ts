@@ -16,18 +16,12 @@ export const server = [
       aliases: { file: ["frozenConfig"], today: { file: "truthy" } },
    }),
    setting({
-      key: "servingApiEnabled",
-      type: boolean(),
-      default: true,
+      key: "role",
+      type: oneOf(["serve", "build", "admin"]),
+      default: "serve",
       description:
-         "Run the main API and MCP, and the environments they serve; off runs only the admin API.",
-      notes: "The top-level `servingApiEnabled` setting ([below](#server-settings-top-level-of-publisherconfigjson)); overrides the config file.",
-      aliases: {
-         env: ["PUBLISHER_SERVING_API_ENABLED"],
-         flags: ["--serving-api-enabled", "--no-serving-api-enabled"],
-         file: ["servingApiEnabled"],
-         today: { file: "boolean-or-reference" },
-      },
+         "What this process is: serve (the main API, MCP and the Console), build (a build host that serves no queries) or admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve).",
+      notes: "`serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console, and it refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` and the admin API's port beside it. `admin` runs only the admin API (catalogs, tables, loads): it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. It names the API the process serves, not a privilege: it grants nothing over `serve`, and a local or sandbox process never sets it, since `serve` already runs the admin API on its own port once `PUBLISHER_ADMIN_PORT` is set. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.",
    }),
    setting({
       key: "adminApiEnabled",
@@ -67,9 +61,25 @@ export const server = [
       type: integer({ min: 0 }),
       default: 0,
       description: "Requests per minute per client; 0 is unlimited.",
-      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429` with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*` and `/metrics` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
+      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429`, `reason: RATE_LIMITED`, with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*`, `/metrics` and `/api/v0/status` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
       defaultText: "`0` (no limit)",
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
+   }),
+   setting({
+      key: "refuseOnDrift",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse the sources of a published version whose inputs fail their binding check.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+   }),
+   setting({
+      key: "strictPublish",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse a publish whose load finds an error, with every finding; a warning never refuses.",
+      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request. A publish request that carries a `contractLocation` places a version its host already accepted, and is not strict unless it says `strict=true`.",
    }),
    setting({
       key: "contractLargeColumns",
@@ -84,22 +94,24 @@ export const server = [
       type: list({
          ordered: false,
          item: {
-            // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
-            // `gs://bucket/`, written so) and a key of non-empty segments, or
-            // an absolute path other than `/`; no `..` or `.` segment, no
-            // empty one, no percent-encoding, backslash, `?`, `#` or control
-            // character.
+            // A gs:// or s3:// bucket, or an Azure account's container (either
+            // form), with a `/` after it (the whole bucket is `gs://bucket/`,
+            // written so) and a key of non-empty segments, an absolute path
+            // other than `/`, or a Windows drive path other than the drive
+            // alone (`C:\contracts`, either separator); no `..` or `.`
+            // segment, no empty one, no percent-encoding, `?`, `#` or control
+            // character, and a backslash only in a drive path.
             pattern:
                // eslint-disable-next-line no-control-regex
-               /^(?![\s\S]*(?:^|\/)\.{1,2}(?:\/|$))(?![\s\S]*[%\\?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/]+(?:\/[^/]+)*\/?)?|\/[^/]+(?:\/[^/]+)*\/?)$/,
+               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*|https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9])\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
             expected:
-               "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/)",
+               "gs://bucket/prefix, s3://bucket/prefix, Azure Blob Storage (https://<account>.blob.core.windows.net/<container>/prefix) or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
          },
       }),
       default: [],
       description:
          "Where a version's `contractLocation` may be, besides the environment's package storage.",
-      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..`, `.` or empty segment, percent-encoding or a backslash is refused, and a local one is resolved through its symlinks first and read at the resolved path. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` alone, another scheme, a bucket with no `/` after it, an empty segment, or a `?`, `#` or control character fails startup.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix`, an Azure Blob Storage `https://<account>.blob.core.windows.net/<container>/prefix`, or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",
@@ -152,6 +164,14 @@ export const server = [
       // The design gives modelPage no flag.
       noFlag: true,
       aliases: { env: ["PUBLISHER_MODEL_PAGE"] },
+   }),
+   setting({
+      key: "rest.includeHiddenFilesAndSources",
+      type: boolean(),
+      default: false,
+      description:
+         "Accept includeHiddenFilesAndSources on the REST API, for an editor or authoring tool reading what a package hides.",
+      notes: "Whether the REST API accepts `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` and `POST …/models/{path}/query`. With it a caller lists, reads and queries the files and sources a package's `index.malloy` hides, so turn it on only for an authoring server (a scaffolded workspace's `npm start` passes `--rest-include-hidden-files-and-sources`) or where a gateway in front lets just the package's editors send it. Off (the default), a request that sends `true` answers 400 naming this setting; `false` or no value passes. `/status` reports it as `includeHiddenFilesAndSources`, and the Console offers a hidden file's Code view only when it is on. MCP has its own switch, {mcp.includeHiddenFilesAndSources}.",
    }),
    setting({
       key: "theme",

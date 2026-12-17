@@ -26,8 +26,8 @@ import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
-import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
+import { newestVersions, scopeOf } from "./schedule_eligibility";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -39,8 +39,6 @@ interface ScheduleState {
    schedule: string;
    /** Epoch ms of the next due fire (`cron.nextAfter`, strictly future when armed). */
    nextFireAtMs: number;
-   /** Epoch ms of the last fire attempt, or null if never fired. */
-   lastFiredAtMs: number | null;
 }
 
 /**
@@ -57,7 +55,7 @@ const MAX_FIRES_PER_TICK = 10;
  * **Orchestration safety (two independent guards):**
  *   1. Disabled by default: only constructed when
  *      {@link getMaterializationSchedulerConfig} returns non-null
- *      (`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER`), which an orchestrated
+ *      (`PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED`), which an orchestrated
  *      deployment never sets.
  *   2. A package with a `manifestLocation` (control-plane-driven) is skipped;
  *      the control plane already fires it.
@@ -144,16 +142,16 @@ export class MaterializationScheduler {
     * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
-      await this.sweep(nowMs);
-   }
-
-   private async sweep(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
+      // Each step checks `stopped`: once a shutdown begins, the sweep reads
+      // no more of a store that is closing.
       for (const env of this.host.getLoadedEnvironments()) {
+         if (this.stopped) return;
          const environmentName = env.getEnvironmentName();
          for (const pkg of env.getLoadedPackages()) {
+            if (this.stopped) return;
             const packageName = pkg.getPackageName();
             await this.sweepOne(
                { environmentName, packageName },
@@ -163,6 +161,7 @@ export class MaterializationScheduler {
                nowMs,
             );
          }
+         if (this.stopped) return;
          const versions = env.getVersionService();
          if (!versions) continue;
          let active: Version[];
@@ -176,14 +175,21 @@ export class MaterializationScheduler {
             });
             continue;
          }
+         const newest = newestVersions(active);
          for (const version of active) {
+            if (this.stopped) return;
             await this.sweepOne(
                {
                   environmentName,
                   packageName: version.packageName,
                   versionId: version.versionId,
                },
-               () => this.versionCron(env, version),
+               () =>
+                  this.versionCron(
+                     env,
+                     version,
+                     newest.get(version.packageName) === version,
+                  ),
                seen,
                sweep,
                nowMs,
@@ -211,6 +217,7 @@ export class MaterializationScheduler {
       sweep: { fired: number },
       nowMs: number,
    ): Promise<void> {
+      if (this.stopped) return;
       const { environmentName, packageName, versionId } = target;
       const key =
          versionId === undefined
@@ -218,6 +225,9 @@ export class MaterializationScheduler {
             : `${environmentName}::${packageName}@${versionId}`;
       try {
          const schedule = await cronOf();
+         // A stop() while the schedule was read (a version's manifest)
+         // arms nothing: arming reads the store.
+         if (this.stopped) return;
          if (schedule === null) {
             // Not a standalone-schedulable package (no cron, orchestrated,
             // or invalid policy/cron) — drop any stale arming state.
@@ -291,7 +301,6 @@ export class MaterializationScheduler {
          armed.nextFireAtMs = this.cron
             .nextAfter(schedule, new Date(nowMs))
             .getTime();
-         armed.lastFiredAtMs = nowMs;
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -310,15 +319,26 @@ export class MaterializationScheduler {
     * manifest, or bound by one before (`hostOwned`), is the host's to build
     * (Guard 2). Publishing refuses an invalid
     * persistence policy, so an unloaded version needs only the schedule's own
-    * conditions: `scope: version`, and a cron that parses.
+    * condition: a cron that parses.
     */
    private async versionCron(
       env: MaterializationEnvironment,
       version: Version,
+      /** Whether it is its package's newest active version. */
+      newest: boolean,
    ): Promise<string | null> {
       if (version.manifestPath || version.hostOwned) return null;
       const loaded = env.peekVersion(version.packageName, version.versionId);
-      if (loaded) return this.schedulableCron(loaded);
+      if (loaded) {
+         const cron = this.schedulableCron(loaded);
+         const metadata = loaded.getPackageMetadata();
+         const scope = scopeOf(metadata.scope, metadata.materialization);
+         return cron !== null &&
+            scope !== null &&
+            (newest || scope === "version")
+            ? cron
+            : null;
+      }
       const manifest = await env
          .getVersionService()
          ?.publishedManifestOf(version);
@@ -348,21 +368,23 @@ export class MaterializationScheduler {
          | undefined;
       const schedule = materialization?.schedule;
       if (typeof schedule !== "string" || schedule === "") return null;
-      let scope: string;
-      try {
-         scope = resolvePackageScope(manifest?.scope, materialization).scope;
-      } catch {
-         return null;
-      }
-      if (scope !== "version" || !this.cron.isValid(schedule)) return null;
+      // A scope a publish would refuse arms nothing. Under scope
+      // `version` each version fires its own schedule over its own tables;
+      // under scope `package` the versions share their tables, so only the
+      // newest active version's schedule fires (a shared table takes the
+      // newest active version's declaration), never one per version.
+      const scope = scopeOf(manifest?.scope, materialization);
+      if (scope === null) return null;
+      if (scope !== "version" && !newest) return null;
+      if (!this.cron.isValid(schedule)) return null;
       return schedule;
    }
 
    /**
     * The package's schedulable cron, or null when it must be skipped: no
     * `materialization.schedule`; a `manifestLocation` (control-plane-driven —
-    * Guard 2); an invalid persistence policy (e.g. schedule without
-    * `scope: version`, or schedule + freshness — the publish-gate rules); or an
+    * Guard 2); an invalid persistence policy (e.g. a schedule beside a
+    * freshness window — the publish-gate rules); or an
     * unparseable cron. Skips are debug-logged (the policy issues are already
     * warned at package load), not warned each tick.
     */
@@ -370,6 +392,7 @@ export class MaterializationScheduler {
       getPackageMetadata(): {
          materialization?: { schedule?: string | null } | null;
          manifestLocation?: string | null;
+         scope?: string | null;
       };
       persistencePolicyWarnings(): string[];
       getPackageName(): string;
@@ -437,7 +460,6 @@ export class MaterializationScheduler {
       const armed: ScheduleState = {
          schedule,
          nextFireAtMs: this.cron.nextAfter(schedule, anchor).getTime(),
-         lastFiredAtMs: existing?.lastFiredAtMs ?? null,
       };
       this.state.set(key, armed);
       return armed;
@@ -475,8 +497,9 @@ export class MaterializationScheduler {
    }
 
    /**
-    * Fire a whole-package rebuild via the `createMaterialization` auto-run path
-    * (identical to an on-demand run but for the `trigger` label). An
+    * Fire a whole-package rebuild via the `createMaterialization` auto-run path:
+    * an on-demand run with the `scheduler` trigger and `forceRefresh` set, so
+    * no table is skipped as unchanged. An
     * already-active materialization coalesces (the in-flight build covers this
     * occurrence); any other error is logged and metered but never propagated.
     * Standalone fires build tables only; the indexed-dimension pass is a hosted

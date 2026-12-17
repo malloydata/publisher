@@ -60,7 +60,7 @@ async function reclaim(
    runs: Materialization[],
    runId: string,
    owe: string[] = [],
-   options: { bound?: boolean; skip?: string[] } = {},
+   options: { bound?: boolean; skip?: string[]; boundTo?: string[] } = {},
 ): Promise<{
    dropped: string[];
    forgotten: string[];
@@ -96,6 +96,15 @@ async function reclaim(
       host: {
          getEnvironment: async () =>
             ({
+               // Loaded copies, bound to `options.boundTo`.
+               getLoadedPackages: () => [
+                  {
+                     getPackageName: () => "other",
+                     boundTableNames: () => options.boundTo ?? [],
+                     boundStorageTableNames: () => [],
+                  },
+               ],
+               getVersionService: () => null,
                getPackage: async () => ({
                   getMalloyConnection: async () => undefined,
                }),
@@ -109,13 +118,19 @@ async function reclaim(
          _id,
          occasion,
          entries,
-         _ref,
+         stillReferenced,
          _conn,
          skipped,
       ) => {
          occasions.push(occasion);
+         // The keep-set holds a kept table by its segment, at the key's end.
+         const keeps = (name: string) =>
+            [...stillReferenced].some((k) => k.endsWith(`:${name}`));
          for (const e of entries) {
-            if (options.skip?.includes(e.physicalTableName)) {
+            if (
+               options.skip?.includes(e.physicalTableName) ||
+               keeps(e.physicalTableName)
+            ) {
                skipped?.push(e);
             } else {
                dropped.push(e.physicalTableName);
@@ -142,6 +157,18 @@ describe("reclaiming a table a readable name replaced", () => {
       expect(r.occasions).toEqual(["reclaim"]);
       expect(r.forgotten).toEqual([OLD]);
       expect(r.records.get("now")?.[RENAMED_TABLES_KEY]).toBeUndefined();
+   });
+
+   it("keeps it while another package's loaded copy is bound to it, as every reclaim does", async () => {
+      // A host's manifest binds the old name on another loaded copy: no run
+      // record of this package says so, so only the bound names keep it.
+      const old = run("old", { a1: entry(OLD) });
+      const now = run("now", { a1: entry(NEW) }, { metadata: withRenamed });
+      const r = await reclaim([old, now], "now", [], { boundTo: [OLD] });
+      expect(r.dropped).toEqual([]);
+      expect(r.forgotten).toEqual([]);
+      // Left in place, so still recorded for a later run to try.
+      expect(r.records.get("now")?.[RENAMED_TABLES_KEY]).toEqual([renamed]);
    });
 
    it("keeps it while the run committed no table for its source (guard 2)", async () => {

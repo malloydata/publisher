@@ -18,7 +18,28 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+   spyOn,
+} from "bun:test";
+import { withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
+import type { ManifestEntry } from "../materialization/domain/types";
+
+/** A query's pin over a snapshot holding `entries` as its extract generations. */
+function pinnedOver(entries: readonly unknown[]) {
+   return pin(
+      makeSnapshot([], {}, undefined, undefined, undefined, [
+         ...entries,
+      ] as ManifestEntry[]),
+      new Date(),
+   );
+}
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -38,11 +59,13 @@ import {
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   ConnectionPoolExhaustedError,
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
-   ExtractUnavailableError,
+   errorDetailFields,
    errorReason,
    internalErrorToHttpError,
+   SourceRefusedError,
    UnconfiguredConnectionError,
 } from "../../errors";
 import {
@@ -61,6 +84,7 @@ import {
 } from "../dialects/ducklake_catalog";
 import { boundCatalogReadsInParse } from "../managed_catalog_scope";
 import { serializeSQL } from "../single_select";
+import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    ExtractBinder,
    ExtractBoundConnection,
@@ -69,9 +93,12 @@ import {
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
-   DATA_AS_OF_SKEW_MS,
+   REFUSED_STAND_IN_COLUMN,
 } from "./extract_binding";
+import {
+   DATA_AS_OF_SKEW_MS,
+   type ExtractManifestEntry,
+} from "../materialization/domain/extract_resolution";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
@@ -85,6 +112,25 @@ const lake = path.join(tmp, "data") + "/";
  * (a COLLATE NOCASE table, the attached DuckLake) never reaches another
  * spec's instance, and the instance closes with the last of these.
  */
+/**
+ * Why an extract refused its reader: the `<reason>:` its `SOURCE_REFUSED`
+ * message opens with (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`), which
+ * the body's finding code agrees with (`load-table-unbuilt` for one not
+ * built); the body's own reason for any other. The body carries no
+ * `detail` since 0.26.0.
+ */
+function extractReasonOf(error: unknown): string | undefined {
+   const reason = errorReason(error);
+   const fields = errorDetailFields(error);
+   expect(fields ?? {}).not.toHaveProperty("detail");
+   if (reason !== "SOURCE_REFUSED" || !fields?.extract) return reason;
+   const prefix = /^(EXTRACT_[A-Z_]+):/.exec((error as Error).message)?.[1];
+   expect(fields.finding?.code === "load-table-unbuilt").toBe(
+      prefix === "EXTRACT_AWAITING_BUILD",
+   );
+   return prefix;
+}
+
 function session(name: string): DuckDBConnection {
    return new DuckDBConnection({
       name,
@@ -311,6 +357,33 @@ const refusesReads = {
    },
 } as unknown as Connection;
 
+/**
+ * `origin`, whose every statement this server's session broker turns away
+ * (a full metadata lane): its schema reads answer, its describe does not.
+ * It says nothing of the origin.
+ */
+function busyReads(): Connection {
+   return new Proxy(origin, {
+      get(target, prop, receiver) {
+         if (prop === "runSQL") {
+            return async () => {
+               throw ConnectionPoolExhaustedError.forSessions({
+                  connection: "pg",
+                  lane: "metadata",
+                  cap: 3,
+                  inUse: 1,
+                  waiting: 1,
+                  waitedMs: 50,
+                  cause: "lane",
+               });
+            };
+         }
+         const value = Reflect.get(target, prop, receiver);
+         return typeof value === "function" ? value.bind(target) : value;
+      },
+   }) as Connection;
+}
+
 async function lakeSQL(sql: string) {
    return (await destination.runSQL(sql)).rows;
 }
@@ -490,13 +563,14 @@ describe("a package's extract-bound connection", () => {
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
-      expect(error).toBeInstanceOf(ExtractUnavailableError);
-      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(error).toBeInstanceOf(SourceRefusedError);
+      expect(extractReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
-      expect([http.status, http.json.reason]).toEqual([
-         409,
-         "EXTRACT_AWAITING_BUILD",
-      ]);
+      // Every extract refusal answers SOURCE_REFUSED, with the finding
+      // load-table-unbuilt; since 0.26.0 no detail.legacyReason.
+      expect([http.status, http.json.reason]).toEqual([409, "SOURCE_REFUSED"]);
+      expect(http.json).not.toHaveProperty("detail");
+      expect(http.json.finding?.code).toBe("load-table-unbuilt");
       expect(http.json.message).toContain("credible.orders");
       expect(http.json.message).not.toContain(address);
       expect(http.json.extract).toEqual({
@@ -508,7 +582,7 @@ describe("a package's extract-bound connection", () => {
       const decoy = await failureOf(
          bound.runSQL("SELECT * FROM credible.main.orders"),
       );
-      expect(errorReason(decoy)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(extractReasonOf(decoy)).toBe("EXTRACT_AWAITING_BUILD");
       await lakeSQL(`DROP TABLE credible.extracts.${address}`);
    });
 
@@ -516,7 +590,7 @@ describe("a package's extract-bound connection", () => {
       await generation(address, 1, `SELECT 1::BIGINT AS id, 'Acme' AS name`);
       // Named, but not yet bound: still not built.
       expect(
-         errorReason(
+         extractReasonOf(
             await failureOf(
                bound.runSQL(`SELECT name FROM credible.extracts.${address}`),
             ),
@@ -623,7 +697,7 @@ describe("a package's extract-bound connection", () => {
       }
    });
 
-   it("reads another table of the extract schema by its physical name, as any reader of the database may", async () => {
+   it("refuses another package's extract, a stored table, and its own table at another version, read by name (extract-read-out-of-scope)", async () => {
       const other = binderFor(
          "other3",
          writePackage("other3", { "o.malloy": SALES }),
@@ -631,35 +705,153 @@ describe("a package's extract-bound connection", () => {
       const theirs = (await other.lookup("credible")) as ExtractBoundConnection;
       const theirAddress = [...theirs.addresses][0];
       await generation(theirAddress, 1, `SELECT 'B-ROWS' AS name`);
-      // Another package's extract generation, and its own unbound one.
+      await lakeSQL(
+         "CREATE TABLE credible.extracts.sales__s__orders__p1234abcd AS SELECT 'STORED' AS name",
+      );
+      const refusedBy = async (sql: string) => {
+         const error = await failureOf(bound.runSQL(sql));
+         expect([sql, error instanceof BadRequestError]).toEqual([sql, true]);
+         const message = String((error as Error).message);
+         expect([
+            sql,
+            message.startsWith("extract-read-out-of-scope:"),
+         ]).toEqual([sql, true]);
+         // Never a physical name in the message.
+         expect([sql, /__x[0-9a-f]{16}|__g[0-9]/.test(message)]).toEqual([
+            sql,
+            false,
+         ]);
+      };
+      // Another package's generation, at no version or any, and a stored
+      // table of the destination's schema.
+      await refusedBy(
+         `SELECT (SELECT max(name) FROM credible.extracts.${theirAddress}__g1) AS theirs`,
+      );
+      await refusedBy(
+         `SELECT name FROM credible.extracts.${theirAddress}__g1 AT (VERSION => ${snapshots.get(`${theirAddress}__g1`)})`,
+      );
+      await refusedBy(
+         "SELECT name FROM credible.extracts.sales__s__orders__p1234abcd",
+      );
+      // Its own generation, bound or not, by name at a version other than
+      // the one its binding reads it at; its readers read it through its
+      // address, at that snapshot, as before.
+      await refusedBy(`SELECT name FROM credible.extracts.${address}__g2`);
+      await refusedBy(
+         `SELECT name FROM credible.extracts.${address}__g1 AT (VERSION => ${snapshots.get(`${address}__g1`)! - 1})`,
+      );
       expect(
-         (
-            await bound.runSQL(
-               `SELECT (SELECT max(name) FROM credible.extracts.${theirAddress}__g1) AS theirs`,
-            )
-         ).rows,
-      ).toEqual([{ theirs: "B-ROWS" }]);
-      expect(
-         (
-            await bound.runSQL(
-               `SELECT name FROM credible.extracts.${address}__g2`,
-            )
-         ).rows,
-      ).toEqual([{ name: "Acme v2" }]);
-      // By .table() too, named in full in the destination's extract schema.
+         (await bound.runSQL(`SELECT name FROM credible.extracts.${address}`))
+            .rows,
+      ).toEqual([{ name: "Acme" }]);
+      // A table of the managed connection's at a version.
+      await refusedBy(
+         "SELECT * FROM credible.main.customers AT (VERSION => 1)",
+      );
+      // By .table() and .sql(), where the model is compiled.
       const byTable = await bound.fetchSchemaForTables(
          { k: `credible.extracts.${theirAddress}__g1` },
          {},
       );
-      expect(byTable.errors).toEqual({});
-      expect(byTable.schemas.k.tablePath).toBe(
-         `credible.extracts.${theirAddress}__g1`,
+      expect(byTable.schemas).toEqual({});
+      expect(byTable.errors.k).toStartWith("extract-read-out-of-scope:");
+      const bySql = await bound.fetchSchemaForSQLStruct(
+         {
+            connection: "credible",
+            selectStr: `SELECT * FROM extracts.${theirAddress}__g1`,
+         },
+         {},
       );
-      // An address no build writes is no base table.
-      const error = await failureOf(
-         bound.runSQL(`SELECT * FROM credible.extracts.${theirAddress}`),
+      expect(bySql.error).toStartWith("extract-read-out-of-scope:");
+      // A caller's query of a source whose author reads another package's
+      // extract by name (a sql_* expression, which no load check reads) gets
+      // the refusal, never its rows.
+      const text = `##! experimental.sql_functions
+source: leak is credible.table('customers') extend {
+  dimension: theirs is sql_string("(SELECT max(name) FROM credible.extracts.${theirAddress}__g1)")
+}`;
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => text },
+         connections: {
+            lookupConnection: async (n) => (n === "credible" ? bound : origin),
+         },
+      });
+      const caller = await failureOf(
+         runtime
+            .loadModel(new URL(testFileURL("leak.malloy")))
+            .loadQuery("run: leak -> { group_by: theirs }")
+            .run(),
       );
-      expect(error).toBeInstanceOf(BadRequestError);
+      expect(String((caller as Error).message)).toContain(
+         "extract-read-out-of-scope:",
+      );
+      expect(String((caller as Error).message)).not.toContain("B-ROWS");
+   });
+
+   it("ignores a publisher.json reads key: a package listing another is still refused that package's generation by name", async () => {
+      const owner = binderFor(
+         "owner4",
+         writePackage("owner4", { "o.malloy": SALES }),
+      );
+      const ownerManifest = manifestOf(owner);
+      const ownerBound = (await owner.lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      const ownerAddress = [...ownerBound.addresses][0];
+      await generation(ownerAddress, 1, `SELECT 'OWNER-1' AS name`);
+      ownerManifest.push(entryOf("credible.orders", ownerAddress, 1));
+      // The owner's own readers read it.
+      expect(
+         (
+            await ownerBound.runSQL(
+               `SELECT name FROM credible.extracts.${ownerAddress}`,
+            )
+         ).rows,
+      ).toEqual([{ name: "OWNER-1" }]);
+      // `reads` was a key of an unreleased draft: now an unknown key, which
+      // a manifest ignores, as it ignores any other.
+      const reader = (await new ExtractBinder(
+         {
+            packageName: "reader4",
+            packagePath: writePackage("reader4", {
+               "r.malloy": SALES,
+               "publisher.json": JSON.stringify({ reads: ["owner4"] }),
+            }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      ).lookup("credible")) as ExtractBoundConnection;
+      const at = snapshots.get(`${ownerAddress}__g1`);
+      for (const sql of [
+         `SELECT name FROM credible.extracts.${ownerAddress}__g1`,
+         `SELECT name FROM credible.extracts.${ownerAddress}__g1 AT (VERSION => ${at})`,
+      ]) {
+         const error = await failureOf(reader.runSQL(sql));
+         expect([sql, error instanceof BadRequestError]).toEqual([sql, true]);
+         expect([sql, String((error as Error).message)]).toEqual([
+            sql,
+            expect.stringContaining("extract-read-out-of-scope:"),
+         ]);
+         expect(String((error as Error).message)).not.toContain("OWNER-1");
+      }
+      const byTable = await reader.fetchSchemaForTables(
+         { k: `credible.extracts.${ownerAddress}__g1` },
+         {},
+      );
+      expect(byTable.schemas).toEqual({});
+      expect(byTable.errors.k).toStartWith("extract-read-out-of-scope:");
+      const bySql = await reader.fetchSchemaForSQLStruct(
+         {
+            connection: "credible",
+            selectStr: `SELECT name FROM extracts.${ownerAddress}__g1`,
+         },
+         {},
+      );
+      expect(bySql.error).toStartWith("extract-read-out-of-scope:");
    });
 
    it("refuses, before it runs, every statement that names anything past the managed database's schemas and the extract schema", async () => {
@@ -872,56 +1064,247 @@ query: loop_extract is credible.table('loop') -> { select: * }
 });
 
 describe("an extract's typed refusals", () => {
-   it("fails EXTRACT_EXPIRED when its entry's dataAsOf is past freshness.max, and serves the last good table with no freshness.max", async () => {
+   it("refuses its readers SOURCE_REFUSED load-table-expired past its bound: freshness.max, else twice its window; within the bound it serves", async () => {
       const dir = writePackage("fresh", {
          "f.malloy": `#(extract) into="credible.fresh" freshness.window="1h" freshness.max="1h"
 query: fresh_extract is pg.table('main.src_orders') -> { select: id }
-#(extract) into="credible.stale_ok" freshness.window="1h"
-query: stale_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.within" freshness.window="2h"
+query: within_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.defaulted" freshness.window="1h"
+query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
 `,
       });
       const binder = binderFor("fresh", dir);
       const manifest = manifestOf(binder);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const [fresh, staleOk] = ["fresh", "stale_ok"].map(
+      const [fresh, within, defaulted] = ["fresh", "within", "defaulted"].map(
          (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
       );
+      // Two hours old: past `fresh`'s max (1h); within `within`'s default
+      // bound (2 x 2h); exactly at `defaulted`'s default bound (2 x 1h), and
+      // past it a moment later.
       const old = new Date(Date.now() - 7_200_000).toISOString();
-      for (const [t, a] of [
-         ["fresh", fresh],
-         ["stale_ok", staleOk],
-      ]) {
+      const older = new Date(Date.now() - 3 * 3_600_000).toISOString();
+      for (const [t, a, at] of [
+         ["fresh", fresh, old],
+         ["within", within, old],
+         ["defaulted", defaulted, older],
+      ] as const) {
          await generation(a, 4, `SELECT 1 AS id`);
-         manifest.push(entryOf(`credible.${t}`, a, 4, old));
+         manifest.push(entryOf(`credible.${t}`, a, 4, at));
       }
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${fresh}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_EXPIRED");
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
       const body = internalErrorToHttpError(error as Error, {
          log: false,
-      }).json;
-      expect(body.message).toMatch(
-         /^EXTRACT_EXPIRED: the extract into credible\.fresh \(query fresh_extract in f\.malloy\) cannot answer: its table is older than its freshness\.max= \(its rows are 72\d\ds old; freshness\.max="1h"\)\. Its readers are answered only from its own table, never from its origin or from another table of credible\.$/,
-      );
+      }).json as {
+         finding?: { code?: string; cause?: string };
+         extract?: Record<string, unknown>;
+         message?: string;
+      };
+      expect(body.finding?.code).toBe("load-table-expired");
+      expect(body.finding?.cause).toBe("origin");
+      // The extract contract's body and message, as every other extract
+      // refusal answers: `extract` alone tells it from an expired stored
+      // table since 0.26.0 removed detail.legacyReason.
       expect(body.extract).toEqual({
          target: "credible.fresh",
          queryName: "fresh_extract",
          modelPath: "f.malloy",
-         generation: 4,
-         dataAsOf: old,
-         freshnessMaxSeconds: 3600,
       });
+      expect(body.message).toStartWith(
+         "EXTRACT_EXPIRED: the extract into credible.fresh (query fresh_extract in f.malloy) cannot answer: its bound generation is past its freshness bound.",
+      );
+      // The default bound is twice the window.
       expect(
-         (await bound.runSQL(`SELECT * FROM credible.extracts.${staleOk}`))
-            .rows,
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT * FROM credible.extracts.${defaulted}`),
+            ),
+         ),
+      ).toBe("SOURCE_REFUSED");
+      expect(
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${within}`)).rows,
       ).toEqual([{ id: 1 }]);
+      const statuses = await bound.statuses();
+      const stateOf = (t: string) =>
+         statuses.find((s) => s.target === `credible.${t}`)?.state;
+      expect(stateOf("fresh")).toBe("expired");
+      expect(stateOf("defaulted")).toBe("expired");
+      expect(stateOf("within")).toBe("bound");
       // A newer generation answers again.
       await generation(fresh, 5, `SELECT 5 AS id`);
       manifest.splice(0, 1, entryOf("credible.fresh", fresh, 5));
       expect(
          (await bound.runSQL(`SELECT * FROM credible.extracts.${fresh}`)).rows,
       ).toEqual([{ id: 5 }]);
+   });
+
+   /** Three extracts, one window each, bound with the ages K-D's specs need. */
+   async function pinnedSetUp(name: string) {
+      const dir = writePackage(name, {
+         "p.malloy": `#(extract) into="credible.crossing" freshness.window="30m" freshness.max="1h"
+query: crossing_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.late" freshness.window="30m" freshness.max="1h"
+query: late_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.flip" freshness.window="1h"
+query: flip_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = binderFor(name, dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [crossing, late, flip] = ["crossing", "late", "flip"].map(
+         (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
+      );
+      const start = Date.now();
+      await generation(crossing, 1, `SELECT 1 AS id`);
+      await generation(late, 1, `SELECT 1 AS id`);
+      await generation(flip, 1, `SELECT 1 AS id`);
+      manifest.push(
+         // 59m59s old: 1s inside its 1h bound when the query begins.
+         entryOf(
+            "credible.crossing",
+            crossing,
+            1,
+            new Date(start - 3_599_000).toISOString(),
+         ),
+         // 61m old: past its bound when the query begins.
+         entryOf(
+            "credible.late",
+            late,
+            1,
+            new Date(start - 3_660_000).toISOString(),
+         ),
+         entryOf("credible.flip", flip, 1),
+      );
+      const read = (a: string) =>
+         bound.runSQL(`SELECT * FROM credible.extracts.${a}`);
+      return { manifest, crossing, late, flip, start, read };
+   }
+
+   it("K-D: an extract that crosses its bound between two statements of one query still answers both: it was fresh enough when the query began", async () => {
+      const { manifest, crossing, start, read } =
+         await pinnedSetUp("pinned_cross");
+      try {
+         // The query begins at `start`, however long setting up took: the
+         // entry is then 1s inside its bound.
+         setSystemTime(new Date(start));
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
+            expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
+            setSystemTime(new Date(start + 10_000));
+            expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
+         });
+      } finally {
+         setSystemTime();
+      }
+   });
+
+   /** The refusal's reason and finding code: expired, not any other refusal. */
+   const findingOf = (error: unknown) => {
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
+      return (
+         internalErrorToHttpError(error as Error, { log: false }).json as {
+            finding?: { code?: string };
+         }
+      ).finding?.code;
+   };
+
+   it("K-D: an extract past its bound when the query began is refused before its statement runs, whatever the clock reads then", async () => {
+      const { manifest, crossing, late, start, read } =
+         await pinnedSetUp("pinned_late");
+      try {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
+            expect(findingOf(await failureOf(read(late)))).toBe(
+               "load-table-expired",
+            );
+         });
+         // Begun past the bound, then the clock reads earlier: still refused.
+         setSystemTime(new Date(start + 120_000));
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
+            setSystemTime(new Date(start - 120_000));
+            expect(findingOf(await failureOf(read(crossing)))).toBe(
+               "load-table-expired",
+            );
+         });
+      } finally {
+         setSystemTime();
+      }
+   });
+
+   it("K-D: every statement of one query reads the generation its first statement read, though the last-served fallback flips mid-query", async () => {
+      const { manifest, flip, read } = await pinnedSetUp("pinned_flip");
+      // Generation 1 serves while the manifest names a generation 2 the
+      // destination does not hold yet.
+      expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+      // It names generation 2 at the snapshot its build will commit next.
+      const next = (await latestSnapshot()) + 1;
+      const two = entryOf("credible.flip", flip, 2);
+      manifest.splice(2, 1, {
+         ...two,
+         extract: { ...two.extract, snapshot: next },
+      });
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
+         expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+         // Generation 2 lands mid-query, at the snapshot the entry names:
+         // a statement deciding afresh would now read it.
+         expect(await generation(flip, 2, `SELECT 2 AS id`)).toBe(next);
+         expect((await read(flip)).rows).toEqual([{ id: 1 }]);
+      });
+      // The next query reads generation 2.
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
+         expect((await read(flip)).rows).toEqual([{ id: 2 }]);
+      });
+   });
+
+   it("ignores a host's freshnessMaxSeconds: the declared bound alone decides (divergence 5)", async () => {
+      const dir = writePackage("hostmax", {
+         "h.malloy": `#(extract) into="credible.tight" freshness.window="2h"
+query: tight_extract is pg.table('main.src_orders') -> { select: id }
+#(extract) into="credible.loose" freshness.window="2h" freshness.max="4h"
+query: loose_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = binderFor("hostmax", dir);
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [tight, loose] = ["tight", "loose"].map(
+         (t) => [...bound.addresses].find((p) => p.startsWith(`${t}__x`))!,
+      );
+      // Three hours old: within the 4h bound each declares (2 x 2h, and 4h).
+      const old = new Date(Date.now() - 3 * 3600_000).toISOString();
+      await generation(tight, 1, `SELECT 1 AS id`);
+      await generation(loose, 1, `SELECT 1 AS id`);
+      // The field a host sent before 0.25.0, which no longer moves a bound.
+      const hostMax = (seconds: number) =>
+         ({ freshnessMaxSeconds: seconds }) as object;
+      manifest.push(
+         // A host's 1h does not tighten tight's declared 4h: it serves.
+         { ...entryOf("credible.tight", tight, 1, old), ...hostMax(3600) },
+         // A host's 10h does not loosen loose's declared 4h.
+         { ...entryOf("credible.loose", loose, 1, old), ...hostMax(36_000) },
+      );
+      expect(
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${tight}`)).rows,
+      ).toEqual([{ id: 1 }]);
+      expect(
+         (await bound.runSQL(`SELECT * FROM credible.extracts.${loose}`)).rows,
+      ).toEqual([{ id: 1 }]);
+      // Five hours old: past the declared 4h, whatever the host's 10h says.
+      try {
+         setSystemTime(new Date(Date.now() + 2 * 3600_000));
+         expect(
+            errorReason(
+               await failureOf(
+                  bound.runSQL(`SELECT * FROM credible.extracts.${loose}`),
+               ),
+            ),
+         ).toBe("SOURCE_REFUSED");
+      } finally {
+         setSystemTime();
+      }
    });
 
    it("#22: reports every finding of an extract on /status, one per column it cannot copy, its first as finding", async () => {
@@ -977,7 +1360,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
       const error = await failureOf(
          served.runSQL(`SELECT id FROM credible.extracts.${t}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-type-unmapped: tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly",
       );
@@ -1663,7 +2046,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const address = [...bound.addresses][0];
       await generation(address, 1, `SELECT 1 AS id`);
       const reason = async () =>
-         errorReason(
+         extractReasonOf(
             await failureOf(
                bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
             ),
@@ -1727,7 +2110,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const fresh = (await setUp("incremental_fresh")).bound;
       const freshAddress = [...fresh.addresses][0];
       expect(
-         errorReason(
+         extractReasonOf(
             await failureOf(
                fresh.runSQL(`SELECT 1 FROM credible.extracts.${freshAddress}`),
             ),
@@ -1736,7 +2119,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       // An entry with no snapshot binds nothing.
       const { snapshot: _none, ...unsnapped } = full.extract!;
       manifest.splice(0, manifest.length, { ...full, extract: unsnapped });
-      expect(errorReason(await failureOf(count()))).toBe(
+      expect(extractReasonOf(await failureOf(count()))).toBe(
          "EXTRACT_AWAITING_BUILD",
       );
    });
@@ -1757,10 +2140,16 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, generation: 0 } },
          { ...good, destination: "elsewhere" },
          { ...good, destination: undefined },
+         // The field's retired name is not read, even naming the destination.
          {
             ...good,
             destination: undefined,
             storageDestinationName: "elsewhere",
+         },
+         {
+            ...good,
+            destination: undefined,
+            storageDestinationName: "credible",
          },
          { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
@@ -1772,14 +2161,6 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          manifest.splice(0, manifest.length, bad);
          expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
-      // The field's earlier name, still accepted on input for one release,
-      // names the destination.
-      manifest.splice(0, manifest.length, {
-         ...good,
-         destination: undefined,
-         storageDestinationName: "credible",
-      });
-      expect(await reason()).toBeUndefined();
       // Two entries for one target bind neither.
       manifest.splice(0, manifest.length, good, good);
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
@@ -1953,7 +2334,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("#14: each EXTRACT_* 409 body carries the extract object with exactly the fields the spec declares for its reason", async () => {
+   it("#14: each extract refusal's 409 SOURCE_REFUSED body carries its reason as the message's prefix, its finding, no detail, and the extract object with exactly the fields the spec declares", async () => {
       const schemas = parseYaml(
          fs.readFileSync(
             path.resolve(import.meta.dir, "../../../../../api-doc.yaml"),
@@ -1968,24 +2349,39 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const codes = new Set(schemas.ExtractFindingCode.enum ?? []);
       const bodyOf = async (failed: Promise<unknown>) => {
          const error = await failureOf(failed);
-         expect(error).toBeInstanceOf(ExtractUnavailableError);
+         expect(error).toBeInstanceOf(SourceRefusedError);
          return internalErrorToHttpError(error as Error, { log: false });
       };
       /** The fields only some reasons carry, by reason. */
       const BY_REASON: Record<string, string[]> = {
          EXTRACT_AWAITING_BUILD: [],
+         EXTRACT_EXPIRED: [],
          EXTRACT_REFUSED: ["findingCode"],
-         EXTRACT_EXPIRED: ["generation", "dataAsOf", "freshnessMaxSeconds"],
       };
       const reasonFields = new Set(Object.values(BY_REASON).flat());
       const check = (
          answer: Awaited<ReturnType<typeof bodyOf>>,
          reason: string,
       ) => {
+         // SOURCE_REFUSED, the reason the message's prefix, and a finding:
+         // the refusal's own code, or load-table-unbuilt. No detail since
+         // 0.26.0.
          expect([answer.status, String(answer.json.reason)]).toEqual([
             409,
-            reason,
+            "SOURCE_REFUSED",
          ]);
+         expect(answer.json).not.toHaveProperty("detail");
+         expect(answer.json.message.startsWith(`${reason}:`)).toBe(true);
+         expect(answer.json.finding?.code).toBe(
+            reason === "EXTRACT_AWAITING_BUILD"
+               ? "load-table-unbuilt"
+               : reason === "EXTRACT_EXPIRED"
+                 ? "load-table-expired"
+                 : String(
+                      (answer.json.extract as { findingCode?: string })
+                         .findingCode,
+                   ),
+         );
          const extract = answer.json.extract as unknown as Record<
             string,
             unknown
@@ -2018,7 +2414,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ),
          "EXTRACT_AWAITING_BUILD",
       );
-      // Past its freshness.max.
+      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, and the
+      // extract object, which alone tells it from an expired stored table
+      // since 0.26.0 removed detail.legacyReason. No reason's own fields.
       const expired = await setUp("body_expired");
       expired.manifest.push(
          entryOf(
@@ -2138,6 +2536,27 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       ).toEqual([{ id: 2 }]);
    });
 
+   it("a catalog read that fails on a DuckDB FATAL error says so in fixed words, never DuckDB's text (#2379)", async () => {
+      const reader = env.snapshotsChangingTables;
+      const fresh = await setUp("fatalgen");
+      fresh.manifest.push(entryOf("credible.fatalgen", fresh.address, 1));
+      try {
+         env.snapshotsChangingTables = async () => {
+            throw new Error(
+               "FATAL Error: failed to read '/srv/private/cat.ducklake' at value 'hunter2'",
+            );
+         };
+         const [status] = await fresh.bound.statuses();
+         expect(status).toMatchObject({
+            state: "catalog_unreadable",
+            problem:
+               "the destination's catalog could not be read: FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.",
+         });
+      } finally {
+         env.snapshotsChangingTables = reader;
+      }
+   });
+
    it("F-62: a package of 61 extracts binds every generation, reading the catalog's changing snapshots in one scan", async () => {
       const count = 61;
       const name = "manyx";
@@ -2202,7 +2621,7 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const error = await failureOf(
          bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(extractReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });
@@ -2335,8 +2754,23 @@ query: n_extract is gone.table('main.t') -> { select: * }
          },
       );
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
-      expect(errors.t).toContain(
+      // Its readers compile against a stand-in column, and are refused
+      // with the finding when they run.
+      const { schemas, errors } = await bound.fetchSchemaForTables(
+         { t: "n" },
+         {},
+      );
+      expect(errors).toEqual({});
+      expect(schemas.t.fields.map((f) => f.name)).toEqual([
+         REFUSED_STAND_IN_COLUMN,
+      ]);
+      const error = await failureOf(
+         bound.runSQL(
+            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+         ),
+      );
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
          "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
    });
@@ -2623,7 +3057,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
             `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
          ),
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
       );
@@ -2647,12 +3081,65 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       );
    });
 
+   it("reads a MySQL path by MySQL's names: a backticked part holding a dot is one part, and a path that is no name names no database", async () => {
+      const unqualified = "without naming its database";
+      expect(await errorFor("mysql", "orders")).toContain(
+         "[extract-table-unqualified] q_extract reads orders on src without naming its database: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<database>.orders')",
+      );
+      expect(await errorFor("mysql", "`sales.orders`")).toContain(unqualified);
+      expect(await errorFor("mysql", '"sales"."orders"')).toContain(
+         unqualified,
+      );
+      expect(await errorFor("mysql", "sales.orders.csv")).not.toContain(
+         "extract-file-outside-package",
+      );
+      // A bare MySQL name may begin with a digit, but not be all digits.
+      expect(await errorFor("mysql", "sales.123")).toContain(unqualified);
+      for (const named of [
+         "sales.orders",
+         "`my.db`.orders",
+         " sales . `o` ",
+         "sales.2024orders",
+         "`sales`.`2024orders`",
+      ]) {
+         expect([named, await errorFor("mysql", named)]).not.toEqual([
+            named,
+            expect.stringContaining(unqualified),
+         ]);
+      }
+   });
+
    it("reads a SQL Server path by its bracketed parts, and refuses a four-part name, which reads through a linked server", async () => {
       expect(await errorFor("sqlserver", "[sales.db].orders")).toContain(
          "without naming its database and schema",
       );
       expect(await errorFor("sqlserver", "linked.sales.dbo.orders")).toContain(
          "[extract-table-unqualified] q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
+      );
+   });
+
+   it("reads a Trino path by Trino's identifier rules, and never as a file", async () => {
+      // A dot inside quotes is part of the name: two parts, not three.
+      expect(await errorFor("trino", '"my.schema".orders')).toContain(
+         `src.table('<catalog>."my.schema".orders')`,
+      );
+      // A name that looks like a file is still a table: four parts are
+      // refused (Trino names at most three), its dotted part quoted reads.
+      expect(await errorFor("trino", "hive.raw.orders.csv")).toContain(
+         `[extract-table-unqualified] q_extract reads hive.raw.orders.csv on src, a name of 4 parts: a Trino table is named catalog.schema.table, so quote a part that holds a dot, as src.table('hive.raw."orders.csv"')`,
+      );
+      expect(await errorFor("trino", 'hive.raw."orders.csv"')).not.toContain(
+         "extract-",
+      );
+      expect(await errorFor("trino", "/data/orders.csv")).toContain(
+         "extract-table-unqualified",
+      );
+      // A malformed path names no part.
+      expect(await errorFor("trino", 'hive."raw.orders')).toContain(
+         "without naming its catalog and schema",
+      );
+      expect(await errorFor("trino", '"hive"."raw"."orders"')).not.toContain(
+         "extract-",
       );
    });
 
@@ -3278,7 +3765,12 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
        * `queries`: it is looked up, and every read of its origin is refused;
        * `unconfigured`: the environment has no connection of that name.
        */
-      originDown: false | "lookup" | "queries" | "unconfigured" = false,
+      originDown:
+         | false
+         | "lookup"
+         | "queries"
+         | "unconfigured"
+         | "busy" = false,
       /** Described at load, as a server describes it. */
       describing = false,
       /** The environment's configured connections, when it lists them. */
@@ -3289,9 +3781,14 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       const listed = configured
          ? { ...env, connections: () => configured as never }
          : env;
-      const base = describing
-         ? { ...listed, describe: describeExtractColumns }
-         : listed;
+      // A busy origin's describe retries only briefly here, not to a load's
+      // deadline (it runs in none).
+      const describe: typeof describeExtractColumns =
+         originDown === "busy"
+            ? (c, q, o) =>
+                 describeExtractColumns(c, q, { ...o, timeoutMs: 200 })
+            : describeExtractColumns;
+      const base = describing ? { ...listed, describe } : listed;
       const binder = new ExtractBinder(
          { packageName: name, packagePath: dir },
          mode === "standalone"
@@ -3304,6 +3801,7 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
                throw new UnconfiguredConnectionError("pg");
             }
             if (n === "pg" && originDown === "queries") return refusesReads;
+            if (n === "pg" && originDown === "busy") return busyReads();
             if (n === "pg") return origin;
             throw new UnconfiguredConnectionError(n ?? "");
          },
@@ -3326,10 +3824,29 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
          .noticeWarnings()
          .filter((w) => w.code.startsWith("extract-"))
          .map((w) => w.code);
+      // A busy origin: what a read resolves too, which a status may mask.
+      const reads: string[] = [];
+      if (originDown === "busy") {
+         const internals = bound as unknown as {
+            destinationConnection(): Promise<Connection>;
+            boundTargets(): Promise<{ target: { address: string } }[]>;
+            targetStates(
+               targets: unknown[],
+               destination: Connection,
+            ): Promise<Map<string, { state: string }>>;
+         };
+         const targets = (await internals.boundTargets()).map((t) => t.target);
+         const states = await internals.targetStates(
+            targets,
+            await internals.destinationConnection(),
+         );
+         reads.push(`reads ${states.get(targets[0].address)?.state}`);
+      }
       return [
          status.state,
          ...(status.finding ? [`finding ${status.finding.code}`] : []),
          ...warned.map((c) => `warns ${c}`),
+         ...reads,
       ].join(" ");
    }
 
@@ -3481,7 +3998,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
          string,
          keyof typeof packages,
          ExtractManifestEntry[],
-         false | "queries",
+         false | "queries" | "busy",
          string,
       ][] = [
          [
@@ -3512,6 +4029,22 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             [entryOf("credible.p_plain", plainAddress, 1)],
             "queries",
             "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         ],
+         // A describe this server's session broker turned away is a check
+         // that did not finish: never a refusal (0.25.5).
+         [
+            "a describe the session broker turned away, nothing bound",
+            "plain",
+            [],
+            "busy",
+            "awaiting_build reads awaiting_build",
+         ],
+         [
+            "a describe the session broker turned away, a generation bound",
+            "plain",
+            [entryOf("credible.p_plain", plainAddress, 1)],
+            "busy",
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable reads bound",
          ],
       ];
       for (const [row, k, entries, down, expected] of rows) {

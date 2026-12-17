@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AccessDeniedError } from "../../errors";
+import { AccessDeniedError, QueryCancelledError } from "../../errors";
 import { parseRetrievalConfig } from "../config";
 import { Model } from "../../service/model";
 import { indexValueFetcherFor } from "../index/values_index";
@@ -332,17 +332,20 @@ describe("the lookup query over a real model (gates are the query path's)", () =
 
          const gone = new AbortController();
          gone.abort(new Error("client went away"));
-         await valueFetcherFor(new RetrievalRegistry())({
-            environmentStore: store,
-            environmentName: "env",
-            packageName: "pkg",
-            modelPath: "m.malloy",
-            source: "open_segments",
-            dimension: "segment",
-            limit: 100,
-            timeoutMs: 10_000,
-            clientSignal: gone.signal,
-         });
+         // Cancelled, not answered: the caller left before it ran.
+         await expect(
+            valueFetcherFor(new RetrievalRegistry())({
+               environmentStore: store,
+               environmentName: "env",
+               packageName: "pkg",
+               modelPath: "m.malloy",
+               source: "open_segments",
+               dimension: "segment",
+               limit: 100,
+               timeoutMs: 10_000,
+               clientSignal: gone.signal,
+            }),
+         ).rejects.toBeInstanceOf(QueryCancelledError);
          // The caller's cancel reaches the query's own signal.
          expect(seen[1]?.abortSignal?.aborted).toBe(true);
       } finally {

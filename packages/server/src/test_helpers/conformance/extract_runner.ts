@@ -28,6 +28,7 @@ import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
 import { unrecordedAudit } from "../../service/access_record";
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
+import type { components } from "../../api";
 import type { Package } from "../../service/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
@@ -65,8 +66,10 @@ export interface ExtractEnvironment {
    writeFile(name: string, file: string, text: string): void;
    /** Reload package `name` from its files, as `?reload=true` does. */
    reload(name: string): Promise<void>;
-   /** Package `name`'s build plan as its load derived it. */
+   /** Package `name`'s stored entries, as its load derived them. */
    buildPlan(name: string): Promise<ReturnType<Package["getBuildPlan"]>>;
+   /** Package `name`'s one build plan, extracts included (`GET …/build-plan`). */
+   onePlan(name: string): Promise<components["schemas"]["BuildPlan"]>;
    /** Run `query` in `model` of package `name`, as the package serves it now. */
    run(
       name: string,
@@ -302,11 +305,13 @@ export async function openExtractEnvironment(options: {
       reload: async (name) => {
          await env!.getPackage(parsePackageName(name), true);
       },
-      buildPlan: async (name) => (await packageOf(name)).getBuildPlan(),
+      onePlan: async (name) => (await packageOf(name)).getBuildPlan(),
+      buildPlan: async (name) =>
+         (await packageOf(name)).getBuildPlan({ mechanism: "stored" }),
       async refusals(name) {
          const pkg = await packageOf(name);
          const refused = Object.values(
-            pkg.getBuildPlan()?.refusedSources ?? {},
+            pkg.getBuildPlan({ mechanism: "stored" })?.refusedSources ?? {},
          ).map(
             (r) =>
                [r.name, r.reason, r.origin, r.message] as [

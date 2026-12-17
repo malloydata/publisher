@@ -60,6 +60,7 @@ import {
    routeGroup,
    unreadRouteKeys,
    writesPath,
+   type AnnotationFinding,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { lastQueryMetadataWrite } from "../old_key_forms";
@@ -375,6 +376,12 @@ export interface ExtractScan {
    storageRewritten?: StorageRewritten[];
    /** The rewrite's own warnings (a rollup's dropped `storage=`). */
    storageWarnings?: StorageWarning[];
+   /**
+    * The freshness checks' warnings on an extract: a `freshness.max`
+    * shorter than the package default window it takes
+    * (`freshness-max-below-window`), a warning before it fails the load.
+    */
+   freshnessWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -765,8 +772,6 @@ interface FileStatements {
    definitions: Definition[];
    /** The file's compiler flags (`##!` notes), which its definitions compile under. */
    flags: string[];
-   /** The model file's `## freshness.window=` (or `## materialization.freshness.window=`). */
-   modelWindow?: string;
    /** The access-gate routes its model-level (`##`) notes carry: every source it declares is gated. */
    modelGates: string[];
    /** The texts of its model-level (`##`) notes on an access-gate route. */
@@ -986,13 +991,11 @@ function statementsOf(file: ParsedFile): FileStatements {
          }
       }
    }
-   const modelWindow = windowOfNotes(file, modelNotes);
    return {
       file,
       definitions,
       imports,
       flags,
-      ...(modelWindow !== undefined ? { modelWindow } : {}),
       modelGates: gateRoutesOf(file, [], modelNotes),
       modelGateTexts: modelNotes
          .filter((n) => gateRoutesOf(file, [], [n]).length > 0)
@@ -1110,37 +1113,6 @@ function viewsOf(
    };
    walk(source, 0);
    return out;
-}
-
-/** The `freshness.window` a model file's `##` notes set, if any. */
-function windowOfNotes(
-   file: ParsedFile,
-   notes: { text: string; line: number }[],
-): string | undefined {
-   if (notes.length === 0) return undefined;
-   try {
-      const tag = readRoute(
-         new Annotations({
-            notes: notes.map((n) => ({
-               text: n.text,
-               at: {
-                  url: file.url,
-                  range: {
-                     start: { line: n.line, character: 0 },
-                     end: { line: n.line, character: 0 },
-                  },
-               },
-            })),
-         } as unknown as ConstructorParameters<typeof Annotations>[0]),
-         "",
-      ).tag;
-      return (
-         tag.text("materialization", "freshness", "window") ??
-         tag.text("freshness", "window")
-      );
-   } catch {
-      return undefined;
-   }
 }
 
 /**
@@ -2159,20 +2131,25 @@ function gateRoutesOf(
  * and, for each field its statement names, the notes before the statement
  * (`#(column) compare="exact"` before `select: name`), as Malloy attaches
  * them. Only a field whose every `#(column)` note reads cleanly declares
- * one; a note that does not (it does not parse, sets another key or another
- * value) fails the load in the package's `#(column)` check
- * (service/column_note.ts), which owns every such finding, on an extract's
- * output as on any field.
+ * one. A note that does not (it does not parse, sets another key or another
+ * value) is returned as a finding, at its own 0-based line, with the
+ * `#(column)` check's code and wording (service/column_note.ts): the
+ * package's annotation walk reads the rewritten model, which no longer holds
+ * an extract query's body, so it never sees these notes.
  */
 function compareDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): { field: string; compare: string }[] {
-   if (!node.start || !node.stop) return [];
+): {
+   declared: { field: string; compare: string }[];
+   findings: { line: number; finding: AnnotationFinding }[];
+} {
    const out: { field: string; compare: string }[] = [];
-   let pending: string[] = [];
+   if (!node.start || !node.stop) return { declared: out, findings: [] };
+   const findings = malformedColumnNotes(file, node);
+   let pending: Note[] = [];
    // A field statement's notes, and the depth its fields are named at.
-   let block: string[] = [];
+   let block: Note[] = [];
    let blockDepth = -1;
    let expectField = false;
    let curly = 0;
@@ -2182,7 +2159,7 @@ function compareDeclarations(
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
       if (symbol === "ANNOTATION") {
-         pending.push(token.text ?? "");
+         pending.push({ text: token.text ?? "", line: token.line - 1 });
          continue;
       }
       if (NOTE_TOKENS.has(symbol)) continue;
@@ -2219,9 +2196,10 @@ function compareDeclarations(
       }
       const field = expectField && atBlock;
       expectField = false;
-      const read = [...(field ? block : []), ...notes]
-         .filter((n) => routeOfNote(n) === "column")
-         .map((n) => readColumnNote(n));
+      const columnNotes = [...(field ? block : []), ...notes].filter(
+         (n) => routeOfNote(n.text) === "column",
+      );
+      const read = columnNotes.map((n) => readColumnNote(n.text));
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
          continue;
       }
@@ -2234,7 +2212,56 @@ function compareDeclarations(
          compare,
       });
    }
+   return { declared: out, findings };
+}
+
+/**
+ * Each `#(column)` note in `node` that does not read cleanly, line or block
+ * form, wherever it sits (before a field, a field statement, or a `select:
+ * *`), once each, at its 0-based line: the findings the `#(column)` check
+ * would report.
+ */
+function malformedColumnNotes(
+   file: ParsedFile,
+   node: ParseNode,
+): { line: number; finding: AnnotationFinding }[] {
+   const out: { line: number; finding: AnnotationFinding }[] = [];
+   for (let i = node.start!.tokenIndex; i <= node.stop!.tokenIndex; i++) {
+      const token = file.tokens[i];
+      if (!token) continue;
+      const symbol = file.symbol(token);
+      let text: string;
+      if (symbol === "ANNOTATION") {
+         text = token.text ?? "";
+      } else if (symbol === "BLOCK_ANNOTATION_BEGIN") {
+         const body: string[] = [];
+         let j = i + 1;
+         for (; j <= node.stop!.tokenIndex; j++) {
+            const next = file.tokens[j];
+            if (!next) continue;
+            const kind = file.symbol(next);
+            if (kind === "BLOCK_ANNOTATION_TEXT") body.push(next.text ?? "");
+            else break;
+         }
+         text = ((token.text ?? "") + dedentBlockLines(body))
+            .replace(/\r?\n$/, "")
+            .replace(/\r\n/g, "\n");
+         i = j - 1;
+      } else {
+         continue;
+      }
+      if (routeOfNote(text.trimStart()) !== "column") continue;
+      for (const finding of readColumnNote(text).findings) {
+         out.push({ line: token.line - 1, finding });
+      }
+   }
    return out;
+}
+
+/** A note before a field or field statement: its text and 0-based line. */
+interface Note {
+   text: string;
+   line: number;
 }
 
 /** The query statements whose fields take the statement's notes. */
@@ -2514,6 +2541,7 @@ function declarationsOf(
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
+   const freshnessWarnings: StorageWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2698,21 +2726,32 @@ function declarationsOf(
             });
          });
          if (!declared || findings.length > before) continue;
-         // The window, most specific layer first: the tag's, the model
-         // file's, the package's. An inherited value that is not a window
-         // is the stored tables' to report; an extract reads it as unset.
+         // The window: the tag's, else the package default
+         // (docs/freshness.md, §3.1). A package value that is not a window
+         // fails the load in publisher.json; an extract reads it as unset.
          const window =
             declared.freshnessWindow ??
-            [file.modelWindow, packageWindow].find(
-               (w) =>
-                  w !== undefined && freshnessWindowSeconds(w) !== undefined,
-            );
-         if (
+            (packageWindow !== undefined &&
+            freshnessWindowSeconds(packageWindow) !== undefined
+               ? packageWindow
+               : undefined);
+         const maxBelowWindow =
             declared.freshnessMax !== undefined &&
             window !== undefined &&
             freshnessWindowSeconds(declared.freshnessMax)! <
-               freshnessWindowSeconds(window)!
-         ) {
+               freshnessWindowSeconds(window)!;
+         if (maxBelowWindow && declared.freshnessWindow === undefined) {
+            // Under the package default only, a warning for one release
+            // (`freshness-max-below-window`): before 0.26.0 a model file's
+            // `## freshness` window could stand between, and a package that
+            // loaded then must load now.
+            freshnessWarnings.push({
+               code: "freshness-max-below-window",
+               modelPath: file.file.modelPath,
+               subject: q,
+               message: `#(extract) on ${q} declares freshness.max="${declared.freshnessMax}", shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}; from the next release this fails the load.`,
+            });
+         } else if (maxBelowWindow) {
             declarationFinding(
                "extract-invalid",
                q,
@@ -2722,10 +2761,21 @@ function declarationsOf(
             continue;
          }
          const exactCompare: string[] = [];
-         for (const c of compareDeclarations(file.file, target.outputs)) {
+         const compares = compareDeclarations(file.file, target.outputs);
+         for (const c of compares.declared) {
             if (c.compare === COLUMN_COMPARE_VALUE) {
                if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
             }
+         }
+         // A malformed #(column) note on an output fails the load, as one
+         // on a dimension does, with the #(column) check's code.
+         for (const { line: at, finding: f } of compares.findings) {
+            findings.push({
+               code: f.code,
+               modelPath: file.file.modelPath,
+               line: at,
+               message: `#(extract) on ${q}: ${f.message}${f.rewrite ? `; ${f.rewrite}` : ""}`,
+            });
          }
          if (findings.length > before) continue;
          const own = target.reads.map((n) => referencesOf(file.file, n));
@@ -3548,6 +3598,7 @@ function declarationsOf(
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
       ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
+      ...(freshnessWarnings.length > 0 ? { freshnessWarnings } : {}),
    };
 }
 

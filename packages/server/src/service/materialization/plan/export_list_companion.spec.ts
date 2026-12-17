@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A model file's companion must import every source the file plans, even
- * one its `export { … }` list leaves out. Only those names are added to
- * the export list, so a file that imports the model without a name list
- * binds what it always did, and may declare a name the model keeps
- * unexported.
+ * A stored source must be exported by its file: a generated build imports
+ * it from there. One its file's `export { … }` lists leave out is refused
+ * (`generated_build_failed`, naming the list) and answered live, and so is
+ * an extension built over it; a file with no list exports everything.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -53,12 +52,7 @@ source: q is a -> { group_by: k }
       });
    });
 
-   it("fails safe when it redefines a stored source the model keeps unexported", async () => {
-      // `hidden` must be importable by a.malloy's companion, so it is added
-      // to a.malloy's export list there; m.malloy's own `hidden` then
-      // collides where m's companion reads a.malloy through its cross-file
-      // parent. The source whose build meets the collision is refused and
-      // answered live, never built wrong; the others are contained.
+   it("refuses a stored source the model keeps unexported, and builds the rest", async () => {
       const { c } = await packages.plan({
          "a.malloy": `##! experimental { persistence }
 #@ persist name="ex_hidden"
@@ -77,17 +71,14 @@ source: q is a -> { group_by: k }
 `,
       });
       const { planned, refused } = plannedAndRefused(c);
-      expect(planned).toEqual(["a", "b", "hidden"]);
-      expect(refused.map(([name, reason]) => [name, reason])).toEqual([
-         ["q", "generated_build_failed"],
+      expect(planned).toEqual(["a", "b", "q"]);
+      expect(refused).toEqual([
+         [
+            "hidden",
+            "generated_build_failed",
+            "#(materialize) on source \"hidden\" is not built, so the source is served live: its file's `export { … }` list leaves it out, so its build cannot import it: a stored source must be exported by its file; add 'hidden' to the list.",
+         ],
       ]);
-      for (const [, , message] of refused) {
-         expect(message).toContain("is served live");
-         expect(message).toContain(
-            "the model's export list hides 'hidden', which an importing model redefines; select the names you import, or rename one",
-         );
-         expect(message).not.toContain("Publisher bug");
-      }
    });
 });
 
@@ -135,5 +126,51 @@ source: q is a -> { group_by: k }
       expect(refused.map(([name, reason]) => [name, reason])).toEqual([
          ["hidden", "column_name_case_collision"],
       ]);
+   });
+});
+
+describe("an unexported stored source with an invalid incremental declaration", () => {
+   it("is malformed, materialize-invalid, not merely refused", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_inc" refresh="incremental"
+source: inc is duckdb.sql("SELECT 1 AS k") -> { select: k }
+#(materialize) name="ex_a"
+source: a is duckdb.sql("SELECT 1 AS k, 2 AS v") -> { select: k, v }
+export { a }
+`,
+      });
+      expect(
+         c.annotationFindings
+            .filter((f) => f.subject === "inc")
+            .map((f) => [f.code, f.outcome]),
+      ).toEqual([["materialize-invalid", "malformed"]]);
+   });
+});
+
+describe("an extension in another file over a stored parent its file keeps unexported", () => {
+   it("is refused upstream_table_unusable, never built by recomputing the parent", async () => {
+      const { c } = await packages.plan({
+         "a.malloy": `##! experimental { persistence }
+#(materialize) name="ex_hidden"
+source: hidden is duckdb.sql("SELECT 1 AS id") -> { select: id }
+source: b is hidden extend { dimension: r2 is id + 1 }
+export { b }
+`,
+         "m.malloy": `##! experimental { persistence }
+import { b } from "a.malloy"
+#(materialize) name="ex_ext"
+source: ext is b extend { where: id > 0 }
+`,
+      });
+      const { planned, refused } = plannedAndRefused(c);
+      expect(planned).toEqual([]);
+      expect(refused.map(([name, reason]) => [name, reason])).toEqual([
+         ["ext", "upstream_table_unusable"],
+         ["hidden", "generated_build_failed"],
+      ]);
+      expect(refused.find(([name]) => name === "ext")?.[2]).toContain(
+         "export { … }",
+      );
    });
 });

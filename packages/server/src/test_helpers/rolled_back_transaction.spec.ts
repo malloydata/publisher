@@ -83,6 +83,9 @@ const KNOWN: Record<string, number> = {
    "src/service/materialization/run/extract_build.spec.ts": 3,
    "src/service/materialization/run/reclaim_extract_generations.spec.ts": 1,
    // A node-postgres client holding a lock: Postgres, not DuckDB.
+   // The reset spec leaves a Postgres transaction open on purpose for the
+   // driver's reset to roll back: a node-postgres session, not DuckDB.
+   "src/service/sessions/postgres_sessions.spec.ts": 2,
    "src/service/extracts/describe_extract_postgres.spec.ts": 1,
    "src/service/extracts/storage_rewrite_binding.spec.ts": 2,
    "src/service/materialization/domain/extract_snapshots.spec.ts": 1,

@@ -5,6 +5,12 @@ import { S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
 import * as path from "path";
 import { simpleGit } from "simple-git";
+import {
+   type AzureBlobServiceFactory,
+   defaultAzureBlobService,
+   isAzureBlobURL,
+} from "../azure_blob";
+import { AzureBlobPackageSource } from "./azure_source";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
@@ -17,6 +23,7 @@ export {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
+export { isAzureBlobURL } from "../azure_blob";
 export { isGCSURL } from "./gcs_source";
 export { GitPackageSource, isGitHubURL } from "./git_source";
 export { gitHubTreeRef, parseGitHubUrl } from "./github_url";
@@ -33,6 +40,8 @@ export { extractZipInto, unzipEnvironment } from "./zip";
 export interface PackageSourceClients {
    gcsClient?: Storage;
    s3Client?: S3;
+   /** Builds a storage account's Blob client from its endpoint URL. */
+   azureBlobService?: AzureBlobServiceFactory;
    simpleGit?: typeof simpleGit;
 }
 
@@ -59,6 +68,7 @@ export class PackageSources {
    readonly git: GitPackageSource;
    readonly gcs: GcsPackageSource;
    readonly s3: S3PackageSource;
+   readonly azure: AzureBlobPackageSource;
    readonly local = new LocalPackageSource();
 
    constructor(
@@ -76,11 +86,15 @@ export class PackageSources {
                followRegionRedirects: true,
             })),
       );
+      this.azure = new AzureBlobPackageSource(
+         clients.azureBlobService ?? defaultAzureBlobService,
+      );
    }
 
    /**
     * How to bring a configured `location` to `targetPath`, chosen by its
-    * scheme: GCS, GitHub, S3, then an absolute or relative local path.
+    * scheme: GCS, GitHub, S3, Azure Blob Storage, then an absolute or
+    * relative local path.
     * Undefined for any other form.
     */
    forConfiguredLocation(
@@ -117,6 +131,20 @@ export class PackageSources {
          };
       }
 
+      if (isAzureBlobURL(location)) {
+         // Logged before the fetch parses (and refuses) a location with a
+         // query or fragment, which is where a SAS token or other secret
+         // would be: the log lines name the location without either.
+         const shown = location.replace(/[?#].*$/s, "");
+         return {
+            source: this.azure,
+            location,
+            action: "download Azure archive",
+            subject: shown,
+            starting: `Downloading Azure archive from "${shown}" to "${targetPath}"`,
+         };
+      }
+
       if (isLocalPath(location)) {
          const packagePath: string = this.resolveLocalPath(location);
          return {
@@ -133,7 +161,8 @@ export class PackageSources {
 
    /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
-    * gs:// or s3:// prefix (or .zip), or an absolute local directory or .zip.
+    * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip, or an
+    * absolute local directory or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
     */
    async fetchForPublish(
@@ -141,14 +170,18 @@ export class PackageSources {
       packageName: string,
       packageLocation: string,
       targetPath: string,
+      signal?: AbortSignal,
    ): Promise<void> {
-      const opts = { environmentName, packageName };
-      if (
+      const opts = { environmentName, packageName, ...(signal && { signal }) };
+      if (isAzureBlobURL(packageLocation)) {
+         // Before the Git branch, which takes any other https:// location.
+         await this.azure.fetch(packageLocation, targetPath, opts);
+      } else if (
          packageLocation.startsWith("https://") ||
          packageLocation.startsWith("git@")
       ) {
          // No progress context: a publish's clone is labeled by repo alone.
-         await this.git.fetch(packageLocation, targetPath);
+         await this.git.fetch(packageLocation, targetPath, { signal });
       } else if (packageLocation.startsWith("gs://")) {
          await this.gcs.fetch(packageLocation, targetPath, opts);
       } else if (packageLocation.startsWith("s3://")) {

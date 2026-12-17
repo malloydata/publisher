@@ -7,12 +7,12 @@ import {
    CAPABILITIES,
    capabilitiesOf,
    dialectsWith,
-   type Capabilities,
    type DialectName,
+   type DialectRow,
 } from "./dialect";
 
-/** Every capability but the leaf budget, which is a number. */
-type Flag = Exclude<keyof Capabilities, "leafBudget">;
+/** Every capability and fact but the leaf budget, which is a number. */
+type Flag = Exclude<keyof DialectRow, "leafBudget">;
 
 /**
  * Which dialects have each capability, as decided. A change here changes what
@@ -77,7 +77,9 @@ const DECIDED: Record<Flag, DialectName[]> = {
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
    utcSessions: ["duckdb"],
    naiveWatermarkExact: [
+      "databricks",
       "duckdb",
+      "mysql",
       "postgres",
       "snowflake",
       "sqlserver",
@@ -103,6 +105,10 @@ const DECIDED: Record<Flag, DialectName[]> = {
    binary64Types: ["duckdb", "postgres", "snowflake"],
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
+   caseSensitiveCollationNames: ["postgres"],
+   // Its connector creates no table: a database `#@ persist` is refused.
+   readOnly: ["sqlserver"],
+   displayName: ["standardsql"],
 };
 
 /** Each dialect's leaf budget, as decided (`domain/table_name.ts`). */

@@ -2,6 +2,7 @@
    "read-write": {
       "value": null,
       "sql": [
+         "SET memory_limit = '512MiB'",
          "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
          "SET autoinstall_known_extensions=false;",
          "SET autoload_known_extensions=true;",
@@ -20,10 +21,12 @@
          "SET GLOBAL enable_global_s3_configuration=false",
          "CREATE OR REPLACE TEMPORARY SECRET pg_attach_lake_6f021f0268d5 (TYPE postgres, USER 'lake_user', PASSWORD 'pw');",
          "ATTACH 'host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake_fmt_preflight_N\" (TYPE postgres, READ_ONLY, SECRET pg_attach_lake_6f021f0268d5);",
+         "FROM postgres_configure_pool(catalog_name = 'lake_fmt_preflight_N', max_connections = 2, acquire_mode = 'wait');",
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = 'meta' AND table_name = 'ducklake_metadata';",
          "SELECT value FROM \"lake_fmt_preflight_N\".\"meta\".ducklake_metadata WHERE key = 'version' LIMIT 1;",
          "DETACH \"lake_fmt_preflight_N\";",
          "ATTACH OR REPLACE 'ducklake:postgres:host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake\" (DATA_PATH 's3://b/lake', OVERRIDE_DATA_PATH true, METADATA_SCHEMA 'meta', METADATA_PARAMETERS MAP {'SECRET': 'pg_attach_lake_6f021f0268d5'});",
+         "FROM postgres_configure_pool(catalog_name = '__ducklake_metadata_lake', max_connections = 2, acquire_mode = 'wait');",
          "SELECT key, value FROM \"__ducklake_metadata_lake\".\"meta\".ducklake_metadata WHERE scope IS NULL",
          "INSTALL httpfs;",
          "LOAD httpfs;",
@@ -38,6 +41,7 @@
    "read-only": {
       "value": null,
       "sql": [
+         "SET memory_limit = '512MiB'",
          "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
          "SET autoinstall_known_extensions=false;",
          "SET autoload_known_extensions=true;",
@@ -56,10 +60,12 @@
          "SET GLOBAL enable_global_s3_configuration=false",
          "CREATE OR REPLACE TEMPORARY SECRET pg_attach_lake_6f021f0268d5 (TYPE postgres, USER 'lake_user', PASSWORD 'pw');",
          "ATTACH 'host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake_fmt_preflight_N\" (TYPE postgres, READ_ONLY, SECRET pg_attach_lake_6f021f0268d5);",
+         "FROM postgres_configure_pool(catalog_name = 'lake_fmt_preflight_N', max_connections = 2, acquire_mode = 'wait');",
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = 'meta' AND table_name = 'ducklake_metadata';",
          "SELECT value FROM \"lake_fmt_preflight_N\".\"meta\".ducklake_metadata WHERE key = 'version' LIMIT 1;",
          "DETACH \"lake_fmt_preflight_N\";",
          "ATTACH OR REPLACE 'ducklake:postgres:host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake\" (DATA_PATH 's3://b/lake', OVERRIDE_DATA_PATH true, READ_ONLY true, METADATA_SCHEMA 'meta', METADATA_PARAMETERS MAP {'SECRET': 'pg_attach_lake_6f021f0268d5'});",
+         "FROM postgres_configure_pool(catalog_name = '__ducklake_metadata_lake', max_connections = 2, acquire_mode = 'wait');",
          "SELECT key, value FROM \"__ducklake_metadata_lake\".\"meta\".ducklake_metadata WHERE scope IS NULL",
          "INSTALL httpfs;",
          "LOAD httpfs;",
@@ -74,6 +80,7 @@
    "read-only if present": {
       "value": true,
       "sql": [
+         "SET memory_limit = '512MiB'",
          "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
          "SET autoinstall_known_extensions=false;",
          "SET autoload_known_extensions=true;",
@@ -92,10 +99,12 @@
          "SET GLOBAL enable_global_s3_configuration=false",
          "CREATE OR REPLACE TEMPORARY SECRET pg_attach_lake_6f021f0268d5 (TYPE postgres, USER 'lake_user', PASSWORD 'pw');",
          "ATTACH 'host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake_fmt_preflight_N\" (TYPE postgres, READ_ONLY, SECRET pg_attach_lake_6f021f0268d5);",
+         "FROM postgres_configure_pool(catalog_name = 'lake_fmt_preflight_N', max_connections = 2, acquire_mode = 'wait');",
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = 'meta' AND table_name = 'ducklake_metadata';",
          "SELECT value FROM \"lake_fmt_preflight_N\".\"meta\".ducklake_metadata WHERE key = 'version' LIMIT 1;",
          "DETACH \"lake_fmt_preflight_N\";",
          "ATTACH OR REPLACE 'ducklake:postgres:host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake\" (DATA_PATH 's3://b/lake', OVERRIDE_DATA_PATH true, READ_ONLY true, METADATA_SCHEMA 'meta', METADATA_PARAMETERS MAP {'SECRET': 'pg_attach_lake_6f021f0268d5'});",
+         "FROM postgres_configure_pool(catalog_name = '__ducklake_metadata_lake', max_connections = 2, acquire_mode = 'wait');",
          "SELECT key, value FROM \"__ducklake_metadata_lake\".\"meta\".ducklake_metadata WHERE scope IS NULL",
          "INSTALL httpfs;",
          "LOAD httpfs;",
@@ -110,6 +119,7 @@
    "create": {
       "value": null,
       "sql": [
+         "SET memory_limit = '512MiB'",
          "SET allocator_bulk_deallocation_flush_threshold = '64MB'",
          "SET autoinstall_known_extensions=false;",
          "SET autoload_known_extensions=true;",
@@ -128,10 +138,12 @@
          "SET GLOBAL enable_global_s3_configuration=false",
          "CREATE OR REPLACE TEMPORARY SECRET pg_attach_lake_6f021f0268d5 (TYPE postgres, USER 'lake_user', PASSWORD 'pw');",
          "ATTACH 'host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake_fmt_preflight_N\" (TYPE postgres, READ_ONLY, SECRET pg_attach_lake_6f021f0268d5);",
+         "FROM postgres_configure_pool(catalog_name = 'lake_fmt_preflight_N', max_connections = 2, acquire_mode = 'wait');",
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake_fmt_preflight_N' AND schema_name = 'meta' AND table_name = 'ducklake_metadata';",
          "SELECT value FROM \"lake_fmt_preflight_N\".\"meta\".ducklake_metadata WHERE key = 'version' LIMIT 1;",
          "DETACH \"lake_fmt_preflight_N\";",
          "ATTACH OR REPLACE 'ducklake:postgres:host=catalog.test port=5433 dbname=lakemeta sslmode=disable' AS \"lake\" (DATA_PATH 's3://b/lake', OVERRIDE_DATA_PATH true, METADATA_SCHEMA 'meta', METADATA_PARAMETERS MAP {'SECRET': 'pg_attach_lake_6f021f0268d5'}, ENCRYPTED true, DATA_INLINING_ROW_LIMIT 10);",
+         "FROM postgres_configure_pool(catalog_name = '__ducklake_metadata_lake', max_connections = 2, acquire_mode = 'wait');",
          "SELECT key, value FROM \"__ducklake_metadata_lake\".\"meta\".ducklake_metadata WHERE scope IS NULL",
          "INSTALL httpfs;",
          "LOAD httpfs;",

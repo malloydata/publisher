@@ -29,8 +29,9 @@
  *   lookup). A pick affects speed, never correctness: a statement on a busy
  *   member queues behind its gate.
  *
- * No per-session interrupt: db-duckdb's `runSQL` ignores `abortSignal`, so a
- * statement its caller abandoned holds its member until it finishes
+ * A statement whose `abortSignal` aborts (a timeout, a client that left) is
+ * interrupted by the statement gate (duckdb_statement_gate.ts), which frees
+ * its member; one run with no signal holds its member until it finishes
  * (malloydata/malloy#3298).
  *
  * The pool knows nothing of DuckDB: connection.ts supplies the hooks.

@@ -17,8 +17,7 @@
  * base of an extension of a table-backed source, for which Malloy records no
  * edge ({@link inferredExtendedSource}).
  *
- * Moved verbatim from `gate_registry_walk.ts`. Bundled into the package-load
- * worker: keep imports to `@malloydata/malloy` types.
+ * Bundled into the package-load worker: keep imports to `@malloydata/malloy` types.
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";

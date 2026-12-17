@@ -13,8 +13,7 @@ import {
    installAndLoadExtension,
    sanitizeSecretName,
 } from "../duckdb_session_setup";
-import { quoteIdentifier } from "../quoting";
-import { snowflakeSettingName } from "../extracts/snowflake_table_path";
+import { quoteIdentifier, TablePath } from "../quoting";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
@@ -24,25 +23,24 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type NamedConnection,
 } from "./types";
 import { runSQLBounded } from "../bounded_sql";
 
-export const SNOWFLAKE: ConnectionDialect = Object.freeze({
+export const SNOWFLAKE: ConnectionDialect<"snowflake"> = Object.freeze({
    type: "snowflake",
-   attributes: Object.freeze({
-      dialectName: "snowflake",
+   attributes: attributesOf("snowflake", {
       isPool: true,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateSnowflakeShape,
@@ -436,7 +434,7 @@ interface SnowflakeSchemaRow {
  * as written.
  */
 function catalogStoredName(value: string): string {
-   const name = snowflakeSettingName(value);
+   const name = TablePath.settingName(value, "snowflake");
    return typeof name === "string" ? name : value;
 }
 

@@ -15,8 +15,8 @@ import { getSchemasForConnection, listTablesForSchema } from "../db_utils";
  * fails. The SQL each listing sends is pinned per type in db_utils.spec.ts,
  * so it is not repeated here.
  *
- * No case reaches a network: BigQuery is refused before its client is made,
- * and a `publisher` connection dials a closed local port.
+ * No case reaches a network: BigQuery's ambient credential names a file that
+ * does not exist, and a `publisher` connection dials a closed local port.
  */
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -83,7 +83,6 @@ const CONFIGURED: Record<
 /** Per type, the refusal of a connection with no config. */
 const MISSING: Record<string, string> = {
    postgres: "Postgres connection is required",
-   bigquery: "BigQuery connection is required",
    snowflake: "Snowflake connection is required",
    trino: "Trino connection is required",
    databricks: "Databricks connection is required",
@@ -227,21 +226,31 @@ describe("the introspectors are dispatched by type", () => {
       });
    });
 
-   it("refuses BigQuery before its client is made", async () => {
-      expect(
-         await listing(
-            (conn) =>
-               getSchemasForConnection(
-                  probe("bigquery", { bigqueryConnection: {} }),
-                  conn,
-               ),
-            false,
-         ),
-      ).toEqual({
-         error: "Failed to get schemas for BigQuery connection probe: BigQuery connection is required, either set the bigqueryConnection in the connection configuration or set the GOOGLE_APPLICATION_CREDENTIALS environment variable.",
-         name: "Error",
-         sql: [],
-      });
+   it("lists BigQuery with no key through ambient credentials, as its queries do", async () => {
+      // No block, or an empty one, authenticates as Application Default Credentials
+      // (#1164). The ADC file named here does not exist, so google-auth
+      // refuses before any request and the case stays off the network.
+      const saved = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      const absent = "/nonexistent/publisher-introspector-adc.json";
+      process.env.GOOGLE_APPLICATION_CREDENTIALS = absent;
+      try {
+         for (const extra of [{}, { bigqueryConnection: {} }]) {
+            const result = (await listing(
+               (conn) =>
+                  getSchemasForConnection(probe("bigquery", extra), conn),
+               false,
+            )) as { error: string; name: string; sql: string[] };
+            expect(result.error).toStartWith(
+               "Failed to get schemas for BigQuery connection probe: ",
+            );
+            expect(result.error).toContain(absent);
+            expect(result.sql).toEqual([]);
+         }
+      } finally {
+         if (saved === undefined)
+            delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+         else process.env.GOOGLE_APPLICATION_CREDENTIALS = saved;
+      }
    });
 
    it("refuses an invalid Trino catalog before any statement", async () => {

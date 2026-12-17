@@ -381,6 +381,11 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
          `a load-package-result has an indexReach that is not a reach`,
       );
    }
+   if (raw.indexFreshness !== undefined && !Array.isArray(raw.indexFreshness)) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has an indexFreshness that is not a list`,
+      );
+   }
    const workflowsRead = raw.packageMetadata.workflowsRead;
    if (
       workflowsRead !== undefined &&

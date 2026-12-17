@@ -394,18 +394,18 @@ describe("service/package_manifest", () => {
          }
       });
 
-      it("refuses a fallback outside live and stale_ok, fail included, which fails the load", () => {
+      it("refuses a fallback outside live and refuse, fail included, which fails the load", () => {
          expect(() =>
             parsePackageMaterialization({ freshness: { fallback: "retry" } }),
          ).toThrow(
-            "materialization.freshness in publisher.json: has a freshness.fallback= that is not one of live, stale_ok",
+            "materialization.freshness in publisher.json: has a freshness.fallback= that is not one of live, refuse",
          );
          expect(() =>
             parsePackageMaterialization({ freshness: { fallback: "fail" } }),
          ).toThrow(
-            'materialization.freshness in publisher.json: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+            'materialization.freshness in publisher.json: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"',
          );
-         for (const fallback of ["live", "stale_ok"] as const) {
+         for (const fallback of ["live", "refuse", "stale_ok"] as const) {
             expect(
                parsePackageMaterialization({ freshness: { fallback } }),
             ).toEqual({

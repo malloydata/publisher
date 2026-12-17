@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { tableExpiredFinding } from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -28,6 +29,7 @@ import {
    ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
+   SessionLoginTimeoutError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    QueryResourcesExhaustedError,
@@ -48,6 +50,7 @@ import {
    BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
+   RoleNotServingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -58,11 +61,19 @@ import {
    ExtractRefinementRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
-   ExtractUnavailableError,
+   extractUnavailable,
+   SourceRefusedError,
+   InputsRefusedError,
+   InputsGenerationStaleError,
+   CompileSupersededError,
+   ModelRefusedError,
+   VersionLoadRefusedError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -83,11 +94,14 @@ import {
    PayloadTooLargeError,
    PublisherConfigError,
    QueryCompileError,
+   QueryCancelledError,
    QueryTimeoutError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
@@ -369,6 +383,10 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionFailedError",
       () => new ConnectionFailedError("getaddrinfo ENOTFOUND db.internal"),
    ],
+   [
+      "SessionLoginTimeoutError",
+      () => new SessionLoginTimeoutError("pg", 10_000),
+   ],
    ["UnconfiguredConnectionError", () => new UnconfiguredConnectionError("pg")],
    [
       "ConnectionPoolExhaustedError",
@@ -542,6 +560,10 @@ const CASES: Array<[string, () => unknown]> = [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
    ],
+   [
+      "RoleNotServingError",
+      () => new RoleNotServingError("GET", "/api/v0/environments"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",
@@ -552,6 +574,20 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "ContractLocationUnreadableError",
+      () =>
+         new ContractLocationUnreadableError(
+            "No contract at gs://host/contracts/sales-1.0.0.json.",
+         ),
+   ],
+   [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
          ),
    ],
    [
@@ -678,27 +714,127 @@ const CASES: Array<[string, () => unknown]> = [
       () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
-      "ExtractUnavailableError not built",
+      "SourceRefusedError extract not built",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_AWAITING_BUILD",
             "credible.orders",
             {
                queryName: "orders_extract",
                modelPath: "sales.malloy",
             },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-unbuilt",
+               severity: "error",
+               message:
+                  "No stored table of source credible.orders is built yet.",
+               why: "It never answers live, and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
          ),
    ],
    [
-      "ExtractUnavailableError refused",
+      "SourceRefusedError extract refused",
       () =>
-         new ExtractUnavailableError(
+         extractUnavailable(
             "EXTRACT_REFUSED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
+            {
+               id: "",
+               scope: "source",
+               cause: "origin",
+               code: "extract-type-unmapped",
+               severity: "error",
+               message:
+                  "The extract credible.orders was refused when the package loaded.",
+               why: "The finding's code says why; it answers once the package or its origin is fixed.",
+               phase: "query",
+               detectedAt: new Date(0).toISOString(),
+            },
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
          ),
+   ],
+   [
+      "InputsRefusedError",
+      () =>
+         new InputsRefusedError([
+            {
+               id: "3f8966d3fcfcbad3",
+               scope: "source",
+               cause: "origin",
+               code: "load-table-missing",
+               severity: "error",
+               message: "The input of source a source does not exist.",
+               why: "The table the version's contract is bound to was not found.",
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
+   ],
+   ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
+   [
+      "SourceRefusedError",
+      () =>
+         new SourceRefusedError("orders", {
+            id: "3f8966d3fcfcbad3",
+            scope: "source",
+            cause: "origin",
+            code: "load-type-field-missing",
+            severity: "error",
+            message: "Source a source reads a column its input no longer has.",
+            why: "A column in the version's contract is absent from the table it is bound to.",
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "ModelRefusedError",
+      () =>
+         new ModelRefusedError("broken.malloy", {
+            id: "5b1e0c2a9d4f7e31",
+            scope: "model",
+            cause: "model_text",
+            code: "load-model-refused",
+            severity: "error",
+            message:
+               "Model file broken.malloy did not compile, so it is refused.",
+            why: "'no_such_field' is not defined",
+            location: { sourceName: "broken.malloy" },
+            phase: "load",
+            detectedAt: "2026-12-12T00:00:00.000Z",
+         }),
+   ],
+   [
+      "VersionLoadRefusedError",
+      () =>
+         new VersionLoadRefusedError([
+            {
+               id: "9a0c3d1e2b4f5a67",
+               scope: "model",
+               cause: "model_text",
+               code: "load-curation-refused",
+               severity: "error",
+               message:
+                  "The version's curation file index.malloy did not compile, so the version is refused.",
+               why: "'no_such_field' is not defined",
+               location: { sourceName: "index.malloy" },
+               phase: "load",
+               detectedAt: "2026-12-12T00:00:00.000Z",
+            },
+         ]),
    ],
    [
       "ExtractRefinementRefusedError",
@@ -752,18 +888,31 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "ExtractUnavailableError expired",
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
+      "SourceRefusedError load-table-expired",
       () =>
-         new ExtractUnavailableError(
-            "EXTRACT_EXPIRED",
+         errors.extractExpired(
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'its rows are 7200s old; freshness.max="1h"',
-            {
-               generation: 3,
-               dataAsOf: "2026-12-02T00:00:00.000Z",
-               freshnessMaxSeconds: 3600,
-            },
+            tableExpiredFinding(
+               "credible.orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
+         ),
+   ],
+   [
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
+      () =>
+         new SourceRefusedError(
+            "orders",
+            tableExpiredFinding(
+               "orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+            ),
          ),
    ],
    [
@@ -868,7 +1017,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",
@@ -905,6 +1061,41 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ResponseUnserializableError("result cannot be serialized"),
    ],
    ["QueryTimeoutError", () => new QueryTimeoutError("query timed out")],
+   [
+      "QueryCancelledError",
+      () => new QueryCancelledError("Query cancelled: client disconnected"),
+   ],
+   [
+      "PackageLoadTimeoutError at the load's deadline",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "waiting for a package-load worker",
+            "packageLoad.timeoutMs",
+            240000,
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError after a request recorded something",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+            "version 1.0.0's manifest location gs://b/m.json was recorded before the load, and stays",
+         ),
+   ],
+   [
+      "PackageLoadTimeoutError past the compile budget",
+      () =>
+         new PackageLoadTimeoutError(
+            "sales",
+            "compiling",
+            "packageLoad.jobTimeoutMs",
+            240000,
+         ),
+   ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
       "AuthorizeGrammarError (service/authorize_grammar.ts)",
@@ -997,9 +1188,16 @@ describe("error mapping snapshot", () => {
 
    beforeAll(async () => {
       snapshot = {};
-      for (const [name, make] of CASES) {
-         expect(snapshot[name]).toBeUndefined();
-         snapshot[name] = await mapError(make);
+      // ADMISSION_REFUSED's Retry-After is jittered from 5 to 10 seconds
+      // (admissionRetryAfterSeconds); the golden records its floor.
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      try {
+         for (const [name, make] of CASES) {
+            expect(snapshot[name]).toBeUndefined();
+            snapshot[name] = await mapError(make);
+         }
+      } finally {
+         random.mockRestore();
       }
       rendered = `${JSON.stringify(snapshot, null, 2)}\n`;
       if (process.env.UPDATE_GOLDEN === "1") {

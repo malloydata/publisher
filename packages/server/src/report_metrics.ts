@@ -24,6 +24,7 @@ import {
    REQUEST_DURATION_BUCKETS_MS,
    resetInstrumentsForTesting,
 } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 /** A report's layout: the `layout` label wherever one is recorded. */
 export type ReportLayout = "grid" | "linear";
@@ -242,5 +243,6 @@ export function recordReportWrite(
 
 /** Drop memoized instruments so a test can install a fresh MeterProvider. */
 export function resetReportMetricsForTest(): void {
+   assertTestSeam("resetReportMetricsForTest");
    resetInstrumentsForTesting();
 }

@@ -39,6 +39,7 @@ import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import { failedWorkerPlan } from "../../src/test_helpers/materialization_test_fixtures";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -214,7 +215,7 @@ async function fixture(
          // What `GET …/build-plan` reads.
          await pkg.whenBuildPlanCurrent();
          expect(pkg.isBuildPlanUnavailable()).toBe(false);
-         return Object.values(pkg.getServedBuildPlan().sources).find(
+         return Object.values(pkg.getBuildPlan().sources).find(
             (s) => s.name === name,
          )!.sourceEntityId;
       },
@@ -297,7 +298,13 @@ let restore: () => void;
 
 beforeAll(async () => {
    restore = installSettings({
-      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      env: {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         // Each case moves an address by changing a column's type, which an
+         // enforced binding check refuses as drift (docs/inputs.md): these
+         // cases are about the re-plan, so the check observes.
+         PUBLISHER_REFUSE_ON_DRIFT: "false",
+      },
    }).restore;
    await freshLoadPool();
 });
@@ -504,6 +511,60 @@ describe("a failed re-derivation after a moved address", () => {
       expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(true);
       expect(rederiveFailed()).toEqual([]);
       expect(await f.plannedAddress()).not.toBe(f.loaded);
+   });
+});
+
+describe("a re-derivation that fails on a DuckDB FATAL error", () => {
+   let f: Fixture;
+   let restorePlan: () => void;
+
+   beforeAll(async () => {
+      f = await fixture();
+      // The plan compute fails as a DuckDB instance that kept running past a
+      // FATAL error leaves it: DuckDB's text, quoting a path and a value.
+      const plan = (
+         f.pkg as unknown as {
+            mz: {
+               plan: {
+                  refresh: (
+                     derive: () => Promise<unknown>,
+                     options?: object,
+                  ) => Promise<boolean>;
+               };
+            };
+         }
+      ).mz.plan;
+      const original = plan.refresh;
+      plan.refresh = (_derive, options) =>
+         original.call(
+            plan,
+            async () =>
+               failedWorkerPlan(
+                  "FATAL Error: failed to read '/srv/private/t.parquet' at value 'hunter2'",
+               ),
+            options,
+         );
+      restorePlan = () => {
+         plan.refresh = original;
+      };
+   }, 300_000);
+
+   afterAll(async () => {
+      restorePlan?.();
+      await f?.close();
+   });
+
+   it("warns on the package in fixed words, never DuckDB's text (#2379)", async () => {
+      expect(await f.pkg.replanWhereDefinitionChanged([f.loaded])).toBe(false);
+      const [warning, ...rest] = (
+         f.pkg.getPackageMetadata().warnings ?? []
+      ).filter((w) => w.code === "materialization-plan-rederive-failed");
+      expect(rest).toEqual([]);
+      expect(warning.message).toContain(
+         "could not be derived again: FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged. The plan in force keeps serving",
+      );
+      expect(warning.message).not.toContain("hunter2");
+      expect(warning.message).not.toContain("/srv/private");
    });
 });
 

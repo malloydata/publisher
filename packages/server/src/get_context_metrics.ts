@@ -12,6 +12,7 @@
  */
 
 import { lazyHistogram, resetInstrumentsForTesting } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 /** The boxes of a ranked call, in the order they run. */
 export const GET_CONTEXT_BOXES = [
@@ -36,5 +37,6 @@ export function recordGetContextBox(box: GetContextBox, ms: number): void {
 
 /** Test seam: drop cached instruments so they re-bind to a new MeterProvider. */
 export function resetGetContextTelemetryForTesting(): void {
+   assertTestSeam("resetGetContextTelemetryForTesting");
    resetInstrumentsForTesting();
 }

@@ -287,6 +287,38 @@ describe.skipIf(!URL)("a standalone run of named sources", () => {
       expect(await answers()).toEqual(SERVING);
    });
 
+   it("one plan: a package whose only tables are extracts refuses a name it does not declare, and its plan names each extract at the address its planner gave it", async () => {
+      const ONLY = "extracts_only";
+      expect(
+         await x.addPackage(ONLY, {
+            "m.malloy": `${HEAD}#(extract) into="credible.only_q"
+query: only_q is pg.table('public.orders') -> { select: id, name, amount }
+`,
+         }),
+      ).toBe(undefined);
+      // No stored entry: before the one plan, a run read this package as
+      // planning nothing and let any name through, to build nothing.
+      expect(await x.buildPlan(ONLY)).toBeNull();
+      const refused = await x.build(ONLY, { sourceNames: ["nope"] }).then(
+         () => undefined,
+         (e: unknown) => e as Error,
+      );
+      expect(refused?.constructor.name).toBe("BadRequestError");
+      expect(refused?.message).toContain(
+         `sourceNames names a source package ${ONLY} does not declare: "nope".`,
+      );
+      // The one plan carries the extract at the planner's own address.
+      const planned = await x.extractPlan(ONLY);
+      const plan = await x.onePlan(ONLY);
+      expect(
+         Object.values(plan.sources).map((s) => [
+            s.name,
+            s.sourceEntityId,
+            s.extract?.address,
+         ]),
+      ).toEqual(planned.map((p) => [p.queryName, p.sourceEntityId, p.address]));
+   });
+
    it("carries no table the plan now refuses: a rollup refused for an #(authorize) gate it joins", async () => {
       const rollupEntry = (run: { manifest?: unknown }) =>
          Object.entries(

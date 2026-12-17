@@ -236,6 +236,8 @@ export async function queryDistinctValues(
             // MCP sends no #(authorize) bypass, ever; nor does value search.
             honorBypassAuthorize: false,
             querySlotLabel: request.routeLabel,
+            // Both callers (get_context's lookups and its value index) are MCP's.
+            surface: "mcp",
             noLayersLogMessage:
                "No query-metadata layers for connection (value search)",
             system: request.system,

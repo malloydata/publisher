@@ -24,9 +24,10 @@ import {
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type { SourceBuild } from "../domain/compiled_build_plan";
+import { authorModelOfGenerated } from "../domain/table_name";
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { reachableSourceIDs } from "../text/source_map";
 
-/** What a planned table's definition reads. */
 interface TableReads {
    /**
     * Every sourceID its definition reaches ({@link reachableSourceIDs}), or
@@ -38,7 +39,6 @@ interface TableReads {
 /** Each compiled source's reads: a compiled source never changes. */
 const readsBySource = new WeakMap<PersistSource, TableReads>();
 
-/** {@link TableReads} of `source`, walked on first use. */
 function tableReadsOf(source: PersistSource): TableReads {
    let reads = readsBySource.get(source);
    if (!reads) {
@@ -84,6 +84,44 @@ export function targetUpstreams(
    });
 }
 
+/**
+ * The author's sourceID a source declared in a generated file stands for: a
+ * build copy (`daily@m.malloy.1.materialize-build.malloy`) or a chain copy
+ * (`counts@c.malloy.m.malloy.0.materialize-chain.malloy`) declares the
+ * author's source again, re-rooted on its build source, so reaching it reads
+ * that source's table. Any other sourceID is unchanged.
+ */
+function authorSourceIDOf(sourceID: string): string {
+   const parsed = parseSourceID(sourceID);
+   if (!parsed) return sourceID;
+   const slash = parsed.url.lastIndexOf("/");
+   const file = parsed.url.slice(slash + 1);
+   const author = authorModelOfGenerated(file);
+   return author === undefined || author === file
+      ? sourceID
+      : mkSourceID(parsed.name, parsed.url.slice(0, slash + 1) + author);
+}
+
+/**
+ * The planned upstreams among `reached`, each named as planned: a sourceID
+ * declared in a generated file reads as its author's
+ * ({@link authorSourceIDOf}). A stored parent's build copy, and a joined
+ * stored side's, import their build sources from generated files, so a
+ * downstream that reads the parent reaches the side only there.
+ */
+function plannedReads(
+   reached: ReadonlySet<string> | undefined,
+   upstreamIDs: ReadonlySet<string>,
+): string[] {
+   return [
+      ...new Set(
+         [...(reached ?? [])].map((id) =>
+            upstreamIDs.has(id) ? id : authorSourceIDOf(id),
+         ),
+      ),
+   ].filter((id) => upstreamIDs.has(id));
+}
+
 /** A planned table, as {@link withReadEdges} reads it. */
 interface EdgedTable {
    kind: string;
@@ -99,11 +137,14 @@ interface EdgedTable {
  * - **A downstream's.** A persisted view's or named query's build source or a
  *   rollup (`kind` `view` or `rollup`) reads every planned table its
  *   definition reaches, and any table, whatever its kind, reads each
- *   upstream its build reads over (`overStoredBase`). Their companions are
- *   compiled over the author's files with the source-level `#@` lines
- *   blanked, so Malloy's own targets name no upstream for them. An extension
- *   that only inherits `#@ persist` has no table, so its definition reaches
- *   no planned source for it, and the upstream is the one it is a chain over.
+ *   upstream its build reads over (`overStoredBase`). A rollup built over
+ *   stored tables reads only those (rollup_compile.ts records the ones its
+ *   build SQL reads), so a stored source it only joins is no edge. Their
+ *   companions are compiled over the author's files with the source-level
+ *   `#@` lines blanked, so Malloy's own targets name no upstream for them.
+ *   An extension that only inherits `#@ persist` has no table, so its
+ *   definition reaches no planned source for it, and the upstream is the one
+ *   it is a chain over.
  * - **A `#(materialize)` table's.** It reads every planned table its
  *   definition reaches whose table its build reads (`readsTable`, the build
  *   SQL rendered with that table in its manifest). A `#(materialize)` source
@@ -151,11 +192,16 @@ export function withReadEdges<T extends EdgedTable>(
       let found = downstream.get(sourceID);
       if (found !== undefined) return found;
       const table = tables[sourceID];
+      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
+      // A rollup built over stored tables reads exactly those its build SQL
+      // reads (`upstreamSourceIDs`), not every one its definition reaches.
+      const overStoredRollup = table?.kind === "rollup" && over.length > 0;
       const reached =
-         table && (table.kind === "view" || table.kind === "rollup")
+         table &&
+         !overStoredRollup &&
+         (table.kind === "view" || table.kind === "rollup")
             ? tableReadsOf(table.source).reached
             : undefined;
-      const over = table?.overStoredBase?.upstreamSourceIDs ?? [];
       found = [...new Set([...(reached ?? []), ...over])]
          .filter((id) => id !== sourceID && upstreamIDs.has(id))
          .sort();
@@ -176,10 +222,12 @@ export function withReadEdges<T extends EdgedTable>(
       const first =
          table?.materialize === undefined
             ? []
-            : [...(tableReadsOf(table.source).reached ?? [])].filter(
+            : plannedReads(
+                 tableReadsOf(table.source).reached,
+                 upstreamIDs,
+              ).filter(
                  (id) =>
                     id !== sourceID &&
-                    upstreamIDs.has(id) &&
                     !reads.includes(id) &&
                     readsTable(table, id, reads),
               );

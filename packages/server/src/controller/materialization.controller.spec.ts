@@ -286,6 +286,49 @@ describe("MaterializationController.createMaterialization validation", () => {
       }
    });
 
+   it("carries a reference's builtAddress, reads null as absent, and refuses one that is not a string", async () => {
+      const body = (builtAddress: unknown) => ({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "downstream_v1",
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: "b1",
+                  physicalTableName: "upstream_table",
+                  builtAddress,
+               },
+            ],
+         },
+      });
+      const refsOf = async (raw: unknown) =>
+         ((await parse(body(raw))) as { referenceManifest: unknown[] })
+            .referenceManifest;
+      expect(await refsOf("b0")).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            builtAddress: "b0",
+         },
+      ]);
+      expect(await refsOf(null)).toEqual([
+         { sourceEntityId: "b1", physicalTableName: "upstream_table" },
+      ]);
+      const { controller } = build();
+      let err: unknown;
+      try {
+         await controller.createMaterialization("env", "pkg", body(7));
+      } catch (e) {
+         err = e;
+      }
+      expect(err).toBeInstanceOf(BadRequestError);
+      expect(String((err as Error).message)).toContain("'builtAddress'");
+   });
+
    it("carries a reference's dataAsOf, builtAt and contract, drops the retired schema, and refuses a malformed instant", async () => {
       const body = (ref: Record<string, unknown>) => ({
          buildInstructions: {
@@ -553,10 +596,8 @@ describe("MaterializationController.createMaterialization validation", () => {
       });
       expect(parsed.ledger).toEqual([entry]);
 
-      // A boundary on a table in a storage destination names that destination,
-      // which is part of the table's identity. Carried with the same weight as
-      // the table name: an entry indexed without it is never found by the source
-      // that owns it, so the source rebuilds in full on every refresh.
+      // A retired storageDestinationName is carried as sent, like any key:
+      // the service refuses it, 400, before the run starts.
       const stored = { ...entry, storageDestinationName: "lake" };
       expect(
          (await parse({ buildInstructions: { sources, ledger: [stored] } }))
@@ -703,16 +744,6 @@ describe("MaterializationController.createMaterialization validation", () => {
          [{ ...valid, strategy: "upsert" }, "'strategy'", "orders_v1"],
          [{ ...valid, mergeKeys: "order_id" }, "'mergeKeys'", "orders_v1"],
          [{ ...valid, mergeKeys: [1] }, "'mergeKeys'", "orders_v1"],
-         [
-            { ...valid, storageDestinationName: "" },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
-         [
-            { ...valid, storageDestinationName: 7 },
-            "'storageDestinationName'",
-            "orders_v1",
-         ],
       ];
       const warn = spyOn(logger, "warn");
       try {

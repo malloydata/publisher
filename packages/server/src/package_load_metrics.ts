@@ -20,6 +20,7 @@ import {
    lazyHistogram,
    resetInstrumentsForTesting,
 } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Load-duration buckets (ms), shared by every load-timing histogram. OTel's
@@ -185,6 +186,7 @@ export function recordIndexUpstreamsUnknown(reasons: readonly string[]): void {
 
 /** Test-only: drop cached instruments so a fresh `MeterProvider` captures emissions. */
 export function resetPackageLoadMetricsForTesting(): void {
+   assertTestSeam("resetPackageLoadMetricsForTesting");
    resetInstrumentsForTesting();
 }
 

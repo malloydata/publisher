@@ -35,6 +35,7 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
+import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and
@@ -126,6 +127,45 @@ describe("MaterializationService", () => {
             },
          ]);
       });
+
+      // A plan that holds only omissions still declares tables (it lost
+      // them, it did not plan nothing), so a name it cannot show is refused.
+      it.each([
+         [
+            "an omitted source",
+            {
+               omittedSources: [
+                  { sourceID: "lost@m.malloy", reason: "projection_failed" },
+               ],
+            },
+         ],
+         [
+            "an omitted file",
+            {
+               omittedFiles: [
+                  { file: "m.malloy", reason: "rollup_companion_failed" },
+               ],
+            },
+         ],
+      ])(
+         "refuses an undeclared sourceName (400) when the plan holds only %s",
+         async (_label, omissions) => {
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () =>
+                  makeBuildPlan({
+                     graphs: [],
+                     sources: {},
+                     ...omissions,
+                  }),
+            });
+            await expect(
+               ctx.service.createMaterialization("my-env", "pkg", {
+                  sourceNames: ["ghost"],
+               }),
+            ).rejects.toThrow(BadRequestError);
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+         },
+      );
 
       it("defaults to auto mode in metadata", async () => {
          ctx.repository.getActiveMaterialization.resolves(null);
@@ -302,6 +342,43 @@ describe("MaterializationService", () => {
          expect(result.status).toBe("PENDING");
          expect(runBuild.calledOnce).toBe(true);
       });
+
+      it("holds an unversioned package's build open until it settles, so a copy replaced meanwhile is kept for it", async () => {
+         let finishBuild!: () => void;
+         const runBuild = sinon
+            .stub()
+            .callsFake(
+               () => new Promise<void>((resolve) => (finishBuild = resolve)),
+            );
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         ctx.repository.createMaterialization.resolves(
+            makeMaterialization({ status: "PENDING" }),
+         );
+         const release = sinon.stub();
+         const registerUnversionedBuild = sinon.stub().returns(release);
+         const environment = await (
+            ctx.environmentStore.getEnvironment as sinon.SinonStub
+         )();
+         (ctx.environmentStore.getEnvironment as sinon.SinonStub).resolves({
+            ...environment,
+            registerUnversionedBuild,
+         });
+
+         await service.createMaterialization("my-env", "pkg");
+         while (!runBuild.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(registerUnversionedBuild.calledOnceWith("pkg")).toBe(true);
+         expect(release.called).toBe(false);
+         finishBuild();
+         while (!release.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(release.calledOnce).toBe(true);
+      });
    });
 
    describe("createMaterialization (orchestrated)", () => {
@@ -371,6 +448,67 @@ describe("MaterializationService", () => {
          expect(ctx.repository.createMaterialization.called).toBe(false);
       });
 
+      it("builds a managed connection's stored table in the connection, warning once per lineage and recording the ignored destination", async () => {
+         setPackage(ctx.environmentStore, {
+            getBuildPlan: () => makeBuildPlan(),
+         });
+         const getEnvironment = ctx.environmentStore
+            .getEnvironment as sinon.SinonStub;
+         const environment = await getEnvironment();
+         getEnvironment.resolves({
+            ...environment,
+            getApiConnection: () => ({
+               name: "duckdb",
+               type: "ducklake",
+               managed: true,
+            }),
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         ctx.repository.createMaterialization.resolves(
+            makeMaterialization({ status: "PENDING" }),
+         );
+         const runBuild = sinon.stub().resolves();
+         const service = serviceWith(ctx, { runBuild });
+         resetDeprecatedUsageMetricsForTest();
+         const warn = sinon.spy(logger, "warn");
+         try {
+            const instruction = makeInstruction({ destination: "lake" });
+            for (let i = 0; i < 2; i++) {
+               await service.createMaterialization("my-env", "pkg", {
+                  buildInstructions: [instruction],
+               });
+            }
+            // Built as before, with no destination.
+            expect(
+               (runBuild.firstCall.args[3] as RunBuildOptions)
+                  .buildInstructions?.[0],
+            ).not.toHaveProperty("destination");
+            const code = "deprecated-build-instruction-destination";
+            const warned = warn
+               .getCalls()
+               .filter(
+                  (c) =>
+                     ((c.args as unknown[])[1] as { code?: string } | undefined)
+                        ?.code === code,
+               );
+            expect(warned).toHaveLength(1);
+            expect(String((warned[0].args as unknown[])[0])).toContain(
+               "Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+            );
+            for (const call of [0, 1]) {
+               const metadata = ctx.repository.createMaterialization.getCall(
+                  call,
+               ).args[3] as { deprecations?: { code: string }[] };
+               expect(metadata.deprecations?.map((d) => d.code)).toEqual([
+                  code,
+               ]);
+            }
+         } finally {
+            warn.restore();
+            resetDeprecatedUsageMetricsForTest();
+         }
+      });
+
       it("rejects SNAPSHOT realization", async () => {
          setPackage(ctx.environmentStore, {
             getBuildPlan: () => makeBuildPlan(),
@@ -428,6 +566,22 @@ describe("MaterializationService", () => {
             ...overrides,
          });
 
+         /** The last create's runBuild, which the run starts in the background. */
+         let lastRunBuild: sinon.SinonStub = sinon.stub();
+         /** The options the last create's run started with. */
+         async function runOptions(): Promise<{
+            ledger?: LedgerEntry[];
+            malformedLedger?: unknown[];
+         }> {
+            const deadline = Date.now() + 5_000;
+            while (!lastRunBuild.called) {
+               if (Date.now() > deadline)
+                  throw new Error("the run never started");
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return lastRunBuild.firstCall.args[3];
+         }
+
          function creating(options: {
             ledger: LedgerEntry[];
             reseed?: boolean;
@@ -443,6 +597,7 @@ describe("MaterializationService", () => {
                makeMaterialization({ status: "PENDING" }),
             );
             const runBuild = sinon.stub().resolves();
+            lastRunBuild = runBuild;
             return serviceWith(ctx, {
                runBuild,
             }).createMaterialization("my-env", "pkg", {
@@ -462,13 +617,15 @@ describe("MaterializationService", () => {
             expect(created.status).toBe("PENDING");
          });
 
-         it("rejects an entry naming a table this run does not instruct", async () => {
-            await expect(
-               creating({
-                  ledger: [entry({ physicalTableName: '"other_table"' })],
-               }),
-            ).rejects.toThrow(/do not build/);
-            expect(ctx.repository.createMaterialization.called).toBe(false);
+         it("drops an entry naming a table this run does not instruct, and runs", async () => {
+            const created = await creating({
+               ledger: [entry({ physicalTableName: '"other_table"' }), entry()],
+            });
+            expect(created.status).toBe("PENDING");
+            const run = await runOptions();
+            expect(run.ledger).toEqual([entry()]);
+            // Nothing this run builds seeds for it.
+            expect(run.malformedLedger).toBeUndefined();
          });
 
          it("rejects an entry naming a storage destination", async () => {
@@ -544,6 +701,113 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
+         it("accepts, warns once per lineage, counts and records an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
+            const address = "orders__x0123456789abcdef";
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () => null,
+               getExtractPlan: () => [
+                  {
+                     sourceEntityId: address,
+                     sourceID: "orders_extract@a.malloy",
+                     target: "credible.orders",
+                     connection: "credible",
+                     address,
+                     queryName: "orders_extract",
+                     modelPath: "a.malloy",
+                     line: 3,
+                     destination: { name: "credible", schema: "extracts" },
+                     originConnection: "duckdb",
+                     originDialect: "duckdb",
+                     sql: "SELECT 1",
+                     columns: [{ name: "id", type: "number" }],
+                     upstreams: [],
+                     upstreamAddresses: {},
+                     exactCompare: [],
+                  },
+               ],
+            });
+            ctx.repository.getActiveMaterialization.resolves(null);
+            ctx.repository.createMaterialization.resolves(
+               makeMaterialization({ status: "PENDING" }),
+            );
+            const harness = await startMetricsHarness();
+            resetDeprecatedUsageMetricsForTest();
+            const warn = sinon.spy(logger, "warn");
+            const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
+            const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`;
+            // The log line is fixed text, its subject in the fields; the
+            // run's metadata carries the message naming the instruction.
+            const logged =
+               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation";
+            try {
+               const create = (generation: Partial<BuildInstruction>) =>
+                  serviceWith(ctx, {
+                     runBuild: sinon.stub().resolves(),
+                  }).createMaterialization("my-env", "pkg", {
+                     buildInstructions: [
+                        {
+                           sourceEntityId: address,
+                           materializedTableId: "m1",
+                           physicalTableName: `${address}__g1`,
+                           destination: "credible",
+                           ...generation,
+                        } as BuildInstruction,
+                     ],
+                  });
+               const metadataOf = (call: number) =>
+                  ctx.repository.createMaterialization.getCall(call)
+                     .args[3] as Record<string, unknown>;
+               // The top-level field, alone or beside an equal alias: no warning.
+               await create({ generation: 1 });
+               await create({ generation: 1, extract: { generation: 1 } });
+               expect(
+                  warn.getCalls().filter((c) => args(c)[0] === logged),
+               ).toHaveLength(0);
+               expect(metadataOf(1)).not.toHaveProperty("deprecations");
+               expect(
+                  await harness.collectCounter(
+                     "publisher_deprecated_usage_total",
+                     { feature: "extract_generation" },
+                  ),
+               ).toBe(0);
+               // The alias alone, twice: built as before, warned once for
+               // the lineage, counted twice, and recorded on each run.
+               await create({ extract: { generation: 1 } });
+               await create({ extract: { generation: 1 } });
+               expect(
+                  warn
+                     .getCalls()
+                     .filter((c) => args(c)[0] === logged)
+                     .map((c) => args(c)[1]),
+               ).toEqual([
+                  {
+                     code: "deprecated-extract-generation-alias",
+                     packageName: "pkg",
+                     sourceEntityId: address,
+                  },
+               ]);
+               expect(
+                  await harness.collectCounter(
+                     "publisher_deprecated_usage_total",
+                     { feature: "extract_generation" },
+                  ),
+               ).toBe(2);
+               for (const call of [2, 3]) {
+                  expect(metadataOf(call).deprecations).toEqual([
+                     {
+                        code: "deprecated-extract-generation-alias",
+                        sourceEntityId: address,
+                        message: deprecation,
+                     },
+                  ]);
+               }
+            } finally {
+               warn.restore();
+               resetDeprecatedUsageMetricsForTest();
+               await harness.shutdown();
+            }
+         });
+
          it("rejects a manifest reference naming a storage destination", async () => {
             await expect(
                creating({
@@ -563,20 +827,52 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("rejects an entry measured under a different source definition", async () => {
-            // The publish/rollback case: the caller echoed faithfully, but the
-            // instructing version's address moved. The message says what to do.
-            await expect(
-               creating({
-                  ledger: [entry({ sourceEntityId: "an-older-address" })],
-               }),
-            ).rejects.toThrow(/publish or rollback|reseed/);
+         it("drops an entry naming another table of the same definition, and its source seeds under table_renamed", async () => {
+            const created = await creating({
+               ledger: [entry({ physicalTableName: '"orders_v0"' })],
+            });
+            expect(created.status).toBe("PENDING");
+            const run = await runOptions();
+            expect(run.ledger).toEqual([]);
+            expect(run.malformedLedger).toEqual([
+               {
+                  physicalTableName: '"orders_v1"',
+                  connectionName: "duckdb",
+                  defect: expect.stringContaining("do not build"),
+                  reasonCode: "table_renamed",
+               },
+            ]);
          });
 
-         it("rejects an entry for a source that is not incremental", async () => {
-            await expect(
-               creating({ ledger: [entry()], plan: () => makeBuildPlan() }),
-            ).rejects.toThrow(/refresh="incremental"/);
+         it("drops an entry measured under a different source definition, and its source seeds", async () => {
+            // The publish/rollback case: the caller echoed faithfully, but the
+            // instructing version's address moved. One stale entry must not
+            // wedge every build of the package: the run goes on, and that
+            // source rebuilds in full under lineage_changed.
+            const created = await creating({
+               ledger: [entry({ sourceEntityId: "an-older-address" })],
+            });
+            expect(created.status).toBe("PENDING");
+            expect(ctx.repository.createMaterialization.called).toBe(true);
+            const run = await runOptions();
+            expect(run.ledger).toEqual([]);
+            expect(run.malformedLedger).toEqual([
+               {
+                  physicalTableName: '"orders_v1"',
+                  connectionName: "duckdb",
+                  defect: expect.stringContaining("different definition"),
+                  reasonCode: "lineage_changed",
+               },
+            ]);
+         });
+
+         it("drops an entry for a source that is not incremental, and runs", async () => {
+            const created = await creating({
+               ledger: [entry()],
+               plan: () => makeBuildPlan(),
+            });
+            expect(created.status).toBe("PENDING");
+            expect((await runOptions()).ledger).toEqual([]);
          });
 
          it("rejects a ledger naming the same table twice", async () => {
@@ -1303,7 +1599,7 @@ describe("runBuild (branch behavior)", () => {
          buildInstructions: unknown[];
          ledger: unknown[];
       }>,
-   ): Promise<{ forceRefresh: boolean; ledger?: unknown[] }> {
+   ): Promise<{ reseed: boolean; ledger?: unknown[] }> {
       const contextSpy = sinon.stub().returns(undefined);
       const svc = stubEngine({ incrementalRunContext: contextSpy });
 
@@ -1324,7 +1620,7 @@ describe("runBuild (branch behavior)", () => {
 
       expect(contextSpy.calledOnce).toBe(true);
       return contextSpy.firstCall.args[1] as {
-         forceRefresh: boolean;
+         reseed: boolean;
          ledger?: unknown[];
       };
    }
@@ -1349,7 +1645,7 @@ describe("runBuild (branch behavior)", () => {
       for (const trigger of ["on_demand", "scheduler"] as const) {
          expect(
             await contextArgsFor({ forceRefresh: true, trigger }),
-         ).toMatchObject({ forceRefresh: false });
+         ).toMatchObject({ reseed: false });
       }
       // And the same for an orchestrated run, where no carry-forward even runs.
       expect(
@@ -1357,21 +1653,21 @@ describe("runBuild (branch behavior)", () => {
             forceRefresh: true,
             buildInstructions: [{}],
          }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    it("reads `reseed` as the re-seed, whatever the force says", async () => {
       expect(await contextArgsFor({ reseed: true })).toMatchObject({
-         forceRefresh: true,
+         reseed: true,
       });
       // Not conditioned on the trigger: a scheduled run that explicitly asks to
       // rebuild gets a rebuild.
       expect(
          await contextArgsFor({ reseed: true, trigger: "scheduler" }),
-      ).toMatchObject({ forceRefresh: true });
+      ).toMatchObject({ reseed: true });
       expect(
          await contextArgsFor({ reseed: false, forceRefresh: true }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    // What the package binds now reaches the incremental context: the late
@@ -1379,6 +1675,7 @@ describe("runBuild (branch behavior)", () => {
    // builds each was reached over.
    async function contextFor(ledger?: unknown[]): Promise<{
       priorLateRows?: unknown;
+      priorMergeKeysNotUnique?: unknown;
       boundEntries?: unknown;
       boundParentReads?: unknown;
    }> {
@@ -1405,21 +1702,37 @@ describe("runBuild (branch behavior)", () => {
       return context;
    }
 
-   it("hands the run the bound tables' late rows, entries and parent reads", async () => {
+   it("hands the run the bound tables' late rows, repeated merge keys, entries and parent reads", async () => {
       const lateRows = new Map([["build-orders", { rows: 1 }]]);
-      const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
+      const notUnique = new Map([["build-orders", { mergeKeys: ["id"] }]]);
+      const entries = new Map([
+         [
+            "build-orders",
+            { builtAt: "2026-11-01", ledger: { advancedBy: "run-1" } },
+         ],
+      ]);
       const parentReads = new Map([
          ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
       ]);
       setPackage(ctx.environmentStore, {
          boundTables: () => ({
             boundLateRows: () => lateRows,
+            boundMergeKeysNotUnique: () => notUnique,
             boundIncrementalEntries: () => entries,
             boundParentReads: () => parentReads,
          }),
       });
       const standalone = await contextFor();
       expect(standalone.priorLateRows).toBe(lateRows);
+      // Each with the build it is of, from the same bound snapshot.
+      expect(standalone.priorMergeKeysNotUnique).toEqual(
+         new Map([
+            [
+               "build-orders",
+               { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" },
+            ],
+         ]),
+      );
       // The run merges each with what its own store holds (none here), so
       // they arrive as copies.
       expect(standalone.boundEntries).toEqual(entries);

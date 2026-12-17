@@ -213,7 +213,7 @@ def warm(cfg: config.Config, env: str, name: str) -> str | None:
     if not serve.has_embedding_key(dict(os.environ)):
         return None
     _, line = serve.warm_retrieval(cfg.get("model", "port"), cfg.get("model", "mcp_port"),
-                                   env, name, wait=300)
+                                   env, name)
     return line
 
 

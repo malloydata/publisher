@@ -10,7 +10,7 @@ import type { EnvironmentStore } from "../../service/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 import { PackageController } from "../../controller/package.controller";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
@@ -100,7 +100,8 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
          getEnvironment: async () =>
             ({
                getVersionService: () => null,
-               getPackage: async () =>
+               // Resident, so the reload reads its location without loading.
+               peekPackage: () =>
                   ({
                      getPackageMetadata: () => ({
                         name: "ecommerce",
@@ -238,7 +239,7 @@ describe("reload_package tool", () => {
    it("reports back-pressure as retryable, not as a Malloy syntax problem", async () => {
       const handler = captureHandler({
          getEnvironment: async () => {
-            throw new ServiceUnavailableError("Memory limit reached");
+            throw new AdmissionRefusedError("Memory limit reached");
          },
       });
       const parsed = parse(await handler(args));

@@ -5,7 +5,8 @@
 
 import { describe, expect, it } from "bun:test";
 
-import { buildVirtualMap, optsOutOfPersist, sqlReadsTable } from "./bindings";
+import { buildVirtualMap, optsOutOfPersist } from "./bindings";
+import { sqlReadsTable } from "../../compile_facts";
 import type { DerivedSourceDef } from "../text/author_model";
 import { planSourceIds } from "../domain/source_aliases";
 

@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { StorageDestination } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { newId, Row, rowTimestamps } from "./rows";
+import type { CatalogDriver } from "../catalog_driver";
+import {
+   deleteEnvironmentSecrets,
+   deleteSecret,
+   writeSettings,
+} from "../secrets";
+import { newId, Row, rowRevision, rowTimestamps } from "./rows";
 
 /**
  * Persists an environment's storage destinations so they survive a restart, as
@@ -14,7 +19,7 @@ import { newId, Row, rowTimestamps } from "./rows";
  * a delete suffice. No `getById`, because no caller holds a destination id.
  */
 export class StorageDestinationRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string): Promise<StorageDestination[]> {
       const rows = await this.db.all<Row>(
@@ -41,7 +46,10 @@ export class StorageDestinationRepository {
     * name; the id is an internal handle.
     */
    async upsert(
-      destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
+      destination: Omit<
+         StorageDestination,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<StorageDestination> {
       const existing = await this.getByName(
          destination.environmentId,
@@ -51,35 +59,67 @@ export class StorageDestinationRepository {
       const configJson = JSON.stringify(destination.config);
 
       if (existing) {
-         await this.db.run(
-            `UPDATE storage_destinations
-                SET type = ?, config = ?, updated_at = ?
+         await this.db.transaction(async (tx) => {
+            await tx.run(
+               `UPDATE storage_destinations
+                SET revision = coalesce(revision, 1) + 1, type = ?, config = ?, updated_at = ?
               WHERE id = ?`,
-            [destination.type, configJson, now.toISOString(), existing.id],
-         );
-         return { ...existing, ...destination, updatedAt: now };
+               [destination.type, configJson, now.toISOString(), existing.id],
+            );
+            await writeSettings(
+               tx,
+               "storage_destinations",
+               existing.id,
+               destination.config,
+               now.toISOString(),
+            );
+         });
+         return {
+            ...existing,
+            ...destination,
+            updatedAt: now,
+            revision: existing.revision + 1,
+         };
       }
 
       const id = newId();
-      await this.db.run(
-         `INSERT INTO storage_destinations
+      await this.db.transaction(async (tx) => {
+         await tx.run(
+            `INSERT INTO storage_destinations
              (id, environment_id, name, type, config, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-         [
+            [
+               id,
+               destination.environmentId,
+               destination.name,
+               destination.type,
+               configJson,
+               now.toISOString(),
+               now.toISOString(),
+            ],
+         );
+         await writeSettings(
+            tx,
+            "storage_destinations",
             id,
-            destination.environmentId,
-            destination.name,
-            destination.type,
-            configJson,
+            destination.config,
             now.toISOString(),
-            now.toISOString(),
-         ],
-      );
-      return { id, ...destination, createdAt: now, updatedAt: now };
+         );
+      });
+      return {
+         id,
+         ...destination,
+         createdAt: now,
+         updatedAt: now,
+         revision: 1,
+      };
    }
 
    async deleteById(id: string): Promise<void> {
-      await this.db.run("DELETE FROM storage_destinations WHERE id = ?", [id]);
+      await this.db.transaction(async (tx) => {
+         await deleteSecret(tx, "storage_destinations", id);
+         await tx.run("DELETE FROM storage_destinations WHERE id = ?", [id]);
+      });
    }
 
    /** One transaction, so a prune that fails part-way removes none of its rows. */
@@ -87,16 +127,24 @@ export class StorageDestinationRepository {
       if (ids.length === 0) return;
       await this.db.transaction(async (tx) => {
          for (const id of ids) {
+            await deleteSecret(tx, "storage_destinations", id);
             await tx.run("DELETE FROM storage_destinations WHERE id = ?", [id]);
          }
       });
    }
 
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
-      await this.db.run(
-         "DELETE FROM storage_destinations WHERE environment_id = ?",
-         [environmentId],
-      );
+      await this.db.transaction(async (tx) => {
+         await deleteEnvironmentSecrets(
+            tx,
+            "storage_destinations",
+            environmentId,
+         );
+         await tx.run(
+            "DELETE FROM storage_destinations WHERE environment_id = ?",
+            [environmentId],
+         );
+      });
    }
 }
 
@@ -108,5 +156,6 @@ function mapToDestination(row: Row): StorageDestination {
       type: row.type as string,
       config: JSON.parse(row.config as string),
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }

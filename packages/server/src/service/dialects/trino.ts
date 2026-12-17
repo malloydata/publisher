@@ -14,21 +14,20 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const TRINO: ConnectionDialect = Object.freeze({
+export const TRINO: ConnectionDialect<"trino"> = Object.freeze({
    type: "trino",
-   attributes: Object.freeze({
-      dialectName: "trino",
+   attributes: attributesOf("trino", {
       isPool: false,
-      canPersist: true,
       canStream: false,
    }),
    validateShape: validateTrinoShape,
@@ -54,6 +53,33 @@ function buildTrinoEntry(connection: NamedConnection): CoreConnectionEntry {
    };
 }
 
+/**
+ * The server URL with a separate `port` merged in. A server with a path (a
+ * gateway routing to a cluster by prefix) takes the port in its authority,
+ * before the path: appended, it would land inside the path
+ * (`https://gw/clusterA:8443`), which no request reaches. Any other server
+ * keeps the appended form it has always had, so no working connection's URL
+ * changes.
+ */
+export function trinoServerWithPort(
+   server: string | undefined,
+   port: number | undefined,
+): string | undefined {
+   if (!server || !port) return server;
+   if (server.includes(port.toString())) return server;
+   let url: URL | undefined;
+   try {
+      url = new URL(server);
+   } catch {
+      url = undefined;
+   }
+   if (url === undefined || url.pathname === "/" || url.pathname === "") {
+      return `${server}:${port}`;
+   }
+   if (url.port === "") url.port = String(port);
+   return `${url.protocol}//${url.host}${url.pathname}${url.search}`;
+}
+
 function validateAndBuildTrinoCoreConfig(
    trinoConfig: components["schemas"]["TrinoConnection"] | undefined,
 ): Record<string, unknown> {
@@ -61,12 +87,7 @@ function validateAndBuildTrinoCoreConfig(
       return {};
    }
 
-   const server =
-      trinoConfig.server && trinoConfig.port
-         ? trinoConfig.server.includes(trinoConfig.port.toString())
-            ? trinoConfig.server
-            : `${trinoConfig.server}:${trinoConfig.port}`
-         : trinoConfig.server;
+   const server = trinoServerWithPort(trinoConfig.server, trinoConfig.port);
 
    const baseConfig: Record<string, unknown> = {
       server,

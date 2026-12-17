@@ -26,8 +26,7 @@
  *   build time, so the term is LEFT OUT of the build, as a given-reading term
  *   is: the build copy replaces its text with `true` wherever the
  *   source's declaring file writes it, its own or inherited. The served copy re-applies it at
- *   every read. Stamping the interval to trim the table is a possible later
- *   optimisation, not built.
+ *   every read.
  * - A two-sided window, one `and` of comparisons
  *   (`ts >= now - 60 days and ts < now - 30 days`), is left out whole, and its
  *   lower bound is written again in the build query from its parts
@@ -74,9 +73,8 @@ type RollingWindowClassification =
 const TIME_TYPES: ReadonlySet<string> = new Set(["timestamp", "timestamptz"]);
 
 /**
- * The current-time terms of a materialized source, from the classified
- * `where:` terms of its compiled definition, or the first that cannot be
- * stored. `storedColumns` maps each stored column to its Malloy type.
+ * The current-time terms of a materialized source, or the first that cannot
+ * be stored. `storedColumns` maps each stored column to its Malloy type.
  *
  * Accepted: a lower or an upper bound on a stored timestamp column, or one
  * `and` of them; a term holding an upper bound is marked to be left out of
@@ -116,8 +114,8 @@ export function rollingWindowTerms(
                "of one unit (`ts >= now - 30 days`)",
          };
       }
-      // An upper bound needs every row that exists at build time (option A),
-      // so the build leaves the whole term out and the read re-applies it.
+      // An upper bound needs every row that exists at build time, so the
+      // build leaves the whole term out and the read re-applies it.
       const leftOut = windows.some((w) => !isLowerBound(w));
       const at = dependsOn.at ?? [];
       if (leftOut && (rawCode === "" || at.length === 0)) {

@@ -620,7 +620,8 @@ source: summed is daily extend { ${where}dimension: big is total > 5 }
       };
       expect(rebuilt.sourceEntityId).toBe(daily.sourceEntityId);
       expect(second.metadata).toMatchObject({ sourcesReused: 1 });
-      expect(rebuilt.freshnessWindowSeconds).toBe(3600);
+      // Its entry carries the anchor alone: the window is the declaration's.
+      expect(rebuilt.freshnessWindowSeconds).toBeUndefined();
       expect(Date.parse(rebuilt.dataAsOf!)).toBeGreaterThanOrEqual(
          started - 1000,
       );

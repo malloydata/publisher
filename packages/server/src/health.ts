@@ -33,13 +33,27 @@ export function setMemoryStuckProbe(probe: (() => boolean) | null): void {
    memoryStuck = probe ?? (() => false);
 }
 
+/** False while the store's Postgres database (store.postgresUrl) cannot be reached. */
+let catalogReachable: () => boolean = () => true;
+
+/**
+ * Let readiness fail while the catalog cannot be reached
+ * (`StorageManager.catalogReachable`), so the orchestrator routes elsewhere
+ * until it answers again; liveness stays up, since restarting does not bring
+ * the database back. `null` detaches it.
+ */
+export function setCatalogReachableProbe(probe: (() => boolean) | null): void {
+   catalogReachable = probe ?? (() => true);
+}
+
 /** When a throwing stuck probe was last logged; probes poll every few seconds. */
 let lastStuckProbeFailureLoggedAt = 0;
 const STUCK_PROBE_FAILURE_LOG_INTERVAL_MS = 60_000;
 
-/** Ready, and not held unready by a stuck memory governor. */
+/** Ready, and not held unready by a stuck memory governor or an unreachable catalog. */
 function isReady(): boolean {
    if (!ready) return false;
+   if (!catalogReachable()) return false;
    try {
       return !memoryStuck();
    } catch (err) {
@@ -135,6 +149,21 @@ export function registerSignalHandlers(
  */
 let shutdownInProgress: Promise<void> | undefined;
 
+/** What runs the moment a shutdown begins; see {@link onShutdownBegin}. */
+const shutdownBeginHooks = new Set<() => void>();
+
+/**
+ * Run `hook` the moment a shutdown begins, whatever began it (SIGTERM, the
+ * composition root's `shutdown()`, a stuck memory governor's exit), before
+ * the drain: for work that must not start once the process is going away,
+ * such as a scheduled materialization fire. A hook that throws is logged and
+ * the shutdown goes on. Returns its unregister.
+ */
+export function onShutdownBegin(hook: () => void): () => void {
+   shutdownBeginHooks.add(hook);
+   return () => void shutdownBeginHooks.delete(hook);
+}
+
 export function drainAndShutdown(
    server: Server | null,
    mcpServer: Server | null,
@@ -170,6 +199,15 @@ async function drainThenClose(
 ): Promise<void> {
    markNotReady();
    operationalState = "draining" as OperationalState;
+   for (const hook of shutdownBeginHooks) {
+      try {
+         hook();
+      } catch (error) {
+         logger.error("A shutdown-begin hook failed", {
+            code: errorCodeOf(error),
+         });
+      }
+   }
    logger.info(
       `Service entering draining state for ${shutdownDrainDurationSeconds} seconds before closing servers...`,
    );
@@ -364,12 +402,20 @@ export function exitStuckProcess(
    // backstop is unref'd), it still exits non-zero.
    setExitCode(code);
    // The graceful wait, the store's close bound, and the rest of shutdown.
+   // Clamped to the largest delay a timer takes: past it, Node fires at 1 ms.
    setTimer(
       () => exit(code),
-      (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) * 1000,
+      Math.min(
+         (gracefulCloseTimeoutSeconds + STUCK_EXIT_BACKSTOP_MARGIN_SECONDS) *
+            1000,
+         MAX_TIMER_DELAY_MS,
+      ),
    );
    void shutdown();
 }
+
+/** The largest delay `setTimeout` honours (2^31 - 1 ms); a larger one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /** How long past the graceful-close wait a stuck exit waits for shutdown before exiting anyway. */
 const STUCK_EXIT_BACKSTOP_MARGIN_SECONDS = 60;
@@ -428,6 +474,8 @@ export function drainingGuard(
       !req.path.startsWith("/metrics")
    ) {
       res.status(503).json({
+         code: 503,
+         reason: "SERVER_DRAINING" satisfies ErrorReason,
          message: "Service is draining",
          details: "The service is shutting down and hence is not available.",
       });
@@ -546,6 +594,15 @@ export function registerHealthEndpoints(
       }
       if (!ready) {
          res.status(503).json({ status: "DOWN" });
+         return;
+      }
+      if (!catalogReachable()) {
+         res.status(503).json({
+            status: "DOWN",
+            reason: "POSTGRES_STORE_UNREACHABLE",
+            details:
+               "The store's Postgres database (store.postgresUrl) cannot be reached; readiness passes again once it answers. The server log says why (store_unreachable).",
+         });
          return;
       }
       // Stuck on memory it cannot release: out of rotation, and liveness

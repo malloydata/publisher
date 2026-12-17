@@ -18,6 +18,7 @@ import {
    CAPABILITIES,
    capabilitiesOf,
    type Capabilities,
+   type DialectFacts,
    type DialectName,
 } from "./dialect";
 import {
@@ -49,7 +50,9 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // nestedColumns: an ARRAY or STRUCT column read back as built.
    standardsql: 18,
    snowflake: 14,
-   databricks: 6,
+   // naiveWatermarkExact: the extract build session's UTC pin, checked on
+   // every build and by the opt-in live run, not by a conformance probe.
+   databricks: 7,
    trino: 1,
    presto: 4,
    mysql: 1,
@@ -85,12 +88,21 @@ function testNames(spec: string): Set<string> {
 
 describe("the capability table's evidence", () => {
    it("declares a safe value for every capability: the answer for an unknown dialect", () => {
+      // A row's facts (DialectFacts) are no capability, and ask no evidence.
+      const facts: (keyof DialectFacts)[] = ["displayName", "readOnly"];
       expect([...CAPABILITY_NAMES]).toEqual(
-         (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[]).sort(),
+         (Object.keys(CAPABILITIES.duckdb) as (keyof Capabilities)[])
+            .filter((k) => !(facts as string[]).includes(k))
+            .sort(),
       );
-      expect(capabilitiesOf("no_such_dialect")).toEqual(SAFE_VALUES);
-      expect(capabilitiesOf(undefined)).toEqual(SAFE_VALUES);
-      expect(capabilitiesOf("constructor")).toEqual(SAFE_VALUES);
+      const unknown = {
+         ...SAFE_VALUES,
+         readOnly: false,
+         displayName: undefined,
+      };
+      expect(capabilitiesOf("no_such_dialect")).toEqual(unknown);
+      expect(capabilitiesOf(undefined)).toEqual(unknown);
+      expect(capabilitiesOf("constructor")).toEqual(unknown);
    });
 
    it("has evidence for every cell that differs from its safe value", () => {

@@ -8,7 +8,7 @@
 // at the first measurement and right at the latest, after a kept change aimed at it; the latency guide the query that
 // took the most time at the first replay and is answered from a stored table at the latest. The pickers and the step
 // lists are plain functions (tested in words.test.mjs); the engine at the end is the only part that touches the page.
-import { avgText, secs, isTrue, verdictKey, diffFiles } from './words.js'
+import { countText, secs, isTrue, verdictKey, diffFiles } from './words.js'
 
 const arr = (x) => (Array.isArray(x) ? x : [])
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -21,33 +21,54 @@ export const GUIDES = {
 }
 
 // ---- Which question, which query ----
+/** How many lines a change's diff adds: a small change is easy to read when the guide rings it. */
+const addedLines = (diff) => diffFiles(diff).reduce((n, f) => n + f.lines.filter((l) => l.kind === 'add').length, 0)
 /**
- * The question the quality guide follows, or null when none qualifies (the guide is then hidden). It was not right in
- * the try the first measurement opens, is right in the try the latest opens, and a kept quality change aimed at it and
- * made it wrong less often. Preferred, in order: search missed a field it needed at first; the newest such change (its
- * own measurement is nearest the latest); the larger gain; then the question id, so the pick is stable.
- * `first` and `latest` are quality_history rows; the answers are answers -> by_question rows of their open runs;
- * `evidence` is candidate_evidence -> by_question; `markers` is kept_changes -> markers.
+ * The question the quality guide follows, or null when none qualifies (the guide is then hidden). A good example is
+ * one the loop itself would call fixed:
+ *
+ * 1. It was wrong on every try of the first measurement and right on every try of the latest. A question right on
+ *    some tries and wrong on others is unstable, and is never picked. (`firstTries` and `latestTries` are every
+ *    try's answers; with neither given, only the try each measurement opens is read.)
+ * 2. A kept quality change aimed at it and made it wrong less often.
+ * 3. That change added a field the later answer's query uses and the earlier one does not (`usedAddition`), so the
+ *    guide has a line of the change to ring and a query that uses it. When no question passes this, the ones that
+ *    pass 1 and 2 are taken instead, and the guide says only what is true of them (qualitySteps).
+ *
+ * Preferred, in order: at first, search missed a field it needed, or had nothing to find because the model lacked
+ * the definition; then the change that adds the fewest lines; then the newest change; then the question id, so the
+ * pick is stable.
+ * `first` and `latest` are quality_history rows; the answers are answers -> by_question rows; `evidence` is
+ * candidate_evidence -> by_question; `markers` is kept_changes -> markers; `edits` are the kept changes' model_edits
+ * rows (candidate_id, diff).
  */
-export function pickQuestion({ first, latest, firstAnswers, latestAnswers, evidence, markers }) {
+export function pickQuestion({ first, latest, firstAnswers, latestAnswers, evidence, markers, firstTries = null, latestTries = null, edits = [] }) {
   if (!first || !latest || !first.open_run_id || first.open_run_id === latest.open_run_id) return null
   const kept = new Map(arr(markers).filter((m) => m.kind === 'quality').map((m) => [m.candidate_id, m]))
   const after = new Map(arr(latestAnswers).map((a) => [a.qid, a]))
+  // Every try of a measurement gave this verdict for the question. With no tries given, the opening try stands alone.
+  const every = (tries, qid, want) => !tries || arr(tries).every((t) => { const a = arr(t).find((x) => x.qid === qid); return a && !a.no_golden && verdictKey(a) === want })
   const options = []
   for (const a of arr(firstAnswers)) {
     if (a.no_golden || ['right', 'none'].includes(verdictKey(a))) continue
     const later = after.get(a.qid)
     if (!later || verdictKey(later) !== 'right') continue
+    if (!every(firstTries, a.qid, 'wrong') || !every(latestTries, a.qid, 'right')) continue
     const aims = arr(evidence).filter((e) => e.qid === a.qid && isTrue(e.is_target) && kept.has(e.candidate_id) && rate(e.candidate_failed, e.candidate_attempts) < rate(e.base_failed, e.base_attempts))
       .map((e) => ({ e, m: kept.get(e.candidate_id), gain: rate(e.base_failed, e.base_attempts) - rate(e.candidate_failed, e.candidate_attempts) }))
       .sort((x, y) => num(y.m.change_n) - num(x.m.change_n))
     if (!aims.length) continue
     const { e, m, gain } = aims[0]
+    const diff = arr(edits).find((x) => x.candidate_id === e.candidate_id)?.diff
     options.push({ qid: a.qid, question: a.question || later.question || e.question || a.qid, firstKey: a.key, latestKey: later.key, firstVerdict: verdictKey(a),
-      candidateId: e.candidate_id, change: short(m.candidate_name), changeN: num(m.change_n), gain, missed: String(a.retrieval_group || '').startsWith('missed') })
+      candidateId: e.candidate_id, change: short(m.candidate_name), changeN: num(m.change_n), gain, missed: String(a.retrieval_group || '').startsWith('missed'),
+      nothing: a.retrieval_state === 'nothing_to_find', addition: diff ? usedAddition(diff, later.final_query, a.final_query) : null, added: diff ? addedLines(diff) : null })
   }
-  options.sort((x, y) => Number(y.missed) - Number(x.missed) || y.changeN - x.changeN || y.gain - x.gain || String(x.qid).localeCompare(String(y.qid)))
-  return options[0] || null
+  const used = options.filter((o) => o.addition)
+  const pool = used.length ? used : options
+  const big = 1e9
+  pool.sort((x, y) => Number(y.missed || y.nothing) - Number(x.missed || x.nothing) || (x.added ?? big) - (y.added ?? big) || y.changeN - x.changeN || String(x.qid).localeCompare(String(y.qid)))
+  return pool[0] || null
 }
 
 /** The first field the answer needed that search did not return: { need, name, kind, source }, or null. */
@@ -162,35 +183,60 @@ export function annotationFor(diff, builds, queryId) {
 // `find` is { guide: name } (an element with data-guide="name"), with `qid`, `need`, `candidate` or `measurement` to
 // pick one of several (`query` too), `title: true` for its block's headline; or { diff: { file, from, to } } for lines
 // of a change's diff.
-const ofN = (p) => `${avgText(p.right_avg)} of ${p.answers}`
-const VERDICT = { wrong: 'wrong', near: 'a near match, which counts as not right', human: 'left for a person to decide, so not right yet' }
+const ofN = (p) => `${countText(p.right_every)} of ${p.answers}`
+const VERDICT = { wrong: 'wrong', human: 'left for a person to decide, so neither right nor wrong yet' }
 
-/** The quality guide's steps. `p` is pickQuestion's pick plus { first, latest, missed, addition }. */
+/**
+ * The quality guide's steps. `p` is pickQuestion's pick plus { first, latest, missed, addition, lacks }: `missed`
+ * the first field search did not return (missedField), `addition` the field the change added that the later query
+ * uses (null when it used none: the two bubbles about it then say only what the change did and that the answer was
+ * right), `lacks` the terms the model did not define when the first answer had nothing to find.
+ */
+/**
+ * What became, at the later answer, of the field search missed at the first: search returned it this time, still did
+ * not, or the ways to answer the question on the changed model no longer read it. From the later answer's needs
+ * (`p.lateNeeds`, retrieval_needs rows), so the guide claims only what the record holds. Empty with no missed field, and when the later answer's needs were not recorded.
+ */
+export function missedLater(p) {
+  if (!p?.missed || !arr(p.lateNeeds).length) return ''
+  const id = (x) => String(x ?? '').split('|')[0].trim()
+  const name = `\`${p.missed.name}\``
+  const n = arr(p.lateNeeds).find((x) => id(x.need) === id(p.missed.need))
+  if (!n) return ` The ways to answer it on the changed model do not read ${name}.`
+  return n.found === true || n.found === 'true' ? ` Search returned ${name} this time.` : ` Search still did not return ${name}: the agent got there with other fields.`
+}
 export function qualitySteps(p) {
   const tries = String(p.first.right_tries || '').split(',').filter(Boolean).length
   const steps = [
     { at: ['overview'], find: { guide: 'quality-first-point' }, click: true,
-      say: `This is the first measurement: ${ofN(p.first)} answers right${tries > 1 ? `, the average of ${tries === 2 ? 'two' : tries} tries` : ''}. Click the point to open it.` },
+      say: `This is the first measurement: ${ofN(p.first)} ${tries > 1 ? `questions right on ${tries === 2 ? 'both of its two' : `every one of its ${tries}`} tries` : 'answers right'}. Click the point to open it.` },
     { at: ['measurement', p.first.open_run_id], find: { guide: 'not-right', qid: p.qid }, click: true,
       say: 'These are the answers it did not get right. We will follow this one. Click it to open the answer.' },
     { at: ['answer', p.firstKey], find: { guide: 'answer-pair' },
       say: `The agent’s answer is on the left, the right answer on the right. The verdict: ${VERDICT[p.firstVerdict] || 'not right'}.` },
-    p.missed
-      ? { at: ['answer', p.firstKey], find: { guide: 'answer-needs', need: p.missed.need },
-        say: `The answer needed \`${p.missed.name}\`, a ${p.missed.kind || 'field'} on ${p.missed.source}. Search did not return it, so the agent worked from other fields.` }
-      : { at: ['answer', p.firstKey], find: { guide: 'answer-needs' },
-        say: 'Search returned everything this answer needed. The agent still built the answer wrong.' },
+    // What search did for the first answer, in what is true of it: the model lacked the definition (there was
+    // nothing to find), search missed a field that exists, or search returned everything.
+    p.nothing
+      ? { at: ['answer', p.firstKey], find: { guide: 'answer-needs' },
+        say: `The model did not define ${arr(p.lacks).length ? arr(p.lacks).map((t) => `\`${t}\``).join(' or ') : 'a term the question rests on'}, so there was no field for search to return, and the agent worked from other fields.` }
+      : p.missed
+        ? { at: ['answer', p.firstKey], find: { guide: 'answer-needs', need: p.missed.need },
+          say: `The answer needed \`${p.missed.name}\`, a ${p.missed.kind || 'field'} on ${p.missed.source}. Search did not return it, so the agent worked from other fields.` }
+        : { at: ['answer', p.firstKey], find: { guide: 'answer-needs' },
+          say: 'Search returned everything this answer needed. The agent still built the answer wrong.' },
     { at: ['answer', p.firstKey], find: { guide: 'answer-over-time', candidate: p.candidateId }, click: true,
       say: `${p.change} aimed to fix this question, and the loop kept it. Click it to see what it changed in the model.` },
     p.addition
       ? { at: ['candidate', p.candidateId], find: { diff: p.addition },
-        say: `This change added a new field, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used it.` }
+        // The field search missed and the field the change added can be two fields: say so, or the
+        // reader expects the change to have made search return the first.
+        say: `${p.missed && p.missed.name !== p.addition.name ? `The field search missed was \`${p.missed.name}\`. This change added another one` : 'This change added a new field'}, \`${p.addition.name}\`${p.addition.doc ? `, with a description that says what it ${p.addition.kind === 'measure' ? 'counts' : 'means'}` : ''}. The later answer used ${p.missed && p.missed.name !== p.addition.name ? 'the new one' : 'it'}.` }
       : { at: ['candidate', p.candidateId], find: { guide: 'change-lead', title: true },
         say: `This is what ${p.change} did. What it changed in the model’s files is below.` },
     { at: ['answer', p.latestKey], find: { guide: 'answer-verdict', title: true },
-      say: `Asked again at the latest measurement: right.${p.addition ? ` The agent’s query used \`${p.addition.name}\`.` : ''}` },
+      say: `Asked again at the latest measurement: right.${p.addition ? ` The agent’s query used \`${p.addition.name}\`.` : ''}${missedLater(p)}` },
     { at: ['overview'], find: { guide: 'quality-latest-number' },
-      say: `The loop does this for every question, and keeps a change only when more answers come out right: ${avgText(p.first.right_avg)} → ${ofN(p.latest)} here.` },
+      say: `The loop does this for every question, and keeps a change only when more answers come out right: ${countText(p.first.right_every)} → ${ofN(p.latest)} here.` },
   ]
   return steps
 }
@@ -458,7 +504,7 @@ export function createGuide(env, plans) {
     if (!plan) return
     const s = plan.steps[at]
     if (!onPage(s)) {
-      // The ringed thing opened its page another way (a key, a click beside a chart point): go on with the guide.
+      // The ringed thing opened its page another way (a key press, a click beside a chart point): go on with the guide.
       const n = plan.steps[at + 1]
       if (s.click && n && onPage(n)) return go(at + 1, 1)
       if (shown || !bubble.classList.contains('guide--docked')) { looking += 1; dock() }

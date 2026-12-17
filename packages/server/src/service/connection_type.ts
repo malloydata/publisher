@@ -18,7 +18,11 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
-import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
+import {
+   CONNECTION_TYPE_DIALECTS,
+   type DialectedConnectionType,
+} from "./dialects/types";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -120,11 +124,7 @@ export function recordConnectionsAsForTests(
 ): () => void {
    // Never in production: a recorded type decides whether a `storage=`
    // source is built, so only a test process may change it.
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsAsForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsAsForTests");
    return pushOverrides(types);
 }
 
@@ -163,11 +163,7 @@ function pushOverrides(types: Record<string, string>): () => void {
 export function recordConnectionsManagedForTests(
    names: readonly string[],
 ): () => void {
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsManagedForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsManagedForTests");
    const layer = new Set(names);
    managedOverrides.push(layer);
    return () => {
@@ -255,6 +251,62 @@ export function connectionConfigOf(
    connection: object | null | undefined,
 ): object | undefined {
    return connection ? configs.get(connection) : undefined;
+}
+
+/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
+const configsByName = new WeakMap<
+   object,
+   (connectionName: string) => object | undefined
+>();
+
+/** Record the configuration of each of `malloyConfig`'s connections, by name. */
+export function recordConnectionConfigs(
+   malloyConfig: object,
+   configOf: (connectionName: string) => object | undefined,
+): void {
+   configsByName.set(malloyConfig, configOf);
+}
+
+/** `child` (a package's config) answers as `parent` (its environment's). */
+export function inheritConnectionConfigs(
+   child: object,
+   parent: () => object,
+): void {
+   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+}
+
+/**
+ * The configuration connection `connectionName` of `malloyConfig` is
+ * resolved from, when one was recorded: what an error that named no
+ * connection object is redacted against (a connection that did not open).
+ */
+export function connectionConfigNamed(
+   malloyConfig: object | undefined,
+   connectionName: string,
+): object | undefined {
+   if (!malloyConfig) return undefined;
+   try {
+      return configsByName.get(malloyConfig)?.(connectionName);
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * The schemas of `connection`, a managed connection, that storage
+ * destinations over its catalog write into (`HeldConnection.extractSchemas`),
+ * lower case: Publisher's own schemas, which model text reads only through
+ * its own package's extract targets. Empty for any other connection.
+ */
+export function publisherSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> {
+   const config = connectionConfigOf(connection) as HeldConnection | undefined;
+   return new Set(
+      (config?.extractSchemas ?? [])
+         .filter((s): s is string => typeof s === "string")
+         .map((s) => s.toLowerCase()),
+   );
 }
 
 /** Whether `connection` was recorded as configured `managed`. */
@@ -365,6 +417,21 @@ export function identityOf(connection: object): object {
    return identities.get(connection) ?? connection;
 }
 
+/**
+ * The connection Publisher's own catalog reads of a bound table run on: the
+ * managed connection of a package's extract-bound one
+ * ({@link identityOf}), where a database-tier table on a managed connection
+ * is built and read, never the bound view, whose statements are the
+ * model's, held to the model's scope, which refuses Publisher's own
+ * `DESCRIBE` and collation reads (`catalog_query_failed`). Any other
+ * connection is itself.
+ */
+export async function catalogConnection<C extends object>(
+   connection: Promise<C>,
+): Promise<C> {
+   return identityOf(await connection) as C;
+}
+
 /** The type recorded for `connection`, or undefined when none was. */
 export function connectionTypeOf(
    connection: object | null | undefined,
@@ -404,29 +471,9 @@ export function resolveRemoteConnectionTypes(
    return types;
 }
 
-/**
- * Malloy's dialect name for each connection type that has one; a `publisher`
- * proxy has none of its own (its dialect is the remote's). Agrees with each
- * registry entry's `attributes.dialectName` (`dialects/registry_agreement.spec.ts`),
- * kept here because the registry imports the modules that read this.
- */
-const CONNECTION_TYPE_DIALECTS: Readonly<Record<string, string>> =
-   Object.freeze({
-      bigquery: "standardsql",
-      databricks: "databricks",
-      duckdb: "duckdb",
-      ducklake: "duckdb",
-      motherduck: "duckdb",
-      mysql: "mysql",
-      postgres: "postgres",
-      snowflake: "snowflake",
-      sqlserver: "sqlserver",
-      trino: "trino",
-   });
-
 /** The Malloy dialect name of connection type `type`, or undefined for one with none. */
 export function dialectOfConnectionType(type: string): string | undefined {
    return Object.hasOwn(CONNECTION_TYPE_DIALECTS, type)
-      ? CONNECTION_TYPE_DIALECTS[type]
+      ? CONNECTION_TYPE_DIALECTS[type as DialectedConnectionType]
       : undefined;
 }

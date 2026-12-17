@@ -260,13 +260,13 @@ for (const variant of VARIANTS) {
          await mz.bindCompiled({ database: {} });
          await mz.bindCompiled({
             database: database as never,
-            observed: await mz.readDatabaseColumns(database as never),
+            observed: await mz.binding.readDatabaseColumns(database as never),
          });
          await settle(loader.pkg);
       }
 
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          await freshLoadPool();
          loader = await loadFixture(variant.files);
          live = (await ask(loader.pkg, "other.malloy", DONE_QUERY)).rows;

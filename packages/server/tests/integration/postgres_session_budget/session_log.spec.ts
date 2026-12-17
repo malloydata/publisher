@@ -4,7 +4,6 @@
 /// <reference types="bun-types" />
 import { describe, expect, it } from "bun:test";
 import {
-   isHeldCollationSession,
    longestHandoffOverlap,
    maxOpenAtOnce,
    parseSessionLog,
@@ -87,6 +86,5 @@ describe("parseSessionLog", () => {
          "BEGIN READ ONLY",
          "SELECT 1\nFROM t",
       ]);
-      expect(isHeldCollationSession(s)).toBe(true);
    });
 });

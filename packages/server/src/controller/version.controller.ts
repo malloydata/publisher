@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { requestContractLocation } from "../service/inputs/contract_location";
+import { parseBindingRecord } from "../service/inputs/binding_record";
+import { contractForms } from "../service/inputs/contract";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
-import { API_PREFIX } from "../constants";
 import { BadRequestError, PackageNotFoundError } from "../errors";
 import type {
    ConfigFreezeReader,
@@ -15,12 +16,23 @@ import type {
 } from "../service/environment_ports";
 import type { Package } from "../service/package";
 import type { VersionService } from "../service/versions/version_service";
-import type { Version } from "../storage/DatabaseInterface";
+import { toApiVersion } from "../storage/mappers/version";
 import { parseEnvironmentName } from "../service/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
+type ApiVersionContract = components["schemas"]["StoredVersionContract"];
+
+/**
+ * A version's inputs, with the generation of the binding record it has
+ * applied (null when none has been applied here): a refusal or heal this
+ * server reached itself is reported beside it, for its host to record.
+ */
+interface VersionInputs {
+   inputs: NonNullable<ApiPackage["inputs"]>;
+   appliedGeneration: number | null;
+}
 
 /**
  * A package's published versions and their lifecycle: list, get, archive and
@@ -143,6 +155,14 @@ export class VersionController {
       const contractLocation = request.legacyPatch
          ? undefined
          : requestContractLocation(named);
+      // The version's binding record, with its generation (docs/inputs.md,
+      // §3, I16): applied with the bind. Absent leaves the record as it is.
+      const recorded = (body as Record<string, unknown> | null | undefined)
+         ?.bindingRecord;
+      const bindingRecord =
+         request.legacyPatch || recorded === undefined
+            ? undefined
+            : parseBindingRecord(recorded, "`bindingRecord`");
       const { versions, environment } = await this.service(environmentName);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
@@ -151,6 +171,7 @@ export class VersionController {
          version,
          location as string | null,
          contractLocation,
+         bindingRecord,
       );
       return environment.describePackage(loaded);
    }
@@ -178,6 +199,156 @@ export class VersionController {
       );
    }
 
+   /**
+    * A published version's inputs (docs/inputs.md, §7): one row per
+    * `{connection, handle}` it reads, with what it resolved to, why, its
+    * contract's origin, its verdict and the binding check's findings.
+    */
+   async getInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<VersionInputs> {
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await versions.getLoaded(packageName, row.versionId);
+      if (!loaded) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      return {
+         inputs: loaded.loaded.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
+   }
+
+   /**
+    * The input contract this server holds for a published version (docs/
+    * inputs.md, §2), in both forms, with its `origin`: `host` (read from the
+    * location a host recorded) or `captured` (the version's own capture,
+    * stored here). 404 when it holds none. Loads, compiles and writes
+    * nothing: a version that is not loaded stays unloaded.
+    *
+    * Read holding the version's lock: a placement, a manifest bind and a
+    * reload record a location they name under it before their remaining
+    * checks, and put the previous one back under it when those fail, so a
+    * location they have not committed is never answered. The row is read
+    * again under it, so whether a host owns the version and the contract
+    * stored for it come from one version: one deleted and published again
+    * under its id while this waited is judged by its own row.
+    */
+   async getContract(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<ApiVersionContract> {
+      const { versions, environment } = await this.service(environmentName);
+      const { versionId } = await versions.getVersion(packageName, version);
+      const { row, held } = await versions.withVersionLock(
+         packageName,
+         versionId,
+         async () => {
+            const row = await versions.getVersion(packageName, versionId);
+            return {
+               row,
+               held: await environment.storedVersionContract(packageName, row),
+            };
+         },
+      );
+      if (!held) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,
+         );
+      }
+      return { origin: held.origin, ...contractForms(held.contract) };
+   }
+
+   /**
+    * A host's push of a version's binding record (docs/inputs.md, §3, I13):
+    * `{generation, handles}`, each handle refused or bound again as a flag,
+    * with no reload. A push no newer than the applied generation answers 409
+    * `INPUTS_GENERATION_STALE` and applies nothing. Answers the version's
+    * inputs as they now stand, with the generation applied. Publisher
+    * authenticates no one: the gateway admits this route on the host's path
+    * only (§3, "Who may rebind").
+    */
+   async putInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<VersionInputs> {
+      await this.assertWritable(
+         environmentName,
+         "applying a version's binding record",
+      );
+      const record = parseBindingRecord(body);
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await versions.getLoaded(packageName, row.versionId);
+      if (!loaded) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} is not published here.`,
+         );
+      }
+      const served = await environment.pushBindingRecord(
+         packageName,
+         row.versionId,
+         record,
+         loaded.loaded,
+         row,
+      );
+      return {
+         inputs: served.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
+   }
+
+   /**
+    * Check a published version's inputs again (docs/inputs.md, §4, "On a
+    * re-check"), with `mode: refused` (every input it reads, its refused
+    * ones healing when they pass). Answers its inputs as they now stand.
+    */
+   async checkInputs(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+      body: unknown,
+   ): Promise<VersionInputs> {
+      const mode = (body as { mode?: unknown } | null | undefined)?.mode;
+      if (mode !== "refused" && mode !== "gates") {
+         throw new BadRequestError(
+            "`mode` must be `refused` (check the version's inputs again) or `gates` (read the collations its gates compare).",
+         );
+      }
+      if (mode === "gates") {
+         throw new BadRequestError(
+            "`mode: gates` is not available in this release: gate collations are read on each load.",
+         );
+      }
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const loaded = await environment.recheckVersion(
+         packageName,
+         row.versionId,
+         "route",
+      );
+      return {
+         inputs: loaded.inputsAnswer().inputs ?? [],
+         appliedGeneration: environment.appliedGenerationOf(
+            packageName,
+            row.versionId,
+         ),
+      };
+   }
+
    private async service(environmentName: string): Promise<{
       versions: VersionService<Package>;
       environment: Awaited<ReturnType<PackageLookup["getEnvironment"]>>;
@@ -194,31 +365,6 @@ export class VersionController {
       }
       return { versions, environment };
    }
-}
-
-function toApiVersion(
-   environmentName: string,
-   v: Version,
-   latest: string | null,
-): ApiPackageVersion {
-   return {
-      resource: `${API_PREFIX}/environments/${environmentName}/packages/${v.packageName}/versions/${encodeURIComponent(v.versionId)}`,
-      packageName: v.packageName,
-      id: v.versionId,
-      latest: v.versionId === latest,
-      archived: v.archived,
-      archivedAt: v.archivedAt?.toISOString() ?? null,
-      promotedAt: v.promotedAt?.toISOString() ?? null,
-      demotedAt: v.demotedAt?.toISOString() ?? null,
-      ...(v.description !== null ? { description: v.description } : {}),
-      ...(v.sourceLocation !== null ? { location: v.sourceLocation } : {}),
-      contentHash: v.contentHash,
-      manifestLocation: v.manifestPath,
-      gitCommitSha: v.gitCommitSha,
-      gitRef: v.gitRef,
-      createdAt: v.createdAt.toISOString(),
-      updatedAt: v.updatedAt.toISOString(),
-   };
 }
 
 /**
@@ -247,13 +393,16 @@ function putLocation(body: unknown, json: boolean): string | null {
    }
    const fields = (body ?? {}) as Record<string, unknown>;
    const unknownKeys = Object.keys(fields).filter(
-      (key) => key !== "manifestLocation" && key !== "contractLocation",
+      (key) =>
+         key !== "manifestLocation" &&
+         key !== "contractLocation" &&
+         key !== "bindingRecord",
    );
    if (unknownKeys.length > 0) {
       throw new BadRequestError(
          `Unknown field${unknownKeys.length > 1 ? "s" : ""} ` +
             `${unknownKeys.map((k) => `\`${k}\``).join(", ")}: the body takes ` +
-            "only `manifestLocation` and `contractLocation`.",
+            "only `manifestLocation`, `contractLocation` and `bindingRecord`.",
       );
    }
    return checkedLocation(fields.manifestLocation ?? null, "(or absent) ");

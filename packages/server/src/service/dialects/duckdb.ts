@@ -35,28 +35,27 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const DUCKDB: ConnectionDialect = Object.freeze({
+export const DUCKDB: ConnectionDialect<"duckdb"> = Object.freeze({
    type: "duckdb",
-   attributes: Object.freeze({
-      dialectName: "duckdb",
+   attributes: attributesOf("duckdb", {
       isPool: false,
-      canPersist: true,
       canStream: true,
    }),
    validateShape: validateDuckDBShape,
    coreEntry: buildDuckDBEntry,
    lockedDown: true,
    fileNamed: true,
-   fileCleanup: "deleteDuckDBConnection",
+   fileCleanup: "retireDuckDBConnectionFile",
    introspector: Object.freeze({
       schemas: getSchemasForDuckDB,
       tables: listTablesForDuckDB,

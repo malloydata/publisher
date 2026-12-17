@@ -124,6 +124,8 @@ export interface QueryTransportOptions {
    querySlotLabel?: string;
    /** Debug message logged when a connection's query-metadata layers cannot be read. */
    noLayersLogMessage: string;
+   /** The surface a cancelled query is counted under (publisher_query_cancelled_total); `model` when absent. */
+   surface?: "model" | "mcp";
    /**
     * Refuse a notebook as no queryable model, and refuse a missing model
     * while resolving, before the answering version is recorded (MCP).
@@ -368,6 +370,7 @@ export class QueryUseCase {
                            command.includeHiddenFilesAndSources,
                         clientSignal: command.clientSignal,
                         timeoutMs: command.timeoutMs,
+                        surface: options.surface,
                      }),
                   ),
             );

@@ -5,6 +5,7 @@ import { components } from "../api";
 import { logger } from "../logger";
 import type { Version } from "../storage/DatabaseInterface";
 import type { Package } from "./package";
+import { assertTestSeam } from "../test_seam";
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -42,6 +43,11 @@ export class StatusSnapshot {
    private readonly landed = new Map<string, number>();
    /** Packages whose latest read failed, so their rows may be out of date. */
    private readonly dirty = new Set<string>();
+   /**
+    * The ticket of the newest read that failed, per package: a read that
+    * started before it and lands after it leaves the package dirty.
+    */
+   private readonly failed = new Map<string, number>();
    /** Polls that found a copy with no captured metadata (built on the poll). */
    private misses = 0;
 
@@ -78,6 +84,7 @@ export class StatusSnapshot {
 
    /** Visible for tests: polls that had to build a copy's metadata. */
    missesForTesting(): number {
+      assertTestSeam("missesForTesting");
       return this.misses;
    }
 
@@ -129,6 +136,10 @@ export class StatusSnapshot {
       try {
          records = await read();
       } catch (error) {
+         this.failed.set(
+            packageName,
+            Math.max(this.failed.get(packageName) ?? 0, ticket),
+         );
          if ((this.landed.get(packageName) ?? 0) < ticket) {
             this.dirty.add(packageName);
          }
@@ -147,9 +158,24 @@ export class StatusSnapshot {
       return [...this.dirty];
    }
 
+   /** The package's version rows as last read, or undefined when it has none. */
+   versionsOf(packageName: string): readonly Version[] | undefined {
+      return this.versionRecords.get(packageName)?.versions;
+   }
+
    /** Whether the package has any version row. */
    isVersioned(packageName: string): boolean {
       return this.versionRecords.has(packageName);
+   }
+
+   /** Whether the version's row is among those last read. */
+   hasVersion(packageName: string, versionId: string): boolean {
+      return (
+         this.versionRecords
+            .get(packageName)
+            ?.versions.some((version) => version.versionId === versionId) ??
+         false
+      );
    }
 
    /**
@@ -171,7 +197,11 @@ export class StatusSnapshot {
    ): boolean {
       if ((this.landed.get(packageName) ?? 0) > ticket) return false;
       this.landed.set(packageName, ticket);
-      this.dirty.delete(packageName);
+      // Only a read newer than the last that failed clears it: reads can
+      // finish out of the order they started in.
+      if ((this.failed.get(packageName) ?? 0) < ticket) {
+         this.dirty.delete(packageName);
+      }
       if (records === undefined || records.versions.length === 0) {
          this.versionRecords.delete(packageName);
       } else {

@@ -16,9 +16,11 @@
 import { describe, expect, it } from "bun:test";
 import type { Connection } from "@malloydata/malloy";
 import { catalogIO } from "./catalog_io";
-import { equalityOnlyExpr, gateReads } from "../../reads/gate_reads";
+import { gateReads } from "../../reads/gate_reads";
+import { equalityOnlyExpr } from "../../reads/string_uses";
 import { DUCKDB_COLLATION } from "./duckdb";
-import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
+import { POSTGRES_COLLATION } from "./postgres";
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>
@@ -162,9 +164,7 @@ describe("the Postgres collation judge (postgresJudged)", () => {
    it("probes a column through the source's SQL, and a table by its path, quoted as a literal", async () => {
       const probe = connection(() => []);
       await postgresCollation(probe.conn, "SELECT x AS probe_value FROM t");
-      expect(probe.sql[0]).toContain(
-         "pg_collation_for((SELECT q.probe_value FROM (SELECT x AS probe_value FROM t) q LIMIT 1))",
-      );
+      expect(probe.sql[0]).toContain("FROM (SELECT x AS probe_value FROM t) q");
       const table = connection(() => []);
       await postgresTableCollation(table.conn, `public."o'brien"`);
       expect(table.sql[0]).toContain(`'public."o''brien"'::regclass`);

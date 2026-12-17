@@ -179,3 +179,142 @@ describe("VersionCache", () => {
       expect((await cache.get("p", "1.0.0")).id).toBe("p@1.0.0");
    });
 });
+
+describe("VersionCache.leastRecentlyUsed", () => {
+   function clocked() {
+      let now = 100;
+      const released: string[] = [];
+      const cache = new VersionCache<Loaded>(
+         {
+            load: async (pkg, v) => ({ id: `${pkg}@${v}` }),
+            release: (_pkg, _v, loaded) => released.push(loaded.id),
+         },
+         () => now,
+      );
+      return { cache, released, at: (t: number) => (now = t) };
+   }
+
+   it("orders the loaded versions by when each was last served", async () => {
+      const { cache, at } = clocked();
+      at(1);
+      await cache.get("a", "1.0.0");
+      at(2);
+      await cache.get("b", "1.0.0");
+      at(3);
+      cache.put("c", "1.0.0", { id: "c@1.0.0" });
+      // Serving `a` again makes it the most recently used.
+      at(4);
+      await cache.get("a", "1.0.0");
+      expect(
+         cache.leastRecentlyUsed().map((e) => [e.packageName, e.lastUsedAt]),
+      ).toEqual([
+         ["b", 2],
+         ["c", 3],
+         ["a", 4],
+      ]);
+   });
+
+   it("forgets an evicted or detached version", async () => {
+      const { cache, released } = clocked();
+      await cache.get("a", "1.0.0");
+      await cache.get("b", "1.0.0");
+      cache.evict("a", "1.0.0");
+      cache.detach("b", "1.0.0");
+      expect(cache.leastRecentlyUsed()).toEqual([]);
+      expect(released).toEqual(["a@1.0.0"]);
+   });
+
+   it("does not count a peek as a use", async () => {
+      const { cache, at } = clocked();
+      at(1);
+      await cache.get("a", "1.0.0");
+      at(9);
+      cache.peek("a", "1.0.0");
+      expect(cache.leastRecentlyUsed()[0].lastUsedAt).toBe(1);
+   });
+});
+
+describe("VersionCache.notLoadedCause", () => {
+   it("keeps why a version is not loaded until it next loads", async () => {
+      const { cache, open, fail } = harness();
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow("model does not compile");
+      expect(cache.notLoadedCause("p", "1.0.0")).toMatchObject({
+         kind: "load_failed",
+      });
+      const loading = cache.get("p", "1.0.0");
+      await open("p@1.0.0");
+      await loading;
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      cache.evict("p", "1.0.0", { kind: "memory_unloaded" });
+      expect(cache.notLoadedCause("p", "1.0.0")).toEqual({
+         kind: "memory_unloaded",
+      });
+      // A plain evict of a version not loaded leaves the cause.
+      cache.evict("p", "1.0.0");
+      expect(cache.notLoadedCause("p", "1.0.0")?.kind).toBe("memory_unloaded");
+      cache.evictPackage("p");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+
+   it("records no failure the version is not at fault for, nor one an evict overtook", async () => {
+      let gate!: { reject: (e: Error) => void };
+      const cache = new VersionCache<Loaded>({
+         load: () =>
+            new Promise<Loaded>((_resolve, reject) => {
+               gate = { reject };
+            }),
+         release: () => {},
+         isVersionFault: (error) =>
+            !(error instanceof Error && error.message === "busy"),
+      });
+      const refused = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      gate.reject(new Error("busy"));
+      await expect(refused).rejects.toThrow("busy");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+
+      const overtaken = cache.get("p", "1.0.0");
+      await Promise.resolve();
+      await Promise.resolve();
+      cache.evict("p", "1.0.0");
+      gate.reject(new Error("files gone"));
+      await expect(overtaken).rejects.toThrow("files gone");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+
+   it("forgets the cause when a copy replaces it, as a load does", async () => {
+      const { cache, fail } = harness();
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow();
+      cache.replaceIfGeneration(
+         "p",
+         "1.0.0",
+         { id: "fresh" },
+         cache.generationOf("p", "1.0.0"),
+      );
+      cache.evict("p", "1.0.0");
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+   });
+
+   it("puts back the cause from before a rolled-back change, but keeps an unload made beside it", async () => {
+      const { cache, open, fail } = harness();
+      // The change's own load failed: put back nothing.
+      const failing = cache.get("p", "1.0.0");
+      await fail("p@1.0.0", new Error("model does not compile"));
+      await expect(failing).rejects.toThrow();
+      cache.restoreNotLoaded("p", "1.0.0", undefined);
+      expect(cache.notLoadedCause("p", "1.0.0")).toBeUndefined();
+      // The memory governor unloaded the copy while the change ran: kept.
+      const loading = cache.get("p", "1.0.0");
+      await open("p@1.0.0");
+      await loading;
+      cache.evict("p", "1.0.0", { kind: "memory_unloaded" });
+      cache.restoreNotLoaded("p", "1.0.0", undefined);
+      expect(cache.notLoadedCause("p", "1.0.0")?.kind).toBe("memory_unloaded");
+   });
+});

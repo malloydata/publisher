@@ -18,7 +18,7 @@ import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
-import { COMPANION_SUFFIXES } from "../domain/table_name";
+import { authorModelOfGenerated } from "../domain/table_name";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
@@ -36,6 +36,8 @@ import {
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
+   sessionBrokerRefusal,
+   type SessionPoolExhaustion,
 } from "../../../errors";
 import {
    causeChain,
@@ -329,34 +331,6 @@ function modelLabelOf(
    }
 }
 
-/** The suffixes a generated file adds after its author's model file name. */
-const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
-
-/**
- * `label` (a package-relative file) as the author's model it was generated
- * from: `sub/m.malloy.materialize.malloy` and `sub/m.malloy.2.materialize-level.malloy`
- * read `sub/m.malloy`. Any other file is unchanged.
- */
-function authorModelOfGenerated(label: string | undefined): string | undefined {
-   if (label === undefined) return undefined;
-   for (const suffix of GENERATED_SUFFIXES) {
-      if (!label.endsWith(suffix)) continue;
-      const stem = label.slice(0, -suffix.length);
-      // A numbered copy (a level or build file, a chain copy) names its
-      // author first and may name another model after it
-      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
-      // companion's stem is the author's file name whole, dots and all
-      // (`sales.malloy.daily.malloy`).
-      if (!/\.\d+$/.test(stem)) {
-         if (stem.endsWith(".malloy")) return stem;
-         continue;
-      }
-      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
-      if (author !== undefined) return author;
-   }
-   return label;
-}
-
 /**
  * The reason a build refused by Malloy's strict manifest miss records, in the
  * author's terms rather than the compiler's ("Persisted source 'x@m.malloy'
@@ -575,9 +549,40 @@ export function failedRunManifestOf(
    };
 }
 
-/** Whether retrying a whole run that threw `err` could succeed. */
+/**
+ * Whether retrying a whole run that threw `err` could succeed. The session
+ * broker's refusal is retryable wherever it is in the cause chain, so a
+ * wrapped one is not left unclassified.
+ */
 export function classifyRunFailure(err: unknown): BuildRetryable {
-   return err instanceof BuildRunFailedError
-      ? err.retryable
-      : classifyBuildError(err);
+   if (err instanceof BuildRunFailedError) return err.retryable;
+   if (brokerRefusalFields(err)) return true;
+   return classifyBuildError(err);
+}
+
+/**
+ * A build's failure that was the session broker refusing one of its
+ * statements (503 CONNECTION_POOL_EXHAUSTED), anywhere in its cause chain,
+ * as its SourceFailure reports it: `code` `connection_pool_exhausted`, the
+ * 503's `retryAfterSeconds` and `pool`, and always `retryable`. Undefined
+ * for any other failure.
+ */
+export function brokerRefusalFields(error: unknown):
+   | {
+        code: "connection_pool_exhausted";
+        retryAfterSeconds: number;
+        pool?: SessionPoolExhaustion;
+        retryable: true;
+     }
+   | undefined {
+   // The broker's refusal, with its account of the wait when it carries
+   // one (a check that timed out still queued carries none).
+   const refusal = sessionBrokerRefusal(error);
+   if (!refusal) return undefined;
+   return {
+      code: "connection_pool_exhausted",
+      retryAfterSeconds: refusal.retryAfterSeconds,
+      ...(refusal.pool ? { pool: { ...refusal.pool } } : {}),
+      retryable: true,
+   };
 }

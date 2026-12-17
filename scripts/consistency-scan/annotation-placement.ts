@@ -16,8 +16,9 @@
 // and are left out. It also reports
 //   - annotation-gate-near-miss  a misspelled #(authorize) or #(access_filter), which fails the load
 //   - extract-unparseable        an #(extract) whose tag does not parse
-//   - reserved                   a note on a reserved route (#(test), #(dbt), #(ingest),
-//                                #(contract)): a warning; it loads and nothing reads it yet
+//   - reserved                   a note on a reserved route (#(test), #(pipeline),
+//                                #(contract)): a warning; it loads and nothing reads it yet.
+//                                #(dbt) and #(ingest) are retired: <route>-retired fails
 //
 // It reads text only: no connection, no schema, no compile. Placement comes from Malloy's own
 // parser tokens, the rules from the Publisher checkout itself, so the scan and the server agree.

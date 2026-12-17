@@ -11,6 +11,7 @@
 import {
    autoGeneration,
    autoMode,
+   entryGeneration,
    generationPrefix,
    generationTable,
    type EchoedGeneration,
@@ -26,7 +27,7 @@ import { rowsOf, siteOf, tableHead } from "./extract_catalog";
 import { withDestinationSession } from "./materialization_build_session";
 
 /** What a standalone run's orders read of its environment and request. */
-export interface AutoOrdersContext {
+interface AutoOrdersContext {
    environment: Pick<
       BuildEnvironment,
       "getStorageDestination" | "getEnvironmentPath"
@@ -80,8 +81,7 @@ export async function autoExtractOrders(
       const newestTable = Object.values(prior)
          .filter((e) => e.extract?.address === p.address)
          .sort(
-            (a, b) =>
-               (b.extract?.generation ?? 0) - (a.extract?.generation ?? 0),
+            (a, b) => (entryGeneration(b) ?? 0) - (entryGeneration(a) ?? 0),
          )[0]?.physicalTableName;
       const { listed, tagged, head } = await withDestinationSession(
          site,

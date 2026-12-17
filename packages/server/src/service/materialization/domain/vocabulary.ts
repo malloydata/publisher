@@ -35,7 +35,8 @@ export type Tier = (typeof TIERS)[number];
 
 /**
  * Where a stored table lives: the source's own warehouse. An extract is not a
- * stored table, so a binding, a gate row or a serve verdict names this tier.
+ * stored table, so a binding or a gate row names this tier, as does a serve
+ * verdict of a stored source (an extract's verdict names `extract`).
  */
 export const STORED_TIERS = ["database"] as const satisfies readonly Tier[];
 export type StoredTier = (typeof STORED_TIERS)[number];

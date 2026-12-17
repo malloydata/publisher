@@ -9,6 +9,9 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { Package } from "../package";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
@@ -34,16 +37,21 @@ source: audit is lake.table('audit') extend {
 `,
 };
 
-// A connection of the environment's, not the package's own `duckdb`.
-const duckdb = new DuckDBConnection("lake", ":memory:");
+// A connection of the environment's, not the package's own `duckdb`, on a
+// database of its own: DuckDB connections share an instance per path, so
+// another spec's `:memory:` tables would collide with these.
+let duckdb: DuckDBConnection;
+let lakeDir: string;
 const malloyConfig = new MalloyConfig({ connections: {} });
-malloyConfig.wrapConnections(
-   () => new FixedConnectionMap(new Map([["lake", duckdb]]), "lake"),
-);
 const temp = writeTempPackage(FILES, { name: "shop" });
 const loaded: Package[] = [];
 
 beforeAll(async () => {
+   lakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "inferred-contract-"));
+   duckdb = new DuckDBConnection("lake", path.join(lakeDir, "lake.duckdb"));
+   malloyConfig.wrapConnections(
+      () => new FixedConnectionMap(new Map([["lake", duckdb]]), "lake"),
+   );
    await duckdb.runSQL(
       "CREATE TABLE orders AS SELECT 1::BIGINT AS id, 2.5::DECIMAL(18,2) AS amount, 1 AS cid, 'x' AS note",
    );
@@ -56,6 +64,7 @@ beforeAll(async () => {
 afterAll(async () => {
    for (const p of loaded) await p.releaseConnections();
    await duckdb.close();
+   fs.rmSync(lakeDir, { recursive: true, force: true });
    temp.cleanup();
 });
 

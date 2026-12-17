@@ -4,15 +4,11 @@
 import { leafKey } from "../materialization/domain/physical_table";
 import { contractWithoutPassedKeys } from "../materialization/domain/column_contract";
 import { isActiveRun, entryDestination } from "../materialization/domain/types";
-import { createHash } from "crypto";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../storage/DatabaseInterface";
-import {
-   isLegacyFailedEntry,
-   type ManifestEntry,
-} from "../materialization/domain/types";
+import { type ManifestEntry } from "../materialization/domain/types";
 import { readRunHistory } from "./run_history";
 
 /**
@@ -230,7 +226,6 @@ export function newestIncrementalEntries(
       );
       const recorded: string[] = [];
       for (const [address, entry] of Object.entries(m.manifest!.entries!)) {
-         if (isLegacyFailedEntry(entry)) continue;
          const table = recordedTable(entry);
          recorded.push(table);
          if (
@@ -294,7 +289,7 @@ export function runStoreBindingResolverFor(
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,
       );
-      const entries = storedServingEntries(runs, reader);
+      const entries = newestServingEntries(runs, reader);
       return runs.some((run) => isActiveRun(run.status))
          ? withoutPassedKeyChecks(entries)
          : entries;
@@ -318,124 +313,4 @@ function withoutPassedKeyChecks(
               },
       ]),
    );
-}
-
-/**
- * The entries `reader` serves from the store: {@link newestServingEntries},
- * less any that records a failed source. Legacy tolerance, removable with
- * `ManifestEntry.error`: manifests from 0.0.245-0.0.246 record failed sources
- * among their entries, naming a table that was never created. Every read of
- * the store for serving or reuse goes through this one.
- */
-export function storedServingEntries(
-   runs: Materialization[],
-   reader: ServingReader,
-   excludeId?: string,
-): Record<string, ManifestEntry> {
-   return Object.fromEntries(
-      Object.entries(newestServingEntries(runs, reader, excludeId)).filter(
-         ([, entry]) => !isLegacyFailedEntry(entry),
-      ),
-   );
-}
-
-/*
- * The names auto-run gave the tables it named before readable names
- * (domain/table_name.ts). Kept only to re-derive them exactly, so a run can
- * tell a table this package built under its old name from anything else, and
- * reclaim it once its readable replacement has committed
- * (Reclaimer.reclaimRenamedTables).
- */
-
-/**
- * The longest table segment a version-owned name may have: Postgres truncates
- * identifiers at 63 characters, and a build appends a 13-character staging
- * suffix to the name while it builds.
- */
-const VERSIONED_TABLE_SEGMENT_MAX = 50;
-
-/** Whose a `scope: version` table is: one version of one package. */
-export interface VersionTableOwner {
-   environmentName: string;
-   packageName: string;
-   version: string;
-}
-
-/**
- * The suffix that makes a self-assigned table one version's own, under
- * `scope: version`: `__v1_2_3_<8 hex>`. The digits are the version's release,
- * so a name says which version built it. The hex is a hash of the
- * environment, the package and the whole version:
- *
- *  - the package and environment, because tables live on connections that
- *    packages, and environments, can share: two packages at the same version
- *    with the same `persist name=` would otherwise build one table, and
- *    archiving one version would drop the table the other still serves;
- *  - the whole version, because a pre-release's or build's dots, dashes and
- *    plus signs cannot stand in an identifier, and the underscored form alone
- *    could name two versions (`1.0.0-rc.1` and `1.0.0-rc-1`).
- */
-export function versionTableSuffix(owner: VersionTableOwner): string {
-   const release = /^(\d+)\.(\d+)\.(\d+)/.exec(owner.version);
-   const base = release
-      ? `${release[1]}_${release[2]}_${release[3]}`
-      : owner.version.replace(/[^A-Za-z0-9]/g, "_");
-   const owned = JSON.stringify([
-      owner.environmentName,
-      owner.packageName,
-      owner.version,
-   ]);
-   return `__v${base}_${shortHash(owned)}`;
-}
-
-/** Whose an auto-run's shared tables are: one package of one environment. */
-export interface PackageTableOwner {
-   environmentName: string;
-   packageName: string;
-}
-
-/**
- * The suffix that makes an auto-run's self-assigned table name this package's
- * own, for an unversioned package or the shared tables of a `scope: package`
- * one: `__p<8 hex>`, a hash of the environment and the package.
- *
- * Tables live on connections and storage destinations that packages, and
- * environments, can share. Named after the source alone, two packages that
- * each persist a source called `orders` on one schema would build one table,
- * each overwriting the other's rows and serving whichever wrote last. An
- * explicit `name=` is not suffixed (the author chose it, and an outside reader
- * may rely on it); its table is checked for ownership before every build
- * instead (table_ownership.ts). A `scope: version` table takes
- * {@link versionTableSuffix}, which hashes the environment and package too.
- *
- * The hash keeps tables apart within one server. Two servers whose
- * environments and packages have the same names must not share a schema.
- */
-export function packageTableSuffix(owner: PackageTableOwner): string {
-   return `__p${shortHash(
-      JSON.stringify(["package", owner.environmentName, owner.packageName]),
-   )}`;
-}
-
-/**
- * A self-assigned name made one version's own: `base` with `suffix` on its
- * table segment (the part after the last dot), kept within
- * VERSIONED_TABLE_SEGMENT_MAX so a dialect that truncates long identifiers
- * never folds two versions' tables into one. A segment too long for the
- * suffix is cut and given 8 hex of its hash, so distinct names stay distinct.
- */
-export function versionedTableName(base: string, suffix: string): string {
-   const dot = base.lastIndexOf(".");
-   const prefix = base.slice(0, dot + 1);
-   const segment = base.slice(dot + 1);
-   if (segment.length + suffix.length <= VERSIONED_TABLE_SEGMENT_MAX) {
-      return `${prefix}${segment}${suffix}`;
-   }
-   const digest = shortHash(segment);
-   const room = VERSIONED_TABLE_SEGMENT_MAX - suffix.length - digest.length - 1;
-   return `${prefix}${segment.slice(0, Math.max(room, 1))}_${digest}${suffix}`;
-}
-
-function shortHash(text: string): string {
-   return createHash("sha256").update(text).digest("hex").substring(0, 8);
 }

@@ -10,6 +10,7 @@
  * for a database table judged against its source.
  */
 
+import { unfinalizedPostgresSQL } from "../../domain/collation";
 import {
    type Collation,
    PG_COLLATION_COLUMNS,
@@ -70,22 +71,9 @@ async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
 }
 
 /**
- * Malloy's Postgres query SQL with its final stage taken off: a compiled
- * query ends `SELECT row_to_json(finalStage) as row FROM <stage> AS
- * finalStage`, one JSON column with no collation, so the probe reads the
- * stage it wraps instead, whose `probe_value` keeps its column's collation.
- * SQL with no such stage is returned as it is.
- */
-export function unfinalizedPostgresSQL(sql: string): string {
-   return sql.replace(
-      /\bSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/,
-      "SELECT * FROM $1",
-   );
-}
-
-/**
  * A Postgres column's collation, read from the source's own SQL
- * (`pg_collation_for`, looked up by its OID): binary under a libc `C` or
+ * (`pg_collation_for`, looked up by its OID; `LIMIT 0` is safe as it reads only
+ * the argument's collation, never its value): binary under a libc `C` or
  * `POSIX`, deterministic under any other deterministic collation, the
  * database default included.
  */
@@ -95,7 +83,7 @@ async function postgresCollation(
 ): Promise<Collation> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return postgresJudged(row);
 }
@@ -107,7 +95,7 @@ async function postgresCollationIdentity(
 ): Promise<string | undefined> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return typeof row?.id === "string" ? row.id : undefined;
 }

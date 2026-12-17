@@ -126,9 +126,11 @@ describe("##(filters), deprecated", () => {
       expect(PUBLISHER_ROUTES.filters?.enforcement).toBe("warn");
       expect(deprecatedRouteCode("filters")).toBe("deprecated-filters");
       expect(deprecatedRouteCodes()).toEqual([
+         "dbt-retired",
          "deprecated-agent-hidden",
          "deprecated-filter",
          "deprecated-filters",
+         "ingest-retired",
          "preaggregate-retired",
          "text-retired",
       ]);
@@ -378,4 +380,162 @@ describe("a #(filter) the query path does not read", () => {
       ]);
       expect(out[0]?.rewrite).toContain("given:");
    });
+});
+
+describe("#(dbt) and #(ingest), retired for #(pipeline)", () => {
+   const cases = [
+      ["dbt", "dbt"],
+      ["ingest", "dlt"],
+   ] as const;
+
+   it.each(cases)(
+      "fails a note on #(%s) wherever it is written, with the #(pipeline) %s= rewrite",
+      async (route, tool) => {
+         expect(PUBLISHER_ROUTES[route]?.reserved).toBeUndefined();
+         expect(deprecatedRouteCode(route)).toBe(`${route}-retired`);
+         const rewrite = `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`;
+         const out = await findings(`##(${route}) on the model
+#(${route}) unique_id="model.shop.orders"
+${RAW} extend {
+  #(${route}) on a field
+  dimension: c is a
+  view: v is {
+    #(${route}) in a stage
+    group_by: a
+  }
+}
+`);
+         expect(out).toHaveLength(4);
+         for (const finding of out) {
+            expect(finding).toMatchObject({
+               code: `${route}-retired`,
+               severity: "error",
+               rewrite,
+            });
+            expect(finding.message).toMatch(
+               new RegExp(`\`##?\\(${route}\\)\` is retired$`),
+            );
+         }
+      },
+   );
+
+   it("loads a note on the reserved #(pipeline), unchecked", async () => {
+      expect(PUBLISHER_ROUTES.pipeline?.reserved).toBe(true);
+      expect(
+         await findings(`##(pipeline) anything ="
+#(pipeline) dbt="model.shop.orders"
+${RAW} extend {
+  #(pipeline) dlt="shop.orders"
+  dimension: c is a
+}
+`),
+      ).toEqual([]);
+   });
+});
+
+describe("a bare tag named for a route, in a view's or query's stage", () => {
+   it.each([
+      ["dbt", "dbt-retired"],
+      ["test", "test-invalid"],
+      ["doc", "doc-invalid"],
+      ["preaggregate", "rollup-invalid"],
+      ["materialize", "materialize-invalid"],
+   ])(
+      "fails # %s in a view's stage and a query's stage, as on a source",
+      async (word, code) => {
+         const out = await findings(`${RAW} extend {
+  view: v is {
+    # ${word} x
+    group_by: a
+  }
+}
+query: q is raw -> {
+  # ${word} x
+  group_by: b
+}
+`);
+         expect(out.map((f) => [f.code, f.severity])).toEqual([
+            [code, "error"],
+            [code, "error"],
+         ]);
+      },
+   );
+
+   it("leaves a renderer tag on a stage's output field alone", async () => {
+      expect(
+         await findings(`${RAW} extend {
+  view: v is {
+    # column { width=3 }
+    # bar_chart
+    group_by: a
+  }
+}
+`),
+      ).toEqual([]);
+   });
+});
+
+describe("#(dbt) and #(ingest) in another case", () => {
+   it.each([
+      ["#(DBT) x", "dbt", "dbt"],
+      ["#(Dbt) x", "dbt", "dbt"],
+      ["##(DBT) x", "dbt", "dbt"],
+      ["#(INGEST) x", "ingest", "dlt"],
+      ["#(Ingest) x", "ingest", "dlt"],
+   ])("fails %s as the retired route", async (note, route, tool) => {
+      const out = await findings(`${note}\n${RAW}\n`);
+      expect(out).toEqual([
+         expect.objectContaining({
+            code: `${route}-retired`,
+            severity: "error",
+         }),
+      ]);
+      expect(out[0]?.rewrite).toStartWith(`write \`#(pipeline) ${tool}=…\``);
+   });
+
+   it.each(["#(dbtt) x", "#(ingests) x"])(
+      "warns on the near miss %s, pointing at #(pipeline)",
+      async (note) => {
+         const out = await findings(`${note}\n${RAW}\n`);
+         expect(out).toEqual([
+            expect.objectContaining({
+               code: "annotation-near-miss",
+               severity: "warn",
+               rewrite: "write `#(pipeline)`",
+            }),
+         ]);
+      },
+   );
+});
+
+describe("text that only looks like #(dbt) or #(ingest)", () => {
+   it.each([
+      [
+         "a string literal",
+         `${RAW} extend {\n  dimension: c is '#(dbt) x #(ingest) y'\n}\n`,
+      ],
+      ["a line comment", `// #(dbt) x\n-- #(ingest) y\n${RAW}\n`],
+      ["a block comment", `/* #(dbt) x\n#(ingest) y */\n${RAW}\n`],
+      ["a #@ line opening with dbt", `#@ dbt foo\n${RAW}\n`],
+      [
+         "a bare tag whose word only starts with dbt",
+         `# dbt_model\n# ingested\n${RAW}\n`,
+      ],
+   ])("has no finding in %s", async (_, text) => {
+      expect(await findings(text)).toEqual([]);
+   });
+});
+
+describe("a #|( block note on a retired route", () => {
+   it.each(["dbt", "ingest"])(
+      "fails #|(%s) … |# as %s-retired",
+      async (route) => {
+         const out = await findings(
+            `#|(${route})\n  unique_id="model.shop.orders"\n|#\n${RAW}\n`,
+         );
+         expect(out.map((f) => [f.code, f.severity])).toEqual([
+            [`${route}-retired`, "error"],
+         ]);
+      },
+   );
 });

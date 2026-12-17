@@ -15,6 +15,11 @@
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { components } from "../api";
 import { indexPolicyOf } from "./index_note";
+import { parseSourceID } from "./source_identity";
+import type {
+   FreshnessFacts,
+   IndexFreshnessFact,
+} from "./materialization/domain/freshness_facts";
 
 type CompiledModel = components["schemas"]["CompiledModel"];
 type BuildPlan = components["schemas"]["BuildPlan"];
@@ -34,6 +39,30 @@ export interface ModelAnnotationFacts {
     * against the plan entries' names and package-relative `modelPath`s.
     */
    declarationOf(name: string): { name: string; url: string } | undefined;
+}
+
+/**
+ * A compile's {@link ModelAnnotationFacts}, from its source infos and its
+ * model definition: what `Model.annotationFacts` holds for a loaded model,
+ * and what a package compile reads off the worker's serialized models.
+ */
+export function modelAnnotationFactsOf(
+   infos: readonly Malloy.SourceInfo[],
+   modelDef: { contents?: Record<string, unknown> } | undefined,
+): ModelAnnotationFacts {
+   return {
+      indexed: indexedFieldsOf(infos),
+      declarationOf: (name) => {
+         const def = modelDef?.contents?.[name] as
+            | { sourceID?: string; location?: { url?: string } }
+            | undefined;
+         // `<declared name>@<declaring file URL>`, whatever name an import
+         // gives the source here.
+         const id = parseSourceID(def?.sourceID);
+         if (!id) return undefined;
+         return { name: id.name, url: def?.location?.url ?? id.url };
+      },
+   };
 }
 
 /** Each source's `#(index)` dimensions, by source name. */
@@ -212,6 +241,81 @@ function indexedDimensionsOf(
             (field.annotations ?? []).map((a) => a.value),
          );
          if (indexPolicy) out.push({ name, kind: "dimension", indexPolicy });
+      }
+   }
+   return out;
+}
+
+/**
+ * Every `#(index)` dimension the package's models declare, once each (a
+ * source a model imports is reported by the file that declares it), with
+ * whether its source has a stored table: a plan entry of its own, or the
+ * table of the stored base an extension is served from. A dimension
+ * reached through a join is reported on the source that declares it.
+ * Read by the freshness checks (materialization/plan/freshness_checks.ts).
+ */
+export function indexFreshnessFactsOf(
+   models: Iterable<[string, { annotationFacts(): ModelAnnotationFacts }]>,
+   plan: BuildPlan | null | undefined,
+   facts: Pick<FreshnessFacts, "extensions"> | undefined,
+): IndexFreshnessFact[] {
+   const list = [...models];
+   const modelPaths = list.map(([modelPath]) => modelPath);
+   const entries = Object.values(plan?.sources ?? {});
+   // Where a declaration may be: a model, or a file the planner recorded a
+   // planned source or an extension in (one under a dot directory, which no
+   // model list holds, is reached by import).
+   const declaringPaths = [
+      ...modelPaths,
+      ...entries.map((e) => e.modelPath),
+      ...(facts?.extensions ?? []).map((x) => x.model),
+   ];
+   const out: IndexFreshnessFact[] = [];
+   const seen = new Set<string>();
+   for (const [modelPath, model] of list) {
+      let annotation: ModelAnnotationFacts;
+      try {
+         annotation = model.annotationFacts();
+      } catch {
+         continue;
+      }
+      for (const [local, fields] of annotation.indexed) {
+         const declaration = annotation.declarationOf(local);
+         const name = declaration?.name ?? local;
+         const declared =
+            declaringPath(declaration?.url, declaringPaths) ?? modelPath;
+         for (const field of fields) {
+            if (field.name.includes(".")) continue;
+            const key = `${declared}\u0000${name}\u0000${field.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const policy = field.indexPolicy ?? {};
+            const stored =
+               entries.some(
+                  (e) =>
+                     e.name === name &&
+                     e.modelPath === declared &&
+                     materializationOf(name, [e]) !== undefined,
+               ) ||
+               (facts?.extensions ?? []).some(
+                  (x) => x.name === name && (x.model ?? declared) === declared,
+               );
+            out.push({
+               model: declared,
+               source: name,
+               field: field.name,
+               stored,
+               ...(policy.refresh !== undefined
+                  ? { refresh: policy.refresh }
+                  : {}),
+               ...(policy.freshness?.window !== undefined
+                  ? { window: policy.freshness.window }
+                  : {}),
+               ...(policy.freshness?.fallback !== undefined
+                  ? { fallback: policy.freshness.fallback }
+                  : {}),
+            });
+         }
       }
    }
    return out;

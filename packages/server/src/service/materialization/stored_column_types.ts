@@ -26,6 +26,7 @@
  * Pure: the build and the served copy apply what it decides.
  */
 
+import { activeName } from "../governance/ir/fields";
 import { exploreOf } from "../governance/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
@@ -1149,7 +1150,7 @@ function fitStoredType(
          const parts: string[] = [];
          for (const f of t.fields) {
             const match = liveFields.find(
-               (l) => (l.as ?? l.name) === f.name && !matched.has(l),
+               (l) => activeName(l) === f.name && !matched.has(l),
             );
             if (match) matched.add(match);
             const inner =
@@ -1329,4 +1330,27 @@ export function canonicalStoredSchema<C extends { name: string }>(
    return schema.map((c) =>
       renamed.has(c.name) ? { ...c, name: renamed.get(c.name)! } : c,
    );
+}
+
+/**
+ * A table's columns from the warehouse types its build captured, spelled as
+ * a capture spells them (`spelledNativeType`): for a table whose build could
+ * not read its columns back (Postgres's schema reader refuses a name with no
+ * schema, which is how a build names its tables). Undefined with none to
+ * read.
+ */
+export function capturedOfNative(
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] | undefined {
+   if (!nativeSchema?.length || !dialect) return undefined;
+   try {
+      return nativeSchema.flatMap((c) => {
+         const type = spelledNativeType(c.type, dialect);
+         return type ? [{ name: c.name, type }] : [];
+      });
+   } catch {
+      // A dialect Malloy does not know: no spelling to read them with.
+      return undefined;
+   }
 }

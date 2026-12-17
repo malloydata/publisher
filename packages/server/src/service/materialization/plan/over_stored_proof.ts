@@ -133,6 +133,46 @@ export function overStoredProven(
 }
 
 /**
+ * For each of `buildSources`, whether `source`'s build SQL reads its table:
+ * rendered with that build source's table alone in the manifest, under its
+ * address and the key the compiler files it by (as {@link overStoredProven}
+ * keys it), the SQL names the table. A build source no field of the build
+ * reads (a join the query prunes) leaves the SQL as it renders with nothing
+ * built, and appears nowhere in it. One whose table the render does not
+ * select, while the live SQL still holds its own build SQL, is read under a
+ * key the manifest missed: it counts as read, so the proof sees it and
+ * refuses the rollup rather than build it reading that base live. Undefined
+ * when a render throws.
+ */
+export function storedTablesRead(
+   source: PersistSource,
+   buildSources: readonly PersistSource[],
+): boolean[] | undefined {
+   try {
+      const empty = new Manifest().buildManifest;
+      const live = buildSQLOf(source, empty);
+      return buildSources.map((buildSource, k) => {
+         const table = `${PROOF_TABLE}_${k}`;
+         const manifest = new Manifest();
+         manifest.update(
+            computeSourceEntityId(buildSource, {
+               [buildSource.connectionName]: "proof",
+            }),
+            { tableName: table },
+         );
+         manifest.update(compilerBuildId(buildSource), { tableName: table });
+         const sql = buildSQLOf(source, manifest.buildManifest);
+         if (sql === live) {
+            return live.includes(buildSQLOf(buildSource, empty).trim());
+         }
+         return readsTable(sql, table);
+      });
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Whether two sources output the same columns, by name, type and numeric
  * subtype, in order: an integer column where the plan has a float is drift.
  */
