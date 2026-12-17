@@ -16,7 +16,7 @@
 
 import fs from "fs";
 import path from "path";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { PackageNotFoundError, PackageVersionError } from "../errors";
 import {
    bootDomainServer,
@@ -225,6 +225,60 @@ describe("a compile naming a package in another case", () => {
          `${packageKeyOf("Sales")}=Sales`,
       ]);
       expect(dev.packageNode("Sales")?.life).toBe("live");
+   });
+
+   // compileSource's own check: the name is refused before any load starts,
+   // so the commit guard below is never what answers a compile.
+   it("refuses the name before it starts a load", async () => {
+      server = await bootSales();
+      const dev = await server.environment("dev");
+      const loads = spyOn(
+         dev as unknown as { _loadOrGetPackageLocked: () => unknown },
+         "_loadOrGetPackageLocked",
+      );
+      const error = await refusal(
+         new CompileController(server.store).compile(
+            "dev",
+            "SALES",
+            "model.malloy",
+            text,
+         ),
+      );
+      expect(error).toBeInstanceOf(PackageNotFoundError);
+      expect(loads).not.toHaveBeenCalled();
+      loads.mockRestore();
+   });
+
+   // The commit guard: a load reached by a path that skipped every name
+   // check still cannot serve over another spelling's copy.
+   it("refuses to serve a loaded copy over another spelling's", async () => {
+      server = await bootSales();
+      const dev = await server.environment("dev");
+      const before = dev.peekPackage("Sales");
+      // On a case-sensitive disk, give the other spelling a folder of its
+      // own, so its load reaches the commit there too.
+      const other = path.join(dev.getEnvironmentPath(), "SALES");
+      if (!fs.existsSync(other)) {
+         fs.cpSync(path.join(dev.getEnvironmentPath(), "Sales"), other, {
+            recursive: true,
+            dereference: true,
+         });
+      }
+      const internal = dev as unknown as {
+         withPackageLock<T>(name: string, fn: () => Promise<T>): Promise<T>;
+         _loadOrGetPackageLocked(name: string): Promise<unknown>;
+      };
+      const error = await refusal(
+         internal.withPackageLock("SALES", () =>
+            internal._loadOrGetPackageLocked("SALES"),
+         ),
+      );
+      expect(error).toBeInstanceOf(PackageNotFoundError);
+      expect((error as Error).message).toContain("named Sales");
+      expect(dev.peekPackage("Sales")).toBe(before);
+      expect(await servedCopies(server)).toEqual([
+         `${packageKeyOf("Sales")}=Sales`,
+      ]);
    });
 
    it("answers 404 over MCP's compile_model, and loads no second copy", async () => {
