@@ -225,7 +225,7 @@ export class TableClaims {
 
    /**
     * Record, on run `id`, that it rebuilt `physicalTableName` in full
-    * (RESEEDED_TABLES_KEY, materialization_scope.ts), just before the
+    * (RESEEDED_TABLES_KEY, domain/serving_line.ts), just before the
     * rebuild's swap writes the served name. Not under the package's table
     * lock: it is written from inside a build, which may hold an owned-name
     * lock, and that lock comes after the table lock (run/README.md). While a
