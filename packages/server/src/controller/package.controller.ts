@@ -297,6 +297,7 @@ export class PackageController {
       // carries them too. Classification only on this single-package read: a
       // listing and the `/status` poll never walk fields.
       const inline = isPackageInlineFieldsEnabled();
+      if (inline) recordDeprecatedUsage("package_inline_fields");
       const embeddingIndex = inline
          ? await this.embeddingIndexStatus(
               environmentName,

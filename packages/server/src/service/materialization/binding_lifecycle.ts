@@ -1463,6 +1463,34 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
+   /**
+    * Count the deprecated fields a host still sends on the database entries
+    * it binds, per bind (deprecations/registry.ts): an ignored
+    * `freshnessWindowSeconds` or `freshnessFallback`
+    * (`entry_freshness_fields`, deprecation:entry-freshness-fields), and
+    * `origin: preaggregate` (`entry_origin_preaggregate`,
+    * deprecation:preaggregate-origin). Read before the bind stamps each
+    * table's declared freshness over the entry.
+    */
+   private noteDeprecatedDatabaseFields(entries: FreshnessManifest): void {
+      for (const entry of Object.values(entries)) {
+         const sent = entry as {
+            freshnessWindowSeconds?: unknown;
+            freshnessFallback?: unknown;
+            origin?: unknown;
+         };
+         if (
+            sent.freshnessWindowSeconds !== undefined ||
+            sent.freshnessFallback !== undefined
+         ) {
+            noteDeprecated("entry_freshness_fields");
+         }
+         if (sent.origin === "preaggregate") {
+            noteDeprecated("entry_origin_preaggregate");
+         }
+      }
+   }
+
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
@@ -2185,6 +2213,7 @@ export class BindingLifecycle implements BoundTables {
 
    /** The database entries the bind admits, logging and counting the rest. */
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
+      this.noteDeprecatedDatabaseFields(entries);
       const eligibility = this.plan.databaseSourceEligibility;
       const admitted = this.admissionOf(entries);
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();

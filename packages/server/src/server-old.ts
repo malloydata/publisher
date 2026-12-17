@@ -16,6 +16,7 @@
  *   the `environments`-keyed payload.
  */
 
+import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
 import {
    loadLabelOf,
    withRequestLoadDeadline,
@@ -109,6 +110,11 @@ export function registerLegacyRoutes(
       materializationController,
       querySlots,
    } = controllers;
+   // Every request under /projects counts (deprecation:projects-routes).
+   app.use(`${LEGACY_API_PREFIX}/projects`, (_req, _res, next) => {
+      recordDeprecatedUsage("projects_routes");
+      next();
+   });
    // ── projects (== environments) ──────────────────────────────────────────
    app.get(
       `${LEGACY_API_PREFIX}/projects`,

@@ -6,6 +6,7 @@
  * import-free), shared so the modern and legacy route sets cannot drift.
  */
 
+import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
 import {
@@ -150,7 +151,11 @@ export function assertNoDropTables(
             `dropTables=false).`,
       );
    }
-   if (!parsed.value) return;
+   if (!parsed.value) {
+      // `dropTables=false`, accepted and ignored (deprecation:drop-tables-false).
+      if (raw !== undefined) recordDeprecatedUsage("drop_tables_false");
+      return;
+   }
    throw new BadRequestError(
       "dropTables=true is no longer supported: deleting a materialization " +
          "is record-only and never drops a table. Delete without dropTables, " +
