@@ -150,7 +150,6 @@ describe("P5-10: a cancelled run stops its read", () => {
             return { rows: [] };
          },
       } as unknown as Connection;
-      const dropped: unknown[] = [];
       const run = new AbortController();
       run.abort();
       const request = {
@@ -170,13 +169,7 @@ describe("P5-10: a cancelled run stops its read", () => {
          upstreamReuse: {},
          signal: run.signal,
          incrementalRefresh: {
-            context: {
-               ledger: {
-                  deleteIncrementalLedgerEntry: async (...args: unknown[]) => {
-                     dropped.push(args);
-                  },
-               },
-            },
+            context: {},
             lineage: { physicalTableName: "by_station" },
          },
       } as unknown as DatabaseBuildRequest;
@@ -187,7 +180,6 @@ describe("P5-10: a cancelled run stops its read", () => {
             }
          ).buildInFull(request),
       ).rejects.toBeInstanceOf(BuildCancelledError);
-      expect(dropped).toEqual([]);
       expect(statements).toEqual([]);
    });
    it("stops before the swap when the run is aborted while its contract is read, leaving the served table alone", async () => {
@@ -261,7 +253,6 @@ describe("P5-10: a cancelled run stops its read", () => {
          await duckdb.runSQL("CREATE TABLE by_day AS SELECT 'old' AS v");
          const statements: string[] = [];
          const run = new AbortController();
-         const upserted: unknown[] = [];
          const lineage = {
             physicalTableName: "by_day",
             connectionName: "duckdb",
@@ -298,12 +289,6 @@ describe("P5-10: a cancelled run stops its read", () => {
             reseed: false,
             now: new Date("2024-07-01T00:00:00Z"),
             declarations: {},
-            ledger: {
-               upsertIncrementalLedgerEntry: async (e: unknown) => {
-                  upserted.push(e);
-                  return e;
-               },
-            },
          } as unknown as IncrementalRunContext;
          await expect(
             applyIncrementalStep({
@@ -332,7 +317,6 @@ describe("P5-10: a cancelled run stops its read", () => {
          expect((await duckdb.runSQL("SELECT v FROM by_day")).rows).toEqual([
             { v: "old" },
          ]);
-         expect(upserted).toEqual([]);
       } finally {
          await duckdb.close();
       }
@@ -340,7 +324,6 @@ describe("P5-10: a cancelled run stops its read", () => {
    it("stops a Snowflake delta, whose script takes no signal, when the run is aborted before the script", async () => {
       const statements: string[] = [];
       const run = new AbortController();
-      const upserted: unknown[] = [];
       const lineage = {
          physicalTableName: "analytics.by_day",
          connectionName: "sf",
@@ -358,12 +341,6 @@ describe("P5-10: a cancelled run stops its read", () => {
          reseed: false,
          now: new Date("2024-07-01T00:00:00Z"),
          declarations: {},
-         ledger: {
-            upsertIncrementalLedgerEntry: async (e: unknown) => {
-               upserted.push(e);
-               return e;
-            },
-         },
       } as unknown as IncrementalRunContext;
       let target:
          | Parameters<typeof applyIncrementalStep>[0]["target"]
@@ -430,6 +407,5 @@ describe("P5-10: a cancelled run stops its read", () => {
       // commit is what stopped the script.
       expect(target?.abortSignal).toBeUndefined();
       expect(statements).toEqual(["SELECT 1 AS null_key WHERE false"]);
-      expect(upserted).toEqual([]);
    });
 });

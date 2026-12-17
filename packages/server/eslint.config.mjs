@@ -923,6 +923,53 @@ const HAND_BUILT_FILE_URL = [
    },
 ];
 
+// ---------------------------------------------------------------------------
+// Deprecations go through the register (src/deprecations): a deprecated
+// response is marked with markDeprecated / deprecatedResponse /
+// setDeprecationHeaders, and a deprecation warning is logged with
+// noteDeprecated, whose text and code the register holds. So no hand-set
+// `Deprecation` header, and no warning or info line whose literal text
+// announces a deprecation. src/deprecations/registry.spec.ts holds the third rule: a
+// comment that promises a removal names its entry (`deprecation:<id>`).
+// ---------------------------------------------------------------------------
+const DEPRECATION_THROUGH_REGISTER_MESSAGE =
+   "Signal a deprecation through the register (src/deprecations/notes.ts): markDeprecated, deprecatedResponse or setDeprecationHeaders for a response, noteDeprecated for a warning; add the entry to src/deprecations/registry.ts.";
+// A warning or info line on the logger (`logger`, `log`, `this.logger`,
+// `this.log`) or the console.
+const LOG_CALL =
+   "CallExpression[callee.property.name=/^(warn|info)$/]:matches([callee.object.name=/^(logger|log|console)$/], [callee.object.property.name=/^(logger|log)$/])";
+// Text that announces a deprecation: "x is deprecated", "deprecated: …",
+// "Deprecated in 0.26.0, …", "uses deprecated", or "will be removed" beside
+// deprecat- wording. Not "not deprecated", a refusal that says a form "was
+// deprecated", nor a bare "the staging file will be removed".
+const ANNOUNCES_DEPRECATION =
+   "/\\b(is|are) deprecated\\b|\\bdeprecated:|\\bdeprecated in \\d|\\buses deprecated\\b|deprecat.*will be removed|will be removed.*deprecat/i";
+// A response's header name: setHeader/header on anything, set/append on a
+// response (`res`, `response`, `reply`), so a Map's set is not a header.
+const HEADER_CALL =
+   "CallExpression:matches([callee.property.name=/^(setHeader|header)$/], [callee.object.name=/^(res|response|reply)$/][callee.property.name=/^(set|append)$/])";
+// Only literal text is read: a message or header name held in a variable
+// (`logger.warn(text)`) is out of this rule's reach, and that is accepted.
+const DEPRECATION_THROUGH_REGISTER = [
+   {
+      selector: `${HEADER_CALL}[arguments.0.value=/^deprecation$/i]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      // res.set({ Deprecation: "true" }): headers set as an object.
+      selector: `${HEADER_CALL} > ObjectExpression.arguments:first-child > Property:matches([key.name=/^deprecation$/i], [key.value=/^deprecation$/i])`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      selector: `${LOG_CALL}[arguments.0.value=${ANNOUNCES_DEPRECATION}]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+   {
+      selector: `${LOG_CALL} > TemplateLiteral.arguments:first-child > TemplateElement[value.raw=${ANNOUNCES_DEPRECATION}]`,
+      message: DEPRECATION_THROUGH_REGISTER_MESSAGE,
+   },
+];
+
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -1120,7 +1167,9 @@ export default [
       // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
-      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL), and a
+      // deprecation signalled outside the register
+      // (DEPRECATION_THROUGH_REGISTER).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
@@ -1132,6 +1181,7 @@ export default [
             "error",
             ...UNBOUNDED_RUN_SQL,
             ...HAND_BUILT_FILE_URL,
+            ...DEPRECATION_THROUGH_REGISTER,
          ],
       },
    },
