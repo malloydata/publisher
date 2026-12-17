@@ -232,6 +232,6 @@ that takes every version's lock first, and a version reclaim that no longer hold
 
 **Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version; a package's tables stay in `TableClaims` until v1's storage replaces it), each lock a field on its object, ranked by depth; one acquisition module
 (`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
-and one create/delete protocol; an environment delete that reclaims its tables and fails closed; and the per-version
+and one create/delete protocol; environment and package deletes that reclaim their tables and fail closed (a direct versioned package DELETE becomes synchronous with the warehouse); and the per-version
 state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
 [the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.
