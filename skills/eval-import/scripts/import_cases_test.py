@@ -431,6 +431,76 @@ class StampingKeepsWhatItCannotRead(unittest.TestCase):
             self.assertEqual(json.loads(lines[3])["qid"], "q4")
 
 
+class AnAmendmentKeepsTheQid(unittest.TestCase):
+    """An author's amended question is a revision of the same case."""
+
+    OLD = "How many orders shipped late?"
+    NEW = "How many orders shipped late in 2024?"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.set = pathlib.Path(self.tmp.name)
+        self.path = self.set / "cases.jsonl"
+        sealed = case(question=self.OLD, questionSha=ic.sha256_text(self.OLD),
+                      golden={"kind": "scalar", "value": {"n": 3}, "status": "verified",
+                              "verifiedBy": "truth_package"})
+        other = case(qid="q2", question="Which carrier is slowest?")
+        self.path.write_text(json.dumps(sealed) + "\n" + json.dumps(other) + "\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reword(self):
+        lines = self.path.read_text().splitlines()
+        c = json.loads(lines[0])
+        c["question"] = self.NEW
+        lines[0] = json.dumps(c)
+        self.path.write_text("\n".join(lines) + "\n")
+
+    def received(self, text):
+        d = self.set / "as-received"
+        d.mkdir(exist_ok=True)
+        (d / "amended-2026-12-17.txt").write_text(f"Please change q1 to: {text}\n")
+
+    def test_an_amendment_bumps_the_revision_records_the_old_seal_and_demotes_the_golden(self):
+        self.reword()
+        self.received(self.NEW)
+        said = ic.amend_case(self.set, self.path, "q1")
+        self.assertIn("revision 2", said)
+        cases, _ = ic.read_cases(self.path)
+        c = next(x for x in cases if x["qid"] == "q1")
+        self.assertEqual(c["question"], self.NEW)
+        self.assertEqual(c["caseRevision"], 2)
+        self.assertEqual(c["amendment"], {"fromQuestionSha": ic.sha256_text(self.OLD), "fromRevision": 1,
+                                          "source": "as-received/amended-2026-12-17.txt"})
+        self.assertTrue(ic.stamp_matches(c["questionSha"], self.NEW))
+        self.assertEqual(c["golden"]["status"], "provisional")
+        self.assertEqual([f for f in ic.check_case(c, "cases.jsonl:1")[0] if "questionSha" in f], [])
+        self.assertEqual(json.loads(self.path.read_text().splitlines()[1])["qid"], "q2")
+
+    def test_wording_nobody_sent_is_refused_and_nothing_is_written(self):
+        self.reword()
+        self.received("some other text entirely")
+        before = self.path.read_text()
+        with self.assertRaisesRegex(ValueError, "not in any file under as-received/"):
+            ic.amend_case(self.set, self.path, "q1")
+        self.assertEqual(self.path.read_text(), before)
+
+    def test_an_unchanged_question_is_not_an_amendment(self):
+        self.received(self.OLD)
+        with self.assertRaisesRegex(ValueError, "still matches its seal"):
+            ic.amend_case(self.set, self.path, "q1")
+
+    def test_a_plain_restamp_still_leaves_the_old_seal_and_reports_the_edit(self):
+        self.reword()
+        cases, _ = ic.read_cases(self.path)
+        self.assertEqual(ic.stamp_cases(self.path, cases), 1)  # q2 only
+        c = next(x for x in cases if x["qid"] == "q1")
+        self.assertEqual(c["questionSha"], ic.sha256_text(self.OLD))
+        [f] = [f for f in ic.check_case(c, "cases.jsonl:1")[0] if "questionSha" in f]
+        self.assertIn("--amend", f)
+
+
 class TheSummarySums(unittest.TestCase):
     def _case(self, golden):
         return {"qid": "q", "question": "how many", "split": "dev",

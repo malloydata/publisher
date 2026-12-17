@@ -40,6 +40,10 @@ nobody without the original can check it. Do not redact silently.
 
 ## Step 2: classify each item by what arrived WITH the question
 
+You write `cases.jsonl` and `set.json` yourself, by reading the file as it
+arrived. No script converts a shape: telling a number from a criterion is
+judgement. `scripts/import_cases.py` (step 7) checks what you wrote and seals it.
+
 | what arrived | write | scorable on day one |
 |---|---|---|
 | the question only | a case with **no `golden`** | no. A run does not answer it until it has a golden (it is counted as not scorable); derive one (below) |
@@ -179,6 +183,15 @@ data does not hold, or says something false). Then `R repair --question` rewords
 it (the eval-loop skill's `reference/repair-agent.md`): same `qid`, new seal,
 the old one recorded, and the question set aside in any comparison with a run on
 the old wording. A question that reads two ways is never reworded.
+
+**When the author sends new wording, it is the same question, revised.** Keep
+the qid. Copy their amended request into `as-received/` as it arrived, put
+their new text in the case's `question`, and run
+`scripts/import_cases.py --set evals/<set> --amend <qid>`. It refuses wording
+that no as-received file holds, bumps `caseRevision`, records the old seal
+under `amendment`, re-seals, and puts a golden that holds a value back to
+`provisional`, because it answered the old wording. Never give an amended
+question a new qid: its history splits in two.
 
 ## Step 6: freeze the split
 
