@@ -1167,6 +1167,7 @@ class ParseRunInputTests(unittest.TestCase):
             {"secrets": []},
             {"streams": [stream_input(), stream_input()]},
             {"streams": [stream_input(columns=(("id", "integer"),))]},
+            {"streams": [stream_input(columns=())]},
         ]
         for over in bad:
             with self.assertRaises(Refusal, msg=repr(over)):

@@ -831,6 +831,8 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
         if any(known.name == name for known in streams):
             raise Refusal(f"RunInput.streams names {name} twice")
         columns = {_field(c, "name", str): _field(c, "type", str) for c in _field(entry, "type", list) if isinstance(c, dict)}
+        if not columns:  # an empty `columns` is the untyped mode `check` and `run` use, which would stage every field the host did not declare
+            raise Refusal("a stream's type declares no field")
         if any(kind not in TYPE_HINTS for kind in columns.values()):
             raise Refusal("a stream's type has a column type this child does not know")
         streams.append(ChildStream(name, columns, cursor_type, entry.get("boundary"), None))

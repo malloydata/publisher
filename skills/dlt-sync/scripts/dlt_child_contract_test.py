@@ -344,7 +344,7 @@ def is_type(value, kind):
 
 
 def violations(schema, value, path="$"):
-    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, if/then, const, enum, type, pattern, minimum, required, properties, items."""
+    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, if/then, const, enum, type, pattern, minimum, minItems, required, properties, items."""
     if "$ref" in schema:
         return violations(schemas()[schema["$ref"].rsplit("/", 1)[1]], value, path)
     if "oneOf" in schema:
@@ -368,6 +368,8 @@ def violations(schema, value, path="$"):
         for name, sub in schema.get("properties", {}).items():
             if name in value:
                 found += violations(sub, value[name], f"{path}.{name}")
+    if isinstance(value, list) and len(value) < schema.get("minItems", 0):
+        found.append(f"{path}: has fewer than {schema['minItems']} items")
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             found += violations(schema["items"], item, f"{path}[{index}]")
