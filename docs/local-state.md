@@ -178,6 +178,15 @@ goes aside, and removes it once its rows' delete commits or the folder is back; 
 intent left by the rows, and the sweep keeps it and its entry until then. From the move aside to the
 rows' delete, a further version's publish cannot place a folder in a fresh `<pkg>/`.
 
+Recovery destroys only what is provably uncommitted. Before settling anything an interrupted write left
+aside, the boot decides whether each leftover can be settled safely. When one cannot, it keeps every
+byte, logs `recovery_unsettled` at error level, prints `PUBLISHER_INIT_FAILED` naming each path, why,
+and the recovery step, and exits with code 1 without settling anything. A package delete's intent is
+refused when its rows remain but `<pkg>/` was made again while its folder was aside (keep the copy to
+serve, move the other out, remove the intent), and when its rows are gone but the store opened with no
+`.wal`, so the rows may be what the store lost (remove the folder and intent if the delete was meant;
+otherwise restore with the `.wal`, or move the folder out and publish it again).
+
 On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
 remove in place, after the rows, that earlier releases did. That keeps these crash windows open:
 a crash or a failed remove there can still leave a folder no row names, and the next boot is then

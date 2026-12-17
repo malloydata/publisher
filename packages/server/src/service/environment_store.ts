@@ -5,8 +5,11 @@ import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import {
    configuredOnThisBoot,
    findRowlessPackageFolders,
+   RecoveryUnsettledError,
+   rowsAreAuthoritative,
    StoreRowsMissingError,
    storeRowsMissingRefusal,
+   type UnsettledLeftover,
 } from "./store_rows_missing";
 import type { VersionContractStore } from "../storage/DatabaseInterface";
 import {
@@ -755,6 +758,12 @@ export class EnvironmentStore
     */
    public storeRowsMissing: StoreRowsMissingError | undefined;
    /**
+    * An interrupted write left something the boot cannot settle safely
+    * (#2345), when that is why initialization failed. The composition root
+    * (main_server.ts) exits on it, closing the store first.
+    */
+   public recoveryUnsettled: RecoveryUnsettledError | undefined;
+   /**
     * The boot's check for lost rows could not read the store: the crash
     * cleanup of folders no row names is skipped for this process.
     */
@@ -1481,16 +1490,6 @@ export class EnvironmentStore
             );
          }
 
-         // A package delete the process stopped part way: its folder went
-         // aside, and its rows say whether it comes back (#2345).
-         await Environment.settlePackageDeletes(
-            dbEnvironment.path,
-            new Set(
-               (await repository.listPackages(dbEnvironment.id)).map(
-                  (row) => row.name,
-               ),
-            ),
-         );
          const environmentInstance = await Environment.create(
             dbEnvironment.name,
             dbEnvironment.path,
@@ -1689,6 +1688,10 @@ export class EnvironmentStore
                   operatorRows.map((row) => row.name),
                ),
             );
+            // What interrupted writes left aside, once the check passed:
+            // refused before anything is settled when any of it cannot be
+            // settled safely.
+            await this.settleInterruptedWrites(existingEnvironments);
          }
 
          if (operatorRows.length > 0) {
@@ -1752,6 +1755,9 @@ export class EnvironmentStore
          if (error instanceof StoreRowsMissingError) {
             this.storeRowsMissing = error;
          }
+         if (error instanceof RecoveryUnsettledError) {
+            this.recoveryUnsettled = error;
+         }
          // A store the migration runner refused is an operator's outcome with a
          // coded reason, not a crash: logged once, without a stack trace.
          const code = (error as { code?: unknown } | null)?.code;
@@ -1765,6 +1771,11 @@ export class EnvironmentStore
                code: error.code,
                previousClose: error.previousClose,
                packages: error.packages,
+            });
+         } else if (error instanceof RecoveryUnsettledError) {
+            logger.error(error.message, {
+               code: error.code,
+               paths: error.leftovers.map((l) => l.path),
             });
          } else if (
             typeof code === "string" &&
@@ -2000,6 +2011,103 @@ export class EnvironmentStore
          );
       }
       if (refusal) throw refusal;
+   }
+
+   /**
+    * Settle what interrupted writes left aside (#2345), after the check for
+    * lost rows: first decide, for every leftover, whether it can be settled
+    * without risking committed data, and refuse the boot with
+    * {@link RecoveryUnsettledError}, settling nothing, when any cannot; then
+    * settle them all. Nothing is settled on a boot whose check could not
+    * read the store, which keeps every folder.
+    *
+    * A package delete's intent: while its package has rows the delete did
+    * not commit, and its folder goes back, unless `<pkg>/` was made again
+    * meanwhile, when the two cannot be told apart (refused). Once its rows
+    * are gone its folder goes, but only when the rows are authoritative
+    * (rowsAreAuthoritative); otherwise the rows may be what the store lost
+    * (refused).
+    */
+   private async settleInterruptedWrites(
+      existingEnvironments: DbEnvironment[],
+   ): Promise<void> {
+      if (this.rowCheckFailed) return;
+      const authoritative =
+         !this.storageManager.catalogIsEmbedded() ||
+         rowsAreAuthoritative(this.storageManager.previousCloseState());
+      const repository = this.storageManager.getRepository();
+      const data = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
+      // Each environment folder, with its packages' rows: an environment
+      // with no row has none.
+      const environments = new Map<string, Set<string>>();
+      for (const row of existingEnvironments) {
+         environments.set(
+            path.resolve(row.path),
+            new Set((await repository.listPackages(row.id)).map((p) => p.name)),
+         );
+      }
+      for (const entry of await fs.promises
+         .readdir(data, { withFileTypes: true })
+         .catch(() => [] as fs.Dirent[])) {
+         if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+         const environmentPath = path.join(data, entry.name);
+         if (!environments.has(environmentPath)) {
+            environments.set(environmentPath, new Set());
+         }
+      }
+
+      const unsettled: UnsettledLeftover[] = [];
+      const relative = (p: string) => path.relative(this.serverRootPath, p);
+      for (const [environmentPath, packages] of environments) {
+         for (const [
+            packageName,
+            retiredEntry,
+         ] of await Environment.readPackageDeletes(environmentPath).catch(
+            () => new Map<string, string>(),
+         )) {
+            const intent = path.join(
+               environmentPath,
+               ".staging",
+               ".deleting",
+               packageName,
+            );
+            const retired = path.join(
+               environmentPath,
+               ".retired",
+               retiredEntry,
+            );
+            if (!retiredEntry || !(await pathPresent(retired))) continue;
+            const canonical = path.join(environmentPath, packageName);
+            if (packages.has(packageName)) {
+               if (await pathPresent(canonical)) {
+                  unsettled.push({
+                     path: relative(retired),
+                     reason: `the folder of package '${packageName}', set aside by a delete that did not commit (its rows remain), while ${relative(canonical)} was made again meanwhile`,
+                     recovery: `Keep the copy to serve at ${relative(canonical)}, move the other out of ${PUBLISHER_DATA_DIR}/, remove ${relative(intent)}, and start again.`,
+                  });
+               }
+            } else if (!authoritative) {
+               unsettled.push({
+                  path: relative(retired),
+                  reason: `the folder of package '${packageName}', set aside by a delete; its rows are gone, but publisher.db opened with no write-ahead log, so they may be rows it lost rather than the delete's commit`,
+                  recovery: `If the delete was meant, remove ${relative(retired)} and ${relative(intent)}. If not, restore publisher.db with its publisher.db.wal from the same backup; or move ${relative(retired)} out of ${PUBLISHER_DATA_DIR}/, remove ${relative(intent)}, start, and publish the package again from the moved copy. Then start again.`,
+               });
+            }
+         }
+      }
+      if (unsettled.length > 0) throw new RecoveryUnsettledError(unsettled);
+
+      for (const [environmentPath, packages] of environments) {
+         await Environment.settlePackageDeletes(
+            environmentPath,
+            packages,
+         ).catch((error: unknown) =>
+            logger.error("Could not settle an environment's package deletes", {
+               environmentPath,
+               code: errorCodeOf(error),
+            }),
+         );
+      }
    }
 
    /**
@@ -4136,4 +4244,12 @@ function versionContractStoreOf(
       repository.deleteVersionContract
       ? (repository as VersionContractStore)
       : undefined;
+}
+
+/** Whether anything, a dangling link included, is at `target`. */
+async function pathPresent(target: string): Promise<boolean> {
+   return fs.promises
+      .lstat(target)
+      .then(() => true)
+      .catch(() => false);
 }

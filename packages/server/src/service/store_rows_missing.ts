@@ -273,6 +273,40 @@ export class StoreRowsMissingError extends Error {
    }
 }
 
+/** The stable code of the refusal for leftovers a boot cannot settle safely. */
+export const RECOVERY_UNSETTLED_CODE = "recovery_unsettled";
+
+/**
+ * Something an interrupted write left aside that the boot cannot settle
+ * without risking committed data: where it is, why, and what to do.
+ */
+export interface UnsettledLeftover {
+   /** Relative to the server root. */
+   path: string;
+   reason: string;
+   recovery: string;
+}
+
+/**
+ * Startup refused: an interrupted write left something aside that the boot
+ * cannot prove uncommitted, nor put back (#2345). Recovery destroys only what
+ * is provably uncommitted; on any ambiguity it keeps every byte and refuses,
+ * before settling anything, naming each path and how to recover.
+ */
+export class RecoveryUnsettledError extends Error {
+   readonly code = RECOVERY_UNSETTLED_CODE;
+   constructor(readonly leftovers: readonly UnsettledLeftover[]) {
+      super(
+         `Startup refused: ${leftovers.length} leftover${leftovers.length === 1 ? "" : "s"} of an interrupted write cannot be settled without risking committed data, so nothing was settled and every file was kept. ` +
+            leftovers
+               .map((l) => `${l.path}: ${l.reason}. ${l.recovery}`)
+               .join(" ") +
+            ` See docs/local-state.md. [${RECOVERY_UNSETTLED_CODE}]`,
+      );
+      this.name = "RecoveryUnsettledError";
+   }
+}
+
 /**
  * The refusal for `found`, or undefined when it is not the trace of a store
  * that lost rows ({@link looksReset}).

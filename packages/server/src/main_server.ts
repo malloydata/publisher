@@ -856,7 +856,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          ),
       );
       // A boot refused because publisher.db lost rows its package folders
-      // still name (#2345) has printed PUBLISHER_INIT_FAILED; it ends the
+      // still name, or because an interrupted write left something it cannot
+      // settle safely (#2345), has printed PUBLISHER_INIT_FAILED; it ends the
       // process, non-zero, through the shutdown that closes the store. The
       // close matters: a refused boot that left a log behind would read to
       // the next boot as a crash, whose cleanup may remove a lost package's
@@ -869,7 +870,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             ...otherServers,
          ]),
       ]).then(() => {
-         if (!environmentStore.storeRowsMissing) return;
+         if (
+            !environmentStore.storeRowsMissing &&
+            !environmentStore.recoveryUnsettled
+         ) {
+            return;
+         }
          process.exitCode = 1;
          void drainAndShutdown(
             mainServer,

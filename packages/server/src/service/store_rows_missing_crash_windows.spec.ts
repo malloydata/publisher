@@ -547,6 +547,100 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(path.join(versionDir, "publisher.json"))).toBe(true);
    }, 60_000);
 
+   /** A package delete cut after its rows went, before anything after them. */
+   async function packageDeleteCutAfterItsRows(): Promise<string> {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      spy(
+         spyOn(
+            Environment.prototype as unknown as {
+               settledPackageDelete(name: string): Promise<void>;
+            },
+            "settledPackageDelete",
+         ).mockResolvedValue(undefined),
+      );
+      const rm = fs.promises.rm;
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation((async (
+            target: fs.PathLike,
+            options?: fs.RmOptions,
+         ) => {
+            if (String(target).includes(`${path.sep}.retired${path.sep}`)) {
+               return;
+            }
+            return rm(target, options);
+         }) as typeof fs.promises.rm),
+      );
+      await environment.deletePackage("sales", {
+         removeRecords: () => s.deletePackageFromDatabase(ENV, "sales"),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const retired = fs.readdirSync(path.join(environmentDir(), ".retired"));
+      expect(retired).toHaveLength(1);
+      return path.join(environmentDir(), ".retired", retired[0]!);
+   }
+
+   it("a package delete cut after its rows went, the log replayed, removes its folder", async () => {
+      const retired = await packageDeleteCutAfterItsRows();
+      restoreSpies();
+      await closeStore();
+      nextOpenReplaysTheLog();
+      const s = await boot();
+      expect(s.recoveryUnsettled).toBeUndefined();
+      expect(fs.existsSync(retired)).toBe(false);
+      expect(
+         fs.existsSync(path.join(environmentDir(), ".staging", ".deleting")),
+      ).toBe(false);
+   }, 60_000);
+
+   it("a package delete cut after its rows went, opened with no log, is refused, its folder kept", async () => {
+      const retired = await packageDeleteCutAfterItsRows();
+      restoreSpies();
+      await closeStore();
+      const s = await boot();
+      expect(s.recoveryUnsettled?.leftovers.map((l) => l.path)).toEqual([
+         path.relative(serverRoot, retired),
+      ]);
+      expect(fs.existsSync(path.join(retired, "1.0.0", "publisher.json"))).toBe(
+         true,
+      );
+   }, 60_000);
+
+   it("a package delete cut before its rows went, its folder made again meanwhile, is refused", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      // The crash: the rows' delete never returns.
+      void environment.deletePackage("sales", {
+         removeRecords: () => new Promise(() => {}),
+      });
+      const versionDir = path.join(environmentDir(), "sales", "1.0.0");
+      for (let i = 0; i < 200 && fs.existsSync(versionDir); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(versionDir)).toBe(false);
+      // Something made `<pkg>/` again while the old folder was aside.
+      const retired = fs.readdirSync(path.join(environmentDir(), ".retired"));
+      fs.cpSync(
+         path.join(environmentDir(), ".retired", retired[0]!, "1.0.0"),
+         path.join(environmentDir(), "sales", "2.0.0"),
+         { recursive: true },
+      );
+
+      restoreSpies();
+      await closeStore();
+      const s = await boot();
+      expect(s.recoveryUnsettled).toBeDefined();
+      // Both are kept.
+      expect(
+         fs.existsSync(
+            path.join(environmentDir(), ".retired", retired[0]!, "1.0.0"),
+         ),
+      ).toBe(true);
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "2.0.0"))).toBe(
+         true,
+      );
+   }, 60_000);
+
    it("a boot whose check cannot read the store keeps the uncommitted placements' markers", async () => {
       const { environment } = await firstBoot();
       spy(
