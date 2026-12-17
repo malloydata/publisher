@@ -981,6 +981,23 @@ def loop_measurement(kind: str | None, instrument: str | None, run_id: str, meas
 USABLE_REPLAY_VERSION = 1
 
 
+REPLAY_NUMBERS_VERSION = 1
+
+
+def replay_numbers(items: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """A replay's numbers from its stored items, for a replay stored with no
+    Scorecard (one converted from the old timing rows, which made none:
+    convert_record.replay_values): the typical query (`p50_ms`) and the time
+    the slowest 5% take (`p95_ms`), each query counted as often as it runs
+    (`times_run`, 1 when the workload does not say), and the typical times
+    added up (`total_ms`). Every query with a time counts, as the history
+    model's replay_totals counts them."""
+    timed = [(float(i["median_ms"]), int(float(i.get("times_run") or 1))) for i in items
+             if i.get("median_ms") not in (None, "")]
+    return {"p50_ms": weighted_percentile(timed, 0.5), "p95_ms": weighted_percentile(timed, 0.95),
+            "total_ms": sum(ms for ms, _ in timed) if timed else None}
+
+
 def usable_replay(kind: str | None, status: str | None, p50_ms: float | None, voided: bool) -> bool:
     """A replay that measured something: it ran to its end (`complete`, with
     too many failed queries included), it has a typical time, and nobody

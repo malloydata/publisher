@@ -1382,14 +1382,16 @@ def recently_asked(at: str, asks: Iterable[dict[str, Any]], results: dict[str, d
     start = end - datetime.timedelta(days=RECENT_DAYS)
     asked: dict[str, dict[str, int]] = {}
     for a in asks:
-        if a.get("qid") and measure_rules.instant(a["last_seen"]) >= start and measure_rules.instant(a["first_seen"]) <= end:
+        # An ask that stored no first or last time is in no window.
+        if (a.get("qid") and a.get("last_seen") and a.get("first_seen")
+                and measure_rules.instant(a["last_seen"]) >= start and measure_rules.instant(a["first_seen"]) <= end):
             x = asked.setdefault(str(a["qid"]), {"asks": 0, "users": 0})
             x["asks"] += int(a.get("asks") or 0)
             x["users"] = max(x["users"], int(a.get("users") or 0))
     rows = [{**asked[q], **r, "passed": not r.get("fails")} for q, r in results.items() if q in asked]
     held = [r for r in rows if r.get("split") in collect_rules.HELD_OUT]
     test = [r for r in rows if r.get("split") == "test"]
-    windows = [s for s in samples if s.get("log_kind") == "questions"
+    windows = [s for s in samples if s.get("log_kind") == "questions" and s.get("window_end") and s.get("window_start")
                and measure_rules.instant(s["window_end"]) >= start and measure_rules.instant(s["window_start"]) <= end]
     out: dict[str, Any] = {}
     for name, part in (("", held), ("all_", rows), ("test_", test)):

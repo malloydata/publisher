@@ -985,7 +985,7 @@ def kept_changes(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---- A change's effect ----
 # One number before and one after, read the same way as every other count of answers right: the questions
 # right on every try (compare_rules.series_reading). One try's passes are never shown as an effect.
-EFFECT_VERSION = 1
+EFFECT_VERSION = 2  # 2: a confirm check is read against the base on every question; a change nothing measured shows its newest prediction (predicted_effect)
 
 
 def right_on_every_try(tries: list[dict[str, tuple[str, str] | list[str]]],
@@ -1018,6 +1018,21 @@ def quality_effect(base: list[dict[str, Any]], candidate: list[dict[str, Any]],
             "before_of": before_of if base else None, "after": after, "after_of": after_of}
 
 
+def predicted_effect(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """A change's effect while nothing has measured it: its newest prediction
+    (a `predicted` event) since it was last reopened, as `before` and `after`
+    in the prediction's own metric. None with no prediction. Events, any
+    order: `event`, `at`, `before`, `after`."""
+    es = sorted(events, key=lambda e: str(e.get("at") or ""))
+    reopened = max((str(e.get("at") or "") for e in es if e.get("event") == "reopened"), default="")
+    said = [e for e in es if e.get("event") == "predicted" and str(e.get("at") or "") >= reopened]
+    if not said:
+        return None
+    e = said[-1]
+    num = lambda v: None if v in (None, "") else float(v)  # noqa: E731
+    return {"kind": "predicted", "before": num(e.get("before")), "after": num(e.get("after"))}
+
+
 # ---- A latency change's confirm ----
 LATEST_CONFIRM_VERSION = 1
 SIDE_BASES = ("beside", "same_run")
@@ -1046,7 +1061,7 @@ def side_baseline(comparisons: Iterable[dict[str, Any]], confirm_run_id: str | N
 
 
 # ---- Which model a check or a replay measured ----
-MEASURED_CHANGE_VERSION = 1
+MEASURED_CHANGE_VERSION = 2  # 2: in_use is stored on every measurement row, voided or not the run's own included
 
 
 def measures_model_in_use(role: str | None, candidate_id: str | None, candidate_kept: bool) -> bool:

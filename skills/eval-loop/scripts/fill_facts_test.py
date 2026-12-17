@@ -119,7 +119,7 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
 
     def test_a_check_with_no_check_row_still_has_its_questions(self):
         """A run can stop after a check's tries and before the check is written (FeederWatch paid run 10,
-        check 2). The model groups a check from its tries (check_question_tries), not from the check row, and
+        check 2). The model groups a check from its tries (quality_try_rows), not from the check row, and
         shows it, so its items are stored too. Its counts have no row to go on."""
         stored = rows()
         stored["measurement"] += [{**stored["measurement"][0], "run_id": f"c{s}", "measurement_id": f"ms-c{s}",

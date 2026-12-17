@@ -536,7 +536,9 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
     rows = list(steps)
     read = step_readings(rows)
     command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
-    newest = max(replays, key=lambda r: measure_rules.instant(r["started_at"]), default=None)
+    # The newest replay by its start; one that stored no start is never the newest (as the model ordered it).
+    timed = [r for r in replays if r.get("started_at")]
+    newest = max(timed, key=lambda r: measure_rules.instant(r["started_at"]), default=None)
     return {
         "quality_right_every": number(counted, "right_every", min), "quality_right_some": number(counted, "right_some", max),
         "quality_low": passes(counted, min), "quality_high": passes(counted, max),

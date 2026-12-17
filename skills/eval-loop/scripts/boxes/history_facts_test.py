@@ -119,6 +119,13 @@ class Changes(unittest.TestCase):
                              instants(sorted(fx["model_kept_changes"], key=lambda c: c["change_n"]), keys), name)
         self.assertEqual(len(record("storefront-paidrun8")["model_kept_changes"]), 3)
 
+    def test_a_change_nothing_measured_shows_its_newest_prediction_since_it_was_reopened(self):
+        ev = [{"event": "open", "at": "1"}, {"event": "predicted", "at": "2", "before": "400", "after": "90"},
+              {"event": "predicted", "at": "3", "before": "400", "after": "120"}]
+        self.assertEqual(decide_rules.predicted_effect(ev), {"kind": "predicted", "before": 400.0, "after": 120.0})
+        self.assertIsNone(decide_rules.predicted_effect(ev + [{"event": "reopened", "at": "4"}]))
+        self.assertIsNone(decide_rules.predicted_effect(ev[:1]))
+
     def test_a_change_dropped_after_it_was_kept_is_not_numbered(self):
         ev = [{"candidate_id": "a", "event": "open", "at": "1"}, {"candidate_id": "a", "event": "kept", "at": "2"},
               {"candidate_id": "a", "event": "dropped", "at": "3"},

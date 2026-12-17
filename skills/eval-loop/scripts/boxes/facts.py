@@ -53,10 +53,11 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("recent_high", "double", "score_rules.recently_asked", score_rules.RECENTLY_ASKED_VERSION)],
     "candidate": [
         ("status", "varchar", "decide_rules.standing", decide_rules.CANDIDATE_STANDING_VERSION),
+        ("kept", "boolean", "decide_rules.standing", decide_rules.CANDIDATE_STANDING_VERSION),
         ("tried_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
         ("kept_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
         ("change_n", "integer", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
-        ("effect_kind", "varchar", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("effect_kind", "varchar", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),  # or predicted_effect
         ("effect_before", "double", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
         ("effect_before_of", "integer", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
         ("effect_after", "double", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
@@ -129,6 +130,10 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
 
     # Measure: whose row it is, voided, the Scorecard that counts, and a replay that measured something.
     voided = measure_rules.voided_measurements(read("measurement_void"))
+    items: dict[str, list[dict[str, Any]]] = {}
+    for it in read("measurement_item"):
+        if it.get("median_ms") not in (None, ""):
+            items.setdefault(it["run_id"], []).append(it)
     made, card_of, usable = {}, {}, {}
     for m in meas:
         r = m["run_id"]
@@ -136,7 +141,10 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             r, m.get("measurement_id"), m.get("started_at"), ended.get(m.get("workflow_run_id") or ""))
         card = first_card.get(m.get("measurement_id") or "") if made[r] != "box" else None
         card_of[r] = card["scorecard_id"] if card else None
-        p50 = (totals.get(card_of[r]) or {}).get("p50_ms")
+        # A replay stored with no Scorecard (converted from the old timing rows) is read from its items.
+        if m.get("kind") == "latency" and card_of[r] not in totals and made[r] != "box" and items.get(r):
+            totals[f"items:{r}"] = measure_rules.replay_numbers(items[r])
+        p50 = (totals.get(card_of[r]) or totals.get(f"items:{r}") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r],
             usable=usable[r] if m.get("kind") == "latency" else None,
@@ -161,13 +169,9 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     for r, qs in answers.items():
         n = score_rules.search_split(qs.values())
         put("scorecard", (card_of[r],), **{c: n[c] for c, _, rule, _ in COLUMNS["scorecard"] if rule.endswith("search_split")})
-    items: dict[str, list[dict[str, Any]]] = {}
-    for it in read("measurement_item"):
-        if it.get("median_ms") not in (None, ""):
-            items.setdefault(it["run_id"], []).append(it)
     replay = {}
     for r, m in by_run.items():
-        t = totals.get(card_of[r] or "")
+        t = totals.get(card_of[r] or "") or totals.get(f"items:{r}")
         if t is None or made[r] == "box":
             continue
         shares = measure_rules.replay_shares({"median_ms": num(i["median_ms"]), "count": num(i.get("times_run")) or 1}
@@ -175,7 +179,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         replay[r] = {"run_id": r, "started_at": m.get("started_at"), "p50_ms": t.get("p50_ms"), "p95_ms": t.get("p95_ms"),
                      "total_ms": t.get("total_ms"), "usable": usable[r],
                      "from_storage": sum(1 for i in items.get(r, []) if re.search("storage|database|extract", i.get("served_from") or ""))}
-        put("scorecard", (card_of[r],), p50_ms=t.get("p50_ms"), p95_ms=t.get("p95_ms"), total_ms=t.get("total_ms"), **shares)
+        if card_of[r]:
+            put("scorecard", (card_of[r],), p50_ms=t.get("p50_ms"), p95_ms=t.get("p95_ms"), total_ms=t.get("total_ms"), **shares)
 
     # Decide: where each change stands, and the kept ones numbered across each target.
     events: dict[str, list[dict[str, Any]]] = {}
@@ -190,10 +195,15 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     for cid, c in cands.items():
         es = events.get(cid) or []
         k = kept.get(cid) or {}
-        put("candidate", (cid,), status=decide_rules.standing(e["event"] for e in es) if es else None,
+        status = decide_rules.standing(e["event"] for e in es) if es else None
+        put("candidate", (cid,), status=status, kept=status in decide_rules.KEPT_STATES,
             tried_at=str(es[0]["at"]) if es else None, kept_at=k.get("kept_at"), change_n=k.get("change_n"))
 
-    # Which kept change's model each of the loop's measurements measured.
+    # Whether each measurement measured the model people use (its role, and whether its change was kept): a
+    # fact of every row, voided or not. Which kept change's model it was: the loop's own measurements only.
+    for r, m in by_run.items():
+        put("measurement", (r,), in_use=decide_rules.measures_model_in_use(
+            m.get("role"), m.get("candidate_id"), m.get("candidate_id") in kept))
     for r in own:
         m = by_run[r]
         target = m.get("target") or ""
@@ -273,12 +283,21 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
                 by_try.setdefault(out["measurement"][(r,)]["try_key"], {}).update(
                     {q: (a["try_outcome"], a["outcome"]) for q, a in answers[r].items()})
             return [t for _, t in sorted(by_try.items())]
+        # A confirm check of the kept edits answered every question: the effect is it against the base on every
+        # question. Else the candidate's own tries, on its focus questions alone when it was screened on them.
+        confirm = side("confirm")
         cand = side("candidate")
         focus = any(by_run[r].get("selection") == "focus" for r in roles.get("candidate", []) if r in by_run)
-        e = decide_rules.quality_effect(side("baseline"), cand, sorted({q for t in cand for q in t}) if focus else None)
+        e = (decide_rules.quality_effect(side("baseline"), confirm) if confirm else
+             decide_rules.quality_effect(side("baseline"), cand, sorted({q for t in cand for q in t}) if focus else None))
         if e:
             put("candidate", (cid,), effect_kind=e["kind"], effect_before=e["before"], effect_before_of=e["before_of"],
                 effect_after=e["after"], effect_after_of=e["after_of"])
+    # A change nothing measured yet: its newest prediction.
+    for cid in cands:
+        p = None if (out["candidate"].get((cid,)) or {}).get("effect_kind") else decide_rules.predicted_effect(events.get(cid) or [])
+        if p and p["after"] is not None:
+            put("candidate", (cid,), effect_kind=p["kind"], effect_before=p["before"], effect_after=p["after"])
 
     # The search loop: where each search check of a run stands, and the one the run stands on.
     last_event = {cid: max(es, key=lambda e: (str(e.get("at") or ""), e["event"] == "dropped", e["event"] != "open"))["event"]
@@ -312,7 +331,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     edits = read("model_edit")
     undone = propose_rules.undone_by(edits)
     for e in edits:
-        put("model_edit", (e["edit_id"],), undone_by=undone.get(e.get("candidate_id") or ""))
+        # `undoes` names an edit (a planted flaw has an edit and no candidate), so an edit is looked up by its id.
+        put("model_edit", (e["edit_id"],), undone_by=undone.get(e["edit_id"]))
     sims: dict[str, dict[str, str]] = {}
     for d in read("domain_result"):
         if d.get("recorded_from") == "forecast":

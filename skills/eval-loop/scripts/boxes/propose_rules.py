@@ -822,9 +822,9 @@ UNDONE_BY_VERSION = 1
 
 
 def undone_by(edits: Iterable[dict[str, Any]]) -> dict[str, str]:
-    """For each candidate whose edit a later edit undoes (`model_edit.undoes`
-    names it), the candidate that undid it: the first, by candidate id, of
-    the same target."""
+    """For each edit a later edit undoes (`model_edit.undoes` names its
+    `edit_id`: a candidate's edit, or a flaw a run planted), the candidate
+    that undid it: the first, by candidate id."""
     out: dict[str, str] = {}
     for e in sorted(edits, key=lambda e: str(e.get("candidate_id") or "")):
         if e.get("undoes") and e.get("candidate_id"):
