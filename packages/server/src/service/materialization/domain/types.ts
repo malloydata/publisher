@@ -497,6 +497,8 @@ export interface FetchedManifest {
     * entries that were not fetched from a manifest.
     */
    digest?: string;
+   /** The manifest's size in bytes as fetched, which bounds what an environment keeps in memory of the manifests it bound. */
+   bytes?: number;
    /** Read with a credential its stored location has lost (a signed link), so a rebind binds this and never reads the location. */
    credentialed?: true;
 }

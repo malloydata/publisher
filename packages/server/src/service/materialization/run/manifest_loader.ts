@@ -574,6 +574,7 @@ export async function fetchManifestEntries(
    return {
       ...splitManifestEntries(entries ?? {}, uri),
       digest: createHash("sha256").update(bytes).digest("hex"),
+      bytes: bytes.length,
    };
 }
 

@@ -280,6 +280,8 @@ export const STAGING_DIR_NAME = ".staging";
 const MAX_LAST_BOUND_MANIFESTS = 256;
 /** The credentialed records' own bound: each is the only copy of a read the stored location can no longer repeat, so ordinary binds never evict one. */
 const MAX_CREDENTIALED_MANIFESTS = 1024;
+/** The bytes of every kept record together, whatever their count: a manifest may be 64 MiB, and the memory governor does not see these. */
+const MAX_KEPT_MANIFEST_BYTES = 256 * 1024 * 1024;
 /**
  * How many connection edits' changed names an environment keeps, so a load
  * that edits overtook re-derives its plan for every one of them
@@ -894,7 +896,8 @@ export class Environment {
     * unload), dropped when the version is archived or deleted or its manifest
     * cleared, and the least recently bound dropped past
     * {@link MAX_LAST_BOUND_MANIFESTS} (credentialed ones, past
-    * {@link MAX_CREDENTIALED_MANIFESTS}, apart from the rest). In memory: a
+    * {@link MAX_CREDENTIALED_MANIFESTS}, apart from the rest), and past
+    * {@link MAX_KEPT_MANIFEST_BYTES} in all. In memory: a
     * restart starts with none, and a credentialed manifest is bound again
     * with a fresh link.
     */
@@ -9880,6 +9883,24 @@ export class Environment {
          if ((kept.manifest.credentialed === true) === credentialed) {
             this.lastBoundManifests.delete(oldest);
             count--;
+         }
+      }
+      // The bytes bound: the ordinary records go first, the least recently bound first, and never the one just bound.
+      let bytes = 0;
+      for (const kept of this.lastBoundManifests.values()) {
+         bytes += kept.manifest.bytes ?? 0;
+      }
+      for (const evictCredentialed of [false, true]) {
+         for (const [oldest, kept] of this.lastBoundManifests) {
+            if (bytes <= MAX_KEPT_MANIFEST_BYTES) break;
+            if (
+               oldest === key ||
+               (kept.manifest.credentialed === true) !== evictCredentialed
+            ) {
+               continue;
+            }
+            this.lastBoundManifests.delete(oldest);
+            bytes -= kept.manifest.bytes ?? 0;
          }
       }
    }

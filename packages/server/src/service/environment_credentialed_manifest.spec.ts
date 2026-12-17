@@ -579,6 +579,53 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(internals().lastBoundManifests.has("signed-0@v1")).toBe(false);
    });
 
+   it("bounds the bytes it keeps across every record, ordinary ones going before a credentialed one, and never the one just bound", async () => {
+      const MIB = 1024 * 1024;
+      const remember = (name: string, bytes: number, credentialed: boolean) =>
+         (
+            env as unknown as {
+               rememberBoundManifest(
+                  pkg: unknown,
+                  bound: { uri: string; manifest: FetchedManifest },
+               ): void;
+            }
+         ).rememberBoundManifest(
+            { getPackageName: () => name, getVersionId: () => "v1" },
+            {
+               uri: `https://h.test/${name}.json`,
+               manifest: {
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: name,
+                  bytes,
+                  ...(credentialed ? { credentialed: true } : {}),
+               },
+            },
+         );
+      const kept = () => [...internals().lastBoundManifests.keys()];
+      remember("signed", 64 * MIB, true);
+      for (let i = 0; i < 4; i++) remember(`plain-${i}`, 64 * MIB, false);
+      // 320 MiB against a 256 MiB bound: the oldest ordinary record goes, the credentialed one, though older, stays.
+      expect(kept()).toEqual([
+         "signed@v1",
+         "plain-1@v1",
+         "plain-2@v1",
+         "plain-3@v1",
+      ]);
+      remember("signed-2", 64 * MIB, true);
+      remember("signed-3", 64 * MIB, true);
+      remember("signed-4", 64 * MIB, true);
+      expect(kept()).toEqual([
+         "signed@v1",
+         "signed-2@v1",
+         "signed-3@v1",
+         "signed-4@v1",
+      ]);
+      // One past the bound on its own is still kept: it was just bound.
+      remember("huge", 300 * MIB, true);
+      expect(kept()).toEqual(["huge@v1"]);
+   });
+
    it("drops what it kept when the package goes", async () => {
       await credentialedBind();
       await env.deletePackage("pkg");

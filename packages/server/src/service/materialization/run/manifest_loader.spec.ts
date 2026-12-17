@@ -246,6 +246,7 @@ describe("fetchManifestEntries", () => {
          digest: createHash("sha256")
             .update(await fs.readFile(file, "utf8"))
             .digest("hex"),
+         bytes: (await fs.stat(file)).size,
       });
 
       const file2 = await writeManifest({});
