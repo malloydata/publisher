@@ -473,7 +473,7 @@ async function clearMountTarget(targetPath: string): Promise<void> {
 /**
  * Under `publisher_data/`: an API environment's packages while its row is
  * written (`<env>-<uuid>`). Dot-named, so the boot's check for lost rows
- * never reads it (#2345); what a crash leaves is swept at boot.
+ * never reads it (#2345); settled at boot (settleCreatingEnvironments).
  */
 const CREATING_DIR_NAME = ".creating";
 /**
@@ -500,10 +500,19 @@ async function removeSetAside(dir: string): Promise<void> {
 async function moveStagedPackages(
    staged: string,
    environmentPath: string,
+   /** Leave an entry already in the environment, rather than replace it. */
+   options: { keepExisting?: boolean } = {},
 ): Promise<void> {
    for (const entry of await fs.promises.readdir(staged)) {
       if (entry.startsWith(".")) continue;
       const target = safeJoinUnderRoot(environmentPath, entry);
+      if (options.keepExisting) {
+         const present = await fs.promises
+            .lstat(target)
+            .then(() => true)
+            .catch(() => false);
+         if (present) continue;
+      }
       await clearMountTarget(target);
       await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
    }
@@ -2524,9 +2533,10 @@ export class EnvironmentStore
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
       await fs.promises.mkdir(uploadDocsPath, { recursive: true });
-      // An environment create a crash cut before its row: nothing names it.
-      await removeSetAside(path.join(uploadDocsPath, CREATING_DIR_NAME));
-      if (!reInit) await this.settleDeletedEnvironments();
+      if (!reInit) {
+         await this.settleCreatingEnvironments();
+         await this.settleDeletedEnvironments();
+      }
    }
 
    public async listEnvironments(
@@ -3481,6 +3491,60 @@ export class EnvironmentStore
     * delete moved aside. One whose row is still stored (the process stopped
     * before the row's delete) is put back; the rest are removed.
     */
+   /**
+    * At boot, before the check for lost rows: each environment create a
+    * crash cut while its packages were still under `.creating/`. One whose
+    * row was written (cut after the row, before the move) gets its packages
+    * moved in, none replacing what is there; one with no row is removed.
+    */
+   private async settleCreatingEnvironments(): Promise<void> {
+      const creating = path.join(
+         this.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         CREATING_DIR_NAME,
+      );
+      const entries = await fs.promises
+         .readdir(creating)
+         .catch(() => [] as string[]);
+      if (entries.length > 0) {
+         const stored = new Set(
+            (await this.storageManager.getRepository().listEnvironments()).map(
+               (row) => row.name,
+            ),
+         );
+         for (const entry of entries) {
+            // `<name>-<uuid>`: a UUID is 36 characters.
+            const name = entry.slice(0, -37);
+            if (!name || !stored.has(name)) continue;
+            try {
+               assertSafePackageName(name);
+               const environmentPath = path.join(
+                  this.serverRootPath,
+                  PUBLISHER_DATA_DIR,
+                  name,
+               );
+               await fs.promises.mkdir(environmentPath, { recursive: true });
+               await moveStagedPackages(
+                  path.join(creating, entry),
+                  environmentPath,
+                  { keepExisting: true },
+               );
+               logger.warn(
+                  "Moved in the packages of an environment whose create did not finish",
+                  { environmentName: name },
+               );
+            } catch (err) {
+               logger.error(
+                  "Could not move in the packages of an environment whose create did not finish",
+                  { environmentName: name, code: errorCodeOf(err) },
+               );
+            }
+         }
+      }
+      // What is left names no environment, or could not be moved.
+      await removeSetAside(creating);
+   }
+
    private async settleDeletedEnvironments(): Promise<void> {
       const deleting = path.join(
          this.serverRootPath,

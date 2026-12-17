@@ -393,4 +393,49 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       // And the next boot, whose check reads the store, is not refused.
       await expectNextBootServes();
    }, 60_000);
+
+   it("an environment create cut after its row, before its packages moved in", async () => {
+      const s = await emptyBoot();
+      // The crash: the move out of `.creating/` never returns.
+      const rename = fs.promises.rename;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) => {
+            if (String(from).includes(`${path.sep}.creating${path.sep}`)) {
+               return new Promise(() => {});
+            }
+            return rename(from, to);
+         }) as typeof fs.promises.rename),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      const rows = async () =>
+         (await (
+            s as unknown as {
+               storageManager: {
+                  getRepository(): {
+                     getEnvironmentByName(name: string): Promise<unknown>;
+                  };
+               };
+            }
+         ).storageManager
+            .getRepository()
+            .getEnvironmentByName(ENV)) !== null;
+      for (let i = 0; i < 200 && !(await rows()); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(await rows()).toBe(true);
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+
+      await expectNextBootServes();
+      // Its row was written, so its package is moved in, not swept.
+      expect(
+         fs.existsSync(path.join(environmentDir(), "sales", "publisher.json")),
+      ).toBe(true);
+   }, 60_000);
 });
