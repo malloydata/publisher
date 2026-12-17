@@ -202,14 +202,15 @@ class RunTestCase(unittest.TestCase):
         """The fake's table for `stream` holds `rows` rows now."""
         self.publisher.tables[("shop", stream)] = {"columns": {}, "rows": rows, "cursor_max": None}
 
-    def drive(self, streams, opened, run_id="run1", states=None, pull=None, secrets=None):
+    def drive(self, streams, opened, run_id="run1", states=None, pull=None, secrets=None, budget=None):
         """Drive `run_sync` through `RunEvents` over the fake source, as `run_command` does: its exit status, what it printed and what it said."""
         stage = Path(self.root, "staging", "out")
         states = states or {s.name: dlt_sync.NO_TABLE for s in streams}
-        events = dlt_sync.RunEvents(self.admin(), self.admin(), self.args, "shop", run_id, stage, states)
+        budget = budget or dlt_sync.Budget(10**9)
+        events = dlt_sync.RunEvents(self.admin(), self.admin(), self.args, "shop", run_id, stage, states, budget)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            dlt_sync.run_sync(child_run(self.root, streams, secrets=secrets), events, opened, pull or self.fake_source.pull, dlt_sync.Budget(10**9))
+            dlt_sync.run_sync(child_run(self.root, streams, secrets=secrets), events, opened, pull or self.fake_source.pull, budget)
         return events, out.getvalue(), err.getvalue()
 
     @staticmethod
@@ -428,6 +429,32 @@ class CommitTests(RunTestCase):
         events, _, err = self.drive([stream], opened, states={"products": dlt_sync.TableState(5000, None, None)}, pull=pull, run_id="run3")
         self.assertEqual((self.publisher.loads, events.failures), ([], 1))
         self.assertIn("row-drop-guard", err)
+
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_empty_replace_leaves_the_staging_budget_as_it_found_it(self):
+        budget = dlt_sync.Budget(10**9)
+
+        def pull(found, window, label):
+            files = self.fake_source.pull(found, window, label, rows=0)
+            for staged in files:
+                budget.reserve(budget.size_of(staged.path))  # as the child's own staging reserves what it writes
+            return files
+
+        stream = dlt_sync.ChildStream("products", {}, None, None, None)
+        self.publisher.tables[("shop", "products")] = {"columns": {"sku": "VARCHAR"}, "rows": 5, "cursor_max": None}
+        events, _, err = self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": dlt_sync.TableState(5, None, None)}, pull=pull, budget=budget)
+        self.assertEqual((events.failures, budget.used), (0, 0), err)
+
+    def test_a_staged_file_that_will_not_go_keeps_its_bytes_reserved(self):
+        budget = dlt_sync.Budget(10**9, used=100, size_of=lambda path: 100)
+        events = dlt_sync.RunEvents(self.admin(), self.admin(), self.args, "shop", "run1", Path(self.root, "staging", "out"), {}, budget)
+        path = Path(self.root, "staged.parquet")
+        path.write_bytes(b"x")
+        with unittest.mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")), contextlib.redirect_stderr(io.StringIO()):
+            events.remove([{"path": str(path)}])
+        self.assertEqual(budget.used, 100)
+        events.remove([{"path": str(path)}])
+        self.assertEqual(budget.used, 0)
 
     @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_keyless_replace_sends_the_whole_table_as_its_limit(self):

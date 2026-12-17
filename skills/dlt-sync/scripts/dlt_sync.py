@@ -2448,6 +2448,8 @@ class RunEvents(Wire):
                     return
                 empty = self.stage_root / f"{stream}.r{index}.empty.parquet"
                 write_empty_object(empty, columns)
+                if self.budget:
+                    self.budget.reserve(self.budget.size_of(empty))  # `remove` releases it after the load
                 objects = [{"path": str(empty), "rows": 0, "bytes": empty.stat().st_size}]
         elif not rows:
             print("  no rows in the range: nothing to load")
@@ -2467,13 +2469,17 @@ class RunEvents(Wire):
         """Delete the staged files of a committed or skipped range; one that will not go is a warning, since the load is done."""
         for entry in objects:
             path = Path(entry["path"])
-            with contextlib.suppress(OSError):
-                if self.budget:
-                    self.budget.release(self.budget.size_of(path))
+            held = 0
+            if self.budget:
+                with contextlib.suppress(OSError):  # a file already gone holds nothing
+                    held = self.budget.size_of(path)
             try:
                 path.unlink(missing_ok=True)
             except OSError as error:
                 warn(f"the load committed, but {path} could not be removed: {error}")
+                continue  # still on disk, so still counted
+            if self.budget:
+                self.budget.release(held)
 
     def stream_ended(self, failure: Mapping[str, Any]) -> None:
         stream, index = failure["stream"], failure["range"]
