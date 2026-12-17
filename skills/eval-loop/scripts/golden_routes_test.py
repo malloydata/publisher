@@ -398,6 +398,15 @@ class Rerun(Checked):
         res = gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
         self.assertEqual((res["carried"], res["settled"], res["ask"]), ([], ["rev"], ["count"]))
 
+    def test_a_question_carried_on_this_version_is_asked_again_once_a_change_aims_at_it(self):
+        # Local run 3: c3 was c2's edit again (the same model version) with one more target. That target's
+        # routes had been carried on the version when c2 did not aim at it, so it read "already settled" and
+        # the golden agent never wrote it: the search check read its old route and counted a loss.
+        res = gr.rerun(self.set, self.server, from_model="hash-1")
+        self.assertEqual(sorted(res["carried"]), ["count", "rev"])
+        res = gr.rerun(self.set, self.server, aims=["rev"], from_model="hash-1")
+        self.assertEqual((res["settled"], res["ask"], res["actions"]["rev"]), (["count"], ["rev"], "rewrite"))
+
     def lacking(self, derivation=True):
         """`count` as the model lacks its definition on hash-1, with or without a derivation; then hash-2."""
         self.hash = "hash-1"

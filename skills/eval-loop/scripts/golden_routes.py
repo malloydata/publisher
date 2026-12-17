@@ -850,8 +850,10 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         case = cases.get(qid)
         if case is None or old.get("model") == model:
             continue
-        if qid in here and here[qid].get("action") in (None, "carry"):
-            # Checked there, carried there or written again there: nothing more to run.
+        settled_as = here[qid].get("action") if qid in here else "absent"
+        if settled_as is None or (settled_as == "carry" and qid not in (aims or [])):
+            # Checked there or written again there, or carried there and not aimed at now: nothing more to run.
+            # A carried line was not aimed at when it was carried, so a change that aims at it asks again.
             out["settled"].append(qid)
             continue
         g = case.get("golden") or {}
