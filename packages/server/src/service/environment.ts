@@ -114,6 +114,7 @@ import {
 } from "./connection_public_view";
 import { recordManifestBind } from "../materialization_metrics";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
+import { withheldFatalText } from "./duckdb_fatal";
 import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
@@ -11873,7 +11874,11 @@ function servingVerdicts(pkg: Package | undefined): {
  * read back by /status `loadErrors`, MCP `get_status` and `list_packages`)
  * naming no server path. A load error is already package-relative; this is
  * the backstop for every other record, such as a configured location that
- * did not mount.
+ * did not mount. A DuckDB INTERNAL or FATAL error's text, which can quote a
+ * value or a server path, is recorded as fixed words wherever it sits in the
+ * message, top or wrapped by a compile problem (#2379); any other error keeps
+ * its text, which names tables, columns, files and the model's own SQL, and
+ * no row value, since a load reads schemas, not rows.
  */
 export function callerVisibleEvent(
    event: PackageLifecycleEvent,
@@ -11883,7 +11888,7 @@ export function callerVisibleEvent(
       case "recordMountError":
          return {
             ...event,
-            message: withoutAbsolutePaths(event.message),
+            message: callerVisibleMessage(event.message),
             ...callerVisibleFindings(event.extractFindings),
          };
       case "reloadFailed":
@@ -11891,7 +11896,7 @@ export function callerVisibleEvent(
             ...event,
             stale: {
                ...event.stale,
-               message: withoutAbsolutePaths(event.stale.message),
+               message: callerVisibleMessage(event.stale.message),
                ...callerVisibleFindings(event.stale.extractFindings),
             },
          };
@@ -11912,12 +11917,17 @@ function callerVisibleFindings(
    return {
       extractFindings: findings.map((f) => ({
          ...f,
-         message: withoutAbsolutePaths(f.message),
+         message: callerVisibleMessage(f.message),
          ...(f.detail !== undefined
-            ? { detail: withoutAbsolutePaths(f.detail) }
+            ? { detail: callerVisibleMessage(f.detail) }
             : {}),
       })),
    };
+}
+
+/** `text` naming no server path, with DuckDB's INTERNAL or FATAL text withheld. */
+function callerVisibleMessage(text: string): string {
+   return withoutAbsolutePaths(withheldFatalText(text) ?? text);
 }
 
 /** The least time between two re-checks of one version a query's rejection starts. */

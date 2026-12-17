@@ -124,7 +124,15 @@ The table is in `reference/roles.md`, with what each agent role reads.
 One measure of search is read by the search check and by the answer run alike
 (`score_rules.search_outcome`; `reference/framework.md`, "What search did for one try"). `get_context` returns
 sources, each with the fields that matched, and a query reads one source. So a try has what it needs when
-one source holds every field of one route.
+one source holds every field of one route. A field read through a join is also held when it is on the own
+card of the source the join reads and the route's source's card lists the join (`score_rules.found_on`).
+Which source a join reads is the served model's word: Pin stores it with the model's fields
+(`subject_field.joined_source`, from the server's entities route), each stored call keeps the join names
+of each card (`rankedSummary.cards`), and Score is handed both (`score_rules.joins_of`). Each stored field
+says whether Pin could read that route (`subject_field.joins_read`): fields stored without it say nothing
+of the joins, and the next pin that reads them replaces those rows. A Scorecard says whether Score had the
+model's joins (`settings.joins`), and Compare refuses a pair that differs. A Scorecard stored before the
+rule says neither, and is read as scored without them.
 
 Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
@@ -136,7 +144,8 @@ Score reads each try against the item's routes for the Subject's model version (
 how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
 item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
-source that held everything, its rank, the fields still missing, and how the searches were ranked.
+source that held everything, its rank, the fields still missing, the fields held by a joined source's own
+card (`by_join`), and how the searches were ranked. Each need row says which card held it (`found_on`).
 
 A question has several routes (`golden_routes.py`): the golden agent's, a published source built on a
 route's source where the same query gives the golden's value, and the source and fields a right answer's
@@ -365,7 +374,10 @@ items only; a Scorecard on both. So:
   order differ, and a pair pinned before the hashes existed whose workload
   versions differ. It refuses a replay pair measured with another `cold`,
   `repeats` or `as_of` (in each Scorecard's `settings` total), and a base
-  that did not finish (`compare_rules.SETTING_RULES`).
+  that did not finish (`compare_rules.SETTING_RULES`). By the same rule it
+  refuses an answer pair scored with another `tally` or `veto`, and a search
+  pair of which one side was scored with the model's joins and one without.
+  Those three are the Scorer's settings, so the fix is to score again.
 - Compare refuses a replay pair unless the candidate was scored against the baseline's rows
   (`--goldens-from <base measurement>`) and the baseline against its own. A candidate scored against
   its own rows agrees with itself, so a changed answer would not show
