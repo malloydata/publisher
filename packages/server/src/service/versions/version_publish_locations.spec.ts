@@ -221,6 +221,7 @@ function host(): VersionHost<Loaded> {
          ),
       admit: () => {},
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},

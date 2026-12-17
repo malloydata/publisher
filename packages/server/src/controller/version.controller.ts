@@ -59,7 +59,10 @@ export class VersionController {
       environmentName: string,
       packageName: string,
    ): Promise<ApiPackageVersion[]> {
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const listed = await versions.listVersions(packageName);
       // A package the server does not hold at all is a 404; one it holds with
       // no versions has none to list.
@@ -79,7 +82,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions } = service;
       const row = await this.refusingMissingPackage(
          service,
@@ -110,7 +113,7 @@ export class VersionController {
             "`archived` must be true (archive the version) or false (put it back in service).",
          );
       }
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions } = service;
       const row = await this.refusingMissingPackage(
          service,
@@ -137,7 +140,7 @@ export class VersionController {
       version: unknown,
    ): Promise<ApiPackageVersion> {
       await this.assertWritable(environmentName, "deleting a version");
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions } = service;
       const deleted = await this.refusingMissingPackage(
          service,
@@ -190,7 +193,7 @@ export class VersionController {
          request.legacyPatch || recorded === undefined
             ? undefined
             : parseBindingRecord(recorded, "`bindingRecord`");
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions, environment } = service;
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
@@ -217,7 +220,7 @@ export class VersionController {
    ): Promise<ApiPackageVersion> {
       await this.assertWritable(environmentName, "setting the latest version");
       const version = (body as { version?: unknown } | null)?.version;
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions } = service;
       const row = await this.refusingMissingPackage(
          service,
@@ -249,7 +252,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<VersionInputs> {
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions, environment } = service;
       return this.refusingMissingPackage(
          service,
@@ -295,7 +298,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiVersionContract> {
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions, environment } = service;
       const { versionId } = await this.refusingMissingPackage(
          service,
@@ -343,7 +346,7 @@ export class VersionController {
          "applying a version's binding record",
       );
       const record = parseBindingRecord(body);
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions, environment } = service;
       return this.refusingMissingPackage(
          service,
@@ -398,7 +401,7 @@ export class VersionController {
             "`mode: gates` is not available in this release: gate collations are read on each load.",
          );
       }
-      const service = await this.service(environmentName);
+      const service = await this.service(environmentName, packageName);
       const { versions, environment } = service;
       return this.refusingMissingPackage(
          service,
@@ -451,13 +454,20 @@ export class VersionController {
       }
    }
 
+   /**
+    * The environment's version rules, for a request naming `packageName`:
+    * a name in another case than the package's own answers 404 naming it
+    * (SD-A6).
+    */
    private async service(
       environmentName: string,
+      packageName: string,
    ): Promise<EnvironmentVersions> {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
       );
+      await environment.assertPackageSpelling(packageName);
       const versions = environment.getVersionService();
       if (!versions) {
          throw new Error(

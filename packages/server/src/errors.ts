@@ -346,7 +346,11 @@ export type PackageVersionErrorReason =
    | "VERSION_ARCHIVED"
    // 400: the manifest bind's request is malformed (a body or a location no
    // manifest can be at); resending it unchanged fails the same way.
-   | "INVALID_REQUEST";
+   | "INVALID_REQUEST"
+   // A publish whose package name differs only in letter case from a
+   // package the environment holds (SD-A6): the two would share a folder on
+   // a case-insensitive file system.
+   | "PACKAGE_NAME_CASE_CONFLICT";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -363,6 +367,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
       INVALID_REQUEST: 400,
+      PACKAGE_NAME_CASE_CONFLICT: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
