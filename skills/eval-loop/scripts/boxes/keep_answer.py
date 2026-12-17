@@ -674,9 +674,11 @@ def decision_columns(d: Any, c: Any, keep: dict[str, Any] | None = None) -> dict
         # Each rule that failed, by its reason code (decide_rules.REASONS), as the history reads them.
         "failed_rules": ",".join(failed_codes(d.conditions)),
         "explain_triggers": [k for k in fired_ if own and not confirm],
-        # The confirm check's decision keeps no reading of each question: the candidate's own answer check
-        # holds its questions, and the history shows those.
-        **({} if confirm else {"questions": questions})}
+        # The confirm check's decision keeps no reading of each question when the edits it confirms were kept
+        # by their own answer check, which holds their questions. Edits kept at the search check have no such
+        # check, so the confirm check's reading is theirs: the quality guide reads which questions a kept
+        # change fixed from these rows (run 1: a change kept at search was never its example).
+        **({} if confirm and not params.get("search_kept") else {"questions": questions})}
 
 
 def question_readings(r: dict[str, Any], undone: dict[str, str], flipped: dict[str, str]) -> list[dict[str, Any]]:

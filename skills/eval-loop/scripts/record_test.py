@@ -4605,6 +4605,21 @@ class SearchFirstTest(Base):
         self.assertEqual(self.state()["confirm"]["decided"], "kept")
         return wf
 
+    def test_a_confirm_check_of_edits_kept_at_search_writes_each_questions_reading(self):
+        """Run 1: c1 was kept at the search check and then by the confirm check, neither of which wrote a
+        reading of each question (decision_item). The quality guide reads which questions a kept change
+        fixed from those rows, so it never followed a change kept at search. The confirm check of edits kept
+        at search now writes them: those edits have no answer check of their own to hold them."""
+        wf = self.confirmed_at_search()
+        confirm = {r["candidate_id"]: r for r in self.rows("opt_decision__") if r["rule"] == "confirm_check"}
+        self.assertEqual(sorted(confirm), [f"{wf}_c1", f"{wf}_c2"])
+        items = [r for r in self.rows("opt_decision_item__") if r["candidate_id"] == f"{wf}_c1"]
+        self.assertTrue(items)
+        self.assertEqual({r["round"] for r in items}, {confirm[f"{wf}_c1"]["round"]})
+        roles = {r["qid"]: r["role"] for r in items}
+        for q in self.state()["candidates"]["1"]["targets"]:
+            self.assertEqual(roles.get(q), "target", q)
+
     def test_a_resume_after_a_confirm_check_kept_the_edits_still_stands_on_that_check(self):
         """The edits kept at search were confirmed: the next candidate is compared with the confirm check's
         runs. A resume that fell back to the first baseline check would credit it with their gains."""
