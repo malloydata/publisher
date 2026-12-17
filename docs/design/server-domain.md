@@ -1231,7 +1231,7 @@ The register above is the record of the maintainer's calls and is not edited for
   request. _Recommend: yes, in 0.27.0 with SD-F7 and SD-A7, so every delete route behaves one way; otherwise keep
   best-effort mode (§3.1) for it._
 - **SD-N8. A create meeting a `deleting` entry.** §1.2 has it wait for the delete, then replace the entry. For a
-  version that keeps today's behaviour (today a version delete is visible only while its lock is held). Two cases change and are
+  version that keeps today's behaviour (today there is no `deleting` state: a republish of the id waits only while the delete, or its background reclaim, holds the version lock, and in between it proceeds and `reclaimOwedNow` drops what the deleted version still owes). Two cases change and are
   labelled: an environment create waits for composite 1's drops, and, in composite 2's best-effort mode, a republish
   of the package waits for the detached reclaim pass (today only a same-id version publish waits). The alternative is an
   immediate 409 ("being deleted, retry"), which is a **public-contract change** for every create route (environment,
