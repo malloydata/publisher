@@ -413,8 +413,10 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
 - a secret value under 8 characters, holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
-- any `settings` value that is a URL with a query string or userinfo, or a `settings` key naming a credential, since
-  `settings` is returned on a read and `secrets` is not. A URL that needs a token goes in `secrets`.
+- any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask,
+  a string under a key that contains a secret's name (`stripe_api_key`), or a value under a key that is one, since
+  `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key (`bypass_cache: true`)
+  is allowed. A URL that needs a token goes in `secrets`.
 
 An empty `secrets` clears them, as connections' rule says.
 

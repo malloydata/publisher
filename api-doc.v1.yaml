@@ -6093,7 +6093,7 @@ components:
           type: object
           additionalProperties: true
           description: The source's non-secret settings, returned as written. A credential, or a URL that carries a query
-            string or userinfo, belongs in `secrets`; a write whose `settings` holds either answers 400 `INVALID_REQUEST` naming the key
+            string, userinfo or fragment, or a string a redaction pass would mask or one under a key that contains a secret's name (`stripe_api_key`), belongs in `secrets`; a write whose `settings` holds one answers 400 `INVALID_REQUEST` naming the key
             in `details.field`.
         secrets:
           type: object

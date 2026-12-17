@@ -5,7 +5,11 @@ import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import { assertSafePackageName } from "../path_safety";
 import { logger } from "../logger";
-import { isSecretFieldName } from "../redaction";
+import {
+   isSecretFieldName,
+   namesSecretConfigValue,
+   redactSecrets,
+} from "../redaction";
 import { settings } from "../settings";
 import type {
    ResourceRepository,
@@ -126,20 +130,31 @@ function findInSettings(
    return undefined;
 }
 
-/** Whether `value` is a URL that carries a query string or userinfo, either of which can carry a credential. */
+/** Whether `value` is a URL that carries a query string, userinfo or a fragment, any of which can carry a credential. */
 function isUrlWithCredential(value: string): boolean {
    try {
       const url = new URL(value);
-      return url.search !== "" || url.username !== "" || url.password !== "";
+      return (
+         url.search !== "" ||
+         url.username !== "" ||
+         url.password !== "" ||
+         url.hash !== ""
+      );
    } catch {
       return false;
    }
 }
 
-const namesCredential = (key: string | undefined) =>
-   key !== undefined && isSecretFieldName(key);
+// A string under a key that merely contains a secret name is refused too (`stripe_api_key`); a number or a flag under one (`bypass_cache: true`) is not a credential.
+const namesCredential = (key: string | undefined, inner: unknown) =>
+   key !== undefined &&
+   (isSecretFieldName(key) ||
+      (typeof inner === "string" && namesSecretConfigValue(key)));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
+// The operator audience, which leaves a storage location alone.
+const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
+   typeof inner === "string" && redactSecrets(inner, "operator") !== inner;
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
 export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
@@ -204,7 +219,13 @@ export function parseSyncs(raw: unknown, request: boolean): ApiSync[] {
       const credentialUrl = findInSettings(syncSettings, isCredentialUrl);
       if (credentialUrl !== undefined) {
          throw new BadRequestError(
-            `Sync "${name}": \`settings\` is returned on a read, and its key "${credentialUrl}" is a URL with a query string or userinfo, which can carry a credential. Put it in \`secrets\`.`,
+            `Sync "${name}": \`settings\` is returned on a read, and its key "${credentialUrl}" is a URL with a query string, userinfo or fragment, which can carry a credential. Put it in \`secrets\`.`,
+         );
+      }
+      const credentialValue = findInSettings(syncSettings, isCredentialShaped);
+      if (credentialValue !== undefined) {
+         throw new BadRequestError(
+            `Sync "${name}": \`settings\` is returned on a read, and its key "${credentialValue}" holds a value shaped like a credential. Put it in \`secrets\`.`,
          );
       }
       if (secrets !== undefined && secrets !== null) {

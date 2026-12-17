@@ -373,6 +373,82 @@ describe("syncs on an environment push", () => {
       ]);
    });
 
+   describe("a settings value that is shaped like a credential, whatever its key", () => {
+      const refused = async (settings: Entry, key: string, note: string) => {
+         const current = await openStore();
+         const error = await add(current, [{ ...twilio(), settings }]).catch(
+            (e: Error) => e,
+         );
+         expect(String(error), note).toContain(`its key "${key}"`);
+         expect(String(error)).toContain("Put it in `secrets`");
+         expect(String(error)).not.toContain(SECRET);
+         expect(await syncNames(current)).toEqual([]);
+      };
+
+      it("refuses a string under a key that contains a secret name, at any depth", async () => {
+         await refused({ stripe_api_key: SECRET }, "stripe_api_key", "api key");
+         await refused({ github_token: SECRET }, "github_token", "token");
+         await refused(
+            { nested: { db_password: SECRET } },
+            "nested.db_password",
+            "nested",
+         );
+         await refused(
+            { resources: [{ params: { clientSecretValue: SECRET } }] },
+            "resources[0].params.clientSecretValue",
+            "list",
+         );
+      });
+
+      it("allows a value that is not a string under such a key, and one that merely holds the letters", async () => {
+         const current = await openStore();
+         await add(current, [
+            {
+               ...twilio(),
+               settings: {
+                  bypass_cache: true,
+                  pass_count: 3,
+                  tokens_per_page: 50,
+                  passthrough: null,
+                  nested: { bypass_cache: false },
+               },
+            },
+         ]);
+         expect(await syncNames(current)).toEqual(["twilio"]);
+      });
+
+      it("refuses a string that redaction would change, under any key", async () => {
+         await refused(
+            { header: `Authorization: Bearer ${SECRET}0123456789abcdef` },
+            "header",
+            "bearer",
+         );
+         await refused({ dsn: `password=${SECRET} host=db` }, "dsn", "keyword");
+         await refused(
+            { options: [{ url: `postgres://u:${SECRET}@db.test/app` }] },
+            "options[0].url",
+            "userinfo",
+         );
+      });
+
+      it("allows ordinary strings, a plain URL and a storage location", async () => {
+         const current = await openStore();
+         await add(current, [
+            {
+               ...twilio(),
+               settings: {
+                  start_date: "2024-01-01",
+                  note: "why? because",
+                  url: "https://example.test/data.csv",
+                  bucket: "s3://acme-lake/raw/",
+                  filter: "status: open",
+               },
+            },
+         ]);
+         expect(await syncNames(current)).toEqual(["twilio"]);
+      });
+   });
+
    describe("a settings value that is a URL with a query string or userinfo", () => {
       const token = `${SECRET}-in-a-query`;
 
@@ -390,6 +466,7 @@ describe("syncs on an environment push", () => {
             ],
             [{ url: `https://user:${token}@example.test/data.csv` }, "url"],
             [{ url: `https://${token}@example.test/data.csv` }, "url"],
+            [{ url: `https://example.test/cb#access_token=${token}` }, "url"],
          ] as const) {
             const error = await add(current, [{ ...twilio(), settings }]).catch(
                (e: Error) => e,
@@ -421,7 +498,6 @@ describe("syncs on an environment push", () => {
                   url: "https://example.test/data.csv",
                   note: "why? because",
                   path: "reports/q?",
-                  fragment: "https://example.test/a#frag",
                   atSign: "mail me at a@b.test",
                },
             },

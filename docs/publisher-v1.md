@@ -423,7 +423,7 @@ CREATE TABLE syncs (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
   source VARCHAR NOT NULL,                  -- 'builtin:<name>' or '<file>.py:<function>'
   package VARCHAR NOT NULL,                 -- the package that owns the sync
-  settings JSON NOT NULL,                   -- no credential, and no URL with a query string or userinfo
+  settings JSON NOT NULL,                   -- no credential, and no URL with a query string, userinfo or fragment
   secret_ref VARCHAR,                       -- -> secrets.ref; write-only on the wire, named on a read by `withheldFields`
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
