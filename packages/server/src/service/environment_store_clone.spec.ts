@@ -67,6 +67,8 @@ let lastFactoryOpts: {
 let storageInitFails = false;
 let storageInitMessage = "storage init failed (test)";
 let cloneFailure: Error | null = null;
+/** A `manifestLocation` the fake clone writes into each package's publisher.json. */
+let clonedManifestLocation: string | undefined;
 
 const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
    lastFactoryOpts = factoryOpts ?? null;
@@ -92,7 +94,11 @@ const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
             mkdirSync(pkgDir, { recursive: true });
             writeFileSync(
                path.join(pkgDir, "publisher.json"),
-               JSON.stringify({ name, version: "1.0.0" }),
+               JSON.stringify({
+                  name,
+                  version: "1.0.0",
+                  manifestLocation: clonedManifestLocation,
+               }),
             );
          }
          // Drive the progress handler the way the real plugin would.
@@ -140,6 +146,7 @@ describe("git clone wiring", () => {
       storageInitFails = false;
       storageInitMessage = "storage init failed (test)";
       cloneFailure = null;
+      clonedManifestLocation = undefined;
       stderrWrites = [];
       stderrSpy = spyOn(process.stderr, "write").mockImplementation(
          (chunk: string | Uint8Array) => {
@@ -225,6 +232,38 @@ describe("git clone wiring", () => {
       expect(readyLines[0]).toContain("environments=1");
       expect(readyLines[0]).toContain("packages=1");
       expect(readyLines[0]).toContain("load_errors=0");
+   });
+
+   it("refuses a cloned package whose publisher.json names an https manifest, serving nothing of it", async () => {
+      clonedManifestLocation = "https://10.0.0.5/x.json";
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/main/${PKG_NAME}`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+
+      const store = newStore();
+      await store.finishedInitialization;
+
+      expect(
+         existsSync(
+            path.join(serverRootPath, "publisher_data", ENV_NAME, PKG_NAME),
+         ),
+      ).toBe(false);
+      expect(stderrWrites.join("")).toContain("load_errors=1");
    });
 
    it("clones each ref a location names, once per repository and ref", async () => {

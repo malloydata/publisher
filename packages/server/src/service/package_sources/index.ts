@@ -3,8 +3,10 @@
 
 import { S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
+import * as fs from "fs";
 import * as path from "path";
 import { simpleGit } from "simple-git";
+import { BadRequestError } from "../../errors";
 import { redactLocation } from "../../redaction";
 import {
    type AzureBlobServiceFactory,
@@ -185,6 +187,35 @@ export class PackageSources {
    }
 
    /**
+    * Refuse a package tree fetched from a remote location whose publisher.json
+    * names an https `manifestLocation`: the server would request it at every
+    * load, so package content could aim it at an internal host. Only a request
+    * to this server names an https manifest. A local directory is the
+    * operator's own and is not checked.
+    */
+   async assertNamesNoHttpsManifest(treeRoot: string): Promise<void> {
+      let manifestLocation: unknown;
+      try {
+         const text = await fs.promises.readFile(
+            path.join(treeRoot, "publisher.json"),
+            "utf-8",
+         );
+         manifestLocation = JSON.parse(text)?.manifestLocation;
+      } catch {
+         // No readable publisher.json: the load reports that.
+         return;
+      }
+      if (
+         typeof manifestLocation === "string" &&
+         /^\s*https:/i.test(manifestLocation)
+      ) {
+         throw new BadRequestError(
+            "Refusing this package: its publisher.json names an https manifestLocation. Only a request to this server names one (the manifestLocation of a publish or a PATCH).",
+         );
+      }
+   }
+
+   /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
     * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip (a SAS link is
     * a signed https .zip), a signed https .zip, or an absolute local directory
@@ -216,6 +247,12 @@ export class PackageSources {
          await this.gcs.fetch(packageLocation, targetPath, opts);
       } else if (packageLocation.startsWith("s3://")) {
          await this.s3.fetch(packageLocation, targetPath, opts);
+      }
+      if (
+         !packageLocation.startsWith("/") &&
+         !path.isAbsolute(packageLocation)
+      ) {
+         await this.assertNamesNoHttpsManifest(targetPath);
       }
 
       if (packageLocation.startsWith("/") || path.isAbsolute(packageLocation)) {
