@@ -31,6 +31,15 @@ export const LABEL = "release-preview";
 export const HOLD = "hold-release";
 export const MARKER = "<!-- publisher-release-preview -->";
 export const GATES_WORKFLOW = "release-gates.yml";
+// The workflows whose runs mark a commit, and the marks each posts.
+const MARKERS = [
+  {
+    name: "Release gates",
+    file: GATES_WORKFLOW,
+    marks: ["publisher/cross-platform", "publisher/main-thread"],
+  },
+  { name: "build", file: "build.yml", marks: ["publisher/build"] },
+];
 const TITLE = "Next release";
 // GitHub refuses an issue body over 65,536 characters.
 const LIMIT = 60_000;
@@ -39,17 +48,20 @@ const LIMIT = 60_000;
  * What the gates say about each commit since the last release, newest first,
  * down to the newest one that passed them, which is what a release takes.
  * `commits` are newest first; `marksOf(sha)` gives a commit's newest gate
- * marks by context; `runOf(sha)` gives the newest gate run started on it
- * ({ status, url }) or null. Each commit gets a `gate`:
+ * marks by context; `runsOf(sha)` gives the newest run on it of each
+ * workflow that marks commits ({ workflow, status, url }, MARKERS). Each
+ * commit gets a `gate`:
  *   passed   every gate marked it a success
  *   failed   a gate marked it a failure; `failures` names those gates and
  *            `url` the run
  *   running, queued
- *            a gate run on it has not finished; `url` is the run
- *   none     no gate run of its own. A run tests a commit with everything
+ *            a run that would post a missing mark has not finished; `runs`
+ *            lists those runs
+ *   none     no mark yet and no run that will post one; `missing` names the
+ *            gates with no mark. A gate run tests a commit with everything
  *            before it, so a later commit's run decides it too.
  */
-export async function gateStates(commits, marksOf, runOf) {
+export async function gateStates(commits, marksOf, runsOf) {
   const states = [];
   for (const commit of commits) {
     const marks = await marksOf(commit.sha);
@@ -66,14 +78,22 @@ export async function gateStates(commits, marksOf, runOf) {
         url: marks.get(failures[0]).target_url ?? null,
       };
     } else {
-      const run = runOf(commit.sha);
-      state =
-        run && run.status !== "completed"
-          ? {
-              gate: run.status === "in_progress" ? "running" : "queued",
-              url: run.url,
-            }
-          : { gate: "none" };
+      const missing = GATES.filter((context) => !marks.has(context));
+      const runs = runsOf(commit.sha).filter(
+        (run) =>
+          run.status !== "completed" &&
+          MARKERS.find((m) => m.name === run.workflow)?.marks.some((c) =>
+            missing.includes(c),
+          ),
+      );
+      state = runs.length
+        ? {
+            gate: runs.some((run) => run.status === "in_progress")
+              ? "running"
+              : "queued",
+            runs,
+          }
+        : { gate: "none", missing };
     }
     states.push({ ...commit, ...state });
     if (state.gate === "passed") break;
@@ -83,17 +103,23 @@ export async function gateStates(commits, marksOf, runOf) {
 
 const short = (sha) => sha.slice(0, 7);
 
+const gateName = (context) => context.replace(/^publisher\//, "");
+
 function gateCell(commit) {
-  const run = commit.url ? ` ([run](${commit.url}))` : "";
+  const runs = (commit.runs ?? [])
+    .map((run) => `[${run.workflow}](${run.url})`)
+    .join(", ");
   switch (commit.gate) {
     case "failed":
-      return `**failed** ${commit.failures.map((c) => c.replace(/^publisher\//, "")).join(", ")}${run}`;
+      return `**failed** ${commit.failures.map(gateName).join(", ")}${commit.url ? ` ([run](${commit.url}))` : ""}`;
     case "running":
-      return `**running**${run}`;
+      return `**running** (${runs})`;
     case "queued":
-      return `queued${run}`;
+      return `queued (${runs})`;
     default:
-      return "no run of its own";
+      return commit.missing.length === GATES.length
+        ? "no run of its own"
+        : `no ${commit.missing.map(gateName).join(", ")} result`;
   }
 }
 
@@ -131,7 +157,7 @@ export function previewBody({
   if (!gated) {
     ships.push(
       "> [!CAUTION]",
-      `> **Nothing can release.** No commit since ${since} has passed the release gates (macOS, Windows and the main-thread check). Every change below waits.`,
+      `> **Nothing can release.** No commit since ${since} has passed the release gates (the build checks, macOS, Windows and the main-thread check). Every change below waits.`,
       "",
     );
   } else if (!plan.releases.length) {
@@ -141,7 +167,7 @@ export function previewBody({
     );
   } else {
     ships.push(
-      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (macOS, Windows and the main-thread check), and publishes:`,
+      `A release now tags **${short(gated.sha)}**, the newest commit that passed the release gates (the build checks, macOS, Windows and the main-thread check), and publishes:`,
       "",
       "| Package | Last release | Next |",
       "| --- | --- | --- |",
@@ -173,9 +199,12 @@ export function previewBody({
     const pending = waiting.some(
       (c) => c.gate === "running" || c.gate === "queued",
     );
+    // Only the Release gates can be run by hand; build runs on each push.
+    const releaseGates = MARKERS.find((m) => m.file === GATES_WORKFLOW).marks;
     if (
       !pending &&
       waiting[0].gate === "none" &&
+      waiting[0].missing.some((c) => releaseGates.includes(c)) &&
       waiting.some((c) => c.ships)
     ) {
       wait.push(
@@ -210,16 +239,21 @@ export function fittedBody(args) {
   }).slice(0, LIMIT);
 }
 
-/** The newest gate run started on each commit, by SHA. */
-async function gateRuns() {
-  const { workflow_runs: runs } = await request(
-    "GET",
-    `/repos/${repo()}/actions/workflows/${GATES_WORKFLOW}/runs?branch=main&per_page=100`,
-  );
+/** The newest run on each commit of each workflow that marks commits, by SHA. */
+async function markerRuns() {
   const bySha = new Map();
-  for (const run of runs) {
-    if (!bySha.has(run.head_sha)) {
-      bySha.set(run.head_sha, { status: run.status, url: run.html_url });
+  for (const { name, file } of MARKERS) {
+    const { workflow_runs: runs } = await request(
+      "GET",
+      `/repos/${repo()}/actions/workflows/${file}/runs?branch=main&per_page=100`,
+    );
+    const seen = new Set();
+    for (const run of runs) {
+      if (seen.has(run.head_sha)) continue;
+      seen.add(run.head_sha);
+      const list = bySha.get(run.head_sha) ?? [];
+      list.push({ workflow: name, status: run.status, url: run.html_url });
+      bySha.set(run.head_sha, list);
     }
   }
   return bySha;
@@ -257,11 +291,11 @@ async function render(creator) {
       subject,
       ships: files.some(isShipped),
     }));
-  const runs = await gateRuns();
+  const runs = await markerRuns();
   const states = await gateStates(
     commits,
     async (sha) => latestByContext(await readStatuses(sha), creator),
-    (sha) => runs.get(sha) ?? null,
+    (sha) => runs.get(sha) ?? [],
   );
   const gated = states.find((c) => c.gate === "passed");
   // The plan a release run makes of the commit it would take.

@@ -799,3 +799,87 @@ jobs:
       linux: true
       macos_windows: false
       skip_tests: ${{ needs.test_gate.outputs.skip == 'true' }}
+
+  # On a push to main, this workflow's result is a release gate,
+  # `publisher/build`, which a release requires as it does the other gate marks
+  # (scripts/release/statuses.mjs, GATES). A PR merged around the merge queue
+  # reaches main untested as merged; this run is what tests it. So this push
+  # run is load-bearing: dropping `push` from the triggers stops every release.
+  mark:
+    name: Mark the build gate
+    needs: [test_gate, lint, lint_format, runtime_test, docker_smoke_test, cross_platform_test]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Every job must have run and passed: a skipped job proves nothing, so it
+      # fails the gate, and so does a test gate that let the suites skip (it
+      # never does on a push, test-gate's rule). A cancelled run says nothing
+      # about the commit, so it leaves no mark.
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SKIPPED: ${{ needs.test_gate.outputs.skip }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case " $RESULTS " in
+            *" cancelled "*) echo "a job was cancelled: no mark"; exit 0 ;;
+            *" failure "* | *" skipped "*) state=failure ;;
+            *) state=success ;;
+          esac
+          if [ "$SKIPPED" = true ]; then state=failure; fi
+          node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context publisher/build \
+            --state "$state" --description "$state" --url "$RUN_URL"
+
+  # Once the build mark is posted, the "Next release" issue is rewritten with
+  # it, as release-gates.yml does after its marks; otherwise a build that ends
+  # after the gate run leaves the issue without it until the next push.
+  preview:
+    name: Next release issue
+    needs: mark
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Best effort, like release-gates.yml's: its failure would read as the
+    # build's own.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+      actions: read
+    env:
+      EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+    steps:
+      # main's head, not the commit this run tested: the issue is of main now.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rewrite the Next release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
