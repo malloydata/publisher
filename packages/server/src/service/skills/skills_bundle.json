@@ -782,8 +782,8 @@
                "size": 31369
             },
             "scripts/record.py": {
-               "digest": "sha256:c215615885b31e7c980c87430f0dfc43050766a54f441bca03d95aa96d0ec39e",
-               "size": 920563
+               "digest": "sha256:43d39e80c3c2a02e0efae9ceff159d1bc5a71bcce1641c86cf05e5921c65c838",
+               "size": 921848
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:28cc756989794ca801996ba297f6a6939b2e60c45f82e299b2676077930dbf2d",

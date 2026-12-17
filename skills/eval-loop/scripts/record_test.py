@@ -7705,6 +7705,30 @@ class AbandonTest(Base):
         self.assertEqual({r["run_id"] for r in record.read_rows(self.out, "measurement", workflow_run_id=wf)},
                          {label, f"{label}-1"})
 
+    def test_a_run_whose_rows_were_stored_is_not_measured_again_under_its_label(self):
+        # Its batches were loaded (or printed for a host to load): a keyed load cannot take a row back, so a row of
+        # the first run the new one does not write again would stay under the label as the new run's.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+
+        def incomplete():
+            for d in (self.work / "runs").iterdir():
+                m = json.loads((d / "run.json").read_text())
+                (d / "run.json").write_text(json.dumps({**m, "status": "incomplete"}))
+        self.fake.after_run = incomplete
+        self.assertEqual(self.R("measure")[0], 1)
+        self.fake.after_run = None
+        mine = [f.name for f in self.out.glob(f"{record.PREFIX}*.csv") if record.batch_names_run(f, label)]
+        self.assertTrue(mine)
+        (self.out / ".loaded").write_text("".join(f"{n}\tstore\tsha\n" for n in mine))
+        calls = len(self.fake.calls)
+        msg = self.refused("measure")
+        self.assertIn(f"{label} ended 'incomplete' and would be measured again under the same label, but", msg)
+        self.assertIn("already stored", msg)
+        self.assertIn("R check --abandon", msg)
+        self.assertEqual(len(self.fake.calls), calls)
+
     def test_a_run_a_person_judged_is_not_measured_again_under_its_label(self):
         # An override of the unfinished run is keyed on its label. Measured again, the label is the new run's,
         # and the override would read as a judgement of the new run's answer: R refuses before it pays.

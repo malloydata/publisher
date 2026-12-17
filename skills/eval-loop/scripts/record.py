@@ -2094,6 +2094,12 @@ def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | 
             f"the check")
 
 
+def batch_names_run(f: pathlib.Path, run_id: str) -> bool:
+    """Whether a batch file holds a row of the run labelled `run_id`."""
+    with f.open(newline="") as fh:
+        return any(r.get("run_id") == run_id for r in csv.DictReader(fh))
+
+
 def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
@@ -2123,6 +2129,19 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
         raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
                       f"{' and '.join(judged)} row(s) name it. They judged this run's answers, and would be read as "
                       f"the new run's.",
+                      "R check --abandon drops this check; the next R measure measures under new labels")
+    # Rows of this run already stored (a push loaded them, or a flush printed them for the host) cannot be taken
+    # back: a keyed load never deletes a row, and a new write of a stored batch goes to a batch of its own. Any row
+    # the run made again does not write over (a search call it no longer makes) would stay under the label and read
+    # as the new run's.
+    out = pathlib.Path(a.out)
+    stored = [f for f in sorted(shipped(out)) if (out / f).is_file()
+              and batch_names_run(out / f, run.name)]
+    if stored:
+        raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
+                      f"{len(stored)} batch(es) of its rows are already stored ({stored[0]}"
+                      + (", ..." if len(stored) > 1 else "") + "). A stored row cannot be taken back, so any the "
+                      "new run does not write again would read as the new run's.",
                       "R check --abandon drops this check; the next R measure measures under new labels")
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
