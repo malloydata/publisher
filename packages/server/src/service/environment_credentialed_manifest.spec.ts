@@ -89,7 +89,7 @@ describe("an unversioned package bound from a credentialed read", () => {
    it("is bound again by a reload from the manifest it recorded, with no read of the location", async () => {
       await credentialedBind();
       expect(reads).toBe(1);
-      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(env.boundManifestSnapshot(pkg)).toBeDefined();
       expect(internals().lastBoundManifests.size).toBe(1);
 
       // The watch-mode reload binds a package with no request: what it would
@@ -108,7 +108,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
 
       expect(reads).toBe(1);
-      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(env.boundManifestSnapshot(pkg)).toBeDefined();
    });
 
    it("keeps what it kept when a refused bind's restore binds the same bytes again", async () => {
@@ -150,7 +150,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(fetches).not.toHaveBeenCalled();
       fetches.mockRestore();
       expect(reads).toBe(1);
-      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(env.boundManifestSnapshot(pkg)).toBeDefined();
       // A request that reads this location (a new credential) binds that read.
       await internals().shareManifestFetches(
          () => internals().bindManifestIfConfigured(pkg),
@@ -213,10 +213,59 @@ describe("an unversioned package bound from a credentialed read", () => {
             {},
          );
          expect(fetches).toHaveBeenCalledWith(SIGNED_LOCATION);
-         expect(env.boundManifestEntries(pkg)?.digest).toBe("rebuilt");
+         expect(env.boundManifestSnapshot(pkg)?.digest).toBe("rebuilt");
       } finally {
          fetches.mockRestore();
       }
+   });
+
+   it("sends a signed read once inside one request, though the request's bind and its load both ask for it", async () => {
+      let sent = 0;
+      const preread: ManifestPreread = {
+         location: SIGNED_LOCATION,
+         read: async () => {
+            sent++;
+            return { tableNameManifest: {}, extractEntries: {}, digest: "d" };
+         },
+      };
+      await internals().shareManifestFetches(async () => {
+         await internals().prereadOf(SIGNED_LOCATION, preread);
+         await internals().prereadOf(SIGNED_LOCATION, preread);
+      }, preread);
+      expect(sent).toBe(1);
+   });
+
+   it("leaves no read of a finished nested request in the scope, so its closure is not held", async () => {
+      const store = env as unknown as {
+         sharedManifestFetches: {
+            getStore(): { fetches: Map<string, unknown> } | undefined;
+         };
+      };
+      let held: Map<string, unknown> | undefined;
+      await internals().shareManifestFetches(async () => {
+         held = store.sharedManifestFetches.getStore()!.fetches;
+         await internals().shareManifestFetches(
+            async () => {
+               await internals().prereadOf(SIGNED_LOCATION, {
+                  location: SIGNED_LOCATION,
+                  read: async () => ({
+                     tableNameManifest: {},
+                     extractEntries: {},
+                     digest: "d",
+                  }),
+               });
+            },
+            {
+               location: SIGNED_LOCATION,
+               read: async () => ({
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: "d",
+               }),
+            },
+         );
+         expect(held!.has(SIGNED_LOCATION)).toBe(false);
+      });
    });
 
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
@@ -241,7 +290,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
       expect(internals().lastBoundManifests.size).toBe(1);
       expect(pkg.getManifestLocation()).toBe(SIGNED_LOCATION);
-      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(env.boundManifestSnapshot(pkg)).toBeDefined();
       expect(await fs.readFile(manifestFile, "utf-8")).toBe(fileBefore);
    });
 
@@ -463,7 +512,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       try {
          await internals().bindManifest(pkg, SIGNED_LOCATION, "always");
          expect(fetches).toHaveBeenCalledTimes(1);
-         expect(env.boundManifestEntries(pkg)).toBeUndefined();
+         expect(env.boundManifestSnapshot(pkg)).toBeUndefined();
       } finally {
          fetches.mockRestore();
       }
@@ -499,7 +548,7 @@ describe("an unversioned package bound from a credentialed read", () => {
             expect(fetches).not.toHaveBeenCalled();
             expect(reads).toBe(1);
             expect(reloaded.getManifestLocation()).toBe(SIGNED_LOCATION);
-            expect(env.boundManifestEntries(reloaded)?.digest).toBe("d1");
+            expect(env.boundManifestSnapshot(reloaded)?.digest).toBe("d1");
             expect(internals().lastBoundManifests.size).toBe(1);
          } finally {
             fetches.mockRestore();
@@ -511,7 +560,7 @@ describe("an unversioned package bound from a credentialed read", () => {
          await env.updatePackage("pkg", { manifestLocation: null }, {});
          const reloaded = await reinstall();
          expect(reloaded.getManifestLocation() ?? null).toBeNull();
-         expect(env.boundManifestEntries(reloaded)).toBeUndefined();
+         expect(env.boundManifestSnapshot(reloaded)).toBeUndefined();
          expect(internals().lastBoundManifests.size).toBe(0);
       });
    });

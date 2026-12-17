@@ -256,7 +256,7 @@ describe("a package published from a signed https .zip", () => {
       env.getVersionService()!.cache.evictAll();
       const reloaded = await env.getVersionService()!.getLoaded(PKG, "1.0.0");
       expect(server.requested).toEqual([]);
-      expect(env.boundManifestEntries(reloaded!.loaded)).toBeDefined();
+      expect(env.boundManifestSnapshot(reloaded!.loaded)).toBeDefined();
       // A restart holds nothing in memory: the version reads its unsigned
       // location, which the host refuses, and serves live.
       await env.closeAllConnections();
@@ -271,7 +271,7 @@ describe("a package published from a signed https .zip", () => {
             .getVersionService()!
             .getLoaded(PKG, "1.0.0");
          expect(server.requested).toEqual(["/manifest.json"]);
-         expect(restarted.boundManifestEntries(back!.loaded)).toBeUndefined();
+         expect(restarted.boundManifestSnapshot(back!.loaded)).toBeUndefined();
          // The host's bind of the unsigned location is refused, and it binds
          // again with a fresh link.
          const again = new VersionController(
@@ -294,7 +294,7 @@ describe("a package published from a signed https .zip", () => {
             manifestLocation: SIGNED_MANIFEST,
          });
          expect(
-            restarted.boundManifestEntries(
+            restarted.boundManifestSnapshot(
                (await restarted.getVersionService()!.getLoaded(PKG, "1.0.0"))!
                   .loaded,
             ),
@@ -341,7 +341,7 @@ describe("a package published from a signed https .zip", () => {
          VersionRef.parse("1.0.0"),
       );
       const digestOf = async () =>
-         env.boundManifestEntries(
+         env.boundManifestSnapshot(
             (await env.getVersionService()!.getLoaded(PKG, "1.0.0"))!.loaded,
          )?.digest;
       const bound = await digestOf();

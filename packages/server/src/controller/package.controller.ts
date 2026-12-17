@@ -1260,7 +1260,7 @@ export class PackageController {
          manifestLocation !== null;
       const signedEcho =
          echoes &&
-         environment.boundManifestEntries(served)?.credentialed === true;
+         environment.boundManifestSnapshot(served)?.credentialed === true;
       let loaded = served;
       if (manifestLocation && !signedEcho) {
          try {

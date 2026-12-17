@@ -1633,7 +1633,7 @@ describe("memory pressure's unload of an idle version", () => {
          // Bound again, though the location it names holds no credential now: a
          // fetch of it would fail, and the copy would serve live.
          expect(reloaded.getManifestLocation()).toBe(manifestLocation);
-         expect(env.boundManifestEntries(reloaded)).toBeDefined();
+         expect(env.boundManifestSnapshot(reloaded)).toBeDefined();
          expect(reads).toBe(1);
          expect(located).not.toHaveBeenCalled();
       } finally {

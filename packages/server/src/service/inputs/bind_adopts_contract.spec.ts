@@ -380,7 +380,7 @@ describe("a manifest bind naming a contract location", () => {
          .getVersionService()!
          .setManifest(PKG, V, location, hosted);
       expect(bound).not.toBe(first);
-      expect(env.boundManifestEntries(bound)).toBeDefined();
+      expect(env.boundManifestSnapshot(bound)).toBeDefined();
       expect(reads).toBe(1);
    });
 

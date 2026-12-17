@@ -9781,8 +9781,14 @@ export class Environment {
             return await fn();
          } finally {
             // Work this request leaves running inherits the scope: it must not keep the credential reachable.
-            if (preread) open.prereads.delete(preread.location);
-            if (named) open.named.delete(named);
+            if (preread) {
+               open.prereads.delete(preread.location);
+               open.fetches.delete(preread.location);
+            }
+            if (named) {
+               open.named.delete(named);
+               open.fetches.delete(named);
+            }
          }
       }
       const scope = {
@@ -9879,6 +9885,16 @@ export class Environment {
          : undefined;
    }
 
+   /** A copy of a last-bound manifest, registered with the failure it stands in for, so a bind reports it as the fallback. */
+   private asLastBoundFallback(
+      manifest: FetchedManifest,
+      error: unknown,
+   ): FetchedManifest {
+      const fallback = { ...manifest };
+      this.lastBoundFallbacks.set(fallback, error);
+      return fallback;
+   }
+
    /**
     * The credentialed record of `pkg`'s location as the stand-in for a read of
     * it that failed with `error`, registered as a last-bound fallback so it is
@@ -9891,9 +9907,7 @@ export class Environment {
    ): Promise<FetchedManifest> | undefined {
       const recorded = this.credentialedRecord(pkg, location);
       if (!recorded) return undefined;
-      const fallback = { ...recorded };
-      this.lastBoundFallbacks.set(fallback, error);
-      return Promise.resolve(fallback);
+      return Promise.resolve(this.asLastBoundFallback(recorded, error));
    }
 
    /**
@@ -9943,9 +9957,7 @@ export class Environment {
                error: errMessage(error),
             },
          );
-         const fallback = { ...last.manifest };
-         this.lastBoundFallbacks.set(fallback, error);
-         return fallback;
+         return this.asLastBoundFallback(last.manifest, error);
       });
    }
 
@@ -9974,7 +9986,7 @@ export class Environment {
     * location names now: what a build seeds its upstreams from, so it never
     * reads the location again.
     */
-   public boundManifestEntries(pkg: Package): FetchedManifest | undefined {
+   public boundManifestSnapshot(pkg: Package): FetchedManifest | undefined {
       const bound = this.boundManifests.get(pkg);
       return bound && bound.uri === pkg.getManifestLocation()
          ? bound.manifest
@@ -9986,9 +9998,18 @@ export class Environment {
       location: string | null | undefined,
       preread: ManifestPreread | undefined,
    ): Promise<FetchedManifest> | undefined {
-      return preread && preread.location === location
-         ? this.fetchManifestOnce(preread.location, preread.read)
-         : undefined;
+      if (!preread || preread.location !== location) return undefined;
+      // Once per request: the signed read is sent a single time however many binds and loads of it ask.
+      const scope = this.sharedManifestFetches.getStore();
+      if (!scope?.open) {
+         return this.fetchManifestOnce(preread.location, preread.read);
+      }
+      let reading = scope.fetches.get(preread.location);
+      if (!reading) {
+         reading = this.fetchManifestOnce(preread.location, preread.read);
+         scope.fetches.set(preread.location, reading);
+      }
+      return reading;
    }
 
    /**

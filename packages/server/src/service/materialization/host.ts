@@ -315,8 +315,8 @@ export interface MaterializationEnvironment {
    ): Promise<void>;
    getEnvironmentName(): string;
    getEnvironmentPath(): string;
-   /** The manifest a copy bound, as fetched (Environment.boundManifestEntries); absent where none is kept. */
-   boundManifestEntries?(
+   /** The manifest a copy bound, as fetched (Environment.boundManifestSnapshot); absent where none is kept. */
+   boundManifestSnapshot?(
       pkg: MaterializationPackage,
    ): FetchedManifest | undefined;
    getApiConnection(connectionName: string): ApiConnection;

@@ -672,7 +672,7 @@ describe("an orchestrated run's seed from the bound manifest", () => {
          },
          {
             environmentId: "env-1",
-            environment: { boundManifestEntries: () => snapshot },
+            environment: { boundManifestSnapshot: () => snapshot },
             pkg: {
                getExtractPlan: () => [extract],
                getPackageMetadata: () => ({
