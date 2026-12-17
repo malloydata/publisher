@@ -43,11 +43,11 @@ import history_freeze as hf  # noqa: E402
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
     "stored_tables": 64,
-    "stored_columns": 1156,
-    "sources": 325,                   # 341 less the 17 sources that had no reader, and check_item
-    "joins": 283,
+    "stored_columns": 1157,           # S3 stored one more fact, candidate.kept (decide_rules.KEPT_STATES)
+    "sources": 301,                   # S3: 24 derived sources gave way to the stored facts
+    "joins": 251,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
-    "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources
+    "deepest_chain_with_joins": 17,   # sources under option_rows, counting joined sources
     "app_queries": 113,
     "app_sources": 60,
 }
@@ -385,6 +385,65 @@ class Compare(unittest.TestCase):
         b = self.frozen("b", {"run: one -> v": []}, {})
         self.assertEqual(len(json.loads((self.d / "a" / "freeze.json").read_text())["queries"]), 2)
         self.assertFalse(hf.differs(hf.compare(self.d / "a", b), strict=True))
+
+    def test_a_ruled_difference_is_listed_apart_and_nothing_else_passes_with_it(self):
+        # A ruling allows one entry's one column to differ on one record, and the lines of one page that match it.
+        shapes = hf.app_queries()
+        cand = next(s for s in shapes if s.key == "candidate")
+        rule = hf.Ruled(ruling=3, facts=(9,), target="t", why="right on every try", queries=(r"Q\.candidate\(c3\)",),
+                        columns=("effect_before",), pages=(r"candidate/c3",), lines=r"^Answers right: 7[47] of 88$")
+
+        def pair(target: str, b_rows: list, b_page: str) -> dict:
+            text = hf.shape_text(cand, target, "c3")
+            a, b = self.d / f"a{target}{len(b_page)}", self.d / f"b{target}{len(b_page)}"
+            for out, rows, page in ((a, [{"effect_before": 77, "n": 1}], "Answers right: 77 of 88"), (b, b_rows, b_page)):
+                f = hf.Freeze(_Kept({text: rows}), target, out, lambda s: None)
+                f.write({"candidate/c3": {"text": page, "errors": [], "ready": True, "queries": [text]}}, [], {})
+            return hf.compare(a, b, (rule,))
+        got = pair("t", [{"effect_before": 74, "n": 1}], "Answers right: 74 of 88")
+        self.assertFalse(hf.differs(got, strict=True), json.dumps(got, indent=1))
+        self.assertEqual([(r["ruling"], r.get("entry") or r.get("page")) for r in got["ruled"]],
+                         [(3, None), (3, "candidate/c3")])
+        # Another record, another column, another row count, or another line: each fails.
+        self.assertTrue(hf.differs(pair("u", [{"effect_before": 74, "n": 1}], "Answers right: 74 of 88")))
+        self.assertTrue(hf.differs(pair("t", [{"effect_before": 74, "n": 2}], "Answers right: 74 of 88")))
+        self.assertTrue(hf.differs(pair("t", [{"effect_before": 74, "n": 1}, {"effect_before": 1, "n": 1}], "Answers right: 74 of 88")))
+        self.assertTrue(hf.differs(pair("t", [{"effect_before": 74, "n": 1}], "Answers right: 74 of 89")))
+
+    def test_a_stored_read_may_gain_only_its_table_s_fact_columns(self):
+        # Ruling 5: `run: stored_step -> { select: * }` may gain step's fact columns, and nothing else may change.
+        text = "run: stored_step -> { where: workflow_run_id = 'w'; select: *; limit: 100000 }"
+        base = [{"seq": 1, "status": "done"}, {"seq": 2, "status": "stopped"}]
+
+        made = iter(range(100))
+
+        def pair(b_rows: list, q: str = text) -> dict:
+            n = next(made)
+            a, b = self.d / f"a{n}", self.d / f"b{n}"
+            for out, rows in ((a, base), (b, b_rows)):
+                f = hf.Freeze(_Kept({q: rows}), "t", out, lambda s: None)
+                f.readers[("history.malloy", q)] = {"R begin --resume --print-queries"}
+                f.write({}, [], {})
+            return hf.compare(a, b)
+        added = [{**r, "reading": "done", "fact_rules": "loop_rules.step_readings=1"} for r in base]
+        got = pair(added)
+        self.assertFalse(hf.differs(got, strict=True), json.dumps(got, indent=1))
+        self.assertEqual([r["ruling"] for r in got["ruled"]], [5])
+        # (a) a column the facts do not list, (b) a value changed, (c) a row missing or added: each fails.
+        self.assertTrue(hf.differs(pair([{**r, "reading": "done", "other": 1} for r in base])))
+        self.assertTrue(hf.differs(pair([{**added[0], "status": "stopped"}, added[1]])))
+        self.assertTrue(hf.differs(pair(added[:1])))
+        self.assertTrue(hf.differs(pair(added + [{"seq": 3, "status": "done", "reading": "done"}])))
+        # Never a view, and never another table's columns.
+        self.assertTrue(hf.differs(pair(added, "run: steps -> { where: workflow_run_id = 'w'; select: * }")))
+        self.assertTrue(hf.differs(pair([{**r, "voided": False} for r in base])))
+
+    def test_each_ruling_names_its_facts_a_record_and_what_it_may_change(self):
+        self.assertTrue(hf.RULED)
+        for r in hf.RULED:
+            self.assertIn(r.ruling, (1, 2, 3), r)
+            self.assertTrue(r.facts and r.target and r.why and (r.queries or r.texts or r.pages), r)
+            self.assertTrue(r.queries == () or r.columns or r.rows, r)
 
     def test_another_order_alone_fails_only_a_strict_comparison(self):
         a = self.frozen("a", {"run: two -> v": [{"k": 1}, {"k": 2}]}, {"questions": "q1\nq2"})

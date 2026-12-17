@@ -165,15 +165,32 @@ def build_package(home: pathlib.Path) -> pathlib.Path:
 
 def store(out: pathlib.Path, rows: pathlib.Path) -> pathlib.Path:
     """R's batches in `out` stored by the real local writer (record.local_load) in `rows`, as R push stores
-    them; or, when `out` is a local store already (its tables' Parquet files), a copy of it. Needs DuckDB (the `duckdb` command, or uv): skipped with neither."""
+    them; or, when `out` is a local store already (its tables' Parquet files), a copy of it, with any batches
+    beside them merged in (`fill_facts.py <a Parquet store> --to <folder>` writes the fact tables as batches
+    and copies the other tables' Parquet files). Needs DuckDB (the `duckdb` command, or uv): skipped with
+    neither."""
     import record
     if not (shutil.which("duckdb") or shutil.which("uv")):
         raise unittest.SkipTest("neither the DuckDB CLI nor uv: the stored record is Parquet")
     shutil.rmtree(rows, ignore_errors=True)
-    if any(out.glob("*.parquet")) and not any(out.glob(f"{record.PREFIX}*__*.csv")):
-        shutil.copytree(out, rows)  # a local store already: its tables as they are
+    if any(out.glob("*.parquet")):
+        rows.mkdir(parents=True)
+        for f in out.glob("*.parquet"):   # a local store already: its tables as they are
+            shutil.copy2(f, rows / f.name)
     record.local_load(rows, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+    fill(rows)
     return rows
+
+
+def fill(rows: pathlib.Path) -> None:
+    """The stored facts of the record in `rows` (a local store) filled, as `R end` fills a local record: the
+    model reads them, and a fixture written row by row holds none of its own. A filled record is unchanged."""
+    import tempfile
+    import record
+    with tempfile.TemporaryDirectory() as t:
+        filled = pathlib.Path(t) / "filled"
+        record.fill_facts(rows, to=filled)
+        record.local_load(rows, sorted(filled.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
 
 
 _SHARED: dict[str, Any] = {}

@@ -801,16 +801,144 @@ def freeze(answers: Answers, out: pathlib.Path, target: str | None = None, entit
 
 # ---- Compare two freezes ----
 
-def compare(a: pathlib.Path, b: pathlib.Path) -> dict[str, dict[str, list]]:
+@dataclasses.dataclass(frozen=True)
+class Ruled:
+    """One place a stored fact (boxes/facts.py) may differ from what the model worked out when the yardstick
+    was frozen: the owner ruled the model's value wrong. It holds for one record (its target) only. A query
+    of the app is matched by its entry (`queries`: a pattern of `Q.<entry>` or `Q.<entry>(<id>)`), and may
+    differ only in `columns`, or in how many rows it returns when `rows` says so. A page is matched by its
+    address (a pattern in `pages`), and every line that differs must match `lines`."""
+    ruling: int
+    facts: tuple[int, ...]
+    target: str
+    why: str
+    queries: tuple[str, ...] = ()
+    texts: tuple[str, ...] = ()   # patterns of a script's or a document's query text (it has no app entry)
+    columns: tuple[str, ...] = ()
+    ids: tuple[str, ...] = ()     # with id_column: only rows (or nested rows) of these ids may differ
+    id_column: str = ""
+    rows: bool = False
+    pages: tuple[str, ...] = ()
+    lines: str = r"(?!)"
+
+    def only_ids(self, ra: list, rb: list) -> bool:
+        """Every row that differs, at any depth of nesting, is one of `ids`."""
+        for x, y in zip(ra, rb):
+            if not (isinstance(x, dict) and isinstance(y, dict)) or x == y:
+                continue
+            if self.id_column in x:
+                if x.get(self.id_column) not in self.ids or y.get(self.id_column) != x.get(self.id_column):
+                    return False
+                continue
+            for c in set(x) | set(y):
+                if x.get(c) != y.get(c) and not (isinstance(x.get(c), list) and isinstance(y.get(c), list)
+                                                 and len(x[c]) == len(y[c]) and self.only_ids(x[c], y[c])):
+                    return False
+        return True
+
+    def query(self, target: str, entries: list[str], d: dict, ra: list | None = None, rb: list | None = None) -> bool:
+        if self.ids and not (ra is not None and rb is not None and self.only_ids(ra, rb)):
+            return False
+        named = (bool(entries) and all(any(re.fullmatch(q, e) for q in self.queries) for e in entries)) or (
+            not entries and any(re.fullmatch(t, d.get("text") or "") for t in self.texts))
+        return (target == self.target and named
+                and not d.get("columns_only_in_a") and not d.get("columns_only_in_b")
+                and set(d.get("columns_that_differ_row_by_row") or []) <= set(self.columns)
+                and (self.rows or len(set(d.get("rows") or [])) <= 1))
+
+    def page(self, target: str, page: str, lines: list[str]) -> bool:
+        return (target == self.target and any(re.fullmatch(p, page) for p in self.pages)
+                and all(re.search(self.lines, l[1:]) for l in lines))
+
+
+# The four rulings of step S2 of the rebuild (fix-reports/rebuild-S2.md), the only differences from the
+# yardstick a stored fact may make. Ruling 4 (fact 17, a step as a reader takes it) makes none: the stored
+# reading equals what the model showed, and the stored status stays what happened. Add an entry only for a
+# ruling the owner made; never widen one to let a difference through.
+CANDIDATE_VIEWS = (r"Q\.candidates", r"Q\.candidate\(.*\)", r"Q\.runs", r"Q\.run\(.*\)")
+RUN_ROW_DOC = (r"run: workflows -> run_row \+ \{ where: workflow_run_id = '[^']*' \}",)
+NO_TRY_NO_EFFECT = ("A change with no try of its own has no effect, so no `before` either: the old model copied the "
+                    "baseline's passes onto changes that never ran, and no page showed it (the coordinator, 2026-12-16).")
+RULED: tuple[Ruled, ...] = (
+    Ruled(ruling=3, facts=(9,), target="feederwatch", queries=CANDIDATE_VIEWS, texts=RUN_ROW_DOC,
+          columns=("effect_before", "candidates.effect_before"), id_column="candidate_id",
+          ids=("261215220907_c688cd_c1", "261215220907_c688cd_c2", "261215220907_c688cd_c3"),
+          why="A change's effect counts questions right on every try on both sides (decide_rules.quality_effect): "
+              "change 3's before is 74, not one try's 77. " + NO_TRY_NO_EFFECT + " Changes 1 and 2."),
+    Ruled(ruling=3, facts=(9,), target="storefront", queries=CANDIDATE_VIEWS, texts=RUN_ROW_DOC,
+          columns=("effect_before", "candidates.effect_before"), id_column="candidate_id",
+          ids=("261213142557_9efa75_c1", "261213142557_9efa75_c2"),
+          why=NO_TRY_NO_EFFECT + " Changes 1 and 2, kept at the search check with no answer check of their own."),
+
+)
+
+
+# Ruling 5 (step S3, the coordinator's): a script's read of a stored table as stored (`run: stored_<table> ->
+# { ... select: * ... }`, the resume reader) may gain the fact columns boxes/facts.py lists for that table, and
+# `fact_rules`, once the model stops leaving them out. The yardstick was frozen while they were left out, and a
+# script's query is matched by its text, so the reader cannot be changed to leave them out either. Same rows in
+# the same order, every other column equal; never a view, never a query of the app.
+STORED_READ = re.compile(r"run: stored_(\w+) -> ")
+
+
+def fact_columns_added(said: dict, q: dict, ra: list, rb: list) -> bool:
+    """Whether the rows `rb` are `ra` with only the stored fact columns of the table the query reads added."""
+    import boxes.facts as facts
+    m = STORED_READ.match(said.get("text") or "")
+    if not m or q.get("q") or said.get("entry") or len(ra) != len(rb):
+        return False
+    table = m.group(1)
+    if table == facts.CHECK_ITEM[0] or table not in facts.COLUMNS:
+        return False
+    allowed = {c for c, *_ in facts.COLUMNS[table]} | {facts.FACT_RULES}
+    for x, y in zip(ra, rb):
+        if not (isinstance(x, dict) and isinstance(y, dict)) or set(x) - set(y) or not set(y) - set(x) <= allowed:
+            return False
+        if any(x[c] != y[c] for c in x):
+            return False
+    return True
+
+
+def differing(ra: list, rb: list, prefix: str = "") -> set[str]:
+    """The columns whose values differ between two lists of rows, row by row. A nested list of rows that
+    holds the same number of rows on both sides names its own columns (`candidates.effect_before`), so a
+    ruling can allow one of them and nothing else in the nest."""
+    out: set[str] = set()
+    for x, y in zip(ra, rb):
+        if not (isinstance(x, dict) and isinstance(y, dict)):
+            continue
+        for c in set(x) & set(y):
+            if x[c] == y[c]:
+                continue
+            if (isinstance(x[c], list) and isinstance(y[c], list) and len(x[c]) == len(y[c])
+                    and all(isinstance(v, dict) for v in x[c] + y[c])
+                    and all(set(u) == set(v) for u, v in zip(x[c], y[c]))):
+                out |= differing(x[c], y[c], f"{prefix}{c}.")
+            else:
+                out.add(prefix + c)
+    return out
+
+
+def ruled_entries(q: dict, said: dict) -> list[str]:
+    """The app's entries that wrote a query, as `Q.<entry>` or `Q.<entry>(<id>)`."""
+    if said.get("entry"):
+        return [said["entry"]]
+    return [f"Q.{e['q']}" + (f"({e['id']})" if "id" in e else "") for e in q.get("q") or []]
+
+
+def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) -> dict[str, dict[str, list]]:
     """What differs between two freezes: {"differs": {...}, "order_only": {...}}. A query is matched by its
     model and text. A query of the app whose text changed is matched by the entry of the app's table that
     writes it and the id it was given (`Q.candidates`, `Q.answer` of one answer), so a page moved to another
     view is still compared with what it read before. A page is matched by its address. `order_only` holds
-    what is the same in another order: a query's rows, or a page's lines."""
+    what is the same in another order: a query's rows, or a page's lines. `ruled` holds what differs only
+    where a ruling allows it (RULED); it does not fail a comparison."""
     fa, fb = (json.loads((d / "freeze.json").read_text()) for d in (a, b))
     out: dict[str, list] = {"queries_only_in_a": [], "queries_only_in_b": [], "status_differs": [],
                             "rows_differ": [], "pages_only_in_a": [], "pages_only_in_b": [], "pages_differ": []}
     order: dict[str, list] = {"queries": [], "pages": []}
+    allowed: list[dict] = []
+    target = fa["target"] if fa.get("target") == fb.get("target") else None
 
     def pair(x: dict, y: dict, said: dict) -> None:
         if x["status"] != y["status"]:
@@ -822,12 +950,17 @@ def compare(a: pathlib.Path, b: pathlib.Path) -> dict[str, dict[str, list]]:
                 return
             ra, rb = (json.loads((d / q["file"]).read_text())["rows"] for d, q in ((a, x), (b, y)))
             cols_a, cols_b = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (ra, rb))
-            out["rows_differ"].append({
-                **said, "a": x["file"], "b": y["file"], "rows": [len(ra), len(rb)],
-                "columns_only_in_a": sorted(cols_a - cols_b), "columns_only_in_b": sorted(cols_b - cols_a),
-                "columns_that_differ_row_by_row": sorted({
-                    c for ra_i, rb_i in zip(ra, rb) if isinstance(ra_i, dict) and isinstance(rb_i, dict)
-                    for c in set(ra_i) & set(rb_i) if ra_i.get(c) != rb_i.get(c)})})
+            d = {**said, "a": x["file"], "b": y["file"], "rows": [len(ra), len(rb)],
+                 "columns_only_in_a": sorted(cols_a - cols_b), "columns_only_in_b": sorted(cols_b - cols_a),
+                 "columns_that_differ_row_by_row": sorted(differing(ra, rb))}
+            entries = ruled_entries(x, said)
+            rule = next((r for r in ruled if r.query(target, entries, d, ra, rb)), None)
+            if rule is None and fact_columns_added(said, x, ra, rb):
+                allowed.append({**d, "ruling": 5, "facts": []})
+            elif rule:
+                allowed.append({**d, "ruling": rule.ruling, "facts": list(rule.facts)})
+            else:
+                out["rows_differ"].append(d)
 
     # A query only this tool sends, to list the pages or to fill a document's example, is no reader's: it is
     # saved, and left out here (a freeze made with --pages-from does not send the ones that list pages).
@@ -859,8 +992,13 @@ def compare(a: pathlib.Path, b: pathlib.Path) -> dict[str, dict[str, list]]:
                 order["pages"].append(name)
                 continue
             diff = [l for l in difflib.unified_diff(ta, tb, "a", "b", lineterm="", n=0) if not l.startswith(("---", "+++", "@@"))]
-            out["pages_differ"].append({"page": name, "lines": diff[:12], "more": max(0, len(diff) - 12)})
-    return {"differs": out, "order_only": order}
+            d = {"page": name, "lines": diff[:12], "more": max(0, len(diff) - 12)}
+            rule = next((r for r in ruled if r.page(target, name, diff)), None)
+            if rule:
+                allowed.append({**d, "ruling": rule.ruling, "facts": list(rule.facts)})
+            else:
+                out["pages_differ"].append(d)
+    return {"differs": out, "order_only": order, "ruled": allowed}
 
 
 def view_orders(package: pathlib.Path = TEMPLATE) -> dict[tuple[str, str], list[str]]:
