@@ -235,7 +235,7 @@ its run id, like a push to `main`, so it is never cancelled by a PR push.
 
 A queue run that loses a runner fails its required gate, and the queue drops the PR at once, so
 `rerun-preempted.yml` leaves a `merge_group` run alone: there is no group left to retest. The
-author queues the PR again. On the donated runners preemption is routine, so expect this.
+author queues the PR again. On the donated runners preemption is routine, so expect this. A PR labelled `auto-update` is queued again once by `pr-update.yml` instead.
 
 `DCO` is a GitHub App that reads a PR's commits and reports nothing on the queue's commit;
 `merge-queue-dco.yml` reports `DCO` there instead, passing only when the queued PR's own `DCO`
@@ -483,6 +483,13 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
+- **The PR update App** (`vars.PR_UPDATE_APP_CLIENT_ID`, `secrets.PR_UPDATE_APP_PRIVATE_KEY`, in the
+  `pr-update` environment, which admits only `main`) is `pr-update.yml`'s. It pushes merges of `main`
+  to PR branches labelled `auto-update`, comments on them and re-queues them. It needs Contents, Pull
+  requests and Workflows, read and write. It is not the release App because its workflow's other job
+  runs a PR's own code (the skills bundle generator), and the release key stays out of anything near
+  that. Its push must come from an App: a push made with `GITHUB_TOKEN` starts no workflow, so the
+  PR's required checks would never run.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
   (`docker-image.yml`'s jobs run in it; their Docker Hub description step needs the token's
   Read, Write, Delete scope); **`ci-evidence`** holds the CI evidence App's key. Both

@@ -1,0 +1,142 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+name: Update opted-in PRs
+
+# Keeps a pull request labelled `auto-update` mergeable while `main` moves, so
+# its author (or their agent) does not have to watch it. On each push to `main`:
+#
+# - A PR that conflicts with `main` only in a generated file it can rebuild
+#   (the skills bundle) gets a merge of `main`, with that file regenerated from
+#   the merged tree, pushed to its branch. A merge, not a rebase: authors here
+#   merge `main` into their branches, and a merge adds a commit on top, so the
+#   push is a fast-forward that never rewrites what the author has. If they
+#   pushed in the meantime, the push is refused and the next run starts again.
+# - A PR that conflicts anywhere else gets one comment naming the files, edited
+#   in place on later runs, and nothing else.
+# - A PR that a person queued and the merge queue dropped (a timeout, a failed
+#   check) is queued again, once. If the bot's own attempt drops too, the PR
+#   waits for a person.
+#
+# A PR that is only behind `main` is left alone: the `main-2` ruleset does not
+# require branches to be up to date, so it merges as it is, and updating it
+# would start a full CI run on every push to `main`. Fork PRs and drafts are
+# skipped; the bot cannot push to a fork.
+#
+# The logic is `scripts/ci/pr-update.mjs`. `plan` runs the PR's regeneration
+# script, so it holds only a read token. `apply` holds the App token and runs
+# git and the GitHub API only: it redoes the merge itself and takes from `plan`
+# only the regenerated files' bytes.
+#
+# The push uses an App token, not GITHUB_TOKEN: a push made with GITHUB_TOKEN
+# starts no workflow, so the PR's required checks would never run on it.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Only this PR number (it must still carry the auto-update label)"
+        required: false
+
+# One run at a time, never cancelled. While one runs, a newer push to `main`
+# waits as the single pending run, and a later one replaces it, so a burst of
+# merges gives two runs, not one per merge.
+concurrency:
+  group: pr-update
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  BUN_VERSION: 1.4.4
+
+jobs:
+  plan:
+    name: Find conflicting PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      regenerate: ${{ steps.plan.outputs.regenerate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: node scripts/ci/pr-update.mjs plan --out pr-update ${PR:+--pr "$PR"}
+
+      # Only when a generated file needs rebuilding.
+      - name: Install Bun
+        if: steps.plan.outputs.regenerate == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        if: steps.plan.outputs.regenerate == 'true'
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+      - name: Regenerate the conflicting generated files
+        if: steps.plan.outputs.regenerate == 'true'
+        run: node scripts/ci/pr-update.mjs merge --out pr-update
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-update
+          path: pr-update
+          retention-days: 3
+
+  apply:
+    name: Push, comment and re-queue
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Admits only `main`, like `release` and `ci-evidence`, so no other
+    # branch's copy of this workflow can read the App key.
+    environment: pr-update
+    permissions:
+      contents: read
+    steps:
+      - name: Mint the update App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.PR_UPDATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_UPDATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          # A merge of `main` that brings in a workflow change is refused to an
+          # App without it.
+          permission-workflows: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr-update
+          path: pr-update
+      - name: Apply
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          # The App's own identity, so the DCO sign-off matches the author.
+          id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          BOT_LOGIN="$APP_SLUG" node scripts/ci/pr-update.mjs apply --out pr-update
