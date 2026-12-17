@@ -213,7 +213,7 @@ describe("service/model", () => {
             expect(some.sourceInfos?.length).toBe(1);
          });
 
-         it("names the model in `path`, the field the API declares", async () => {
+         it("names the model in `path`, the field the API declares, and no longer in `modelPath` (removed in 0.27.0)", async () => {
             const model = new Model({
                packageName,
                modelPath: mockModelPath,
@@ -223,6 +223,7 @@ describe("service/model", () => {
 
             const compiled = await model.getModel();
             expect(compiled.path).toBe(mockModelPath);
+            expect("modelPath" in compiled).toBe(false);
 
             sinon.restore();
          });

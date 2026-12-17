@@ -31,20 +31,6 @@ const SLIP_TO_0_28 = {
 
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
-   {
-      id: "model-path-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`modelPath` on the model response",
-      replacement: "`path`",
-      stage: "accepted",
-      deprecatedIn: "0.9.15",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/api-overview.md",
-   },
 
    // ── Gated on Credible's service, targeting 0.27.0 ─────────────────────────
    {
