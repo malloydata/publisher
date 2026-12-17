@@ -1226,7 +1226,7 @@ The register above is the record of the maintainer's calls and is not edited for
   the background, best-effort (`deletePackage`; `cleanUpDeletedVersion`). SD-C2 makes an
   environment DELETE fail closed, and SD-A7 an unversioned package DELETE, but neither covers this route. Making it fail
   closed changes a public contract: the route becomes synchronous with the warehouse, and a failed drop fails the
-  request. _Decided 2026-12-17 (SD-Q12): yes, in 0.27.0 with SD-F7 and SD-A7, so every delete route behaves one way. Best-effort mode is then no route's mode._
+  request. _Decided 2026-12-17 (SD-Q12): yes, in 0.27.0 with SD-F7 and SD-A7, so every package and environment delete route behaves one way. A single-version DELETE keeps its best-effort background reclaim._
 - **SD-N8. A create meeting a `deleting` entry.** §1.2 has it wait for the delete, then replace the entry. For a
   version that keeps today's behaviour (today there is no `deleting` state: a republish of the id waits only while the delete, or its background reclaim, holds the version lock, and in between it proceeds and `reclaimOwedNow` drops what the deleted version still owes). Two cases change and are
   labelled: an environment create waits for composite 1's drops, and a republish of a package being deleted waits for the delete, its warehouse drops included since SD-N7 (today only a same-id version publish waits). The alternative is an
