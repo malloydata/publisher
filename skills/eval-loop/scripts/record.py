@@ -14182,6 +14182,12 @@ def cmd_repair(a) -> int:
         raise Refused(f"candidate {oc[1]['id']} is open, and a golden or rubric change never shares a candidate "
                       f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
                       "on its own")
+    if question and oc and oc[1].get("kind") == "quality":
+        # A reworded question is answered again on the base, and the model's files hold the open candidate's
+        # edit (served by R or written by the conductor): the answers would come from the edit, or the base
+        # would be written over it.
+        raise Refused(f"candidate {oc[1]['id']} is open, and a reworded question is answered again on the base, "
+                      f"which would be served over its edit.", "R decide or R reject it, then reword the question")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rename" if rename else "rubric")
     if changed == "question":
@@ -14691,21 +14697,10 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
     back = origin = None
     ready = False  # whether the index of the model served now was read (search_ready)
     moved: list[str] = []
-    # An open candidate whose edit R serves: the base runs measured its base, which R serves first, and its
-    # edit is what R serves again afterwards (not the kept edits alone, which would leave its `serving` wrong).
-    oc = st.open_candidate()
-    restore = oc[1] if oc and oc[1].get("serving") == "candidate" else None
-    base_ok = True
     try:
-        if restore and not serve_model(a, st, restore, "baseline"):
-            base_ok = False
-            print(f"# the base of the open candidate {restore['id']} could not be served: no run answers {qid} "
-                  f"again, and each sets the question aside", file=sys.stderr)
         for lab in labels:
             src = run_dir(a, lab)
             if not (src / "run.json").is_file():
-                continue
-            if not base_ok:
                 continue
             if lab not in now_ and origin is None:
                 got = serve_origin_model(a, st)
@@ -14758,12 +14753,9 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             m[lab] = new
             done += 1
     finally:
-        if restore:
-            # The model served before the repair: the open candidate's edit, or R owes it.
-            if not serve_model(a, st, restore, "candidate"):
-                owe_model(a, st, *model_of(st, restore, "candidate"),
-                          f"the edit of the open candidate {restore['id']}")
-        elif back:
+        # R repair refuses a reworded question while a candidate is open, so the model served before the
+        # answers is the kept edits.
+        if back:
             # Every measurement from here would measure the model before the kept edits: R owes them until
             # they are served again.
             serve_kept_edits(a, st, back)
