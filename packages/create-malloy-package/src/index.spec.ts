@@ -1573,19 +1573,21 @@ describe("formatSuccess: a package.json this run could not read", () => {
 });
 
 /**
- * The joined `--host=<addr>` form, from the CLI's side. Publisher reads `--host`
- * and its address as two arguments, so the joined form matches nothing, is
- * dropped in silence, and the bind falls back to 0.0.0.0. Adopted as loopback,
- * it was the one shape that suppressed the exposure warning while serving the
- * whole network, and the shape most easily written by accident.
+ * The joined `--host=<addr>` form, from the CLI's side. A server before 0.27.0
+ * (and a script that names no version) reads `--host` and its address as two arguments,
+ * so the joined form matches nothing, is dropped in silence, and the bind falls
+ * back to 0.0.0.0. Adopted as loopback, it was the one shape that suppressed the
+ * exposure warning while serving the whole network, and the shape most easily
+ * written by accident. A server from 0.27.0 reads it, and a loopback one is
+ * adopted.
  */
 describe("formatSuccess: a start script writing --host=<address>", () => {
-   const script =
-      "npx -y @malloy-publisher/server --root . " +
-      "--config ./publisher.config.json --host=127.0.0.1 --watch-env default";
+   const script = (host: string, version = "") =>
+      `npx -y @malloy-publisher/server${version} --root . ` +
+      `--config ./publisher.config.json --host=${host} --watch-env default`;
 
-   test("npm start is not offered, and the exposure is named", () => {
-      writeForeignPackageJson({ start: script });
+   test("npm start is not offered for a script naming a server before 0.27.0, and the exposure is named", () => {
+      writeForeignPackageJson({ start: script("127.0.0.1") });
       const result = runHere();
       const output = formatSuccess(result);
 
@@ -1599,7 +1601,7 @@ describe("formatSuccess: a start script writing --host=<address>", () => {
    });
 
    test("the reader is not told there is no --host in a script that writes one", () => {
-      writeForeignPackageJson({ start: script });
+      writeForeignPackageJson({ start: script("127.0.0.1") });
       const output = formatSuccess(runHere());
       const bareNoHost = output
          .split("\n")
@@ -1607,6 +1609,22 @@ describe("formatSuccess: a start script writing --host=<address>", () => {
       // Told "no --host" over a line whose own text holds --host=127.0.0.1, a
       // reader concludes the tool cannot read and ignores the warning under it.
       expect(bareNoHost).toEqual([]);
+   });
+
+   test("a loopback address is offered as npm start for a server that reads it", () => {
+      writeForeignPackageJson({ start: script("127.0.0.1", "@0.27.0") });
+      const result = runHere();
+      expect(result.hasStartScript).toBe(true);
+      expect(offeredCommands(formatSuccess(result))).toContain("npm start");
+   });
+
+   test("npm start is not offered over 0.0.0.0 for a server that reads it, and the exposure is named", () => {
+      writeForeignPackageJson({ start: script("0.0.0.0", "@0.27.0") });
+      const result = runHere();
+      const output = formatSuccess(result);
+      expect(result.hasStartScript).toBe(false);
+      expect(offeredCommands(output)).not.toContain("npm start");
+      expect(output).toMatch(/0\.0\.0\.0/);
    });
 });
 

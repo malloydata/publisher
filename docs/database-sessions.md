@@ -354,7 +354,7 @@ serving worker has all three lanes. The `build` lane's ceiling is also the per-d
 concurrent builds, which was missing. When builds move to per-build runners (the
 [build runner design](build-runner.md)), serving workers drop to two lanes, `query` and `metadata`.
 A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase`, 3 by
-default. That setting is decided, not built: no build runner exists yet.
+default. That setting is decided, not built: a `role: build` process exists ([build runner](build-runner.md)) but takes no cap of its own yet.
 
 **Concurrent statements.** Separate from sessions, a cap on statements in flight per database
 (`sessions.statementsPerDatabase`). A Postgres session runs one statement at a time, so for
