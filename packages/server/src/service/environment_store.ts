@@ -3255,7 +3255,6 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      refuseCaseVariantPackageList(environment.packages || []);
       // Under the environment's mutex, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
@@ -3921,8 +3920,8 @@ async function refuseCaseVariantStorePackages(
 }
 
 /**
- * Refuse a request's package list naming two packages whose names differ only
- * in letter case (SD-A6): 409 `PACKAGE_NAME_CASE_CONFLICT`, as a publish of
+ * Refuse an environment create whose package list names two packages whose
+ * names differ only in letter case (SD-A6): 409 `PACKAGE_NAME_CASE_CONFLICT`, as a publish of
  * either beside the other is.
  */
 function refuseCaseVariantPackageList(packages: { name?: string }[]): void {

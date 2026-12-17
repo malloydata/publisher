@@ -14233,7 +14233,7 @@ components:
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
               * PACKAGE_NAME_CASE_CONFLICT (409): a publish (or an environment
-                body's package list) names a package whose name differs only
+                create's package list) names a package whose name differs only
                 in letter case from one the environment holds, its folder
                 included; the two would share a folder on a case-insensitive
                 file system. Publish under the existing spelling, or choose a
