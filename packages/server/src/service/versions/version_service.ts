@@ -2098,9 +2098,6 @@ export class VersionService<P = unknown> {
             );
          }
          written = true;
-         // A copy loaded above bound its manifest outside the request's scope, so
-         // it may hold a kept copy of a signed read: it binds again below.
-         const loadedBeforeWrite = loaded !== undefined;
          // Armed only from here: the loads above checked the record against the copy
          // served now, and a refused record binds nothing.
          return await this.sharingManifestFetches(
@@ -2156,7 +2153,7 @@ export class VersionService<P = unknown> {
                   }
                }
                if (
-                  loadedBeforeWrite ||
+                  (resident !== undefined && fresh === undefined) ||
                   !host.boundManifestOf ||
                   host.boundManifestOf(loaded) !== manifestLocation ||
                   // Its recorded URI has lost the signature, so it says nothing of the bytes bound.

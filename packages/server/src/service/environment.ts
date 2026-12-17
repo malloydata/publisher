@@ -4582,13 +4582,16 @@ export class Environment {
             },
             // A manifest whose bind failed is not bound, so naming it again
             // binds it again rather than answering for a bind that failed.
-            // A copy serving the last-bound fallback is not bound to its
-            // location either: the manifest there may have been rewritten.
-            // Undefined, not null, so a clear still clears what it names.
+            // A copy serving the last-bound fallback, or a manifest kept from a
+            // credentialed read (whose stored location lost its signature), is
+            // not bound to its location either: the manifest there may have
+            // been rewritten. Undefined, not null, so a clear still clears
+            // what it names.
             boundManifestOf: (loaded) =>
                loaded.materialization().binding.bindingState()
                   .manifestBindingStatus === "bind_failed" ||
-               this.boundFromLastBound.has(loaded)
+               this.boundFromLastBound.has(loaded) ||
+               this.boundManifests.get(loaded)?.manifest.credentialed === true
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn, preread) =>
@@ -9839,8 +9842,8 @@ export class Environment {
       if (open?.open) {
          if (!preread) return fn();
          open.prereads.set(preread.location, preread.read);
-         // A fetch made before the request named the location read something else (its bare URL, say): the request's own credentialed read must win.
-         if (preread.read) open.fetches.delete(preread.location);
+         // A fetch made before the request named the location read something else (its bare URL, say): the request's own read must win.
+         open.fetches.delete(preread.location);
          try {
             return await fn();
          } finally {

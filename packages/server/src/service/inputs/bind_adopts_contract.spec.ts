@@ -20,6 +20,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
+import { MANIFEST_HTTPS_FOR_TESTS } from "../materialization/run/manifest_loader";
 import { Package } from "../package";
 import type { BindingRecord } from "./binding_record";
 import {
@@ -329,7 +330,7 @@ describe("a manifest bind naming a contract location", () => {
       }
    });
 
-   it("keeps a credentialed manifest bound when a bind names only another contract: the load binds what was recorded, with one read", async () => {
+   it("reads the bare location of a credentialed manifest when a bind names it with another contract, once", async () => {
       const env = await newEnvironment();
       const location = "https://h.example.test/m.json";
       let reads = 0;
@@ -375,13 +376,26 @@ describe("a manifest bind naming a contract location", () => {
          otherInputs,
       );
       // The same recorded location, no credential, and a contract that makes
-      // the version load again: that load binds what was recorded.
-      const bound = await env
-         .getVersionService()!
-         .setManifest(PKG, V, location, hosted);
-      expect(bound).not.toBe(first);
-      expect(env.boundManifestSnapshot(bound)).toBeDefined();
-      expect(reads).toBe(1);
+      // the version load again: the PUT reads the bare location, as it does
+      // alone, and binds what it holds now, not the kept copy of the signed read.
+      let bareReads = 0;
+      const originalFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = (async () => {
+         bareReads++;
+         return Response.json({ entries: {} });
+      }) as never;
+      try {
+         const bound = await env
+            .getVersionService()!
+            .setManifest(PKG, V, location, hosted);
+         expect(bound).not.toBe(first);
+         expect(env.boundManifestSnapshot(bound)).toBeDefined();
+         expect(env.boundManifestSnapshot(bound)?.digest).not.toBe("d1");
+         expect(bareReads).toBe(1);
+         expect(reads).toBe(1);
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = originalFetch;
+      }
    });
 
    it("clears the manifest on the copy it loads, though the manifest it cleared failed to bind there", async () => {
