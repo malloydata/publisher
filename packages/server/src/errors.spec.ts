@@ -34,6 +34,9 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PackageVersionError,
+   ManifestBindFailedError,
+   ArchiveTooLargeError,
+   PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
    ResponseUnserializableError,
@@ -405,6 +408,49 @@ describe("internalErrorToHttpError", () => {
       expect(
          JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
       ).not.toContain("raise the limit");
+   });
+
+   it("answers 500 for a manifest read of an Azure location when the server has no Azure identity, as a gs:// or s3:// read does with no credentials", async () => {
+      const { CredentialUnavailableError } = await import("@azure/identity");
+      const error = new ManifestBindFailedError(
+         "https://acct.blob.core.windows.net/c/m.json",
+         new CredentialUnavailableError("no identity"),
+         false,
+      );
+      expect(internalErrorToHttpError(error, { log: false })).toMatchObject({
+         status: 500,
+         json: { reason: "MANIFEST_UNAVAILABLE" },
+      });
+   });
+
+   it("sends Retry-After with a package location's 502, as a manifest's 503 does, and none with the 424", () => {
+      const unreachable = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "unreachable"),
+         { log: false },
+      );
+      expect(unreachable.status).toBe(502);
+      expect(unreachable.headers).toEqual({ "Retry-After": "5" });
+      const refused = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "refused"),
+         { log: false },
+      );
+      expect(refused.status).toBe(424);
+      expect(refused.headers?.["Retry-After"]).toBeUndefined();
+   });
+
+   it("advises raising a cap for a result cap, never for an archive's fixed limit", () => {
+      const advice = (error: PayloadTooLargeError) =>
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions);
+      expect(advice(new PayloadTooLargeError("rows", "rows"))).toContain(
+         "raise the configured cap",
+      );
+      expect(
+         advice(
+            new ArchiveTooLargeError(
+               "it expands past 8 bytes (a fixed limit).",
+            ),
+         ),
+      ).not.toContain("raise");
    });
 
    it("maps QueryTimeoutError to 504 (gateway timeout, distinct from 503 back-pressure)", () => {

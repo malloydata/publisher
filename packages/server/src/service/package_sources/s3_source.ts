@@ -4,55 +4,26 @@
 import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
-import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
 import {
+   asFetchFailure,
+   loggedLocation,
+   nothingAt,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
-import { downloadAndUnzip } from "./zip";
+import { downloadAndUnzip, writeBody } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
 export function isS3URL(location: string): boolean {
-   return location.startsWith("s3://");
-}
-
-/**
- * Write an object's body to `filePath` chunk by chunk, each write awaited,
- * so memory stays at one chunk and nothing waits on a stream's `drain`
- * (which Bun's `fs.WriteStream` can fail to emit). An error mid-transfer
- * (the network, the disk) cancels the body, closes the file and rejects the
- * download, rather than surfacing as an unhandled rejection.
- */
-async function writeBody(
-   body: { transformToWebStream(): ReadableStream<Uint8Array> },
-   filePath: string,
-): Promise<void> {
-   const reader = body.transformToWebStream().getReader();
-   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
-      await reader.cancel(error).catch(() => undefined);
-      throw error;
-   });
-   try {
-      for (
-         let chunk = await reader.read();
-         !chunk.done;
-         chunk = await reader.read()
-      ) {
-         await out.writeFile(chunk.value);
-      }
-   } catch (error) {
-      await reader.cancel(error).catch(() => undefined);
-      await out.close().catch(() => undefined);
-      throw error;
-   }
-   await out.close();
+   return location.slice(0, 5).toLowerCase() === "s3://";
 }
 
 /** Every object under an S3 prefix, or one archive extracted. */
@@ -63,7 +34,7 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { packageName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       // Each request is aborted with the load, and the load does not wait
@@ -76,33 +47,38 @@ export class S3PackageSource implements PackageSource {
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
       const s3Client = this.client();
+      const failed = asFetchFailure(s3Path, signal);
 
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const zipFilePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(zipFilePath, async () => {
-            await fs.promises.mkdir(path.dirname(zipFilePath), {
-               recursive: true,
-            });
-            const command = new GetObjectCommand({
-               Bucket: bucketName,
-               Key: prefix,
-            });
-            // Before the request: a cancel during the mkdir above starts no
-            // credential lookup or request.
-            signal?.throwIfAborted();
-            const item = await unlessAborted(
-               s3Client.send(command, abort),
-               signal,
-            );
-            if (!item.Body) {
-               throw new PackageNotFoundError(
-                  `Package ${packageName} not found in ${s3Path}`,
-               );
-            }
-            await writeBody(item.Body, zipFilePath);
-         });
-         logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
+         await downloadAndUnzip(
+            zipFilePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(zipFilePath), {
+                  recursive: true,
+               });
+               const command = new GetObjectCommand({
+                  Bucket: bucketName,
+                  Key: prefix,
+               });
+               // Before the request: a cancel during the mkdir above starts no
+               // credential lookup or request.
+               signal?.throwIfAborted();
+               const item = await unlessAborted(
+                  s3Client.send(command, abort),
+                  signal,
+               ).catch(failed);
+               if (!item.Body) throw nothingAt(s3Path);
+               await writeBody(item.Body, zipFilePath).catch(failed);
+            },
+            redactLocation(s3Path),
+            // Stops the extract too, as it stops the download.
+            signal,
+         );
+         logger.info(
+            `Downloaded S3 zip file ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+         );
          return;
       }
 
@@ -115,19 +91,19 @@ export class S3PackageSource implements PackageSource {
             abort,
          ),
          signal,
-      );
+      ).catch(failed);
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
       if (!objects.Contents || objects.Contents.length === 0) {
-         throw new PackageNotFoundError(
-            `Package ${packageName} not found in ${s3Path}`,
-         );
+         throw nothingAt(s3Path);
       }
       // Every file's directory work settles before a failure is answered,
       // and the first failure aborts the others' requests (see
       // settledOrThrow).
       await settledOrThrow(objects.Contents, signal, async (object, group) => {
+         // Against the group: a sibling the first failure cut rethrows that failure, logging none of its own.
+         const failedIn = asFetchFailure(s3Path, group);
          const key = object.Key;
          if (!key) {
             return;
@@ -154,12 +130,14 @@ export class S3PackageSource implements PackageSource {
          const item = await unlessAborted(
             s3Client.send(command, { abortSignal: group }),
             group,
-         );
+         ).catch(failedIn);
          if (!item.Body) {
             return;
          }
-         await writeBody(item.Body, absoluteFilePath);
+         await writeBody(item.Body, absoluteFilePath).catch(failedIn);
       });
-      logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
+      logger.info(
+         `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+      );
    }
 }

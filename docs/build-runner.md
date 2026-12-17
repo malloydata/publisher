@@ -1,6 +1,6 @@
 # The build runner
 
-> **Status: Decision 1 is decided, and its `role: build` process ships in 0.26.3 (#2583); Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
+> **Status: Decision 1 is decided, and its `role: build` process ships in 0.26.3 (#2583); installing a package and binding its build manifest from signed `https://` links ships in 0.27.0 (#2641); Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
 > A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
 > already say about an instructed build, and lists everything else as an open decision for the
 > maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
@@ -67,7 +67,7 @@ on a serving Publisher, and a runner would keep it:
 
 | Input | Today | Open |
 | --- | --- | --- |
-| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes (Decision 1); a signed `https://` link for a runner with no cloud credentials is a separate change (#2641) | none |
+| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes, which may be a signed `https://` URL of a `.zip` for a runner with no cloud credentials (Decision 1) | none |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
 | `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
@@ -145,8 +145,8 @@ with `role: build`. `role` is `serve` (the default, which serves queries and the
 `build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
 on or `PUBLISHER_ADMIN_CATALOG_DATABASE` set, since the admin API's catalog credential reaches every catalog. The host drives it over today's
 API: it publishes the version from a location the host names and starts the run with
-`buildInstructions` in the run request body. A location that is a signed `https://` link, for a runner with no cloud
-credentials, ships separately (#2641). With `role: build` a method-and-path allowlist,
+`buildInstructions` in the run request body. A location may be a signed `https://` link, for a runner with no cloud
+credentials (see "Shipped (#2641)" below). With `role: build` a method-and-path allowlist,
 `BUILD_ROUTES` (`routes/role_guard.ts`), keeps open exactly the routes a host drives a build through,
 and every other route answers 403 `ROLE_NOT_SERVING`:
 
@@ -173,6 +173,30 @@ another entry point.
 admit `archived` and `pinned` with it. The rule that admits only the bind (for example one that
 reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
 stays method and path until then.
+
+**Shipped (#2641): installing from a signed link.** The `location` a host names on a publish may be a
+signed `https://` URL of a `.zip`, and the `manifestLocation` of a bind an `https://` URL, so a runner with no
+cloud credentials fetches both. A signed URL's query is a credential: it is stored, logged, traced and
+answered without its userinfo, query and fragment, and a package installed from one is published again
+rather than fetched again. An `https://` manifest binds to a version only, by the request that names it. The manifest a signed link read is kept in memory and may be dropped: after a restart, or on `bind_failed`, the host binds again
+with a fresh link ([the one statement](packages.md#a-signed-link-after-a-restart)), and the bare recorded URL a lazy load
+reads meanwhile is a fallback a later release may refuse.
+
+**What a host does with a failed install.** A failed install or manifest bind carries a status the
+host acts on:
+
+| Answer | Reason | The host |
+| --- | --- | --- |
+| any 4xx but 408 and 429 | any | terminal for the install, but see the two rows below |
+| 424 | `PACKAGE_FETCH_FAILED` (archive) | the location refused (nothing there, or an expired or refused signed URL): re-sign it and send again, a bounded number of times |
+| 502 | `PACKAGE_FETCH_FAILED` (archive) | the location could not be reached: send again, within the start bound |
+| 400 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location refused the read: re-sign and send again, bounded |
+| 503 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location could not be reached, or the database was busy: send again |
+| 422 | `MANIFEST_UNAVAILABLE` | what is at the location is not a build manifest: terminal |
+| 400 | `PACKAGE_ARCHIVE_INVALID`, `INVALID_REQUEST` | the archive or location is malformed: terminal |
+| 408, 429, 5xx | none | transient: send again, within the start bound |
+
+A 413 (an archive over its size limit, or expanding past its bound) answers with no `reason`, and is terminal.
 
 **Decision 2 (decided): where the manifest and run status go.** Nowhere new, as the ingest design's
 authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)). The

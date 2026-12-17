@@ -1398,6 +1398,111 @@
       ]
     }
   },
+  "PackageFetchFailedError (refused)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "the location did not serve it",
+        "reason": "PACKAGE_FETCH_FAILED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageFetchFailedError (unreachable)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "the location could not be reached",
+        "reason": "PACKAGE_FETCH_FAILED"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageArchiveInvalidError": {
+    "class": "PackageArchiveInvalidError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "not a readable zip archive",
+        "reason": "PACKAGE_ARCHIVE_INVALID"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ModelNotFoundError": {
     "class": "ModelNotFoundError",
     "http": {
@@ -2648,6 +2753,38 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: version files are missing",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ArchiveTooLargeError": {
+    "class": "ArchiveTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "past a fixed limit"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "past a fixed limit",
+      "suggestions": [
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: past a fixed limit",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5356,14 +5493,14 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5372,7 +5509,80 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (refused fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (unreachable fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
