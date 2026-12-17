@@ -735,7 +735,7 @@ SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
 # Said only when some question was found so (`found_on`): the field was on the own card of a joined source.
 SEARCH_SENTENCE_BY_JOIN = (" For {by_join} of the {first_search}, a field was on the card of a source the route "
                            "joins, and the route's own source listed the join.")
-# Said beside the sentence of a check convert_record.py made from one stored before this measure.
+# Said beside the sentence of a check an older loop's converter made from one stored before this measure.
 SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
                     "search or a listing")
 SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}{picked}."
@@ -1044,7 +1044,7 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {**n, "of": sum(n[k] for k in SEARCH_OUTCOMES),
             # Of the `never`: the tries a description that came back named the missing field to.
             "named": sum(1 for r in rows if r.get("search_outcome") == "never" and (r.get("named") or r.get("named_in_docs"))),
-            # A stored try convert_record.py made from a check stored before this measure (SEARCH_CONVERTED).
+            # A stored try an older loop's converter made from a check stored before this measure (SEARCH_CONVERTED).
             "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("search_outcome") == "first_search" and r.get("rank") == 1),
             # Of the `first_search`: those with a field on the own card of a source the route joins (`by_join`).

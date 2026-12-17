@@ -57,7 +57,7 @@ def j(x: Any) -> str:
 def typed(table: str, row: dict[str, str]) -> dict[str, Any]:
     """A row as read back (all text) in its SCHEMA types. An empty integer,
     double or boolean is None; an empty text stays ""."""
-    types = {c: t for c, t, _ in record.SCHEMA[table][1]}
+    types = {c: t for c, t, _ in record.kind_of(table)[1]}
     out: dict[str, Any] = {}
     for k, v in row.items():
         t = types.get(k)

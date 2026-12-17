@@ -103,10 +103,10 @@ def table_sql(table: str, ref: str, every_revision: bool = False, every_content:
     and `every_content` one per key and content hash (the set's tables,
     record.CONTENT_TABLES): every content ever stored, for a reader that finds a
     row by the hash another row names."""
-    names = {c for c, _, _ in SCHEMA[table][1]}
+    names = {c for c, _, _ in record.kind_of(table)[1]}
     if "revision" not in names:
         return f"select * from {ref}"
-    part = ", ".join(f'"{k}"' for k in SCHEMA[table][0])
+    part = ", ".join(f'"{k}"' for k in record.kind_of(table)[0])
     order = '"revision" desc nulls last' + (', "at" desc nulls last' if "at" in names else "")
     return (f"select * from {ref}\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
@@ -123,8 +123,17 @@ def record_refs(form: str) -> tuple[str, dict[str, str]]:
     if len(conns) != 1 or set(tables) != set(SCHEMA):
         raise SystemExit(f"{record.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
                          f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
-    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref)
-                         for t, (_, _, ref) in tables.items()}
+    return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref) for t, (_, _, ref) in tables.items()}
+
+
+def kind_refs(refs: dict[str, str]) -> dict[str, str]:
+    """`refs` (each stored table as the SQL reads it) with each kind of a shared table (record.ROW_KINDS) as
+    that table's rows of the kind, as the kind holds them."""
+    out = dict(refs)
+    for k, t in record.MERGED_INTO.items():
+        cols = ", ".join(f'"{c}"' for c, _, _ in record.ROW_KINDS[k][1])
+        out[k] = f"(select kind_key as \"key\", {cols} from {refs[t]} where from_table = '{k}')"
+    return out
 
 
 
@@ -580,7 +589,8 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
     needs is a named, materialized CTE at the top of its statement, read once,
     and the parts below it select from that name. `refs` names each stored
     table as the SQL reads it (record_refs)."""
-    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in SCHEMA}
+    refs = kind_refs(refs)
+    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in (*SCHEMA, *record.ROW_KINDS)}
     body["measurement_stored"], body["candidate_stored"] = body["measurement"], body["candidate"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]

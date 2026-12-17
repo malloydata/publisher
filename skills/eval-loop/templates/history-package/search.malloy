@@ -198,6 +198,7 @@ source: scorecard_run is scorecard extend {
 
 #(doc) One try of one question, as the search measure read it: how the try got the fields of one way to answer (`search_outcome`: first_search, later_search, listing, never; no_route for a question with no field to search for, with `lacks` saying a definition or data; undecided for one not judged), the source that held everything and its rank among the sources that call returned (1 is first), the fields no call returned (`missing`; `named_in_docs` are those of them a description that came back names, which an agent can read without any call returning the field), what the first search lacked (`first_missing`), what only a listing returned (`by_listing`), the search that fell short just before, and how the searches were ranked. `instrument` says whose calls: `search` for a search check (each stored try sent again; `run` names the answer run whose calls they were) or `answer` for an answer run's own. `check_run` is the run that made the row.
 source: search_tries is search_try extend {
+  where: from_table = 'search_try'
   join_one: k is scorecard_run on k.scorecard_id = scorecard_id
   dimension:
     check_run is k.run_id
@@ -221,7 +222,7 @@ source: search_tries is search_try extend {
   measure: never_returned is count() { where: search_outcome = 'never' }
   #(doc) Of those, the ones that read the missing field's name in a description that came back, or in a package guide the answerer fetched: no search or listing returned the field, and the agent could still use it.
   measure: named_in_description is count() { where: search_outcome = 'never' and (named_in_docs ?? '') != '' }
-  #(doc) Tries made by convert_record.py from a search check stored before this measure. Such a check sent one merged request a question, so it cannot show a second search or a listing, and it is not compared with a check made by the measure.
+  #(doc) Tries an older loop's converter made from a search check stored before this measure. Such a check sent one merged request a question, so it cannot show a second search or a listing, and it is not compared with a check made by the measure.
   measure: converted_tries is count() { where: converted = true }
   #(doc) Questions with no field to search for.
   measure: no_route is count() { where: search_outcome = 'no_route' }
@@ -260,6 +261,7 @@ source: search_tries is search_try extend {
 
 #(doc) An answer run's own try of each question, to set beside a search check's try of the same run.
 source: answer_try is search_try -> {
+  where: from_table = 'search_try'
   where: instrument = 'answer'
   select: pair_key is concat(run, '|', qid), answer_scorecard_id is scorecard_id, answer_search_outcome is search_outcome,
     answer_source is `source`, answer_source_rank is source_rank, answer_missing is missing
@@ -272,6 +274,7 @@ source: search_try_pairs is search_try extend {
   join_one: own is answer_try on own.pair_key = concat(run, '|', qid)
   join_one: k is scorecard_run on k.scorecard_id = scorecard_id
 } -> {
+  where: from_table = 'search_try'
   where: instrument = 'search' and run != ''
   select:
     `key` is concat(scorecard_id, '|', qid, '|', try_n::string), check_run is k.run_id, check_model is k.model_version,
@@ -290,7 +293,10 @@ source: search_try_pairs is search_try extend {
 }
 
 #(doc) Each field the final query of an answer read, with which of its calls first returned it on the source the query entered: the first search, a later search, a listing, or no call (`delivery`). `call_seq` is that call's place among the answer's tool calls. Ask it which tries needed a listing or a second search, and for which field.
-source: try_fields is try_field extend {
+source: try_fields is search_try extend {
+  where: from_table = 'try_field'
+  // a try's own column of the same name, empty on a field's row
+  except: by_listing
   join_one: k is scorecard_run on k.scorecard_id = scorecard_id
   dimension:
     run_id is k.run_id
@@ -320,7 +326,8 @@ source: try_fields is try_field extend {
 }
 
 #(doc) One source card of one get_context call: the source, its rank among the sources that call returned (1 is first), and the fields it held. For a search check the call is one stored try's call sent again (`attempt` is the try, `seq` its place in the try); `scope_source` on `search_calls` says the scope it was sent under.
-source: search_cards is search_hit -> {
+source: search_cards is call_field -> {
+  where: from_table = 'search_hit'
   where: entity_kind != 'source'
   group_by: run_id, qid, attempt, seq, `source`, source_rank
   aggregate: fields is count(), field_list is string_agg_distinct(entity_id, ', ')
@@ -336,7 +343,8 @@ source: search_cards is search_hit -> {
 }
 
 #(doc) Each get_context call with the scope it was sent under as columns: `scope_source` is the one source it named ("" when it searched the package), `how` whether it was a ranked search, an enumeration of a kind, or a listing. Ask it how many second searches were scoped to one source.
-source: search_calls is tool_call extend {
+source: search_calls is call extend {
+  where: from_table = 'tool_call'
   where: tool = 'get_context'
   dimension:
     how is `mode`
@@ -390,16 +398,18 @@ source: question_routes is route extend {
 }
 
 #(doc) Each field a search Scorecard's reading says a question needed, keyed so a candidate of the same check, question and field finds it: `need_key` is the check's Measurement, the question, and the field as `source:path`.
-source: needed_field is search_need extend {
+source: needed_field is search_try extend {
   join_one: k is scorecard_run on k.scorecard_id = scorecard_id
 } -> {
+  where: from_table = 'search_need'
   group_by: need_key is concat(k.measurement_id, '|', qid, '|', substr(need, strpos(need, ':') + 1))
 } extend {
   primary_key: need_key
 }
 
 #(doc) What the server ranked for each target of each ranked call a search check sent, from the server's own trace: one row per candidate, in the server's fused rank order (`fused_rank`). `cosine` is the closeness of the target's words to the field's best embedding row (`facet` names the row) and `bm25` its keyword score, each with its rank on its own list; a lexical answer has no cosine. `kept` says grouping kept its source and offers it, `served` that the response of that call held it (read from the response, never from the picks: it may be there for another target of the call, and `for_target` says it is there because of this one), `picked_by_model` that the server's model picked it for this target (empty when no model picked: `picking` is unjudged), and `cut_by` why it was not served (top_hits: with no model the response serves only a target's top 2 measures and top 5 dimensions; not_picked; source_not_kept; not_offered; and for a field that was picked and that the response left out, later_source: a source after the first returned keeps its best 2 fields a target; target_limit: a target returns 8 fields at most; left_out: no cut this reader knows). `needed` marks a field the question's reading needs. `doc` is the field's #(doc) as written, and `rule_sentences` the sentences of it the server's word list files as rules, which are not indexed when no model is configured (`rule_words` are the words that did it). `check_run` names the search check and `search_mode` how it was ranked and who picked (`semantic+model`: embeddings, the server's model picked), `attempt` the stored try, `seq` the call's place among the try's calls. A check of a server that sends no trace has no row.
-source: search_candidates is search_candidate extend {
+source: search_candidates is call_field extend {
+  where: from_table = 'search_candidate'
   join_one: m is measurement on m.measurement_id = run_id
   join_one: n is needed_field on n.need_key = concat(run_id, '|', qid, '|', `source`, ':', field)
   join_one: d is subject_field on d.subject_id = m.subject_id and d.`source` = `source` and d.name = field

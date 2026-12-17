@@ -3,7 +3,8 @@
 import "record.malloy"
 
 #(doc) One row per step (a workflow step `R begin` opened, or a command inside one), from its started, ended and voided rows. `command` is false on rows written before record.py stored it: such a step counts as a workflow step.
-source: step_rows is step -> {
+source: step_rows is workflow_event -> {
+  where: from_table = 'step'
   group_by: workflow_run_id, seq
   aggregate:
     target is max(target)

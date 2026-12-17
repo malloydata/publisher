@@ -49,7 +49,7 @@ source: answer is verdict extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
   join_one: i is measurement_item on i.run_id = s.named_run and i.qid = qid
-  join_one: o is answer_override on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
+  join_one: o is workflow_event extend { where: from_table = 'answer_override' } on o.run_id = s.named_run and o.qid = qid and o.attempt = 0
 } -> {
   where: s.scorecard_id is not null
   select:
@@ -330,10 +330,11 @@ source: retrieval_points is retrieval_point_rows extend {
 }
 
 #(doc) Each need of an answer: an entity its golden needs, whether search delivered it and how, and why not. Read from the needs Score stored with the answer's Scorecard (search_rows.py's rules).
-source: retrieval_needs is search_need extend {
+source: retrieval_needs is search_try extend {
   join_one: s is answer_scorecard on s.scorecard_id = scorecard_id
   join_one: m is measurement on m.run_id = s.named_run
 } -> {
+  where: from_table = 'search_need'
   where: s.scorecard_id is not null
   select: `key` is concat(s.named_run, '|', qid, '|0|', need), run_id is s.named_run,
     workflow_run_id is m.workflow_run_id, target is m.target, qid, attempt is 0, need, kind, found, delivery,
@@ -384,7 +385,8 @@ source: answer_routes is answer extend {
 }
 
 #(doc) Each query an answer ran, in order (Measure's query_run rows, measure_rules.query_record): the source it entered, the view it ran, the joins it went through and the fields it read, whether it failed, and whether it is the answer's final query. `known` is false when the server could not say what the query read.
-source: answer_queries is query_run extend {
+source: answer_queries is call extend {
+  where: from_table = 'query_run'
   dimension: answer_key is concat(run_id, '|', qid, '|0')
   #(doc) One answer's queries, filtered by answer_key.
   view: of_answer is {

@@ -221,7 +221,10 @@ kept runs still point at. `../scripts/recording-corrections.py` puts them back. 
 row from the set in `../quality/` with the harness's own code and writes it only when its hash
 equals the one the runs stored, so every restored row is the row the harness wrote. Run it on the
 downloaded app, which still holds its rows as CSV batches, then convert them once into the
-Parquet store the model reads, and rebuild the app from `feederwatch-optimization/`:
+Parquet store the model reads, and rebuild the app from `feederwatch-optimization/`. These
+steps need the eval-loop of commit `ed6d7fbb1` or older: the recording is in record shape 1,
+which today's loop neither converts nor reads (`record.RECORD_SCHEMA_VERSION`). The recorded
+package ships its own frozen model, so it is served as it is.
 
 ```bash
 python3 examples/feederwatch-evals/scripts/recording-corrections.py \

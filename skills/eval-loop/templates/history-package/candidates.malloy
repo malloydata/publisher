@@ -3,21 +3,23 @@
 import "record.malloy"
 
 #(doc) When each candidate was last reopened: no decision before that stands.
-source: candidate_reopened is candidate_event -> {
+source: candidate_reopened is workflow_event -> {
+  where: from_table = 'candidate_event'
   where: event = 'reopened'
   group_by: candidate_id
   aggregate: reopened_at is max(`at`)
 }
 
 #(doc) Each candidate's events that still stand: every event since its last reopening, and its `open`.
-source: candidate_standing_event is candidate_event extend {
+source: candidate_standing_event is workflow_event extend {
+  where: from_table = 'candidate_event'
   join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
   where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
 #(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists.
 source: candidate_shown is candidate extend {
-  join_one: cr is candidate_run -> { group_by: candidate_id } on cr.candidate_id = candidate_id
+  join_one: cr is workflow_event -> { where: from_table = 'candidate_run'; group_by: candidate_id } on cr.candidate_id = candidate_id
   where: (base_subject_id ?? '') = '' or cr.candidate_id is not null
 }
 
@@ -28,12 +30,15 @@ source: candidate_as_stored is candidate_shown extend {
 }
 
 #(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (the stored kind_n, decide_rules.kind_numbers): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
-source: candidate_named is candidate_shown extend {
+source: candidate_named is candidate_shown -> {
+  select: candidate_id, target, kind, workflow_run_id, kind_n, own_title is title, status, outcome_reason, undecided,
+    confirm_run_id
+} extend {
   primary_key: candidate_id
   #(doc) "Quality change 2", "Latency change 1".
   dimension: name is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', kind_n::string)
   #(doc) Its name with its own title, when it has one: "Latency change 2: store checklists".
-  dimension: full_title is concat(name, pick concat(': ', title) when (title ?? '') != '' else '')
+  dimension: full_title is concat(name, pick concat(': ', own_title) when (own_title ?? '') != '' else '')
 }
 
 #(doc) The first change each workflow run tried of each kind: what names the run's baseline ("before Quality change 3").
@@ -46,7 +51,8 @@ source: first_change is candidate_named -> {
 }
 
 #(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
-source: candidate_events is candidate_event extend {
+source: candidate_events is workflow_event extend {
+  where: from_table = 'candidate_event'
   primary_key: `key`
   #(doc) One candidate's life, oldest first, filtered by candidate_id.
   view: life is {

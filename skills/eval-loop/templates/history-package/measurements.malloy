@@ -9,7 +9,7 @@ source: measurement_named is measurement extend {
   where: (measurement_id ?? '') != run_id
     and ((kind = 'quality' and (instrument ?? '') = '' | 'answer')
       or (kind = 'latency' and (instrument ?? '') = '' | 'replay'))
-  join_one: void is measurement_void on void.run_id = run_id
+  join_one: void is workflow_event extend { where: from_table = 'measurement_void' } on void.run_id = run_id
   #(doc) Why it was voided, as the person who voided it said.
   dimension: void_why is void.why
   #(doc) When it was voided.
@@ -64,7 +64,7 @@ source: measurement_labelled is measurement_named extend {
   join_one: kn is candidate_named on kn.candidate_id = candidate_id
   join_one: fb is first_baseline on fb.target = target and fb.kind = kind
   join_one: fc is first_change on fc.workflow_run_id = workflow_run_id and fc.kind = kind
-  join_one: cf is candidate_run -> { where: role = 'confirm'; group_by: run_id } on cf.run_id = run_id
+  join_one: cf is workflow_event -> { where: from_table = 'candidate_run'; where: role = 'confirm'; group_by: run_id } on cf.run_id = run_id
   join_one: tb is check_tries on tb.workflow_run_id = workflow_run_id and tb.check_key = (check_n ?? -1)
   join_one: tp is try_parts on tp.workflow_run_id = workflow_run_id and tp.check_key = (check_n ?? -1)
     and tp.side_key = (side ?? '') and tp.slice = slice
@@ -108,7 +108,8 @@ source: replay_item_as_stored is measurement_item extend {
 }
 
 #(doc) Each call a replay sent, with its stored workflow run and target under stored names (`call_workflow_run_id`, `call_target`). The replay sources declare those names from the measurement the call belongs to.
-source: replay_call_as_stored is replay_call extend {
+source: replay_call_as_stored is call extend {
+  where: from_table = 'replay_call'
   rename: call_workflow_run_id is workflow_run_id
   rename: call_target is target
 }

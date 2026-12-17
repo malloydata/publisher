@@ -42,10 +42,10 @@ import history_freeze as hf  # noqa: E402
 # one table of 9 columns, check_item, with its source in the record files. These are the columns that let steps S3 and S4
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
-    "stored_tables": 64,
-    "stored_columns": 1203,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
-    "sources": 268,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
-    "joins": 225,
+    "stored_tables": 48,
+    "stored_columns": 1126,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
+    "sources": 247,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
+    "joins": 219,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 13,   # sources under workflows, counting joined sources
     "app_queries": 113,
@@ -53,13 +53,16 @@ BUDGET = {
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
+# S3b part 2 (2026-12-17): a change's words and life moved out of the model; 89.8 MB, 4.35 MB, 262 entries. S5 part 1:
+# 48 stored tables, each reader filters a shared table by from_table; 102.7 MB, 4.47 MB, 246 entries. The size is
+# information, not a target (the owner, 2026-12-17): a budget follows what the model lands on.
 # Measured at S2: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Lowered by S3 and S4 of the
 # rebuild (2026-12-16) to 314.7 MB, 4.67 MB and 289 names. Raised twice: by the loop
 # follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB; and by the rebuild's stored check_item
 # source (one name, 2.4 KB in memory). Lowered by S3b (2026-12-17) to 118.3 MB, 4.40 MB and 269 names: a change's
 # tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source;
 # then to 101.2 MB, 4.38 MB and 267: the options stop joining candidate_status.
-COMPILED_BUDGET = {"json_bytes_less_folder": 101_300_000, "memory_bytes_less_folder": 4_380_000, "entries": 267}
+COMPILED_BUDGET = {"json_bytes_less_folder": 102_800_000, "memory_bytes_less_folder": 4_480_000, "entries": 246}
 
 
 class AppQueries(unittest.TestCase):
@@ -493,7 +496,7 @@ class Compare(unittest.TestCase):
     def test_each_ruling_names_its_facts_a_record_and_what_it_may_change(self):
         self.assertTrue(hf.RULED)
         for r in hf.RULED:
-            self.assertIn(r.ruling, (1, 2, 3, 7, 8), r)
+            self.assertIn(r.ruling, (1, 2, 3, 7, 8, 9), r)
             self.assertTrue((r.facts or r.added or r.removed) and r.target and r.why and (r.queries or r.texts or r.pages), r)
             self.assertTrue(r.queries == () or r.columns or r.rows or r.added or r.removed, r)
 

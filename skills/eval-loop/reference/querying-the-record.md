@@ -35,6 +35,20 @@ An agent connected to that Publisher's MCP endpoint runs the same text with
 Each source's own description says what every field means. Any two of them
 join in a query of your own.
 
+
+## The stored tables
+
+Each stored table is a source of its own name (`recording.md` lists them).
+Some tables hold rows of several kinds, and `from_table` says which: read one
+kind by filtering on it. A workflow run's steps:
+
+    run: workflow_event -> {
+      where: from_table = 'step' and workflow_run_id = '<run>'
+      select: seq, event, task, status, reason
+      order_by: seq, event
+    }
+
+A shared row's `key` starts with its kind; `kind_key` is the kind's own key.
 ## Example queries
 
 Each of these was run against a real record. Put your target's name in place

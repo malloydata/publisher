@@ -858,6 +858,12 @@ class Ruled:
                 and set(d.get("columns_that_differ_row_by_row") or []) <= set(self.columns)
                 and (self.rows or len(set(d.get("rows") or [])) <= 1))
 
+    def names(self, target: str, entries: list[str], d: dict) -> bool:
+        """The ruling names this query (its app entry, or a script's or a document's text), whatever differs."""
+        return (target == self.target or self.target == "*") and (
+            (bool(entries) and all(any(re.fullmatch(q, e) for q in self.queries) for e in entries))
+            or (not entries and any(re.fullmatch(t, d.get("text") or "") for t in self.texts)))
+
     def only_one_side(self, target: str, text: str) -> bool:
         """A query sent on one side only, because the ruled fact names what it asks for (a check's run, a
         model version), or because a document's example changed with the columns it reads."""
@@ -943,6 +949,23 @@ RULED = RULED + (
     Ruled(ruling=8, facts=(), target="*", texts=(DOC_EXAMPLE_5,), removed=("status_label", "reason_words"),
           added=("status", "reason"), moved=(DOC_EXAMPLE_5,),
           why="querying-the-record.md example 5 reads the status and reason codes (rules.json says them)."),
+)
+
+
+# Step S5 (record shape 2, the owner's table plan): rows of several kinds share a stored table, told apart by
+# from_table. A script's read of a kind's old table (`run: stored_step -> ...`) is now a read of its shared table
+# (`run: stored_workflow_event -> ...`), so each is sent on one side only; and a script's read of the workflow table
+# as stored gains the run's record_shape. The app's queries and every page read the same.
+SHARED_KINDS = ("step", "spend", "golden_pin", "candidate_event", "measurement_void", "run_copy", "answer_override",
+                "candidate_run", "judge_check", "check_try_run", "check_try_split", "search_need", "try_field",
+                "tool_call", "query_run", "replay_call", "search_target", "search_hit", "search_candidate")
+SHARED_TABLES = ("workflow_event", "check_item", "search_try", "call", "call_field")
+RULED = RULED + (
+    Ruled(ruling=9, facts=(), target="*", texts=(r"run: stored_workflow -> \{.*",), added=("record_shape",),
+          moved=(rf"run: stored_({'|'.join(SHARED_KINDS + SHARED_TABLES)}) -> \{{.*",
+                 r"run: workflow_event -> \{\s*where: from_table = 'step' and workflow_run_id = '[^']*'.*"),
+          why="Record shape 2: a kind is read from its shared table by from_table (querying-the-record.md shows "
+              "how); a run's workflow row says its record shape."),
 )
 
 
@@ -1047,21 +1070,22 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
             entries = ruled_entries(x, said)
             rule = next((r for r in ruled if r.query(target, entries, d, ra, rb)), None)
             if rule is None:
-                # Two rulings on one query: the columns one lets a query gain or lose are set aside, and another
-                # ruling must allow everything else that differs.
-                for r in ruled:
-                    if not (r.added or r.removed) or not r.query(target, entries, {**d, "columns_that_differ_row_by_row": [],
-                                                                                       "rows": [1, 1]}):
-                        continue
-                    rest = {**d, "columns_only_in_a": [c for c in d["columns_only_in_a"] if c not in r.removed],
-                            "columns_only_in_b": [c for c in d["columns_only_in_b"] if c not in r.added]}
-                    drop = set(r.added) | set(r.removed)
-                    strip = lambda rows: [{k: v for k, v in x.items() if k not in drop} if isinstance(x, dict) else x for x in rows]
-                    other = next((o for o in ruled if o is not r and o.query(target, entries, rest, strip(ra), strip(rb))), None)
-                    if other:
-                        rule = other
-                        d = {**d, "also_ruling": r.ruling}
-                        break
+                # Several rulings on one query: the columns the rulings that name it let it gain or lose (at any
+                # depth of nesting) are set aside on both sides; what is left must be the same, or be allowed by
+                # another ruling.
+                gl = [r for r in ruled if (r.added or r.removed) and r.names(target, entries, d)]
+                if gl:
+                    drop = [c for r in gl for c in (*r.added, *r.removed)]
+                    sa, sb = strip_columns(ra, drop), strip_columns(rb, drop)
+                    ca, cb = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (sa, sb))
+                    rest = {**d, "columns_only_in_a": sorted(ca - cb), "columns_only_in_b": sorted(cb - ca),
+                            "columns_that_differ_row_by_row": sorted(differing(sa, sb))}
+                    if sa == sb:
+                        rule, d = gl[0], {**d, "also_ruling": [r.ruling for r in gl[1:]]}
+                    else:
+                        other = next((o for o in ruled if o not in gl and o.query(target, entries, rest, sa, sb)), None)
+                        if other:
+                            rule, d = other, {**d, "also_ruling": [r.ruling for r in gl]}
             if rule is None and fact_columns_added(said, x, ra, rb):
                 allowed.append({**d, "ruling": 5, "facts": []})
             elif rule:

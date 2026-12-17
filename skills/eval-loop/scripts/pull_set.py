@@ -137,6 +137,11 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
+            if t in record.ROW_KINDS:
+                # A kind of a shared table (record.ROW_KINDS): that table's rows of the kind, as the kind holds them.
+                out[t] += [record.as_kind(t, r) for r in from_csv([d], {record.MERGED_INTO[t]: None})[record.MERGED_INTO[t]]
+                           if r.get(record.FROM_TABLE) == t]
+                continue
             # A local store's table, one Parquet file, then record.py's CSV batches.
             if (d / f"{t}.parquet").is_file():
                 out[t] += record.parquet_rows(d / f"{t}.parquet")

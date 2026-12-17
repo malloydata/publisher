@@ -490,10 +490,17 @@ class Base(unittest.TestCase):
         if prefix in self.CHECK_VIEWS:
             return self.view(self.CHECK_VIEWS[prefix])
         prefix = self.CHECK_TABLES.get(prefix, prefix)
+        kind, _, rest = prefix[len(record.PREFIX):].partition("__")
+        if kind in record.ROW_KINDS:
+            # A kind of a shared table: that table's batches of the kind (record.KIND_CODE), its rows of the kind.
+            prefix, want = f"{record.PREFIX}{record.MERGED_INTO[kind]}__{record.KIND_CODE[kind]}_{rest}", kind
+        else:
+            want = None
         out = []
         for f in sorted(self.out.glob(f"{prefix}*.csv")):
             with f.open() as h:
-                out += list(csv.DictReader(h))
+                out += [record.as_kind(want, r) if want else r for r in csv.DictReader(h)
+                        if not want or r.get(record.FROM_TABLE) == want]
         return out
 
     def view(self, part: str) -> list[dict]:
@@ -1325,8 +1332,8 @@ class ImproveQualityTest(Base):
         rc, _ = self.R("measure")
         self.assertEqual(rc, 3)
         names = self.tables()
-        self.assertIn(f"opt_step__{wf}_2_c_mq", names)
-        self.assertNotIn(f"opt_step__{wf}_2_e", names)
+        self.assertIn(f"opt_workflow_event__st_{wf}_2_c_mq", names)
+        self.assertNotIn(f"opt_workflow_event__st_{wf}_2_e", names)
         self.fake.no_run.clear()
         self.assertEqual(self.R("measure")[0], 0)  # the same command, next turn
 
@@ -2588,7 +2595,7 @@ class TakeOverTest(AuditFixtures, Base):
         for key in ("void", "ended"):
             st.pop(key)
         (self.out / "state.json").write_text(json.dumps(st))
-        for f in self.out.glob("opt_step__*_e.csv"):   # and its step row held no `why`
+        for f in self.out.glob("opt_workflow_event__st_*_e.csv"):   # and its step row held no `why`
             with f.open() as h:
                 rows = list(csv.DictReader(h))
             with f.open("w", newline="") as h:
@@ -5686,7 +5693,7 @@ class StepsTest(Base):
         self.fake.rc_for["slow"] = 3
         seq = self.state()["seq"]
         self.assertEqual(self.R("exec", "--", "slow")[0], 3)
-        self.assertNotIn(f"opt_step__{wf}_{seq}_e", self.tables())
+        self.assertNotIn(f"opt_workflow_event__st_{wf}_{seq}_e", self.tables())
 
     def test_sample_logs_writes_to_the_workdir_by_default(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
@@ -7098,7 +7105,7 @@ class BatchedLoadTest(Base):
         _, out = self.R("flush")
         before = self.state()
         loaded = [json.loads(l)["table"] for l in out.splitlines()]
-        self.assertIn(f"opt_step__{before['workflow']}_l001", loaded)
+        self.assertIn(f"opt_workflow_event__{before['workflow']}_l001", loaded)
         stored = self.tmp / "stored"
         shutil.copytree(self.out / "load", stored)
         shutil.rmtree(self.out)
@@ -7191,10 +7198,11 @@ class BatchedLoadTest(Base):
         wf = "261204070312_3fa9c1"
         (rows / "workflow.jsonl").write_text(json.dumps({"workflow_run_id": wf, "target": TARGET}) + "\n")
         with mock.patch.object(record, "RESUME_ROW_LIMIT", 3):
-            (rows / "step.jsonl").write_text("".join(json.dumps(
-                {"workflow_run_id": wf, "seq": n, "event": "started", "task": "improve-quality"}) + "\n" for n in range(1, 4)))
+            (rows / "workflow_event.jsonl").write_text("".join(json.dumps(
+                {"from_table": "step", "kind_key": f"{wf}|{n}|started", "key": f"step|{wf}|{n}|started",
+                 "workflow_run_id": wf, "seq": n, "event": "started", "task": "improve-quality"}) + "\n" for n in range(1, 4)))
             msg = self.refused("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
-        self.assertIn("step holds 3 rows, the limit of its query", msg)
+        self.assertIn("workflow_event holds 3 rows, the limit of its query", msg)
         self.assertIn("so rows may be missing", msg)
 
 class StepStatusTest(Base):
@@ -7402,14 +7410,14 @@ class FirstPinSurvivesResumeTest(Base):
         self.assertEqual({(r["pin"], r["why"]) for r in pins}, {("1", "begin")})
         (wf,) = self.rows("opt_workflow__")
         self.assertEqual((wf["signoff_by"], wf["signoff_turned_on_by"]), ("person", ""))
-        before = {f.name: f.read_bytes() for f in self.out.glob("opt_golden_pin__*.csv")}
+        before = {f.name: f.read_bytes() for f in self.out.glob("opt_workflow_event__gp_*.csv")}
         # A caveat writes the workflow row again: who signs off is copied, never read again.
         with mock.patch.object(record, "signoff_now", lambda a: {"by": "review_agent", "turnedOnBy": "x"}):
             self.R("caveat", "--text", "a planted flaw")
             self.repair()
             self.R("show")
         self.assertEqual({r["signoff_by"] for r in self.rows("opt_workflow__")}, {"person"})
-        self.assertEqual({f.name: f.read_bytes() for f in self.out.glob("opt_golden_pin__*.csv")}, before)
+        self.assertEqual({f.name: f.read_bytes() for f in self.out.glob("opt_workflow_event__gp_*.csv")}, before)
 
     def test_a_pin_a_rename_moved_is_a_row_of_its_own_and_a_resume_takes_it(self):
         self.baseline()
@@ -7428,7 +7436,7 @@ class FirstPinSurvivesResumeTest(Base):
     def older_record(self) -> str:
         """A run recorded before the pins were stored: no golden_pin row, no sign-off setting on its row."""
         self.baseline()
-        for f in self.out.glob("opt_golden_pin__*.csv"):
+        for f in self.out.glob("opt_workflow_event__gp_*.csv"):
             f.unlink()
         (f,) = self.out.glob("opt_workflow__*.csv")
         with f.open(newline="") as h:
@@ -8662,7 +8670,7 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
     def test_a_record_with_no_copy_rows_reads_the_copies_from_their_folders_and_says_so(self):
         wf = self.rejected()
         self.R(*self.repair_argv("q1"))
-        for f in self.out.glob("opt_run_copy__*.csv"):
+        for f in self.out.glob("opt_workflow_event__rc_*.csv"):
             f.unlink()  # a run recorded before the copies were stored
         self.resume()
         self.assertEqual(self.state()["rejudged"], {f"q-{wf}-1a": f"q-{wf}-1a-rp1", f"q-{wf}-1b": f"q-{wf}-1b-rp1"})
@@ -8875,18 +8883,18 @@ class WriteAgainTest(unittest.TestCase):
     def test_changed_rows_after_shipping_get_the_next_name(self):
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
-            self.ship("opt_candidate_event__w_c1_ud.csv")
+            self.ship("opt_workflow_event__ce_w_c1_ud.csv")
             record.write(self.out, "candidate_event", "w_c1_ud", [{**self.row, "at": "2026-12-04T02:00:00+00:00",
                                                                  "reason": "rows_moved"}])
         names = sorted(f.name for f in self.out.glob("opt_*.csv"))
-        self.assertEqual(names, ["opt_candidate_event__w_c1_ud.csv", "opt_candidate_event__w_c1_ud_w2.csv"])
+        self.assertEqual(names, ["opt_workflow_event__ce_w_c1_ud.csv", "opt_workflow_event__ce_w_c1_ud_w2.csv"])
         self.assertIn("replay_aborted", (self.out / names[0]).read_text())  # the shipped file is kept as loaded
         self.assertIn("rows_moved", (self.out / names[1]).read_text())
 
     def test_the_same_rows_again_write_nothing_new(self):
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
-            self.ship("opt_candidate_event__w_c1_ud.csv")
+            self.ship("opt_workflow_event__ce_w_c1_ud.csv")
             record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
         self.assertEqual(len(list(self.out.glob("opt_*.csv"))), 1)
 
@@ -8962,14 +8970,14 @@ class PushTest(Base):
         self.storage(self.COMMAND)
         self.assertEqual(self.push(), 0)
         appends = [c for c in self.cmds if c[0] == "fake-append"]
-        self.assertEqual([c[2] for c in appends], ["opt.step", "opt.workflow"])
-        db, table, pq, flag, key = appends[0][1:]
+        self.assertEqual([c[2] for c in appends], ["opt.workflow", "opt.workflow_event"])
+        db, table, pq, flag, key = appends[1][1:]
         # The database and the keyed table are record.hosted.malloy's.
-        self.assertEqual((db, table, flag, key), (record.hosted_database(), "opt.step", "--key", "key"))
+        self.assertEqual((db, table, flag, key), (record.hosted_database(), "opt.workflow_event", "--key", "key"))
         self.assertEqual(db, "eval_data")
-        self.assertTrue(pq.endswith(".parquet") and pathlib.Path(pq).name.startswith("opt_step__"))
+        self.assertTrue(pq.endswith(".parquet") and pathlib.Path(pq).name.startswith("opt_workflow_event__"))
         # The step's batches went in the one file.
-        self.assertEqual(pathlib.Path(pq).read_text().splitlines()[0], "step")
+        self.assertEqual(pathlib.Path(pq).read_text().splitlines()[0], "workflow_event")
         self.assertFalse((self.out / "tables.txt").exists())
 
     def test_the_command_template_is_filled_and_quoted(self):
@@ -9062,10 +9070,10 @@ class PushTest(Base):
         for t in record.SCHEMA:  # every table has the file record.local.malloy reads
             self.assertTrue(record.store_file(store, t).is_file(), t)
         self.assertEqual(sorted(store.iterdir()), sorted(record.store_file(store, t) for t in record.SCHEMA))
-        steps = record.parquet_rows(store / "step.parquet")
+        steps = record.read_rows(store, "step")
         self.R("begin", "--task", "measure-quality")  # a second step: more rows
         self.R("push")
-        later = record.parquet_rows(store / "step.parquet")
+        later = record.read_rows(store, "step")
         self.assertGreater(len(later), len(steps))
         self.assertEqual(len({r["key"] for r in later}), len(later))  # one row per key
 
@@ -9085,7 +9093,7 @@ class PushTest(Base):
         rc, out = self.R("flush")
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")  # nothing left for a host to load
-        self.assertTrue(record.parquet_rows(store / "step.parquet"))
+        self.assertTrue(record.read_rows(store, "step"))
         self.assertEqual(self.R("flush")[0], 0)  # nothing printed, nothing to retry
 
     def test_pull_set_reads_local_storage(self):
@@ -9293,8 +9301,8 @@ def two_target_rows(d: pathlib.Path) -> None:
                                       "verdict": "VALID", "cases": 2, "compared": 2, "flips": 0,
                                       "passed_a": 2 if side_ok else 0, "passed_b": 2 if side_ok else 0, "at": later}])
         # The questions the decision read: its Comparison and its reading of each.
-        import convert_record
-        cmp_id, reading, made = convert_record.decision_values([
+        import fixture_values
+        cmp_id, reading, made = fixture_values.decision_values([
             {**base, "candidate_id": cid, "round": 1, "qid": q, "split": "test",
              "role": "target" if q == "q1" else "held", "base_failed": 2 if ok else 0,
              "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
@@ -10422,7 +10430,13 @@ class HistoryModelTest(unittest.TestCase):
         src = history_model.sources({t: f"opt.{t}" for t in record.SCHEMA})
         for name, sql in src.items():
             for t in record.SCHEMA:
-                self.assertLessEqual(len(re.findall(rf"\bfrom opt\.{t}\b", sql)), 1, f"{name} reads {t} more than once")
+                # A shared table is read once for each kind of row it holds (history_model.kind_refs).
+                kinds = len(re.findall(rf"\bfrom opt\.{t} where from_table = '(\w+)'", sql))
+                self.assertLessEqual(len(re.findall(rf"\bfrom opt\.{t}\b", sql)) - kinds + (1 if kinds else 0),
+                                     1, f"{name} reads {t} more than once")
+                self.assertEqual(len(re.findall(rf"\bfrom opt\.{t} where from_table = '(\w+)'", sql)),
+                                 len(set(re.findall(rf"\bfrom opt\.{t} where from_table = '(\w+)'", sql))),
+                                 f"{name} reads one kind of {t} more than once")
         self.assertIn("h_answer as materialized", src["entity_needs"])
         if not sh.which("duckdb"):
             self.skipTest("no DuckDB CLI")
@@ -10518,7 +10532,7 @@ class StoredTextTest(Base):
         self.assertTrue(all(r["label"] for r in self.rows("opt_step__") if r["command"] == "true"))
         diag = [r for r in self.rows("opt_step__") if r["label"] == "Diagnose the failures"]
         self.assertEqual({r["run_id"] for r in diag}, {run})
-        for f in self.out.glob("opt_step__*.csv"):
+        for f in self.out.glob("opt_workflow_event__st_*.csv"):
             self.assertNotIn("never stored", f.read_text())
 
     def test_a_replay_stores_each_querys_band_and_text(self):
@@ -10632,7 +10646,9 @@ class SchemaTest(unittest.TestCase):
     def test_every_stored_text_column_is_declared_with_a_limit(self):
         """A run's table may hold free text only in a column STORED_TEXT names."""
         text = {"final_query", "answer_text", "judge_reason", "query_text", "title", "summary", "label"}
-        have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
+        # Each kind of a shared table by its own name (record.ROW_KINDS): STORED_TEXT names the writer's kind.
+        tables = {**{t: v for t, v in record.SCHEMA.items() if t not in record.MERGED_INTO.values()}, **record.ROW_KINDS}
+        have = {(t, c) for t, (_, cols) in tables.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         # A person's reason for an override is free text too (its name is a code elsewhere).
         self.assertEqual(have | {("answer_override", "reason"), ("build", "error"), ("tool_call", "arguments"),
@@ -11216,7 +11232,7 @@ class JudgeCheckTest(Base):
                 "set_sha": self.set_sha(), "judge_version": judge_version, "at": "2026-12-01T00:00:00+00:00",
                 "judge_model": "opus", "repeat": 2, "sampled": 5, "sure": 5, "sure_changed": 0, "changed": 0,
                 "unstable": unstable}])
-        record.local_load(store, [src / "opt_judge_check__earlier.csv"])
+        record.local_load(store, [src / f"{record.table_name('judge_check', 'earlier')}.csv"])
 
     def test_a_later_run_of_the_set_with_the_same_judge_and_goldens_reuses_the_judge_check(self):
         if not shutil.which("duckdb"):
@@ -12400,8 +12416,8 @@ class OneDecisionWriterTest(Base):
         self.assertEqual((back.id, back.result, decide_box.reason_code(back)),
                          (d["decision_id"], "kept", "keep_rule_held"))
 
-    def test_a_resume_refuses_a_record_written_before_the_one_writer_and_says_to_convert_it(self):
-        # convert_record.py is the only reader of the older shape: a resume reads what the writer stores.
+    def test_a_resume_refuses_a_record_written_before_the_one_writer_and_says_to_start_a_new_one(self):
+        # Nothing reads the older shape: a resume reads what the writer stores, and refuses an older record.
         wf, d = self.kept()
         f = next(x for x in self.out.glob("opt_decision__*.csv") if d["decision_id"] in x.read_text())
         rows = list(csv.DictReader(f.open()))
@@ -12413,7 +12429,7 @@ class OneDecisionWriterTest(Base):
         with self.assertRaises(SystemExit) as e:
             self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         self.assertIn("written before every decision had one writer", str(e.exception))
-        self.assertIn("convert_record.py", str(e.exception))
+        self.assertIn("start a new record", str(e.exception))
 
     def test_a_resume_reads_the_rule_version_from_the_decision(self):
         # Round 2's "not kept": after a resume the keep rule's version read as 1, so R candidate --reopen
@@ -12477,3 +12493,60 @@ class OneDecisionWriterTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedTablesTest(unittest.TestCase):
+    """Record shape 2: rows of several kinds share a stored table (record.MERGED_INTO, the one map). A writer and a
+    reader name the kind; the stored table, the history model and every document name the table."""
+
+    def test_a_kind_is_written_into_its_table_and_read_back_as_written(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        row = {"workflow_run_id": "w", "seq": 2, "event": "ended", "task": "measure-quality", "status": "done"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "step", "w_2_e", [row])
+            record.write(d, "candidate_event", "w_c1_op", [{"candidate_id": "w_c1", "event": "open", "workflow_run_id": "w"}])
+        self.assertEqual(sorted(f.name for f in d.glob("opt_*.csv")),
+                         ["opt_workflow_event__ce_w_c1_op.csv", "opt_workflow_event__st_w_2_e.csv"])
+        (got,) = record.read_rows(d, "step")
+        self.assertEqual((got["key"], got["seq"], got["status"]), ("w|2|ended", "2", "done"))
+        self.assertNotIn(record.FROM_TABLE, got)
+        stored = {r[record.FROM_TABLE]: r for r in record.read_rows(d, "workflow_event")}
+        self.assertEqual(stored["step"]["key"], "step|w|2|ended")
+        self.assertEqual(stored["candidate_event"]["kind_key"], "w_c1|open")
+
+    def test_the_map_is_one_and_every_stored_table_holds_its_kinds_columns(self):
+        for kind, table in record.MERGED_INTO.items():
+            self.assertIn(table, record.SCHEMA)
+            self.assertTrue(kind not in record.SCHEMA or kind == table, kind)
+            have = {c: t for c, t, _ in record.SCHEMA[table][1]}
+            for c, t, _ in record.ROW_KINDS[kind][1]:
+                self.assertEqual(have.get(c), t, f"{kind}.{c} in {table}")
+        self.assertEqual(set(record.KIND_CODE), set(record.MERGED_INTO))
+        self.assertEqual(len(set(record.KIND_CODE.values())), len(record.KIND_CODE))
+        self.assertEqual(len(record.SCHEMA), 48)
+
+    def test_an_older_record_is_refused_never_read_in_part(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "opt_step__w_1_b_mq.csv").write_text("key,workflow_run_id,seq,event\nw|1|started,w,1,started\n")
+        with self.assertRaises(record.OlderRecord) as e:
+            record.read_rows(d, "step")
+        self.assertIn("start a new record", str(e.exception))
+
+    def test_the_history_model_names_only_stored_tables(self):
+        import history_model
+        for name in (*history_model.STATIC_MODELS, "record.local.malloy", "record.hosted.malloy"):
+            text = (history_model.PACKAGE_TEMPLATE / name).read_text()
+            for kind, table in record.MERGED_INTO.items():
+                if kind == table:
+                    continue
+                self.assertNotRegex(text, rf"(source:\s+{kind}\b|\bis\s+{kind}\b\s*(extend|->|on\b|$))",
+                                    f"{name} reads `{kind}` as a source: read {table} where from_table = '{kind}'")
+
+    def test_recording_md_lists_the_stored_tables_as_record_schema_has_them(self):
+        text = record.STORAGE_DOC.read_text()
+        a, b = text.index(record.STORAGE_BEGIN), text.index(record.STORAGE_END) + len(record.STORAGE_END)
+        self.assertEqual(text[a:b], record.storage_reference(),
+                         "recording.md's table of stored tables is stale. Fix: python3 -c 'import record; "
+                         "record.write_storage_reference()' in eval-loop/scripts")

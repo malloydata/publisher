@@ -461,7 +461,8 @@ source: host_build_units is host_build_unit extend {
 }
 
 #(doc) Each candidate's measurements, the baseline replayed beside each confirm included: record.py links it as `beside_confirm`, naming the confirm in `paired_with`.
-source: candidate_runs is candidate_run extend {
+source: candidate_runs is workflow_event extend {
+  where: from_table = 'candidate_run'
   primary_key: `key`
   join_one: measurement is measurements on run_id = measurement.run_id
   #(doc) One candidate's measurements, oldest first, filtered by candidate_id; a baseline replayed beside a confirm names that confirm in paired_with.

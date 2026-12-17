@@ -57,10 +57,10 @@ REPLAY_ROWS: dict[tuple, dict] = {}
 def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     """Timings or calls, given in the columns the timing and timing_call
     tables had, as each replay's Measurement and the Scorecard of its times
-    (convert_record.replay_values, the one map from that shape), with the
+    (fixture_values.replay_values, the one map from that shape), with the
     run's measurement row naming it.
     A replay's items are written again with every row given for it so far."""
-    import convert_record
+    import fixture_values
     for r in rows:
         r = {k: "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
              for k, v in {"target": "t", **r}.items()}
@@ -75,7 +75,7 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
                  {"run_id": run, "target": first["target"], "workflow_run_id": first.get("workflow_run_id", ""),
                   "kind": "latency"})
-        made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
+        made = fixture_values.replay_values(run, got["timing"], got["timing_call"], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
         for f in [*d.glob(f"{record.PREFIX}replay_call__{run}.csv"), *d.glob(f"{record.PREFIX}scorecard__{run}.csv")]:
             f.unlink()
@@ -95,14 +95,17 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
 def write_confirms(d: pathlib.Path) -> None:
     """Each confirm replay in the folder's rows that has no stored Comparison,
     with its Comparison and the Decision its recorded outcome holds, as the
-    converter makes them for an old record (convert_record.old_confirms, the
+    converter makes them for an old record (fixture_values.old_confirms, the
     one map from that shape). Written again on every call over its own files
     (`fx_cf_`), so timings written later are compared too."""
-    import convert_record
+    import fixture_values
     for f in d.glob(f"{record.PREFIX}*__fx_cf_*.csv"):
         f.unlink()
 
     def rows(t: str) -> list[dict]:
+        if t in record.ROW_KINDS:
+            return [record.as_kind(t, r) for f in sorted(d.glob(f"{record.table_name(t, '')}*.csv"))
+                    for r in csv.DictReader(f.open()) if r.get(record.FROM_TABLE) == t]
         return [r for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv")) for r in csv.DictReader(f.open())]
     replays = {r["run_id"]: r for r in rows("measurement") if r.get("instrument") == "replay"}
     events: dict[str, list[dict]] = {}
@@ -111,7 +114,7 @@ def write_confirms(d: pathlib.Path) -> None:
             events.setdefault(r["run_id"], []).append(json.loads(r["event_json"]))
     compared = {r.get("candidate_run_id") for r in rows("comparison")}
     with contextlib.redirect_stdout(io.StringIO()):
-        for r, made in convert_record.old_confirms(rows("candidate_run"), replays, events, compared,
+        for r, made in fixture_values.old_confirms(rows("candidate_run"), replays, events, compared,
                                                    rows("candidate_event")):
             for t, got in made.items():
                 record.write(d, t, f"fx_cf_{r['run_id']}", got)
@@ -131,21 +134,21 @@ def write(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         rows = [{**r, **ANSWER_RUNS.get((d, r.get("run_id")), {})} for r in rows]
     with contextlib.redirect_stdout(io.StringIO()):
         for row in rows:
-            n = len(list(d.glob(f"{record.PREFIX}{table}__*.csv")))
+            n = len(list(d.glob(f"{record.table_name(table, '')}*.csv")))
             record.write(d, table, f"{table}_{n}", [{"target": "t", **row}])
 
 
 def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     """Checks, given in the columns the check, check_run, check_split and flip
     tables had, as the stored Check of each and the flip Findings
-    (convert_record.check_values and flip_value, the one map from that shape).
+    (fixture_values.check_values and flip_value, the one map from that shape).
     A check's runs and splits may come in later calls, so each Check is written
     again over its own file."""
-    import convert_record
+    import fixture_values
     text = [{k: "" if v is None else str(v) for k, v in {"target": "t", **r}.items()} for r in rows]
     from boxes import store
     if table == "flip":
-        found = [convert_record.flip_value(r) for r in text]
+        found = [fixture_values.flip_value(r) for r in text]
         write(d, "finding", found)
         return write(d, "finding_item", [{"finding_id": f["finding_id"], "workflow_run_id": f["workflow_run_id"], "target": f["target"],
                                           "qid": i["qid"], "seq": 1, **{c: i.get(c) for c in store.FLIP_ITEM}}
@@ -154,7 +157,7 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     got.setdefault(table, []).extend(text)
     same = lambda r, k: (r.get("workflow_run_id"), str(r.get("check_n"))) == (k.get("workflow_run_id"), str(k.get("check_n")))  # noqa: E731
     for k in got.get("check", []):
-        row = record.check_row("check", convert_record.check_values(
+        row = record.check_row("check", fixture_values.check_values(
             k, [r for r in got.get("check_run", []) if same(r, k)], [r for r in got.get("check_split", []) if same(r, k)]))
         name = f"fx_{k.get('workflow_run_id')}_{k.get('check_n')}"
         record.write_csv(d / f"{record.PREFIX}check__{name}.csv", record.columns("check"), [row])
@@ -162,15 +165,16 @@ def write_checks(d: pathlib.Path, table: str, rows: list[dict]) -> None:
         names = {"workflow_run_id": k.get("workflow_run_id"), "check_n": k.get("check_n")}
         for t, made in (("check_try_run", store.try_runs(held, names, k.get("target") or "")),
                         ("check_try_split", store.try_splits(held, names, k.get("target") or ""))):
-            record.write_csv(d / f"{record.PREFIX}{t}__{name}.csv", record.columns(t),
-                             [record.check_row(t, r) for r in made])
+            # Written over its own file (a kind of the stored check_item table: record.MERGED_INTO).
+            record.write_csv(d / f"{record.table_name(t, name)}.csv", record.table_columns(record.MERGED_INTO[t]),
+                             [record.as_stored(t, record.check_row(t, r)) for r in made])
 
 
 def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
     """Answers, given in the columns the answer table had, as each run's
-    Measurement and Scorecard (convert_record.answer_values, the one map
+    Measurement and Scorecard (fixture_values.answer_values, the one map
     from that shape), with the run's measurement row naming the Measurement."""
-    import convert_record
+    import fixture_values
     runs: dict[str, list[dict]] = {}
     for r in rows:
         runs.setdefault(r["run_id"], []).append({k: "" if v is None else str(v).lower() if isinstance(v, bool)
@@ -181,7 +185,7 @@ def write_answers(d: pathlib.Path, rows: list[dict]) -> None:
         m = next((x for f in files for x in csv.DictReader(f.open()) if x["run_id"] == run),
                  {"run_id": run, "target": "t", "workflow_run_id": answers[0].get("workflow_run_id", ""),
                   "kind": "quality"})
-        made = convert_record.answer_values(run, answers, [], m)
+        made = fixture_values.answer_values(run, answers, [], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "answer"}
         for t, got in made.items():
             write(d, t, got)
@@ -353,7 +357,7 @@ class Voided(unittest.TestCase):
                           for i, (e, st, why) in enumerate((("started", "", ""), ("ended", "done", ""),
                                                             ("voided", "", "redone under a new label")))])
         # 6 tries of 4 questions, less the voided try's 4. The fixture's old near
-        # matches are wrong now (convert_record.py), so every answer is scored.
+        # matches are wrong now (fixture_values.py), so every answer is scored.
         (q,) = model_rows(d, "run: questions -> { aggregate: scored is answers_scored.sum() }")
         self.assertEqual(q["scored"], 20)
         (m,) = model_rows(d, f"run: measurement_totals -> {{ where: run_id = 'q-{wf}-2b'; select: label, voided, void_why }}")

@@ -986,8 +986,8 @@ REPLAY_NUMBERS_VERSION = 1
 
 def replay_numbers(items: Iterable[dict[str, Any]]) -> dict[str, float | None]:
     """A replay's numbers from its stored items, for the Scorecard
-    convert_record.replay_values makes of a replay converted from the old
-    timing rows (which made none): the typical query (`p50_ms`) and the time
+    fixture_values.replay_values makes of a test fixture's replay written as
+    the old timing rows (which made none): the typical query (`p50_ms`) and the time
     the slowest 5% take (`p95_ms`), each query counted as often as it runs
     (`times_run`, 1 when the workload does not say), and the typical times
     added up (`total_ms`). Every query with a time counts, as the history

@@ -1417,7 +1417,7 @@ class AnswerFamily(Served):
         for r in got.values():
             for got_end, end in zip((r["low"], r["high"]), record.wilson(r["passed"], r["scored"])):
                 self.assertAlmostEqual(got_end, end, places=12)
-        # Try 1a of the baseline: two right and two wrong. Its old near match is wrong now (convert_record.py):
+        # Try 1a of the baseline: two right and two wrong. Its old near match is wrong now (fixture_values.py):
         # close is wrong, so it is scored.
         (a,) = self.run_view("three_checks", "measurement_splits", "by_split", "run_id = 'q-t_2612100000-1a' and split = 'all'", "t")
         self.assertEqual((a["passed"], a["scored"], a["questions"], a["not_scored"]), (2, 4, 4, 0))
@@ -2154,7 +2154,7 @@ class LatencyFamily(Served):
         # The codes the app says it from (words.js candidateWords): a kept latency change with a confirm replay.
         got = [(r["candidate_id"], r["status"], r["reason"], r["confirm_run_id"] is not None)
                for r in self.status("latency_kept3", "status, reason, confirm_run_id")]
-        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", False), (f"{LWF}_c2", "kept", None, True),
+        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", True), (f"{LWF}_c2", "kept", None, True),
                                (f"{LWF}_c3", "kept", None, False)])
 
     def test_a_rejected_replay_is_never_on_the_models_line(self):
@@ -2284,7 +2284,7 @@ class BeforeAndAfter(Served):
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
-        over decided. The fixture's old near match is wrong now (convert_record.py): no near match is counted."""
+        over decided. The fixture's old near match is wrong now (fixture_values.py): no near match is counted."""
         got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_total, "
                                     "decided_total, tries, unsure_total; order_by: check_n }")
         # Whole answers over its two tries: 3 right, 7 decided, 1 the judges were not sure of.

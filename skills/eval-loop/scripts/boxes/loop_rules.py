@@ -394,8 +394,7 @@ STEP_STATUS_VERSION = 1
 # The reasons that end a run normally, never a stop: a latency run whose
 # fastest option is the model as it is ends with nothing_to_do (step 3.2).
 # R end stores such an end done, whatever --status says, so no page counts
-# it as a run that stopped early. (convert_record.py turns an older stored
-# stop with one of these reasons into done.)
+# it as a run that stopped early.
 NORMAL_END_REASONS = ("nothing_to_do",)
 
 

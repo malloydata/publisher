@@ -1283,7 +1283,7 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(addsUpLine(v), '81 right + 1 left for a person + 6 wrong = 88')
   // A part with none is left out; right is always said.
   assert.equal(addsUpLine(verdictParts([{ outcome: 'wrong' }, { outcome: 'no verdict' }])), '0 right + 1 wrong + 1 with no verdict = 2')
-  // An old near match converts to wrong (convert_record.py); one the record still calls a near match has no part of its own.
+  // An old near match converts to wrong (an older loop's converter); one the record still calls a near match has no part of its own.
   const h = verdictParts([{ outcome: 'right' }, { outcome: 'left for a person', verdict: 'needs_human' }, { outcome: 'wrong', verdict: 'no_match' }])
   assert.equal(addsUpLine(h), '1 right + 1 left for a person + 1 wrong = 3')
   // Votes that agreed but were not sure are not a disagreement.

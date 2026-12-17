@@ -158,6 +158,7 @@ source: quality_try_rows is measurement extend {
 
 #(doc) Each check's questions by the stored reading of their tries (check_item.reading, compare_rules.check_reading, the loop's own): right on every try, on some, on none, or no try right or wrong; the same for the working and held-out questions.
 source: check_readings is check_item -> {
+  where: from_table = 'check_item'
   group_by: check_key
   aggregate:
     questions is count()

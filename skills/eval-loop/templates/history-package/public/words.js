@@ -3295,7 +3295,7 @@ export function keptOffAim(aimed, moves) {
   if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
   return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} stayed the same.`
 }
-/** Whether a sentence row is of a check convert_record.py made from one stored before this measure. */
+/** Whether a sentence row is of a check an older loop's converter made from one stored before this measure. */
 export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
 /** What a converted check is, as a sentence (rules.json search.sentence.converted). */
 export function searchConvertedLine() {

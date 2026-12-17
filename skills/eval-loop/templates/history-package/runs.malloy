@@ -211,7 +211,7 @@ source: timeline_checks is check extend {
     test_words is replace(replace(replace(replace(replace(replace(replace(replace(replace(reasons, 'unclassified_flips', 'its flips were not classified'), 'doubted_goldens', 'the judge doubted too many goldens'), 'triage_skipped', 'its flips were not classified (skipped)'), 'run_failed', 'a flip came from a failed run'), 'abandoned', 'it was abandoned'), 'unscored', 'too many answers had no verdict'), 'voided', 'an answer had no verdict because its run failed, ran out of turns or was contaminated'), 'quick', 'it is one measurement, not two'), ',', '; ')
 } extend {
   join_one: kcn is candidate_named on kcn.candidate_id = candidate_id
-  join_one: cf is candidate_run -> { where: role = 'confirm'; group_by: run_id } on cf.run_id = first_run
+  join_one: cf is workflow_event -> { where: from_table = 'candidate_run'; where: role = 'confirm'; group_by: run_id } on cf.run_id = first_run
 } -> {
   select:
     workflow_run_id, `at`, check_n,
@@ -228,7 +228,8 @@ source: timeline_checks is check extend {
 }
 
 #(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record.py EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
-source: candidate_event_order is candidate_event -> {
+source: candidate_event_order is workflow_event -> {
+  where: from_table = 'candidate_event'
   group_by: candidate_id, workflow_run_id, `at`, event, reason, pr_url, version, `key`,
     is_outcome is event = 'kept' | 'dropped' | 'undecided'
   calculate:
@@ -239,7 +240,8 @@ source: candidate_event_order is candidate_event -> {
 }
 
 #(doc) Each candidate event with its reason in words (decide_rules.REASON_WORDS).
-source: candidate_event_words is candidate_event extend {
+source: candidate_event_words is workflow_event extend {
+  where: from_table = 'candidate_event'
   dimension: reason_words is
       pick null when (reason ?? '') = ''
       pick 'the working questions did not pass more often with it: net was 0 or less' when reason = 'score_rises'

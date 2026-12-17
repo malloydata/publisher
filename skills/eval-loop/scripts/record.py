@@ -162,8 +162,8 @@ continues next turn (the step stays open).
 
 SCHEMA in this file is the only declaration of tables, columns, types, keys and
 allowed values. The writers here and history_model.py both read it. A record
-written by an older eval-loop is converted once with convert_record.py, the
-only code that understands old shapes; nothing here reads them.
+written by an older eval-loop is never read or converted: nothing of an older
+record migrates (RECORD_SCHEMA_VERSION). Start a new record.
 
 What is stored, and what is not:
 
@@ -499,7 +499,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # who conducts when it is not an agent session: `optimize` for
         # `eval.py optimize`, whose conductor calls are the transcripts the
         # golden audit reads. Both empty when not set. A resume reads them.
-        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", ""))]),
+        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
+        # stores rows this loop never reads, so a resume refuses it.
+        ("record_shape", "integer", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -1431,7 +1434,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("named_in_docs", "varchar", V),
         # Who picked the fields of this try's answers (measure_rules.PICKED), read from the answers.
         ("picked_by", "varchar", ("model", "none", "degraded", "")),
-        # True on a try convert_record.py made from a search check stored before this measure: the old
+        # True on a try an older loop's converter made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.
         ("converted", "boolean", V)]),
     # Each field the final query of an answer read, with which call first returned it on the source the
@@ -1472,6 +1475,94 @@ for _table, _cols in fact_columns.COLUMNS.items():
     SCHEMA[_table][1].extend([*((c, t, V) for c, t, _, _ in _cols), (fact_columns.FACT_RULES, "varchar", V)])
 SCHEMA[fact_columns.CHECK_ITEM[0]] = (fact_columns.CHECK_ITEM[1], [
     *((c, t, V) for c, t in fact_columns.CHECK_ITEM[2]), (fact_columns.FACT_RULES, "varchar", V)])
+
+# ---- The stored tables, and the kinds of row that share one (HISTORY-MODEL-tables-per-box.md) ----
+# A value's table holds one row a value, and its items table one row an item. Rows of several kinds that are one
+# thing a reader lists together share a table: each kind keeps its own columns, key and allowed values (ROW_KINDS, what
+# a writer writes and a reader reads by the kind's name), and its rows say which kind they are in `from_table`.
+# Their `key` is the kind's own key after the kind's name ("step|<wf>|3|ended"), so two kinds' rows never collide.
+# write() and read_rows() take a kind's name: no writer or reader of a kind knows where it is stored.
+MERGED_INTO: dict[str, str] = {
+    **dict.fromkeys(("step", "spend", "golden_pin", "candidate_event", "measurement_void", "run_copy",
+                     "answer_override", "candidate_run", "judge_check"), "workflow_event"),
+    **dict.fromkeys(("check_item", "check_try_run", "check_try_split"), "check_item"),
+    **dict.fromkeys(("search_try", "search_need", "try_field"), "search_try"),
+    **dict.fromkeys(("tool_call", "query_run", "replay_call"), "call"),
+    **dict.fromkeys(("search_target", "search_hit", "search_candidate"), "call_field")}
+# A kind's mark in its batch names, so two kinds' batches of one table never share a file name.
+KIND_CODE = {"step": "st", "spend": "sp", "golden_pin": "gp", "candidate_event": "ce", "measurement_void": "mv",
+             "run_copy": "rc", "answer_override": "ao", "candidate_run": "cr", "judge_check": "jc",
+             "check_item": "ci", "check_try_run": "tr", "check_try_split": "ts",
+             "search_try": "sy", "search_need": "sn", "try_field": "tf",
+             "tool_call": "tc", "query_run": "qr", "replay_call": "rp",
+             "search_target": "sg", "search_hit": "sh", "search_candidate": "sc"}
+FROM_TABLE = "from_table"
+# The record's shape. A record written under another shape is refused, never read in part: a store or a folder
+# that holds a table a kind was merged out of (an older loop's `step`, say) is an older record.
+RECORD_SCHEMA_VERSION = 2
+ROW_KINDS = {k: SCHEMA.pop(k) for k in list(MERGED_INTO)}
+_DOC_KIND = {"workflow_event": "one thing a workflow run did or recorded", "check_item": "a question of a check, a "
+             "run of a side, or a side's split", "search_try": "a try, a need, or a field under one search verdict",
+             "call": "a call an answerer, a search check or a replay made", "call_field": "a search target of a "
+             "call, or an entity it returned or ranked"}
+for _t in dict.fromkeys(MERGED_INTO.values()):
+    _cols: dict[str, tuple] = {FROM_TABLE: (FROM_TABLE, "varchar", tuple(k for k, t in MERGED_INTO.items() if t == _t)),
+                               "kind_key": ("kind_key", "varchar", V)}
+    for _k in (k for k, t in MERGED_INTO.items() if t == _t):
+        for _c, _ty, _ in ROW_KINDS[_k][1]:
+            if _c in _cols and _cols[_c][1] != _ty:
+                raise SystemExit(f"Invalid record.SCHEMA: {_c} is {_cols[_c][1]} in one kind of {_t} and {_ty} in {_k}.")
+            _cols.setdefault(_c, (_c, _ty, V))
+    SCHEMA[_t] = ((FROM_TABLE, "kind_key"), list(_cols.values()))
+del _t, _k, _c, _ty, _cols
+
+
+STORAGE_DOC = HERE.parent / "reference" / "recording.md"
+STORAGE_BEGIN = "<!-- stored tables: generated by record.write_storage_reference() from record.SCHEMA -->"
+STORAGE_END = "<!-- end of the stored tables -->"
+
+
+def storage_reference() -> str:
+    """The table of stored tables recording.md shows: each table of record.SCHEMA, its key, how many columns
+    it has, and the kinds of row it holds (MERGED_INTO). Written from SCHEMA, so it is never stale
+    (record_test checks)."""
+    lines = [STORAGE_BEGIN, "", "| Table | One row a | Columns | Kinds of row (`from_table`) |", "|---|---|---|---|"]
+    for t, (keys, cols) in sorted(SCHEMA.items()):
+        kinds = [k for k, x in MERGED_INTO.items() if x == t]
+        one = " and ".join(f"`{k}`" for k in keys) if not kinds else "kind and the kind's key"
+        lines.append(f"| `{t}` | {one} | {len(cols)} | {', '.join(f'`{k}`' for k in kinds)} |")
+    return "\n".join(lines + ["", STORAGE_END])
+
+
+def write_storage_reference() -> None:
+    """Write storage_reference() into recording.md between its markers."""
+    text = STORAGE_DOC.read_text()
+    a, b = text.index(STORAGE_BEGIN), text.index(STORAGE_END) + len(STORAGE_END)
+    STORAGE_DOC.write_text(text[:a] + storage_reference() + text[b:])
+
+
+def kind_of(name: str) -> tuple[tuple[str, ...], list[tuple]]:
+    """A stored table's or a kind's keys and columns."""
+    return SCHEMA[name] if name not in ROW_KINDS else ROW_KINDS[name]
+
+
+def stored_table(name: str) -> str:
+    """The stored table a kind's rows are in (a table is its own)."""
+    return MERGED_INTO.get(name, name)
+
+
+def as_stored(kind: str, row: dict) -> dict:
+    """A kind's checked row as its stored table holds it: `from_table` names the kind, the key is the kind's
+    key after its name, and every other kind's column is empty."""
+    t = MERGED_INTO[kind]
+    return {**dict.fromkeys(table_columns(t)), **row, FROM_TABLE: kind, "kind_key": row["key"], "key": f"{kind}|{row['key']}"}
+
+
+def as_kind(kind: str, row: dict) -> dict:
+    """A stored row of a shared table as its kind holds it: the kind's columns, its own key."""
+    return {"key": row.get("kind_key") or str(row.get("key") or "").split("|", 1)[-1],
+            **{c: row.get(c, "") for c, _, _ in ROW_KINDS[kind][1]}}
+
 
 # The package that holds every target's history in an environment (the history
 # package): the history model over these tables, its app, and each quality
@@ -1581,6 +1672,12 @@ class Refused(SystemExit):
 
 
 def columns(table: str) -> list[str]:
+    """A kind's or a stored table's columns, `key` first: a kind's when the name is both (`check_item`)."""
+    return ["key", *(c for c, _, _ in kind_of(table)[1])]
+
+
+def table_columns(table: str) -> list[str]:
+    """A stored table's columns as stored, `key` first."""
     return ["key", *(c for c, _, _ in SCHEMA[table][1])]
 
 
@@ -1605,9 +1702,10 @@ def digests(path: pathlib.Path) -> tuple[str, str]:
     return sha.hexdigest(), base64.b64encode(md5.digest()).decode()
 
 
-def check_row(table: str, row: dict) -> dict:
-    """Refuse a value outside a column's allowed set; fill `key`."""
-    keys, cols = SCHEMA[table]
+def check_row(table: str, row: dict, stored: bool = False) -> dict:
+    """Refuse a value outside a column's allowed set; fill `key`. `stored`: `table` names a stored table, not a
+    kind of the same name."""
+    keys, cols = SCHEMA[table] if stored else kind_of(table)
     for c, _, allowed in cols:
         v = row.get(c)
         if allowed is not None and v not in (None, "") and v not in allowed:
@@ -1636,7 +1734,11 @@ def content_sha(row: dict) -> str:
     return hashlib.sha256(json.dumps(norm, sort_keys=True).encode()).hexdigest()
 
 
-def table_name(table: str, batch: str) -> str:
+def table_name(table: str, batch: str, stored: bool = False) -> str:
+    """A batch's file name, without its suffix. A kind of a shared table (ROW_KINDS) is written in that table's
+    batches, its own mark (KIND_CODE) first; `stored`: `table` names the stored table, not a kind."""
+    if table in ROW_KINDS and not stored:
+        table, batch = MERGED_INTO[table], f"{KIND_CODE[table]}_{batch}"
     name = f"{PREFIX}{table}__{slug(batch)}"
     if not NAME.match(name):
         raise SystemExit(f"Table name {name!r} is {len(name)} characters, over 63, or not a plain name.")
@@ -1709,45 +1811,57 @@ def shipped(out: pathlib.Path) -> set[str]:
     return names
 
 
-def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False) -> None:
+def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False,
+          stored: bool = False) -> None:
     """Write one batch of `table`'s rows. `strict` refuses a row that lacks
     one of the table's columns or has one it does not; otherwise a missing
     column is null, and an unknown one is dropped unless the environment
     sets REFUSE_UNKNOWN_COLUMNS to 1."""
-    name = table_name(table, batch)
     if not rows:
         return
+    # `stored`: the rows are already as their stored table holds them (write_stored).
+    kind = table if table in ROW_KINDS and not stored else None
+    if kind:
+        table, batch = MERGED_INTO[kind], f"{KIND_CODE[kind]}_{batch}"
+    name = table_name(table, batch, stored=True)
     if strict or os.environ.get(REFUSE_UNKNOWN_COLUMNS) == "1":
         for i, r in enumerate(rows):
-            fields = columns(table)[1:]
+            fields = (columns(kind) if kind else table_columns(table))[1:]
             # Not strict: only a column the table lacks is refused.
             why = row_mismatch(fields, r if strict else {**dict.fromkeys(fields), **r})
             if why:
-                raise SystemExit(f"Invalid {table} row {i + 1} in batch {batch}: {why}. Fix: write every "
-                                 f"column of record.SCHEMA[{table!r}], null where unknown, and no other.")
-    rows = [check_row(table, dict(r)) for r in rows]
+                raise SystemExit(f"Invalid {kind or table} row {i + 1} in batch {batch}: {why}. Fix: write every "
+                                 f"column of record.SCHEMA[{kind or table!r}], null where unknown, and no other.")
+    rows = ([as_stored(kind, check_row(kind, dict(r))) for r in rows] if kind
+            else [check_row(table, dict(r), stored=True) for r in rows])
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.csv"
     if path.is_file() and path.name in shipped(out):
         tmp = out / f".{name}.new"
-        write_csv(tmp, columns(table), rows)
+        write_csv(tmp, table_columns(table), rows)
         if tmp.read_bytes() == path.read_bytes():
             tmp.unlink()
             return
         n = 2
-        while (out / f"{table_name(table, f'{batch}_w{n}')}.csv").exists():
+        while (out / f"{table_name(table, f'{batch}_w{n}', stored=True)}.csv").exists():
             n += 1
-        name = table_name(table, f"{batch}_w{n}")
+        name = table_name(table, f"{batch}_w{n}", stored=True)
         path = out / f"{name}.csv"
         tmp.rename(path)
     else:
-        write_csv(path, columns(table), rows)
+        write_csv(path, table_columns(table), rows)
     with (out / WRITTEN).open("a") as f:
         f.write(path.name + "\n")
     if (out / BATCHING).exists():
         print(f"# {name}: written; R flush prints it to load", file=sys.stderr)
         return
     print(load_line(path, table, len(rows)), flush=True)
+
+
+def write_stored(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
+    """Write a stored table's batch whose rows are already as stored (a shared table's file written again whole,
+    each kind's row as its kind wrote it): each row is checked as its table, not as a kind."""
+    write(out, table, batch, [{k: v for k, v in r.items() if k != "key"} for r in rows], stored=True)
 
 
 # ---------------------------------------------------------------- batch names
@@ -2032,7 +2146,7 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
     changed: dict[str, int] = {}
 
     def filled(table: str, r: dict) -> dict:
-        key = tuple(str(r.get(k) or "") for k in SCHEMA[table][0])
+        key = tuple(str(r.get(k) or "") for k in kind_of(table)[0])
         facts_ = got.get(table, {}).get(key)
         row = {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]}
         if facts_ is None:
@@ -2058,7 +2172,10 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
             for f in sorted(f for f in rows_dir.rglob("*") if f.is_file() and not f.name.startswith(".")):
                 # A table that holds no fact is copied as it is stored: its rows are not written again, so
                 # what the set sealed by content (a case, a golden) is byte for byte what it was.
-                if table_of(f) and table_of(f) not in fact_columns.COLUMNS and table_of(f) != item:
+                # A shared table is copied too: it holds other kinds' rows, and its facts' kinds are written
+                # after it, so their rows replace the copied ones by key.
+                if table_of(f) and (table_of(f) not in fact_columns.COLUMNS and table_of(f) != item
+                                    or table_of(f) in MERGED_INTO.values()):
                     shutil.copy2(f, to / f.name)
             for table in fact_columns.COLUMNS:
                 write(to, table, "rebuilt", [filled(table, r) for r in read_rows(rows_dir, table)])
@@ -2066,10 +2183,20 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
             changed[item] = len(items)
             return changed
         for table in fact_columns.COLUMNS:
-            for f in sorted(f for f in rows_dir.glob(f"{PREFIX}{table}__*.csv") if table_of(f) == table):
+            home = stored_table(table)
+            for f in sorted(f for f in rows_dir.glob(f"{PREFIX}{home}__*.csv") if table_of(f) == home):
                 with f.open(newline="") as fh:
                     rows = list(csv.DictReader(fh))
                 before = changed.get(table, 0)
+                if table in ROW_KINDS:
+                    # A kind's rows in its shared table: only its own are filled, every other kind's row as it is.
+                    mine = [r.get(FROM_TABLE) == table for r in rows]
+                    rows = [as_stored(table, {**filled(table, as_kind(table, r)), "key": as_kind(table, r)["key"]}) if m
+                            else {c: (None if r.get(c) in ("", None) else r.get(c)) for c in table_columns(home)}
+                            for r, m in zip(rows, mine)]
+                    if changed.get(table, 0) > before:
+                        write_stored(rows_dir, home, f.stem[len(PREFIX) + len(home) + 2:], rows)
+                    continue
                 rows = [filled(table, r) for r in rows]
                 if changed.get(table, 0) > before:
                     write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
@@ -3088,7 +3215,8 @@ def begin(a) -> int:
            "signoff_by": st["signoff"]["by"], "signoff_turned_on_by": st["signoff"].get("turnedOnBy") or None,
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
-           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None}
+           "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
+           "record_shape": RECORD_SCHEMA_VERSION}
     if getattr(a, "budget_usd", None) is not None:
         st["budget_usd"] = float(a.budget_usd)
     if getattr(a, "conductor", None) == "optimize":
@@ -3527,12 +3655,27 @@ def storage_note(a) -> None:
 # history package, one per table (`<table>.jsonl`, or `<table>.json` holding a
 # list), which `R begin --resume <W> --print-queries` says how to fetch.
 
+class OlderRecord(SystemExit):
+    """A record (a folder of batches, or a store) written by a loop of an older record shape."""
+
+
 def table_of(f: pathlib.Path) -> str | None:
+    """The stored table a batch or a store's file holds; None for a file that is not one. A file of a table an
+    older record shape had, which is now a kind of a shared table (ROW_KINDS), is refused: an older loop wrote it,
+    and its rows would be read by no one."""
     stem = f.stem
     if stem.startswith(PREFIX) and "__" in stem:
         t = stem[len(PREFIX):].split("__", 1)[0]
-        return t if t in SCHEMA else None
-    return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json", ".parquet") else None
+    elif f.suffix in (".jsonl", ".json", ".parquet"):
+        t = stem
+    else:
+        return None
+    if t in ROW_KINDS and t not in SCHEMA:
+        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote "
+                          f"(record shape {RECORD_SCHEMA_VERSION - 1}). This loop stores them in {MERGED_INTO[t]} "
+                          f"(record shape {RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record "
+                          f"(a new local store, or the hosted tables loaded empty), and run the loop again.")
+    return t if t in SCHEMA else None
 
 
 def name_order(f: pathlib.Path) -> list:
@@ -3547,7 +3690,16 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     wins: a stored table first, then files in name order, and a later batch
     holds the later row), kept where every `where` column equals its value.
     A Parquet file is a local store's table, or batches R flush merged for a
-    load (`load/opt_<table>__<batch>.parquet`)."""
+    load (`load/opt_<table>__<batch>.parquet`). A kind (ROW_KINDS) is read from
+    the table it is stored in, as its kind holds it."""
+    if table in ROW_KINDS:
+        return [as_kind(table, r) for r in stored_rows_of(rows_dir, MERGED_INTO[table], from_table=table)
+                if all(as_kind(table, r).get(c) == v for c, v in where.items())]
+    return stored_rows_of(rows_dir, table, **where)
+
+
+def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
+    """read_rows of a stored table, as the table holds them (a shared table's rows of every kind)."""
     keys = SCHEMA[table][0]
     out: dict[tuple, dict] = {}
     files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json", ".parquet")
@@ -3603,7 +3755,8 @@ STORED_SOURCE = "stored_{}"
 def stored_source(table: str) -> str:
     """The history model's source for the stored table `table`, rows as stored."""
     if table not in SCHEMA:
-        raise ValueError(f"Invalid table {table!r}: expected a table record.py stores (record.SCHEMA).")
+        raise ValueError(f"Invalid table {table!r}: expected a table record.py stores (record.SCHEMA). A kind of a "
+                         f"shared table (record.ROW_KINDS) is read from its table, by from_table.")
     return STORED_SOURCE.format(table)
 
 
@@ -3616,10 +3769,11 @@ def stored_source(table: str) -> str:
 # No verdict is read: a verdict holds the judge's reason, which quotes the golden, and the rows of these
 # queries land in a folder the conductor's session reads. A verb that needs a run's verdicts on another
 # machine gets them from a script (pull_set.py --answers), into files the golden audit counts.
-RESUME_TABLES = ("workflow", "golden_pin", "run_copy", "spend", "step", "measurement", "check", "candidate",
-                 "candidate_run", "candidate_event", "decision", "golden", "log_sample", "option",
-                 "candidate_target", "measurement_void",
-                 "scorecard", "comparison", "workload", "workload_item", "subject")
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
+                 "log_sample", "option", "candidate_target", "scorecard", "comparison", "workload", "workload_item",
+                 "subject")
+# The kinds of row a resume reads out of those tables (record.MERGED_INTO), each split off by its from_table.
+RESUME_KINDS = ("golden_pin", "run_copy", "spend", "step", "candidate_run", "candidate_event", "measurement_void")
 # A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
 # resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
 # status (what the run repaired, what it holds for a person), and the run that stored the row.
@@ -3706,7 +3860,7 @@ def resume(a) -> int:
                       f"R begin --resume {wf} --print-queries says what to fetch; or pass the out folder "
                       f"or the local store's rows folder")
     rows_dir = pathlib.Path(a.rows).resolve()
-    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in RESUME_TABLES}
+    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
     cut = [t for t in RESUME_TABLES if len(R[t]) >= RESUME_ROW_LIMIT]
     if cut:
         raise Refused(f"{cut[0]} holds {len(R[cut[0]]):,} rows, the limit of its query, so rows may be missing"
@@ -3716,18 +3870,25 @@ def resume(a) -> int:
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
                       "check the id (R ends every reply with it), and fetch its rows (--print-queries)")
+    older = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
+    if R["workflow"] and len(older) == len(R["workflow"]):
+        raise Refused(f"workflow run {wf} was begun by a loop that stores record shape "
+                      f"{older[0].get('record_shape') or 'older than 2'}; this loop stores and reads shape "
+                      f"{RECORD_SCHEMA_VERSION}, so the run's rows of the tables merged since are not read.",
+                      "begin a new run (R begin) on a record of this shape: nothing of an older record migrates")
     target = a.target or next((r["target"] for t in R.values() for r in t if r.get("target")), "") \
         or set_target(a.set_dir)
     if not target:
         raise Refused(f"cannot tell the target of {wf}.", "pass --target <target>")
     # Every decision is written by one function now (boxes/store.Store.write_decision), and a resume reads
     # what that writer stores: the rule that decided, its version, the round, an undecided confirm check.
-    # convert_record.py is the only reader of the older shape.
+    # An older record is never converted: start a new one.
     old = [d for d in R.get("decision") or [] if not d.get("decision_id") or not d.get("lost_json")]
     if old:
         raise Refused(f"{len(old)} decision row(s) of {wf} in {rows_dir} were written before every decision had "
                       f"one writer: they hold no decision id, or no rule version, words and lost items of their own.",
-                      f"convert the folder once, then resume again: python3 {HERE / 'convert_record.py'} {rows_dir}")
+                      "start a new record (a new local store, or the hosted tables loaded empty) and begin a "
+                      "new run: nothing of an older record migrates")
     wfrow = (R["workflow"] or [{}])[-1]
     st = State()
     st.path = a.out / "state.json"
@@ -8466,7 +8627,7 @@ def record_rows(a, table: str, wf: str) -> list[dict]:
             dirs.insert(0, where["dir"])
     except Refused:
         pass
-    keys, out = SCHEMA[table][0], {}
+    keys, out = kind_of(table)[0], {}
     for d in dirs:
         if pathlib.Path(d).is_dir():
             for r in read_rows(pathlib.Path(d), table, workflow_run_id=wf):
@@ -14420,7 +14581,7 @@ def merge_sql(table: str, inputs: list[pathlib.Path], old: pathlib.Path | None, 
         parts.append(f"select {typed_columns(table, True)}, {i} as __o, row_number() over () as __n "
                      f"from read_csv({sql_text(f)}, all_varchar = true, header = true)")
     if not parts:
-        nulls = ", ".join(f'null as "{c}"' for c in columns(table))
+        nulls = ", ".join(f'null as "{c}"' for c in table_columns(table))
         parts.append(f"select {typed_columns(table, False)}, 0 as __o, 0 as __n from (select {nulls}) where false")
     keys = ", ".join(f'"{k}"' for k in LOAD_KEYS[table])
     union = "\n  union all by name\n  ".join(parts)
@@ -14470,7 +14631,7 @@ def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[st
     lacks = {}
     for table, f in stored:
         got = have.get(str(f))
-        cols = [c for c in columns(table) if c != "key" and got is not None and c not in got]
+        cols = [c for c in table_columns(table) if c != "key" and got is not None and c not in got]
         if cols:
             lacks[table] = cols
     return lacks
@@ -14626,7 +14787,7 @@ def cmd_flush(a) -> int:
     load = a.out / "load"
     load.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table([a.out / f for f in pending])
-    jobs = [(t, files, None, load / f"{table_name(t, flush_batch(st, n, t))}.parquet") for t, files in groups.items()]
+    jobs = [(t, files, None, load / f"{table_name(t, flush_batch(st, n, t), stored=True)}.parquet") for t, files in groups.items()]
     write_parquet(jobs)
     lines = [load_line(dst, t, merged_rows(t, files)) for t, files, _, dst in jobs]
     st["flush_n"] = n
