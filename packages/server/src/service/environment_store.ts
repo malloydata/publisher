@@ -130,8 +130,10 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
-import { runStoreBindingResolverFor } from "./versions/materialization_scope";
-import { keptTablesResolverFor } from "./materialization";
+import {
+   keptTablesResolverFor,
+   runStoreBindingResolverFor,
+} from "./materialization";
 import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";

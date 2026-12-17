@@ -28,7 +28,7 @@ import {
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import { compareSemver, isSemver, versionSpellingKey } from "./semver";
+import { compareSemver, isSemver, versionSpellingKey } from "../../semver";
 import { isVersionFault } from "./load_fault";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
