@@ -69,6 +69,7 @@ import {
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    type PackageAnnotationFinding,
+   persistDirectiveDeprecated,
    routeDeletesKey,
    routeGroup,
 } from "../../annotation_reader";
@@ -140,7 +141,12 @@ import {
    underDotDirectory,
    type CrossFileCompanions,
 } from "./materialize_compile";
-import { queryRefusal, READS_A_GIVEN, viewRefusal } from "./persisted_view";
+import {
+   persistDirectiveViews,
+   queryRefusal,
+   READS_A_GIVEN,
+   viewRefusal,
+} from "./persisted_view";
 import {
    declaredPersistQueries,
    persistQueryInvalidFindings,
@@ -1717,6 +1723,17 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    const href = authorModelHref(args);
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
+   for (const view of persistDirectiveViews(authorDef, (url) =>
+      sameFile(url, href),
+   )) {
+      const finding = persistDirectiveDeprecated("view", view.at);
+      addAnnotationFinding(parts, {
+         ...finding,
+         message: `#@ persist view "${view.sourceName} -> ${view.viewName}": ${finding.message}`,
+         subject: `${view.sourceName} -> ${view.viewName}`,
+         model: args.modelPath,
+      });
+   }
    for (const finding of persistLineFindings(
       contents,
       (url) => sameFile(url, href),
@@ -1748,6 +1765,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * table's freshness; the keys it writes of its own are recorded for the
  * freshness checks, and fold into the table for one release
  * ({@link foldFollowingExtensionKeys}).
+ * deprecation:freshness-check-warnings
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1791,6 +1809,7 @@ function recordServedThroughFreshness(
       // base's declaration, not its own; and an extension that declares
       // nothing holds the very notes of the source it extends, which may
       // be another extension's keys (`declaredNotes`).
+      // deprecation:freshness-check-warnings
       const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
          | { annotations?: unknown }
          | undefined;
@@ -1808,6 +1827,7 @@ function recordServedThroughFreshness(
       );
       // Its own retired `stale_ok`, which folds into its owner's table as
       // `refuse` for one release: warned here, as a planned source's is.
+      // deprecation:stale-ok
       if (own.fallback === RETIRED_STALE_OK) {
          addAnnotationFinding(parts, {
             route: "materialize",

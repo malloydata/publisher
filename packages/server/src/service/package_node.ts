@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Lock, locks, type Release } from "./locks";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { VersionSlot, type Life } from "./version_slot";
 
@@ -20,16 +20,29 @@ export type PackageScope = "package" | "version";
  * (SD-Q14): a node is made, `creating`, when its name is first needed (a
  * load, a publish, a delete, a read that finds nothing), is `live` while the
  * package is registered, and dies once it is neither registered nor locked.
- * `scope` stays unset until SD-K-D5, which sets it at publish and refuses a
- * publish that changes it: until then each copy reads its own publisher.json
- * (materialization_scope.ts, ownedVersionOf).
+ * `scope` is its `latest` version's materialization scope (SD-K-D5), set at
+ * publish and when `latest` moves; a version declaring another scope is
+ * refused while the package has a `latest`. Each copy still reads its own
+ * publisher.json to serve (materialization/domain/serving_line.ts,
+ * ownedVersionOf), which the refusal keeps in agreement with this.
  */
 export class PackageNode<C extends object = object> {
    private lifeNow: Life = "creating";
-   /** The package's materialization scope; unset until SD-K-D5. */
+   /**
+    * The package's materialization scope: its `latest` version's (SD-K-D5).
+    * Unset for an unversioned package, and until a publish or a move of
+    * `latest` sets it.
+    */
    scope: PackageScope | undefined = undefined;
    /** SD-L2: the package's directory, unversioned copy, versions and `latest`. */
    readonly lock: Lock;
+   /**
+    * The package's placement (#2345, rank 47): held by a placement of a new
+    * version's folder, and by a package delete from moving the package's
+    * folder aside until its rows' delete settles, so no placement lands in a
+    * fresh `<pkg>/` between the two.
+    */
+   readonly placementLock: Lock;
    /** Its versions' slots in use, by spelling key. */
    private readonly slots = new Map<string, VersionSlot<C>>();
    /**
@@ -48,6 +61,7 @@ export class PackageNode<C extends object = object> {
       public name: string,
    ) {
       this.lock = new Lock("package", key);
+      this.placementLock = new Lock("packagePlacement", key);
       this.unversioned = new VersionSlot<C>(`${key}@`, undefined);
    }
 
@@ -60,7 +74,7 @@ export class PackageNode<C extends object = object> {
     * holds state: a node is never let go while it does.
     */
    get inUse(): boolean {
-      if (this.lock.isLocked()) return true;
+      if (this.lock.isLocked() || this.placementLock.isLocked()) return true;
       if (this.unversioned.holdsState) return true;
       for (const slot of this.slots.values()) if (slot.inUse) return true;
       return false;
@@ -111,11 +125,16 @@ export class PackageNode<C extends object = object> {
       return this.slots.size;
    }
 
-   /** Registered (from `creating`, or `deleting` again under its lock). */
+   /**
+    * Registered (from `creating`, or `deleting` again under its lock). A node
+    * that was not live takes the spelling that registers it, which may be
+    * another case than the one it was deleted under (SD-A6); a live node
+    * keeps its own.
+    */
    markLive(name: string): void {
       if (this.lifeNow === "dead")
          throw new Error("a dead node is never revived");
-      if (this.lifeNow === "creating") this.name = name;
+      if (this.lifeNow !== "live") this.name = name;
       this.lifeNow = "live";
    }
 

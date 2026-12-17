@@ -128,6 +128,21 @@ that does not exist does not compile, so that answer is usually the compiler's *
 `Reference to undefined object '…'`. The text may also declare a source, query, join, field or
 output column under such a name; it is the text's own, as any other name it declares is.
 
+A source the text derives from a published named query (`source: mine is top_customers extend {
+… }`), and a query that runs one further (`run: top_customers -> { … }`), are on the surface too, as
+running that query by name is, even when the source the query reads is hidden: exporting a query
+publishes its result. It does not publish the source behind it: a refinement of the query's own stage
+(`top_customers + { … }`, as a run or as a derivation's base) could read any field of that source, so
+over a hidden source it answers the boundary's 404. Every gate on the source behind the query still applies, published or hidden,
+because gates follow the derivation back to it: `#(authorize)` denies a caller it does not admit,
+`#(access_filter)` scopes the rows by the caller's givens, and a caller who leaves a given the gate
+reads unset is denied. A hidden source with no gate runs with no givens. Gates follow a derivation,
+never a join, and a join still cannot name a hidden source: query text compiles without it. A
+derivation whose output drops the field an `#(access_filter)` reads (the query groups by `id` alone,
+say) leaves the filter nothing to land on, so it is denied with a **403**, never answered unfiltered;
+running the same query further is not, because the filter applies inside the query. Before 0.27.0,
+such a derivation answered the boundary's 404.
+
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
 (`source: mine is sales extend { … }`), the compile error is the caller's to fix: it comes back as
@@ -197,7 +212,8 @@ gateway that passes the flag only for a package's editors. MCP's `execute_query`
 
 The Console sends `includeHiddenFilesAndSources` on the model routes only when `/status` reports the
 setting on, and only for a package its reader can
-edit: one with no published versions, in the environment the server watches (`--watch-env`). There it
+edit: one with no published versions, in the environment the server watches (`--watch-env`), which
+`/status` names as `watchedEnvironment`. There it
 lists the hidden files, shows their text in the Code view, and lets the Model view list a hidden file's
 sources and run its views, so the author can work on a file `index.malloy` does not export. The flag
 lifts curation, never a gate: `#(authorize)` and `#(access_filter)` apply to those queries as to any

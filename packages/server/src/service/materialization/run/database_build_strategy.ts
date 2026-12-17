@@ -11,7 +11,13 @@
 
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
-import { persistSourceDeclaredColumns } from "../stored_column_types";
+import {
+   castToDeclaredTypes,
+   isExactIntegerOverflow,
+   persistSourceDeclaredColumns,
+   wideIntegerColumns,
+} from "../stored_column_types";
+import { isDuckLakeTable } from "./database_column_read";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
@@ -20,7 +26,10 @@ import { errMessage } from "../../../utils";
 import { isTableNotFound } from "../../../relation_errors";
 import { TablePath } from "../../quoting";
 import { builtTableSchema } from "./database_schema_capture";
-import { capturedNativeSchema } from "./database_native_types";
+import {
+   capturedNativeSchema,
+   NATIVE_SCHEMA_ROW_LIMIT,
+} from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { markRule } from "../domain/watermark";
@@ -34,12 +43,12 @@ import type {
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
-   advanceLedgerAfterSeed,
+   boundaryAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
    refreshFields,
-   resetLedger,
+   type IncrementalRunContext,
 } from "./incremental_build";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
@@ -180,10 +189,9 @@ export class DatabaseTier {
          dialect,
       );
 
-      // Before any statement, and before the boundary is dropped: a
-      // container the warehouse does not hold fails every attempt the same
-      // way, and a precheck that fails writes nothing, so the next refresh
-      // keeps its delta.
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and a precheck that fails writes
+      // nothing, so the next refresh keeps its delta.
       await assertContainerExists({
          connection,
          physicalTableName,
@@ -192,17 +200,17 @@ export class DatabaseTier {
          runOptions,
       });
 
-      // Before the boundary is dropped: a run stopped here keeps its delta.
       if (signal?.aborted) throw new BuildCancelledError();
 
-      // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
-      // a boundary for data that no longer exists for the next delta to trust.
-      if (incrementalRefresh) {
-         await resetLedger(
-            incrementalRefresh.context,
-            incrementalRefresh.lineage,
-         );
-      }
+      // An incremental source's old boundary stays on the manifest entry
+      // in force through the rebuild; only the manifest this run commits
+      // replaces it. A rebuild never writes the served name until the swap
+      // below, so a crash before it leaves the old table, which the old
+      // boundary describes. Every full rebuild must stay staging + swap.
+      // Past the swap the table holds the new rows, which the old boundary
+      // does not describe (a merge seed may hold a key twice), so the run
+      // records the rebuild first (noteReseed): no delta starts from a
+      // boundary built before it.
 
       // A build that stops before the swap drops its staging table and
       // leaves the previous table serving.
@@ -254,6 +262,11 @@ export class DatabaseTier {
          await dropStaging();
          throw new BuildCancelledError();
       }
+      await noteReseedOrDrop(
+         incrementalRefresh?.context,
+         physicalTableName,
+         dropStaging,
+      );
       await swapIntoPlace({
          connection,
          runOptions,
@@ -303,7 +316,7 @@ export class DatabaseTier {
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
       const seededThrough = incrementalRefresh
-         ? await advanceLedgerAfterSeed({
+         ? await boundaryAfterSeed({
               context: incrementalRefresh.context,
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
@@ -352,24 +365,95 @@ export class DatabaseTier {
    }
 }
 
-/** The staging CTAS, under the run's signal; its cost in bytes where the backend reports one. */
+/**
+ * The staging CTAS, under the run's signal; its cost in bytes where the
+ * backend reports one. Into a DuckLake catalog, each column the build SELECT
+ * computes as a 128-bit integer (DuckDB's sum of BIGINTs) is stored as
+ * DECIMAL(38,0), as an extract build stores it: DuckLake would write the
+ * 128-bit type to Parquet as a DOUBLE, losing every digit past 2^53, and the
+ * served copy would leave the column out. A value past 38 digits fails that
+ * cast, and the CTAS runs again uncast, as before.
+ */
 async function createStaging(
-   { connection, buildSQL, runOptions, signal }: DatabaseBuildRequest,
+   request: DatabaseBuildRequest,
    quotedStaging: string,
 ): Promise<number | undefined> {
+   const { connection, buildSQL, runOptions, signal, instruction } = request;
+   const stagingTableName = stagingNameOf(
+      instruction.physicalTableName,
+      instruction.sourceEntityId,
+   );
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
-   const ctas = await withCancelSignal(signal, () =>
-      connection.runSQL(
-         `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-         signal ? { ...runOptions, abortSignal: signal } : runOptions,
-      ),
-   );
+   const ctas = (selectSQL: string) =>
+      withCancelSignal(signal, () =>
+         connection.runSQL(
+            `CREATE TABLE ${quotedStaging} AS (${selectSQL})`,
+            signal ? { ...runOptions, abortSignal: signal } : runOptions,
+         ),
+      );
+   const exactIntegers = await ducklakeExactIntegers(request, stagingTableName);
+   let created: Awaited<ReturnType<typeof ctas>>;
+   if (exactIntegers.length === 0) {
+      created = await ctas(buildSQL);
+   } else {
+      try {
+         created = await ctas(
+            castToDeclaredTypes(buildSQL, [], { exactIntegers }),
+         );
+      } catch (err) {
+         if (!isExactIntegerOverflow(err) || signal?.aborted) throw err;
+         logger.warn(
+            "A computed 128-bit integer has more digits than DECIMAL(38,0) keeps; the table is built with the types the build computed",
+            { stagingTableName, code: errorCodeOf(err) },
+         );
+         await connection.runSQL(
+            `DROP TABLE IF EXISTS ${quotedStaging}`,
+            runOptions,
+         );
+         created = await ctas(buildSQL);
+      }
+   }
    // Cancelled while it read (a driver that ignores the signal): the
    // staging table is dropped and never swapped into place.
    if (signal?.aborted) throw new BuildCancelledError();
-   return ctas?.runStats?.queryCostBytes;
+   return created?.runStats?.queryCostBytes;
+}
+
+/**
+ * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
+ * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
+ * other target. Read by describing the SELECT, which prepares it and runs
+ * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ */
+async function ducklakeExactIntegers(
+   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<string[]> {
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
+   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
+   try {
+      // One row per column: bounded as a schema read is, never the
+      // driver's default of 10 rows.
+      const described = await connection.runSQL(`DESCRIBE (${buildSQL})`, {
+         ...runOptions,
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+      });
+      return wideIntegerColumns(
+         (described.rows as Record<string, unknown>[]).map((r) => ({
+            name: String(r.column_name ?? ""),
+            type: String(r.column_type ?? ""),
+         })),
+      );
+   } catch (err) {
+      logger.warn(
+         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
+         { stagingTableName, code: errorCodeOf(err) },
+      );
+      return [];
+   }
 }
 
 /**
@@ -426,6 +510,25 @@ interface SwapArgs {
  * holding the previous table or the new one, never neither for good, and gives
  * back the staging table once the served one is intact.
  */
+/**
+ * Record a full rebuild of an incremental table on its run's record before
+ * its swap (`noteReseed`): a record that fails drops the staging table and
+ * fails the build, with the previous table still serving.
+ */
+async function noteReseedOrDrop(
+   context: IncrementalRunContext | undefined,
+   physicalTableName: string,
+   dropStaging: () => Promise<void>,
+): Promise<void> {
+   if (!context?.noteReseed) return;
+   try {
+      await context.noteReseed(physicalTableName);
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
 export async function swapIntoPlace(args: SwapArgs): Promise<void> {
    if (capabilitiesOf(args.dialect).transactionalSwap) {
       await swapInTransaction(args);

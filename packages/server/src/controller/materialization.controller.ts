@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "../deprecation_notes";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
@@ -112,10 +113,9 @@ export class MaterializationController {
          const deprecated = parsed.deprecatedOptions;
          if (deprecated.length > 0) {
             // Once per request that sends it; it does not change the run.
-            logger.warn(
-               "buildInstructions options are deprecated and ignored: every build is strict",
-               { ...context, options: deprecated },
-            );
+            noteDeprecated("strict_upstreams", {
+               fields: { ...context, options: deprecated },
+            });
          }
          if (parsed.ledger !== undefined) {
             result.ledger = parsed.ledger;
@@ -273,7 +273,7 @@ export class MaterializationController {
                "warehouse, so there is nothing for it to choose",
          );
       }
-      // Null is read as absent ("use the local store"), not as an empty ledger:
+      // Null is read as absent ("read the bound manifest"), not as an empty ledger:
       // the two mean opposite things, and a caller that means "I own the ledger
       // and it is empty" says so with `[]`.
       if (obj.ledger !== undefined && obj.ledger !== null) {
@@ -425,7 +425,7 @@ export class MaterializationController {
          return { ledger: checked.entry };
       }
       logger.warn(
-         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound or local ledger",
+         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound ledger",
          {
             ...context,
             table: ref.physicalTableName,
@@ -516,6 +516,7 @@ export class MaterializationController {
          // extract's), checked by the run's create
          // (domain/extract_instructions.ts), which reads
          // `extract.generation` as its deprecated alias.
+         // deprecation:extract-generation
          ...(instruction.generation !== undefined
             ? { generation: instruction.generation as number }
             : {}),

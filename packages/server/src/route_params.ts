@@ -6,6 +6,7 @@
  * import-free), shared so the modern and legacy route sets cannot drift.
  */
 
+import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
 import {
@@ -127,6 +128,21 @@ export function assertNoCollectionReload(
 }
 
 /**
+ * Refuse `reload` on one environment, any value but `false`: 0.27.0 removed
+ * the environment reload, which re-read the config file's environment block.
+ * `reload=false` asks for nothing and is accepted, as the SDK sends it.
+ */
+export function assertNoEnvironmentReload(req: Pick<Request, "query">): void {
+   if (req.query.reload === undefined || req.query.reload === "false") return;
+   throw new BadRequestError(
+      "Environment reload was removed in 0.27.0. To pick up a package's " +
+         "changed files, reload the package: GET " +
+         "/api/v0/environments/{environmentName}/packages/{packageName}?reload=true. " +
+         "A changed publisher.config.json is read when the server starts.",
+   );
+}
+
+/**
  * Refuse `dropTables=true` on a materialization delete. A delete is
  * record-only: it never drops a table, and the caller drops the tables it
  * wants gone through the connection. Ignoring `true` would answer 204 to a
@@ -150,7 +166,12 @@ export function assertNoDropTables(
             `dropTables=false).`,
       );
    }
-   if (!parsed.value) return;
+   if (!parsed.value) {
+      // `dropTables=false`, accepted and ignored.
+      // deprecation:drop-tables-false
+      if (raw !== undefined) recordDeprecatedUsage("drop_tables_false");
+      return;
+   }
    throw new BadRequestError(
       "dropTables=true is no longer supported: deleting a materialization " +
          "is record-only and never drops a table. Delete without dropTables, " +

@@ -330,6 +330,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          },
       };
       const ctx: ExtractBuildContext = {
+         owner: "e1/pkg",
          environment: {
             getApiConnection: () =>
                ({

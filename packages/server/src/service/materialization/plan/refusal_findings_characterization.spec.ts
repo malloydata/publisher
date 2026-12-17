@@ -108,7 +108,7 @@ describe("refusal findings, byte for byte", () => {
    const VIEW_GIVEN =
       '#@ persist on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
    const QUERY_GIVEN =
-      '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#@ persist` on `source: per_caller_result is per_caller`) and query that source.';
+      '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#(materialize)` on `source: per_caller_result is per_caller`) and query that source.';
    const ROLLUP_GIVEN =
       '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.';
    // `#@ persist` on a source is read as `#(materialize)`: its refusal is
@@ -119,11 +119,29 @@ describe("refusal findings, byte for byte", () => {
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
          {
-            // A source's `#@ persist` keys warn for this release.
+            // A bare `#@ persist` on a named query is deprecated.
+            model: "m.malloy",
+            subject: "per_caller",
+            message:
+               '#@ persist query "per_caller": `#@ persist` on a named query is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)',
+            code: "deprecated-persist",
+            severity: "warn",
+         },
+         {
+            // A bare `#@ persist` on a view is deprecated.
+            model: "m.malloy",
+            subject: "viewed -> by_region",
+            message:
+               '#@ persist view "viewed -> by_region": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)',
+            code: "deprecated-persist",
+            severity: "warn",
+         },
+         {
+            // A source's `#@ persist` keys warn until 0.28.0.
             model: "m.malloy",
             subject: "no_delta",
             message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
+               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
             code: "deprecated-persist-keys",
             severity: "warn",
          },
@@ -359,7 +377,7 @@ describe("one refusal projector, for each mechanism", () => {
          outcome: "unservable",
          code: "persist-query-not-built",
          message:
-            '#@ persist on query "q" is not built, so the query is answered live: multi. To store its result, persist a source over it instead (`#@ persist` on `source: q_result is q`) and query that source.',
+            '#@ persist on query "q" is not built, so the query is answered live: multi. To store its result, persist a source over it instead (`#(materialize)` on `source: q_result is q`) and query that source.',
          subject: "q",
          model: "m.malloy",
          refused: {

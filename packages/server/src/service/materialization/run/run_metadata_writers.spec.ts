@@ -16,7 +16,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
 } from "../../../test_helpers/materialization_service_harness";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
-import { SUPERSEDED_TABLES_KEY } from "../../versions/materialization_scope";
+import { SUPERSEDED_TABLES_KEY } from "../domain/serving_line";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
 import { KeyedLock } from "../../locks";
