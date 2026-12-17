@@ -194,8 +194,8 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
     if key is None:
         return undecided(qid, "no golden for this item")
     tries = [{"run": t.get("run") or "", **reading(t.get("calls") or [], routes, joins=joins),
-              "events": t.get("calls") or []}
-             for t in measure_search.tries(item)]
+              "events": t.get("calls") or [], **dict(zip(("try", "repeat"), measure_search.try_of(t, n)))}
+             for n, t in enumerate(measure_search.tries(item))]
     for t in tries:
         if measure_rules.unpicked(mode, t.get("picked_by")):
             # One try measured another way: what its top hits returned says nothing of the mode the run
@@ -206,6 +206,7 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
                      needs=[], missing=[], first_missing=[], by_listing=[], by_join=[], route=None, source="",
                      rank=None,
                      fell_short=None)
+    stood = stood_on(tries)
     status = score_rules.question_search_outcome([t["search_outcome"] for t in tries])
     # The try that decides the status: the first with the worst search outcome (for an item not judged, the first not judged).
     worst = next((t for t in tries if t["search_outcome"] == status), tries[0] if tries else None)
@@ -230,7 +231,12 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
     rows = need_rows_of(worst["events"], worst, joins)
     said_by = {t["ranked_by"] for t in tries} - {""}
     picks = {t.get("picked_by") or "" for t in tries} - {""}
-    return {"qid": qid, "status": status, "score": score_rules.search_outcome_score([t["search_outcome"] for t in tries]),
+    unsteady = unsteady_tries(tries)
+    return {"qid": qid, "status": status,
+            # The mean over its stored tries of each one's worst repeat: with one repeat, of its tries.
+            "score": score_rules.search_outcome_score([t["search_outcome"] for t in stood]),
+            # Each stored try whose repeats did not all read the same (unsteady_tries): none when steady.
+            **({"unsteady": unsteady} if unsteady else {}),
             "why": why, "error": None,
             # Each try's reading (score_rules.search_outcome), without the events it was read from.
             "tries": [{k: v for k, v in t.items() if k != "events"} for t in tries],
@@ -243,15 +249,87 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
             "unpicked": sum(1 for t in tries if t.get("unpicked"))}
 
 
+def stood_on(tries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One reading per stored try: the repeat it stands on, its WORST search outcome over its repeats
+    (the first repeat with it), carrying `repeat_outcomes`, each repeat's in order. With one repeat, each
+    try itself. The owner's ruling of 2026-12-15: the server's field picker can answer one search another
+    way each time, so a question stands on the worst it got, and a loss counts only when the candidate's
+    worst is below the base's."""
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for n, t in enumerate(tries):
+        groups.setdefault(int(t.get("try") or n + 1), []).append(t)
+    out = []
+    for k in sorted(groups):
+        reps = groups[k]
+        worst = score_rules.question_search_outcome([t["search_outcome"] for t in reps])
+        first = next((t for t in reps if t["search_outcome"] == worst), reps[0])
+        out.append({**first, "try": k, "repeat_outcomes": [t["search_outcome"] for t in reps]})
+    return out
+
+
+# How many fields an unsteady try names as competing with what it lacked on some repeats. Chosen by judgement:
+# enough to see the field that took the slot, few enough to read on one line.
+COMPETING_SHOWN = 6
+
+
+def unsteady_tries(tries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each stored try whose judged repeats read different search outcomes: {"try", "run", "outcomes",
+    "lacked", "competing"}. `lacked` are the route's fields some repeats got and others did not;
+    `competing` the fields the repeats that lacked one returned for the search that returned it on the
+    others (the hits' matched targets), which the picker served in its place. With no target to read,
+    the fields some repeats returned and others did not. The fix is the model's: publish each field once,
+    so the picker has one to choose (diagnose_search, `unsteady`)."""
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for n, t in enumerate(tries):
+        groups.setdefault(int(t.get("try") or n + 1), []).append(t)
+    out = []
+    for k in sorted(groups):
+        reps = groups[k]
+        judged = [t for t in reps if t["search_outcome"] in score_rules.SEARCH_OUTCOMES]
+        if len(reps) < 2 or len({t["search_outcome"] for t in judged}) < 2:
+            continue
+        missing = [set(t.get("missing") or []) | set(t.get("first_missing") or []) for t in judged]
+        lacked = sorted(set().union(*missing) - set.intersection(*missing))
+        texts: set[str] = set()
+        for t, miss in zip(judged, missing):
+            for e in t.get("events") or []:
+                for h in (e.get("rankedSummary") or {}).get("hits") or []:
+                    if h.get("entity_id") in lacked and h.get("entity_id") not in miss:
+                        texts |= {m.get("search_text") for m in h.get("matched_targets") or [] if m.get("search_text")}
+        served: list[str] = []
+        returned = []
+        for t, miss in zip(judged, missing):
+            ids = [str(h.get("entity_id")) for e in t.get("events") or []
+                   for h in (e.get("rankedSummary") or {}).get("hits") or [] if h.get("entity_id")]
+            returned.append(set(ids))
+            if not miss & set(lacked):
+                continue
+            for e in t.get("events") or []:
+                for h in (e.get("rankedSummary") or {}).get("hits") or []:
+                    eid = str(h.get("entity_id") or "")
+                    if eid.startswith("source:") or eid in lacked or eid in served:
+                        continue
+                    if any(m.get("search_text") in texts for m in h.get("matched_targets") or []):
+                        served.append(eid)
+        if not served:
+            served = sorted(i for i in set().union(*returned) - set.intersection(*returned)
+                            if not i.startswith("source:") and i not in lacked)
+        out.append({"try": k, "run": reps[0].get("run") or "", "outcomes": [t["search_outcome"] for t in reps],
+                    "lacked": lacked, "competing": served[:COMPETING_SHOWN]})
+    return out
+
+
 def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The headline's numbers per try (score_rules.search_counts): try n of every question that has one,
     over the working questions (`working`) and over every question (`every`), with the run it came from.
     An item with no try to read counts as not judged in the first."""
     from boxes import search_loop
     none = [{"search_outcome": UNDECIDED}]
+    # One reading per stored try: the repeat it stands on (stood_on).
+    stood = {id(v): (stood_on(v["tries"]) if v.get("tries") else none) for v in verdicts}
     out = []
-    for n in range(max((len(v.get("tries") or none) for v in verdicts), default=0)):
-        have = [(v, (v.get("tries") or none)[n]) for v in verdicts if len(v.get("tries") or none) > n]
+    for n in range(max((len(stood[id(v)]) for v in verdicts), default=0)):
+        have = [(v, stood[id(v)][n]) for v in verdicts if len(stood[id(v)]) > n]
         runs = sorted({t.get("run") or "" for _, t in have} - {""})
         out.append({"try": n + 1, "run": runs[0] if len(runs) == 1 else "",
                     "working": score_rules.search_counts(t for v, t in have if search_loop.is_working(v)),
@@ -277,6 +355,8 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any] | None = Non
     return {"items": n, **count, **{f"{s}_share": (count[s] / n if n else None) for s in count},
             # The mean score of the judged items' search outcomes: what the keep rule reads when a change names no question.
             "search_outcome_score": sum(judged) / len(judged) if judged else None, "judged": len(judged),
+            # The questions a stored try of which read different search outcomes on its repeats.
+            "unsteady": sorted(v["qid"] for v in verdicts if v.get("unsteady")),
             "tries": try_counts(verdicts),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
             "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded",
@@ -328,7 +408,11 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload),
-        totals={**totals(verdicts, {"joins": JOINS_KNOWN[joins is not None]}), **model_use(m)}, at=ledger.now(),
+        totals={**totals(verdicts, {"joins": JOINS_KNOWN[joins is not None],
+                                    # How many times each stored try was sent: Compare refuses two that differ.
+                                    **({"repeats": int(m.settings["repeats"])}
+                                       if int((m.settings or {}).get("repeats") or 1) > 1 else {})}),
+                **model_use(m)}, at=ledger.now(),
         scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 
@@ -393,6 +477,10 @@ def try_readings(sc: values.Scorecard) -> list[dict[str, Any]]:
             ([v["search"]] if (v.get("search") or {}).get("search_outcome") else [])
         # An item with no try to read (its request failed, or it had nothing to send) is one try, not judged.
         mine = mine or [{"search_outcome": UNDECIDED, "note": v.get("why") or v.get("reason") or ""}]
+        if sc.instrument == INSTRUMENT and v.get("tries"):
+            # One reading per stored try, the repeat it stands on, with its repeats' search outcomes.
+            unsteady = {u["try"]: u for u in v.get("unsteady") or []}
+            mine = [{**t, "unsteady_of": unsteady.get(t["try"])} for t in stood_on(mine)]
         out += [{**t, "qid": v["qid"], "split": v.get("split"), "try_n": n} for n, t in enumerate(mine, 1)]
     return out
 
@@ -479,7 +567,13 @@ def try_row(t: dict[str, Any]) -> dict[str, Any]:
             "first_search": t.get("first_search") or "", "fell_short": short.get("searched") or "",
             "fell_short_scope": short.get("scope") or "", "fell_short_returned": ", ".join(short.get("returned") or []),
             "why": t.get("note") or "", "lacks": t.get("lacks") or "",
-            "named_in_docs": ",".join(t.get("named") or []), "converted": bool(t.get("converted"))}
+            "named_in_docs": ",".join(t.get("named") or []), "converted": bool(t.get("converted")),
+            # How many times the try was sent, each repeat's search outcome in order, and whether they
+            # differed; when they did, the fields it competes with (unsteady_tries).
+            "repeats": len(t.get("repeat_outcomes") or []) or 1,
+            "repeat_outcomes": ",".join(t.get("repeat_outcomes") or []) or t["search_outcome"],
+            "unsteady": bool(t.get("unsteady_of")),
+            "competing": ",".join((t.get("unsteady_of") or {}).get("competing") or [])}
 
 
 def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:

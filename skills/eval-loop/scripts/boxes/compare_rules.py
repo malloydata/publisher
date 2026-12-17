@@ -204,6 +204,8 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
     "search": {
         "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
                             "joins, so the side read without them would show a gain or a loss no edit made"),
+        "repeats": ("refuse", "a question stands on its worst search outcome over its repeats, so a side sent "
+                              "more times reads a worse worst from the picker's variation alone"),
     },
     "replay": {
         "cold": ("refuse", "a cold replay times the warehouse and a warm one may time its cache"),
@@ -229,7 +231,9 @@ SCORER_SETTINGS = ("tally", "veto", "joins")
 NONE_IS_A_VALUE = ("as_of",)
 # What a side that never recorded a setting is read as, where that is known. A search Scorecard stored
 # before Score counted a field on a joined source's own card was scored without the model's joins.
-UNRECORDED = {("search", "joins"): "not_known"}
+UNRECORDED = {("search", "joins"): "not_known",
+              # A search Scorecard stored before repeats sent each stored try once.
+              ("search", "repeats"): 1}
 
 
 def setting_differences(instrument: str, base: dict | None, cand: dict | None) -> list[tuple[str, object, object, str]]:

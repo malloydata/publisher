@@ -3719,15 +3719,15 @@ class SearchFirstTest(Base):
             self.assertEqual(len([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]), 1)
 
     def test_a_search_check_with_too_many_calls_the_picking_step_did_not_answer_for_is_refused(self):
-        """3 of 20 tries served unpicked: the check is no measurement under its mode. It is refused like a
-        check with an errored call: not the loop's base, not compared, and it decides nothing. Measured
-        again once the step answers, it replaces it."""
+        """9 of 60 tries served unpicked (20 stored tries, each sent 3 times): the check is no measurement
+        under its mode. It is refused like a check with an errored call: not the loop's base, not compared,
+        and it decides nothing. Measured again once the step answers, it replaces it."""
         import run_baseline
         from boxes import pin
         subject = pin.subject
         pin.subject = lambda server: __import__("boxes.values", fromlist=["x"]).Subject(**{
             **__import__("dataclasses").asdict(subject(server)), "search_mode": "lexical+model"})
-        off = {"left": 3}
+        off = {"left": 9}
 
         def mcp_call(url, tool, args, timeout=None, headers=None):
             down = off["left"] > 0
@@ -3737,8 +3737,8 @@ class SearchFirstTest(Base):
         run_baseline.mcp_call = mcp_call
         self.baseline()
         why = self.refused("measure", "--search")
-        self.assertIn("is no measurement under lexical+model: the server's picking step did not answer for 3 of "
-                      "its 20 tries (more than 5% and more than 2). It is not compared and decides nothing.", why)
+        self.assertIn("is no measurement under lexical+model: the server's picking step did not answer for 9 of "
+                      "its 60 tries (more than 5% and more than 2). It is not compared and decides nothing.", why)
         self.assertIn("R measure --search again", why)
         self.assertNotIn("search", self.state())
         self.assertEqual(self.R("measure", "--search")[0], 0)
@@ -4014,7 +4014,7 @@ class SearchFirstTest(Base):
                       "questions stayed the same; no question's search outcome got worse", self.err)
         self.assertNotIn("q1", self.err.split("got better on questions it did not aim at")[1].split("\n")[0])
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
-        self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
+        self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "5", "search_rule_held")])
 
     def test_the_run_pins_the_search_mode_when_it_begins_and_refuses_an_answer_run_in_another(self):
         # The owner's case: a run began on a server whose model picks, and the server was started again

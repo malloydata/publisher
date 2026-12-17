@@ -593,6 +593,11 @@
     "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field served only under its own source takes a dimension on the source people query",
     "owner": "model",
     "words": "the same field on another source was served in its place"
+   },
+   "unsteady": {
+    "fix": "publish each field once (index.malloy), so the picker has one to choose; and say on the one kept what it holds, in the words people search with",
+    "owner": "model",
+    "words": "the same search got it on some repeats and not on others"
    }
   },
   "cut": {

@@ -79,7 +79,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `agreement` | `agreement_id` | 17 |  |
 | `agreement_item` | `agreement_id` and `qid` | 9 |  |
 | `build` | `build_id` | 25 |  |
-| `call` | kind and the kind's key | 35 | `tool_call`, `query_run`, `replay_call` |
+| `call` | kind and the kind's key | 36 | `tool_call`, `query_run`, `replay_call` |
 | `call_field` | kind and the kind's key | 39 | `search_target`, `search_hit`, `search_candidate` |
 | `candidate` | `candidate_id` | 69 |  |
 | `candidate_target` | `candidate_id` and `qid` | 4 |  |
@@ -109,7 +109,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
-| `search_try` | kind and the kind's key | 41 | `search_try`, `search_need`, `try_field` |
+| `search_try` | kind and the kind's key | 45 | `search_try`, `search_need`, `try_field` |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |

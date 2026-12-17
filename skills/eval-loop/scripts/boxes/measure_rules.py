@@ -485,6 +485,21 @@ def over_cap(expected: float, cap: float, units: int, unit: str,
 # judgement, not measured: a cold semantic search on a laptop answers in a few
 # seconds, and two minutes leaves room for an index still loading.
 SEARCH_TIMEOUT_S = 120
+def search_repeats(cfg: Any = None) -> int:
+    """How many times the search check sends each stored try, on the base and on the candidate:
+    `[search] repeats` from the set's eval.toml, else its built-in (config.BUILTIN, 3). The server's
+    field picker can answer one search another way from call to call (run 3, 2026-12-17: a question
+    "lost" on three of four checks, one of which only added a measure elsewhere), so a stored try stands
+    on its worst search outcome over its repeats. Below 1 is refused."""
+    import config  # noqa: E402 (eval-answer/scripts, on the path through boxes/__init__)
+    value = cfg.get("search", "repeats") if cfg is not None else None
+    n = int(value if value is not None else config.BUILTIN[("search", "repeats")])
+    if n < 1:
+        raise ValueError(f"Invalid eval.toml on 'search.repeats': expected a whole number of 1 or more, got "
+                         f"{value!r}. Fix: repeats = 3")
+    return n
+
+
 # Seconds one query of a latency replay may take. Chosen by judgement, not
 # measured: long enough for a cold warehouse scan the workload really runs.
 QUERY_TIMEOUT_S = 300

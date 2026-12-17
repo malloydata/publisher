@@ -175,6 +175,17 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
         "code": "NOT-RETURNED", "owner": "model", "edits": ("describe", "index"),
         "fix": "the words people search with in the field's #(doc), or #(index) when a value names it",
         "search_check": True, "judge": "with no trace nothing says where it ranked or what cut it"},
+    "unsteady": {
+        "words": "the same search got it on some repeats and not on others",
+        "when": "the search check sent one stored try several times on one model, and its repeats read "
+                "different search outcomes: the server's field picker chose among fields that compete for "
+                "the same search (score_search.unsteady_tries names them)",
+        "code": "SCOPE", "owner": "model", "edits": ("curate", "describe"),
+        "fix": "publish each field once (index.malloy), so the picker has one to choose; and say on the one "
+               "kept what it holds, in the words people search with",
+        "search_check": True,
+        "judge": "which of the competing fields to keep published is a judgement: the script sees only which "
+                 "came back in its place"},
     "copy_gives_another_answer": {
         "words": "it came back only on a copy of its source that gives another answer",
         "when": "the field came back only on a published source built on the route's source, where the "

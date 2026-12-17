@@ -856,7 +856,7 @@ class SearchEntryPoints(unittest.TestCase):
         row_r, h = self.unpicked_through_r("R")
         ran["R"] = said(row_r)
         self.assertEqual(json.loads(row_r["lost_json"]), [])
-        self.assertIn("the server's picking step did not answer for 1 of 20 tries, so their fields were served "
+        self.assertIn("the server's picking step did not answer for 1 of 60 tries, so their fields were served "
                       "unpicked (q5)", h.err)
         rec = h.tmp / "box"
         shutil.copytree(h.out, rec)
@@ -867,7 +867,7 @@ class SearchEntryPoints(unittest.TestCase):
         # Not judged, never "never got it"; one mode for the whole check; and the count is on the Scorecard.
         self.assertEqual((q5["status"], q5["unpicked"], card.search_mode), ("undecided", 1, "lexical+model"))
         self.assertEqual((card.totals["unpicked_tries"], card.totals["unpicked"], card.totals["try_count"]),
-                         (1, ["q5"], 20))
+                         (1, ["q5"], 60))  # 20 stored tries, each sent 3 times
         (item,) = [i for i in c.items if i["qid"] == "q5"]
         self.assertEqual(item["moved"], "set_aside")
         self.assertIn(compare_rules.UNPICKED_TRY, item["why"])

@@ -217,7 +217,9 @@ def rows(events: list[dict[str, Any]], cases: dict[str, dict]) -> dict[str, list
             **who, "seq": n, "tool": e.get("tool"), "mode": mode(e), "arguments": arguments(e),
             "error": e.get("error") or None, "retrieval_mode": e.get("retrieval_mode"),
             "entities_returned": len(rs.get("entityIds") or []) if e.get("rankedSummary") is not None else None,
-            "unmeasured": unmeasured(e), **scope_columns(e)})
+            "unmeasured": unmeasured(e), **scope_columns(e),
+            # The sending of a search check's stored try the call belongs to (measure_search, repeats).
+            "repeat": e.get("repeat")})
         if e.get("tool") != "get_context":
             continue
         case = cases.get(e.get("qid")) or {}

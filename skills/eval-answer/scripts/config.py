@@ -215,6 +215,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # the conductor asks the person which they want.
     "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "exists": str,
                 "rebuild": str},
+    # The search check (eval-loop's measure_rules.search_repeats): how many
+    # times it sends each stored try on each side.
+    "search": {"repeats": "count"},
     "optimization": {"package_dir": "path", "production_environment": str,
                      "exclude_environments": "names", "judge_sample": "count"},
     # Who signs off a change to a golden's fixed part (eval-loop's
@@ -266,6 +269,11 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # A domain's target for its slowest 5% of runs (domains.py), not one query's.
     ("performance", "tail_ms"): 1000.0,
     ("optimization", "judge_sample"): 25,
+    # How many times the search check sends each stored try (eval-loop's
+    # measure_rules.search_repeats). Three: run 3 (2026-12-17) saw one search
+    # answered two ways in two calls; the worst of three is read, and each
+    # repeat is a call to the server's field picker.
+    ("search", "repeats"): 3,
 }
 
 

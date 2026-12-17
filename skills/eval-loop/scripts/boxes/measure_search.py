@@ -236,11 +236,17 @@ def key_fields_in(item: dict[str, Any]) -> list[str]:
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str,
             send: Callable[[dict[str, Any]], Any], progress: Callable[[int, int], None] | None = None,
             settings: dict[str, Any] | None = None, say: Callable[[str], None] | None = None,
-            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time
-            ) -> values.Measurement:
-    """Send every call of every try of every item, once. An item's `request`
+            sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time,
+            repeats: int = 1) -> values.Measurement:
+    """Send every call of every try of every item, `repeats` times. An item's `request`
     is {"tries": [{"run", "calls": [arguments]}]} and its `event` {"tries":
-    [{"run", "calls": [tool_call events]}]}, call for call. Its `latency_s`
+    [{"run", "calls": [tool_call events]}]}, call for call. With `repeats`
+    above 1 the request also says {"repeats": n}, and each stored try is
+    sent n times in a row: the event holds one entry per sending, each with
+    `try` (the stored try, 1 is the first) and `repeat` (1 to n), and each
+    call event says its `repeat` too. The same search is sent again because
+    the server's field picker can answer it another way each time
+    (search_repeats in measure_rules says why). Its `latency_s`
     is the time of its calls together, and its `error` the first a call met.
     An item with nothing to send is recorded with an error and nothing sent,
     so Score still sees it. Before the first call it waits until the server
@@ -277,16 +283,21 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
             continue
         came, first_error, total = [], None, 0.0
         for k, t in enumerate(tries, 1):
-            events = []
-            for args in t["calls"]:
-                # The probe was this call: its answer is kept, so the call is sent once.
-                payload, error, latency = first if first is not None and args == probe else ask(args, send)
-                first = None
-                events.append(call_event(it["qid"], args, payload, error, sample=k))
-                first_error = first_error or error
-                total += latency
-            came.append({"run": t["run"], "calls": events})
-        out.append({"qid": it["qid"], "request": {"tries": tries}, "event": {"tries": came},
+            for r in range(1, repeats + 1):
+                events = []
+                for args in t["calls"]:
+                    # The probe was this call: its answer is kept, so the call is sent once.
+                    payload, error, latency = first if first is not None and args == probe else ask(args, send)
+                    first = None
+                    ev = call_event(it["qid"], args, payload, error, sample=k)
+                    if repeats > 1:
+                        ev["repeat"] = r
+                    events.append(ev)
+                    first_error = first_error or error
+                    total += latency
+                came.append({"run": t["run"], **({"try": k, "repeat": r} if repeats > 1 else {}), "calls": events})
+        out.append({"qid": it["qid"], "request": {"tries": tries, **({"repeats": repeats} if repeats > 1 else {})},
+                    "event": {"tries": came},
                     "latency_s": round(total, 3), "error": first_error,
                     # Whose searches these are (the search check's items say), for Diagnose's owner.
                     **({"searches_from": it["searchesFrom"]} if it.get("searchesFrom") else {})})
@@ -306,8 +317,15 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
 
 
 def tries(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """A measured item's tries, each {"run", "calls": [the tool_call events]}; none for an item nothing was sent for."""
+    """A measured item's tries, each {"run", "calls": [the tool_call events]}, one per sending: with
+    repeats, each stored try once per repeat, with `try` and `repeat`; none for an item nothing was sent for."""
     return list(((item.get("event") or {}).get("tries")) or [])
+
+
+def try_of(t: dict[str, Any], n: int) -> tuple[int, int]:
+    """(the stored try, the repeat) of the n-th sending of an item (0 is the first). A Measurement made
+    before repeats sent each stored try once: its n-th sending is stored try n + 1, repeat 1."""
+    return int(t.get("try") or n + 1), int(t.get("repeat") or 1)
 
 
 def events_of(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -340,5 +358,6 @@ def item_summary(request: dict[str, Any] | None, event: dict[str, Any] | None) -
             for t in targets]
     ids = ((came[at] if at is not None and at < len(came) else {}).get("rankedSummary") or {}).get("entityIds") or []
     hits = [str(i) for i in ids if i is not None and not str(i).startswith("source:")][:FIRST_HITS]
-    calls = sum(len(t.get("calls") or []) for t in (request or {}).get("tries") or [])
+    calls = sum(len(t.get("calls") or []) for t in (request or {}).get("tries") or []) \
+        * int((request or {}).get("repeats") or 1)
     return {"searches": "; ".join(said) or None, "searches_sent": calls, "first_hits": ", ".join(hits) or None}

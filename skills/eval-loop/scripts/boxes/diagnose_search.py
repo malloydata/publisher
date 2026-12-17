@@ -63,6 +63,8 @@ FIRST_HITS = 3
 # (diagnose_rules.SEARCH_CAUSES). The owner of a field no search asked for is search_owner's.
 CAUSES = {name: (c["code"], c["owner"]) for name, c in diagnose_rules.SEARCH_CAUSES.items()}
 HAZARD_CAUSE = SEARCH_HAZARD_CAUSE
+# The cause of a stored try whose repeats read different search outcomes (score_search.unsteady_tries).
+UNSTEADY = "unsteady"
 # The search outcomes a Finding is raised for: the first search fell short.
 FELL_SHORT = tuple(k for k in score_rules.SEARCH_OUTCOMES if k != "first_search")
 # How a try got a field its first search lacked, by its search outcome.
@@ -261,6 +263,18 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
                 named = groups.setdefault((need, cause, owner), [])
                 if all(i["qid"] != v["qid"] for i in named):
                     named.append({"qid": v["qid"], "status": t["search_outcome"], **evidence})
+    for v in sc.items:
+        # A stored try whose repeats read different search outcomes: the picker chose among competing
+        # fields. Named by the field it lacked on some repeats, with the fields served in its place.
+        for u in v.get("unsteady") or []:
+            need = (u.get("lacked") or [""])[0]
+            named = groups.setdefault((need, UNSTEADY, diagnose_rules.search_owner(UNSTEADY)), [])
+            if all(i["qid"] != v["qid"] for i in named):
+                named.append({"qid": v["qid"], "status": v["status"],
+                              "got": "repeats read " + ", ".join(u.get("outcomes") or []),
+                              "said": ("competes with " + ", ".join(u["competing"])) if u.get("competing") else "",
+                              "competing": list(u.get("competing") or []), "lacked": list(u.get("lacked") or []),
+                              "searches": [], "siblings": []})
     order = list(CAUSES)
     keys = sorted(groups, key=lambda k: (-len(groups[k]), order.index(k[1]), k[0], k[2]))
     return [values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id,

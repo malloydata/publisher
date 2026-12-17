@@ -88,6 +88,17 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 
 # The search check's keep rule. Its version is stored with each decision.
 #
+# 5 (2026-12-17, the owner's ruling of 2026-12-15, built): the words do not
+# change, and they are read over REPEATS. The search check sends each stored
+# try several times on each side ([search] repeats in eval.toml, 3 by
+# default), because the server's field picker answers one search another way
+# from call to call: run 3 dropped every search change on a question that
+# lost on the picker alone. A stored try stands on its WORST search outcome
+# over its repeats, and the question on its worst try. So a loss counts only
+# when the candidate's worst is below the base's worst. A question whose
+# repeats differ on the base is unsteady, a finding of its own: the model
+# publishes the fields it competes with more than once.
+#
 # 4 (2026-12-15, the owner's ruling: "if it helps, keep it"): an edit is kept
 # at the search check when ANY question's search outcome got better and no
 # question's got worse, whether or not the questions it aimed at changed.
@@ -109,7 +120,7 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.
-SEARCH_RULE_VERSION = 4
+SEARCH_RULE_VERSION = 5
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",

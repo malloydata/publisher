@@ -23,7 +23,7 @@ class TheSearchRule(unittest.TestCase):
     def test_kept_when_an_aimed_question_got_better_and_none_got_worse(self):
         d = decided([("a", "listing", 1 / 3), ("b", "first_search", 1.0)],
                     [("a", "first_search", 1.0), ("b", "first_search", 1.0)], ["a"])
-        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 4))
+        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 5))
         self.assertEqual(d.reason, "kept: every item judged on both sides or neither; 1 question(s) got a better "
                                    "search outcome: a (1 of the 1 it aimed at); no question's search outcome got worse")
         self.assertEqual(decide.reason_code(d), "search_rule_held")

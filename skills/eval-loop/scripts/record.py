@@ -661,7 +661,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("unmeasured", "boolean", V),
         # The scope a get_context call was sent under, as columns: the one source it named ("" when it
         # searched the package) and the model file it named.
-        ("scope_source", "varchar", V), ("scope_model_path", "varchar", V)]),
+        ("scope_source", "varchar", V), ("scope_model_path", "varchar", V),
+        # Which sending of the try the call belongs to, when the search check sent each stored try more
+        # than once (1 is the first); empty for an answer run's own call. `attempt` is the stored try.
+        ("repeat", "integer", V)]),
     # One row per search target of a get_context call, kept when it got nothing.
     "search_target": (("run_id", "qid", "attempt", "seq", "target_index"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1427,6 +1430,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # fell short just before it, the scope it was sent under and the first fields it returned.
         ("first_search", "varchar", V), ("fell_short", "varchar", V), ("fell_short_scope", "varchar", V),
         ("fell_short_returned", "varchar", V), ("why", "varchar", V),
+        # How many times the search check sent this stored try (`repeats`), each repeat's search outcome in
+        # order (`repeat_outcomes`; the row's own is the worst), whether they differed (`unsteady`), and the
+        # fields the picker served in place of the one it lacked on some repeats (`competing`).
+        ("repeats", "integer", V), ("repeat_outcomes", "varchar", V), ("unsteady", "boolean", V),
+        ("competing", "varchar", V),
         # For a question with no route: what it lacks, `definition` (a gap in the model) or `data`.
         ("lacks", "varchar", (*golden_rules.MISSING_LACKS, "")),
         # The missing fields a description that came back names, or a guide the answerer fetched: the
@@ -7889,13 +7897,17 @@ def measure_search(a, st: State) -> int:
     # A field that came back only on a copy of a route's source is read by what the route gives there.
     route_copies(a, store, s)
     timeout = measure_rules.SEARCH_TIMEOUT_S
+    # How many times each stored try is sent: the base's own number for an edit, so both sides match.
+    repeats = int(sr.get("repeats") or 1) if oc else search_repeats(a)
     m, sc, found = search_check_or_refuse(
         store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout,
                                                        headers=measure_rules.TRACE_HEADERS), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
                                     "role": ""},
-        batch=label, timeout=timeout, index=st.get("index"))
-    print(f"# {label}: {measure_search_box.said(m.items)}; {len(found)} finding(s) (R show, or "
+        batch=label, timeout=timeout, index=st.get("index"), repeats=repeats)
+    print(f"# {label}: {measure_search_box.said(m.items)}"
+          + (f", each stored try sent {repeats} times (a question stands on its worst)" if repeats > 1 else "")
+          + f"; {len(found)} finding(s) (R show, or "
           f"{box_diagnose_words(a, sc.id)})", file=sys.stderr)
     held_out = {q for q, sp in case_splits(a.set_dir).items() if sp not in WORKING_SPLITS}
     for line in score_search_box.report_lines(sc, held_out):
@@ -7906,6 +7918,8 @@ def measure_search(a, st: State) -> int:
         print(f"# {unpicked_words(label, off, UNPICKED_REPAIR['search'])}", file=sys.stderr)
     if search_ordered_words(label, sc.totals):
         print(f"# {search_ordered_words(label, sc.totals)}", file=sys.stderr)
+    if unsteady_words(sc, held_out):
+        print(f"# {unsteady_words(sc, held_out)}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
     ranked_calls = [e for i in m.items for e in measure_search_box.events_of(i)
@@ -7938,7 +7952,7 @@ def measure_search(a, st: State) -> int:
                       "paid for it, and it replaces this check")
     if not oc:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
-                        "decisions": []}
+                        "decisions": [], "repeats": repeats}
         st.pop("search_again", None)
         st.save()
         if before_base:
@@ -7989,6 +8003,35 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def search_repeats(a) -> int:
+    """How many times the search check sends each stored try (measure_rules.search_repeats): the set's
+    eval.toml `[search] repeats`, else 3. An unreadable eval.toml reads the built-in."""
+    from boxes import measure_rules
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: the built-in
+        cfg = None
+    try:
+        return measure_rules.search_repeats(cfg)
+    except ValueError as exc:
+        raise Refused(str(exc).split(" Fix:")[0], "repeats = 3 under [search] in the set's eval.toml") from None
+
+
+def unsteady_words(sc, held_out: set[str]) -> str:
+    """The line R prints for a search check's unsteady questions (score_search.unsteady_tries): those whose
+    repeats of one stored try read different search outcomes. A held-out question is counted, never named."""
+    qs = list(sc.totals.get("unsteady") or [])
+    if not qs:
+        return ""
+    named = [q for q in qs if q not in held_out]
+    held = len(qs) - len(named)
+    return (f"{len(qs)} question(s) unsteady: one search read differently on its repeats"
+            + (f" ({', '.join(named[:6])}" + (f" and {len(named) - 6} more" if len(named) > 6 else "")
+               + (f", and {held} held out" if held else "") + ")" if named else f" ({held} held out)")
+            + ". Each is a finding of its own: publish once each field it competes with")
 
 
 def search_probe_estimate(a) -> float:
@@ -8086,7 +8129,8 @@ def search_of_answer_candidate(a, st: State, oc: tuple) -> int:
 # What the two words of a search decision count: the line says it.
 MOVES_WORDS = ("Gained and lost count a question whose search outcome got better or worse. From best to worst: "
                "the first search, a later search, a listing, never. A question has the worst search outcome of its "
-               "stored tries, and between two with the same worst one the mean of its tries decides.")
+               "stored tries, each try standing on the worst of its repeats, and between two with the same worst "
+               "one the mean of its tries decides.")
 
 
 def search_moves_words(a, c) -> str:
