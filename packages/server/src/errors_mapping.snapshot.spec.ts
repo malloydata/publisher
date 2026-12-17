@@ -49,6 +49,7 @@ import {
    BuiltinEnvironmentError,
    FrozenConfigError,
    SimulationActiveError,
+   RoleNotServingError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
@@ -553,6 +554,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "SimulationActiveError",
       () => new SimulationActiveError("creating a materialization"),
+   ],
+   [
+      "RoleNotServingError",
+      () => new RoleNotServingError("GET", "/api/v0/environments"),
    ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [

@@ -207,6 +207,30 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
         self.assertLess(src.index("prior_judge = prior_judge_cost(a.out)"),
                         src.index("pin_rules.write_pins(a.out"))
 
+    def test_every_pin_the_runner_writes_is_a_field_run_json_knows(self):
+        # run_baseline builds run.json through pin_rules.write_pins, and
+        # ledger.run_config refuses a field it does not know. A pin added to the
+        # runner and not to the ledger stops every run, so the two lists are
+        # compared here: the keyword names, and the keys of any dict spread
+        # into the call.
+        import ast
+        import ledger
+        tree = ast.parse(pathlib.Path(rb.__file__).read_text())
+        written = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "write_pins" and len(node.args) == 2
+                    and isinstance(node.args[1], ast.Call)):
+                for kw in node.args[1].keywords:
+                    if kw.arg:
+                        written.add(kw.arg)
+                    else:
+                        written |= {k.value for d in ast.walk(kw.value) if isinstance(d, ast.Dict)
+                                    for k in d.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        self.assertIn("runId", written)
+        self.assertIn("searchIndex", written)
+        self.assertEqual(sorted(written - ledger.RUN_REQUIRED - ledger.RUN_OPTIONAL), [])
+
     def test_a_missing_or_unreadable_run_json_is_none(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
         try:
@@ -2211,6 +2235,87 @@ class VersionPin(unittest.TestCase):
             self.assertIsNone(rb.version_moved(a, {"id": "1.4.0"}))
         # A working copy has no published version to move away from.
         self.assertIsNone(rb.version_moved(a, {"id": None}))
+
+
+class TheIndexARunAnswersOn(unittest.TestCase):
+    """A run keeps the state of the search index it answered on, and answers nothing on one that is not whole
+    (paid run 10: runs met an index with most questions missing, or with no vectors)."""
+
+    def setUp(self):
+        from boxes import pin_rules, pin_rules_test
+        self.rules, self.built = pin_rules, pin_rules_test.built
+        self.where = ("http://p", "e", "pkg")
+
+    def read(self, index, **more):
+        a = argparse.Namespace(target="local", search_index_file=None, **more)
+        with mock.patch.object(self.rules, "index_state", return_value=index):
+            return rb.index_for_run(a, "http://p", self.where)
+
+    def test_a_run_started_alone_reads_the_index_and_keeps_it(self):
+        raw = self.built()
+        self.assertEqual(self.read(raw), self.rules.index_record(raw))
+        self.assertIsNone(self.read(None))
+        # A hosted target has no such route to read.
+        a = argparse.Namespace(target="platform", search_index_file=None)
+        self.assertIsNone(rb.index_for_run(a, "http://p", self.where))
+
+    def test_an_index_that_is_not_whole_answers_nothing(self):
+        with self.assertRaises(SystemExit) as e:
+            self.read(self.built(questions={"written": 9, "reused": 0, "missing": 59}))
+        self.assertIn("pkg's search index is not whole: 59 of its 68 fields have no question written. Nothing was "
+                      "answered.", str(e.exception))
+
+    def test_the_caller_s_reading_is_kept_as_given(self):
+        # R read and judged the index before it started the run: the run keeps that state and reads nothing.
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        kept = {**self.rules.index_record(self.built()), "as_is": "questions are off"}
+        (d / "search_index.json").write_text(json.dumps(kept))
+        a = argparse.Namespace(target="local", search_index_file=d / "search_index.json")
+        with mock.patch.object(self.rules, "index_state", side_effect=AssertionError("not read again")):
+            self.assertEqual(rb.index_for_run(a, "http://p", self.where), kept)
+
+
+    def test_a_named_file_that_cannot_be_read_stops_the_run(self):
+        """A caller that names the file means the run to keep that reading. A path that holds no such file
+        read as "no index" before: the run then answered with no index kept and none checked."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "not_json.json").write_text("the search index is ready")
+        (d / "a_list.json").write_text("[1]")
+        for name, said in (("serach_index.json", "No such file"), ("not_json.json", "Expecting value"),
+                           ("a_list.json", "not a JSON object")):
+            a = argparse.Namespace(target="local", search_index_file=d / name)
+            with mock.patch.object(self.rules, "index_state", side_effect=AssertionError("not read in its place")), \
+                    self.assertRaises(SystemExit) as e:
+                rb.index_for_run(a, "http://p", self.where)
+            self.assertIn(f"Invalid --search-index-file {d / name}: expected the search index's state as R "
+                          f"wrote it (search_index.json), got ", str(e.exception))
+            self.assertIn(said, str(e.exception))
+            self.assertIn("Fix: name the file R wrote, or drop the flag and the run reads the index itself.",
+                          str(e.exception))
+
+    def test_a_re_score_keeps_the_index_its_answers_ran_on(self):
+        """`--rebuild`, `--rejudge` and `--from` answer nothing, so the gate that reads the index does not run,
+        and run.json is written again whole. The index pin was dropped from it. It is the answers' pin, as the
+        package version is: carried from the run the answers came from, never read from today's server."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        then, today = self.rules.index_record(self.built()), self.rules.index_record(self.built(ms=99))
+        for name, pins in (("ran", {"searchIndex": then}), ("older", {})):
+            (d / name).mkdir()
+            (d / name / "run.json").write_text(json.dumps(pins))
+        ns = argparse.Namespace
+        self.assertEqual(rb.index_pin(ns(out=d / "ran", from_run=None, search_index=None), True), then)
+        self.assertEqual(rb.index_pin(ns(out=d / "new", from_run=d / "ran", search_index=None), True), then)
+        # A run from before the pin has none, and today's index is not put in its place.
+        self.assertIsNone(rb.index_pin(ns(out=d / "older", from_run=None, search_index=today), True))
+        # A run that answers keeps the index it read at its gate.
+        self.assertEqual(rb.index_pin(ns(out=d / "ran", from_run=None, search_index=today), False), today)
+        self.assertIsNone(rb.index_pin(ns(out=d / "new", from_run=None), False))
+        # The one writer of run.json takes the pin from there.
+        src = pathlib.Path(rb.__file__).read_text()
+        self.assertIn('{"searchIndex": index_pin(a, answers_exist)}', src)
 
 
 class TheRunSaysWhyItStopped(unittest.TestCase):

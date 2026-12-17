@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// `servingApiEnabled: false` (server_apis.ts): only the admin listener. No main
+// `role: admin` (server_apis.ts): only the admin listener. No main
 // API, no MCP, and no environment store, so the process that holds the catalog
 // credential has nothing of anyone's to serve.
 import "./instrumentation";
