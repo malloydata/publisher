@@ -249,12 +249,14 @@ describe("annotationNearMisses", () => {
       });
    });
 
-   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (preaggregate-retired)", () => {
-      for (const [text, rewrite] of [
-         ['#(preaggregate) grain=["a"]', 'write `#(rollup) grain=["a"]`'],
-         ['#(preaggregate)grain=["a"]', 'write `#(rollup) grain=["a"]`'],
-         ['#@ preaggregate grain="a, b"', 'write `#(rollup) grain=["a", "b"]`'],
-         ['#@preaggregate grain="a"', 'write `#(rollup) grain=["a"]`'],
+   it("fails the load once on each retired rollup spelling, with the register's generic rewrite (preaggregate-retired)", () => {
+      const rewrite =
+         'write `#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), or remove a `#@ -preaggregate` line';
+      for (const text of [
+         '#(preaggregate) grain=["a"]',
+         '#(preaggregate)grain=["a"]',
+         '#@ preaggregate grain="a, b"',
+         '#@preaggregate grain="a"',
       ]) {
          const findings = scan(text);
          expect(findings).toHaveLength(1);

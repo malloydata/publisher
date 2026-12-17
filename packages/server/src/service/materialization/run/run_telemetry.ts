@@ -55,6 +55,7 @@ import {
 } from "../domain/table_plans";
 import {
    type BuildPlan,
+   builtBefore,
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
@@ -713,14 +714,22 @@ export function tallySources(
    entries: Record<string, ManifestEntry>,
    failures: Record<string, SourceFailure>,
    carried: Record<string, ManifestEntry>,
+   startedAt: number,
 ): { sourcesBuilt: number; sourcesFailed: number; sourcesReused: number } {
-   const built = Object.values(entries).filter(
-      (e) => !carried[e.sourceEntityId!],
-   );
+   // An extract a --source run left alone rides the manifest with its old
+   // builtAt: reused, not built, so built, failed and reused cover every entry.
+   const reused = new Set(Object.keys(carried).filter((id) => !failures[id]));
+   let built = 0;
+   for (const entry of Object.values(entries)) {
+      if (carried[entry.sourceEntityId!]) continue;
+      if (!builtBefore(entry, startedAt)) built++;
+      else if (!failures[entry.sourceEntityId!])
+         reused.add(entry.sourceEntityId!);
+   }
    return {
-      sourcesBuilt: built.length,
+      sourcesBuilt: built,
       sourcesFailed: Object.keys(failures).length,
-      sourcesReused: Object.keys(carried).filter((id) => !failures[id]).length,
+      sourcesReused: reused.size,
    };
 }
 

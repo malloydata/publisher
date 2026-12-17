@@ -86,6 +86,7 @@ import {
    PackageAdmissionRefusedError,
    PackageManifestError,
    PackageNotFoundError,
+   PackageScopeConflictError,
    PackageVersionError,
    type PackageVersionErrorReason,
    PayloadTooLargeError,
@@ -187,6 +188,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_BUILDING: true,
    VERSION_NOT_LATEST: true,
    VERSION_ARCHIVED: true,
+   INVALID_REQUEST: true,
    PACKAGE_NAME_CASE_CONFLICT: true,
    DELETE_INCOMPLETE: true,
    ENVIRONMENT_FOLDER_SHARED: true,
@@ -199,6 +201,15 @@ const CASES: Array<[string, () => unknown]> = [
          () => new PackageVersionError(reason, `version refused: ${reason}`),
       ],
    ),
+   [
+      "PackageScopeConflictError",
+      () =>
+         new PackageScopeConflictError(
+            "version 2.0.0 declares another scope",
+            "package",
+            "version",
+         ),
+   ],
    [
       "BuildPlanUnavailableError",
       () => new BuildPlanUnavailableError("build plan could not be derived"),

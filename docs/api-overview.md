@@ -147,7 +147,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   retry after that.
 - **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
-  another server. Every 503 carries a `reason`, the drain's below included,
+  another server. A model query (`POST …/models/{path}/query`, and MCP `execute_query`) is checked against
+  the memory limit before anything is looked up, but takes its concurrency slot only once its model resolves
+  (0.27.0): at the cap, a malformed request still answers its 400 and an unknown environment, package or model
+  its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
   store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory
@@ -301,8 +304,12 @@ read a value you do not know as the status's generic case. Every value the serve
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
 | `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `ENVIRONMENT_NOT_FOUND`           | 404                | The environment the request names is not served (watch mode also answers it for an environment with no packages). |
+| `PACKAGE_NOT_FOUND`               | 404                | The package the request names is not served by the environment. A package without the version asked for is `VERSION_NOT_FOUND`. |
+| `INVALID_REQUEST`                 | 400                | A manifest bind's body, or the `manifestLocation` or `contractLocation` it names, is malformed; resending it unchanged fails the same way. (A version id that is not a version is `VERSION_ID_INVALID`; a manifest that cannot be read is `MANIFEST_UNAVAILABLE`.) |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
+| `PACKAGE_SCOPE_CONFLICT`          | 409                | A publish, unarchive or promotion to `latest` of a version whose materialization scope differs from the package's (its `latest`'s, or with no `latest` its unarchived versions'); `packageScope` and `requestedScope` name the two. |
 | `PACKAGE_NAME_CASE_CONFLICT`      | 409                | A publish whose package name differs only in letter case from a package the environment holds (its folder included): the two would share a folder on a case-insensitive file system. Publish under the existing spelling, or choose another name. |
 | `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |
 | `VERSION_IS_LATEST`               | 409                | The version is `latest`, so it cannot be archived, or deleted while other versions remain. |

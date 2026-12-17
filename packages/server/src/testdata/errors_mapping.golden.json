@@ -431,6 +431,42 @@
       ]
     }
   },
+  "PackageVersionError INVALID_REQUEST": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "version refused: INVALID_REQUEST",
+        "reason": "INVALID_REQUEST"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: INVALID_REQUEST",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "INVALID_REQUEST",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: INVALID_REQUEST",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "INVALID_REQUEST",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageVersionError PACKAGE_NAME_CASE_CONFLICT": {
     "class": "PackageVersionError",
     "http": {
@@ -535,6 +571,46 @@
         [
           "warn",
           "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageScopeConflictError": {
+    "class": "PackageScopeConflictError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version 2.0.0 declares another scope",
+        "reason": "PACKAGE_SCOPE_CONFLICT",
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version 2.0.0 declares another scope",
+      "suggestions": [
+        "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way."
+      ],
+      "reason": "PACKAGE_SCOPE_CONFLICT",
+      "details": {
+        "packageScope": "package",
+        "requestedScope": "version"
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: version 2.0.0 declares another scope",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
         ]
       ]
     }
@@ -1217,7 +1293,8 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND"
       },
       "logged": false,
       "logs": []
@@ -1228,6 +1305,7 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -1236,6 +1314,7 @@
         "Verify the identifier (environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": [
         [
           "warn",
@@ -1250,7 +1329,8 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND"
       },
       "logged": false,
       "logs": []
@@ -1260,6 +1340,7 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -1267,6 +1348,7 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": [
         [
           "warn",
@@ -1281,7 +1363,8 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Environment env not found"
+        "message": "Environment env not found",
+        "reason": "ENVIRONMENT_NOT_FOUND"
       },
       "logged": false,
       "logs": []
@@ -1291,6 +1374,7 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -1298,6 +1382,7 @@
       "suggestions": [
         "Environment names must match exactly, including case. Retrying with the same name fails the same way."
       ],
+      "reason": "ENVIRONMENT_NOT_FOUND",
       "logs": [
         [
           "warn",
@@ -1312,7 +1397,8 @@
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Package pkg not found"
+        "message": "Package pkg not found",
+        "reason": "PACKAGE_NOT_FOUND"
       },
       "logged": false,
       "logs": []
@@ -1323,6 +1409,7 @@
         "Verify the identifier (env/pkg/m.malloy) is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "PACKAGE_NOT_FOUND",
       "logs": []
     },
     "mcpSetup": {
@@ -1331,6 +1418,7 @@
         "Verify the identifier (package 'pkg' in environment 'env') is spelled correctly and exists. Check capitalization and path separators.",
         "Check if the resource exists and is correctly named in your Malloy environment structure or the specific model file."
       ],
+      "reason": "PACKAGE_NOT_FOUND",
       "logs": [
         [
           "warn",

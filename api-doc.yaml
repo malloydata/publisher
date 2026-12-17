@@ -98,11 +98,6 @@ tags:
     description:
       Published, immutable versions of a package, the package's `latest`
       pointer, and each version's lifecycle (archive, manifest binding)
-  - name: storage-destinations
-    description: |
-      Table lifecycle inside an environment's storage destinations, for an
-      orchestrator that assigns its own physical table names and so owns their
-      garbage collection
 
 paths:
   /status:
@@ -231,7 +226,7 @@ paths:
 
         This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
         than ignored, because answering 200 here reads as a reload that worked. Reload is
-        per-environment: use `GET /environments/{environmentName}?reload=true`.
+        per-package: use `GET /environments/{environmentName}/packages/{packageName}?reload=true`.
       responses:
         "200":
           description: A list of all available environments
@@ -303,19 +298,12 @@ paths:
           in: query
           deprecated: true
           description: |
-            **Deprecated.** Re-reads the environment's block of `publisher.config.json` and reloads
-            the environment from it. Nothing first-party calls it, and the v1 API has no environment
-            reload. A response to `reload=true` carries `Deprecation: true`, and each use is counted in
-            `publisher_deprecated_usage_total{feature="environment_reload"}`; it is removed once that
-            reads zero (#1540). Under `frozenConfig` it is refused with 403, like any change to an
-            environment. To pick up a package's changed files, reload the package.
-
-            Load / reload the environment before returning result.
-
-            Only the two spellings OpenAPI serializes a boolean as are accepted:
-            `true` and `false`. Any other value (`1`, `yes`, `TRUE`, or the
-            parameter repeated) is refused with 400 rather than read as `false`,
-            which would answer 200 without recompiling.
+            **Removed in 0.27.0.** The environment reload, which re-read the environment's block of
+            `publisher.config.json`, is gone: any value but `false` is refused with 400, before the
+            environment is looked up. `false` asks for nothing and is accepted. To pick up a
+            package's changed files, reload the package
+            (`GET /environments/{environmentName}/packages/{packageName}?reload=true`); a changed
+            `publisher.config.json` is read when the server starts.
           required: false
           schema:
             type: boolean
@@ -371,6 +359,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -466,6 +456,8 @@ paths:
                   $ref: "#/components/schemas/Connection"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -1939,6 +1931,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2074,6 +2068,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "410":
@@ -2286,10 +2282,13 @@ paths:
         what is not content: a `manifestLocation` URI is bound to the package's `latest` version
         (as `PUT .../packages/{packageName}/versions/{versionId}/manifest` does for any version),
         while a null or empty one leaves the binding as it is (clear it with that route), and
-        `description` is the package's. `name` and the `location` the version was published from
-        may be sent back unchanged. Any other change is refused with 409 (`reason`
-        `PACKAGE_IS_VERSIONED`), as is a package with no `latest` yet: publish a new version to
-        change content.
+        `description` is the package's. The `location` the version was published from may be sent
+        back unchanged. Any other change is refused with 409 (`reason` `PACKAGE_IS_VERSIONED`), as
+        is a package with no `latest` yet: publish a new version to change content.
+
+        A PATCH never renames a package, versioned or not: `name`, when sent, must equal
+        `{packageName}`, and any other `name` is refused with 400 before anything is applied. To
+        rename a package, publish it under the new name and delete the old one.
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
         route, each with `reason` `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what
@@ -2796,7 +2795,7 @@ paths:
         Loads nothing, compiles nothing and writes nothing: a version that is not loaded
         stays unloaded, and an archived version answers too. To capture a contract, run the
         capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
-        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`, and a package the environment does not hold `PACKAGE_NOT_FOUND`.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -2937,13 +2936,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is refused, and `reason` says which kind. `INVALID_REQUEST`:
+            the body is malformed (not JSON, not an object, an unknown field),
+            a `manifestLocation` is no location a manifest can be at, or a
+            `contractLocation` is malformed; resending it unchanged fails the same
+            way. `CONTRACT_LOCATION_NOT_ALLOWED`: a `contractLocation` is outside
+            `contractLocationRoots`. `CONTRACT_UNREADABLE`:
+            a `contractLocation` inside the allowed roots holds nothing this
+            server can read. `VERSION_ID_INVALID`: the version in the path is not a
+            semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
+            location (see above), which a host may resend with a fresh URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: >-
+            What is missing, as `reason`: `ENVIRONMENT_NOT_FOUND` (the
+            environment is not served), `PACKAGE_NOT_FOUND` (the package is
+            held nowhere), or `VERSION_NOT_FOUND` (the package has no such
+            version). Never a 404 without one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "410":
@@ -3424,6 +3445,17 @@ paths:
         EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
         an output that is not a plain projection of a same-named source field, or a nest of a
         view target or the view called on an extension of its source.
+
+        The per-pod query concurrency cap (`PUBLISHER_QUERY_MAX_CONCURRENT`) is checked once the
+        model resolves, as the MCP `execute_query` tool checks it: a malformed request answers its
+        400, and an unknown environment, package or model its 404, even at the cap, and only a
+        request whose model resolves is refused 503 `ADMISSION_REFUSED` there. Memory back-pressure
+        is checked first, before anything is looked up. The slot is held while the query runs, a
+        query cancelled by its client's disconnect included, until it settles or twice the query's
+        own timeout passes (a driver call that never settles; no bound with timeouts off);
+        resolving the model
+        (a package load included) holds none. Before 0.27.0 the cap was checked before anything else,
+        so a request at the cap answered 503 whatever it named.
       parameters:
         - name: environmentName
           in: path
@@ -5363,99 +5395,6 @@ paths:
         "410":
           $ref: "#/components/responses/Gone"
 
-  /environments/{environmentName}/storageDestinations/{destinationName}/schemas/{schemaName}/tables:
-    get:
-      tags:
-        - storage-destinations
-      operationId: list-storage-destination-tables
-      deprecated: true
-      summary: List tables in a storage destination
-      description: |
-        **DEPRECATED**: use the admin API's `GET
-        /catalogs/{catalogName}/schemas/{schemaName}/tables`
-        (`admin-api-doc.yaml`); this route is removed in a later release.
-
-        Lists the tables in one schema of a storage destination, in name order.
-        Storage destinations are never reachable through the connection routes, so
-        this is how an orchestrator finds tables it has lost track of. A DuckLake
-        destination is attached read-only for the listing.
-      parameters:
-        - $ref: "#/components/parameters/environmentName"
-        - $ref: "#/components/parameters/destinationName"
-        - $ref: "#/components/parameters/storageSchemaName"
-      responses:
-        "200":
-          description: The tables in the schema
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/StorageTable"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-
-  /environments/{environmentName}/storageDestinations/{destinationName}/fileCleanups:
-    post:
-      tags:
-        - storage-destinations
-      operationId: create-storage-destination-file-cleanup
-      deprecated: true
-      summary: Reclaim storage behind dropped tables in a DuckLake destination
-      description: |
-        **DEPRECATED**: use the admin API's `DELETE
-        /catalogs/{catalogName}/snapshots?olderThan=…` (`admin-api-doc.yaml`),
-        whose file-deletion grace is the catalog's own setting; this route is
-        removed in a later release.
-
-        Reclaims the object-storage bytes that dropped and rewritten tables leave
-        behind in a DuckLake destination. Runs, in order:
-
-        1. `ducklake_expire_snapshots(older_than => snapshotsOlderThan)` — forgets
-           snapshots older than the cutoff (never the latest) and schedules for
-           deletion the files only they referenced. Snapshots that remain are what
-           time travel can still read, so this cutoff is the recovery window for a
-           dropped table.
-        2. `ducklake_cleanup_old_files(older_than => filesOlderThan)` — deletes the
-           files scheduled for deletion before the cutoff. The age counts from when
-           step 1 scheduled the file, so this protects readers still scanning a
-           file from a snapshot that was just expired.
-
-        Only files the catalog itself recorded and then retired are deleted. It
-        does not run `CHECKPOINT` or `ducklake_delete_orphaned_files`, which also
-        delete untracked files — another catalog's, when two share a data path, or
-        a concurrent build's not-yet-committed output.
-
-        Synchronous. Refused with 400 for a destination that is not DuckLake.
-      parameters:
-        - $ref: "#/components/parameters/environmentName"
-        - $ref: "#/components/parameters/destinationName"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StorageFileCleanupRequest"
-      responses:
-        "201":
-          description: The cleanup ran; what it reclaimed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/StorageFileCleanup"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/SimulationActive"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-
 components:
   responses:
     BadRequest:
@@ -5534,6 +5473,10 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
+          * PACKAGE_SCOPE_CONFLICT: a publish, an unarchive, or a move of
+            `latest` to a version whose materialization scope differs from the
+            package's (its `latest` version's; with no `latest`, its unarchived
+            versions'); `packageScope` and `requestedScope` name the two.
           * PACKAGE_NAME_CASE_CONFLICT: a publish named a package whose name
             differs only in letter case from one the environment holds. Publish
             under that spelling, or choose a name that differs in more than case.
@@ -5666,7 +5609,10 @@ components:
             rejected until RSS drops below the low-water mark
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
-            in-flight queries are already running on this pod.
+            in-flight queries are already running on this pod. On a model query
+            route this is checked once the model resolves, so a request whose
+            environment, package or model does not resolve answers its 404 (and
+            a malformed one its 400), never this.
           * A DuckDB instance invalidated by a fatal error. With
             `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this
@@ -5791,59 +5737,6 @@ components:
       pattern: "^[a-zA-Z0-9_-]+$"
       description: Standard identifier pattern for resource names
 
-    StorageTable:
-      type: object
-      description: A table in a storage destination
-      required:
-        - name
-      properties:
-        name:
-          type: string
-          description: Table name, unqualified
-
-    StorageFileCleanupRequest:
-      type: object
-      required:
-        - snapshotsOlderThan
-        - filesOlderThan
-      properties:
-        snapshotsOlderThan:
-          type: string
-          format: date-time
-          description: |
-            Expire snapshots older than this. Sets how long a dropped table stays
-            recoverable.
-        filesOlderThan:
-          type: string
-          format: date-time
-          description: |
-            Delete files scheduled for deletion before this. Must outlast the
-            longest query reading the destination.
-
-    StorageFileCleanup:
-      type: object
-      description: What one file cleanup reclaimed
-      required:
-        - snapshotsOlderThan
-        - filesOlderThan
-        - expiredSnapshots
-        - deletedFiles
-      properties:
-        snapshotsOlderThan:
-          type: string
-          format: date-time
-        filesOlderThan:
-          type: string
-          format: date-time
-        expiredSnapshots:
-          type: integer
-          format: int64
-          description: Snapshots this cleanup expired
-        deletedFiles:
-          type: integer
-          format: int64
-          description: Data and delete files this cleanup removed from storage
-
     VersionIdPattern:
       type: string
       pattern: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -5959,7 +5852,13 @@ components:
         gitRef:
           type: ["string", "null"]
           readOnly: true
-          description: Git ref the version was published from. Reserved, like `gitCommitSha`.
+          description: >-
+            The branch or tag a GitHub `/tree/<ref>` location was cloned at
+            when the version was published: the ref the location names, or
+            the repository's default branch when that ref is no branch or tag
+            of it, which the package then reports as a
+            `location-ref-not-found` warning. Null for any other location, and
+            for a version published before 0.27.0.
         createdAt:
           type: string
           format: date-time
@@ -6382,11 +6281,7 @@ components:
             the only place either difference is reported, so check it before
             treating a serving server as complete or current. At most one
             stale entry per package, and one per version of it (with
-            `versionId`), with its causes' messages joined. An entry with
-            the code `store-rows-missing` is a package whose files are under
-            publisher_data/ but whose rows publisher.db lost (its write-ahead
-            log missing or torn); the package is not served, its files are
-            kept, and the boot was not refused. Present
+            `versionId`), with its causes' messages joined. Present
             only when something failed, so a healthy server omits the field.
           items:
             type: object
@@ -6620,6 +6515,14 @@ components:
           description:
             Instance-wide default theme for the Malloy renderer and the
             Publisher app shell.
+        watchedEnvironment:
+          type: string
+          readOnly: true
+          description: >-
+            The environment watch mode mounts from its source folders, which
+            the admin API's `watch-mode` resource starts and stops. Absent
+            when nothing is watched, and from a server that predates it. The
+            Console reads it to offer a watched package's edits.
 
     Theme:
       type: object
@@ -8585,7 +8488,7 @@ components:
             Rejected are a `#(rollup)` anywhere but on a measure;
             a `#(rollup)` with no `grain=`; `#@ preaggregate` and
             `#(preaggregate)`, its retired spellings (`preaggregate-retired`,
-            naming the exact `#(rollup)` line to write);
+            saying to write `#(rollup)` with the same keys);
             a grain naming anything but a dimension the base source itself
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
@@ -9124,6 +9027,11 @@ components:
             package has a root `skills/` directory that no declared skill
             set reads, so it is no longer read (one per load; the message
             names the one-line fix, a `default` set whose `path` is `skills`).
+            `location-ref-not-found`: the version was published from a GitHub
+            location whose `/tree/<ref>` names no branch or tag of the
+            repository, so its files are the repository's default branch
+            (the version's `gitRef`); reported on every load of the version
+            (no `subject`; `warn`).
             `classification-coverage`: a
             published source with a dimension or measure that carries no
             `#(classification)` while some field in the package does (one
@@ -9188,7 +9096,8 @@ components:
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
-            its message naming the exact `#(rollup)` line to write.
+            its message quoting the note and saying to write `#(rollup)`
+            with the same keys (0.27.0 removed the exact rewrite).
             A VALID annotation Publisher cannot build here is refused
             alone, answered live, while the package loads, and is
             severity `warn`, never `error`. Every one is a
@@ -9208,6 +9117,14 @@ components:
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
             bounded reason.
+            `deprecated-persist`: a positive `#@ persist` that writes no
+            other key, on a source, a view or a named query, still read
+            as the `#(materialize)` line it means and planned the same
+            way; 0.28.0 fails the load (`persist-retired`), and the
+            rewrite is `#(materialize)` in its place (`#@ -persist` stays
+            valid) (`subject` the source, `<source> -> <view>`, or the
+            query; `warn`). A `#@ persist` source line that writes a key
+            warns `deprecated-persist-keys` instead.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no
@@ -13826,6 +13743,19 @@ components:
           description: >-
             With `activeMaterializationId`: the version that active run
             builds. Absent for a run of the unversioned package.
+        packageScope:
+          type: string
+          enum: [package, version]
+          description: >-
+            With `reason: PACKAGE_SCOPE_CONFLICT`: the package's
+            materialization scope, that of its `latest` version (with no
+            `latest`, that of an unarchived version).
+        requestedScope:
+          type: string
+          enum: [package, version]
+          description: >-
+            With `reason: PACKAGE_SCOPE_CONFLICT`: the scope the refused
+            version declares.
         unbuiltReason:
           type: string
           description: >-
@@ -13900,9 +13830,18 @@ components:
 
             TABLE_NOT_FOUND distinguishes a table that is not in the database
             from the other conditions that also answer 404 on these routes --
-            an environment or connection this server does not host. The former
-            says nothing about whether the caller reached the right server; the
-            latter is a routing problem worth retrying elsewhere.
+            an environment this server does not host (ENVIRONMENT_NOT_FOUND) or
+            a connection it does not host. The former says nothing about
+            whether the caller reached the right server; the latter is a
+            routing problem worth retrying elsewhere.
+
+            ENVIRONMENT_NOT_FOUND and PACKAGE_NOT_FOUND, on a 404, tell a
+            missing environment or package from any other 404, on every route
+            that names one. ENVIRONMENT_NOT_FOUND means the environment the
+            request names is not served; watch mode also answers it for an
+            environment that has no packages. PACKAGE_NOT_FOUND means the
+            package the request names is not served by the environment. A package
+            that exists without the version asked for is VERSION_NOT_FOUND.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -14259,8 +14198,7 @@ components:
             materialization create, stop or delete, a materialized table
             drop, a storage destination's table drop and file cleanup, a
             version delete or archive, the delete of an environment or of a
-            package that has versions, run records or incremental-ledger
-            rows, a publish of a version whose id a deleted version left run
+            package that has versions or run records, a publish of a version whose id a deleted version left run
             records under, a watch-mode change, and a manifest binding
             (`update-package` or `create-package` with a `manifestLocation`,
             `set-package-version-manifest`). It fails the same way until the
@@ -14283,6 +14221,13 @@ components:
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
+              * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
+                move of `latest` to a version whose materialization scope
+                (`materialization.scope`, `package` when absent) differs from
+                that of the package's `latest` version (with no `latest` yet,
+                from that of any unarchived version). `packageScope` and `requestedScope` name
+                the two. To change a package's scope, delete the package and
+                publish it again.
               * PACKAGE_NAME_CASE_CONFLICT (409): a publish (or an environment
                 create's package list) names a package whose name differs only
                 in letter case from one the environment holds, its folder
@@ -14311,6 +14256,9 @@ components:
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
+              * INVALID_REQUEST (400): a manifest bind's body, or the
+                `manifestLocation` or `contractLocation` it names, is malformed:
+                resending it unchanged fails the same way.
               * VERSION_REGISTRY_UNBOUND (409): the environment's version
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
@@ -14369,11 +14317,14 @@ components:
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
+            PACKAGE_SCOPE_CONFLICT,
             PACKAGE_NAME_CASE_CONFLICT,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
-            VERSION_REGISTRY_UNBOUND, DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
+            PACKAGE_NOT_FOUND, INVALID_REQUEST,
+            VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
@@ -16314,11 +16265,13 @@ components:
             entry is a `ManifestEntry.ledger` an earlier run reported, returned
             unmodified.
 
-            Absent, the publisher uses its own ledger store — today's behavior,
-            every existing caller. Present (even empty), it IS the ledger for
-            this run: boundaries are read from here, the local store is neither
-            read nor written, and an incremental source with no entry here
-            seeds. Two entries for one table, or an entry naming a
+            Absent (or null), each boundary is read from the `ledger` on the
+            package's bound manifest entry for its source, so a host that
+            stores and binds the manifests it is sent needs no echo. Present
+            (even empty), it IS the ledger for this run: boundaries are read
+            only from here, never from the bound manifest, and an incremental
+            source with no entry here seeds. Omitting an entry is how a caller
+            forces its source to reseed. Two entries for one table, or an entry naming a
             `storageDestinationName` (retired: a stored table builds only in
             its source's own connection), are a 400. Any other entry that does
             not fit this run is dropped with a logged warning: one whose own
@@ -16326,11 +16279,9 @@ components:
             must (see `LedgerEntry`); an entry for a source being `reseed`-ed
             is ignored.
 
-            For an orchestrator that dispatches one package's refreshes across
-            interchangeable workers: the local store is per-process, so a
-            refresh landing on a worker that has never built the table would
-            otherwise re-seed a source whose whole purpose is not being
-            rebuilt.
+            Publisher keeps no ledger of its own (from 0.27.0; before, an
+            absent ledger read a per-process store). The boundary reached
+            travels back only on each manifest entry's `ledger`.
 
     ManifestReference:
       type: object
@@ -18890,17 +18841,6 @@ components:
       in: path
       required: true
       description: Name of a storage destination configured on the environment
-      schema:
-        $ref: "#/components/schemas/IdentifierPattern"
-    storageSchemaName:
-      name: schemaName
-      in: path
-      required: true
-      description: |
-        Schema within the storage destination: the path's table is `{schemaName}.{tableName}`.
-        A build writes a bare physical name into the destination's `destinationSchema`
-        (`main` when it declares none), so a drop in `main` on a destination that sets
-        another `destinationSchema` answers `400` naming it.
       schema:
         $ref: "#/components/schemas/IdentifierPattern"
     materializationId:

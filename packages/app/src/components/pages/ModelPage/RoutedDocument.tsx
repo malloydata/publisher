@@ -16,7 +16,6 @@ import { legacyEditBase, withEdit } from "../../common/documentRoutes";
 import { withVersionSegment } from "../../common/packageRoute";
 import DashboardEditPage from "../DashboardEditPage/DashboardEditPage";
 import ReportPage from "../ReportPage/ReportPage";
-import LegacyAliasRoute from "./LegacyAliasRoute";
 import { PAGE_FRAME_SX } from "../pageFrame";
 
 /**
@@ -29,8 +28,9 @@ import { PAGE_FRAME_SX } from "../pageFrame";
  * `sales/q3/edit.malloy` is a report it opens, and only when it is not does
  * the route redirect to `sales/q3?edit`.
  *
- * When no report is at that path, an old by-name link is redirected by
- * `LegacyAliasRoute`, and otherwise `?edit` opens the host's draft at the path.
+ * When no report is at that path, `?edit` opens the host's draft at the path.
+ * An old by-name `dashboards/<name>` or `notebooks/<name>` link is no longer
+ * redirected (removed in 0.27.0): it is a path like any other.
  *
  * With `notFoundUntilListed`, a route that is something else unless a report
  * claims it (a data app) draws `notFound` at once rather than waiting on the
@@ -102,18 +102,7 @@ export default function RoutedDocument({
    // Drawn in the same place as the unlisted branch's `notFound` below, so a
    // listing that answers with nothing here keeps the page mounted (a data
    // app's frame does not reload).
-   const unlisted = (children: React.ReactNode) => (
-      <LegacyAliasRoute
-         environmentName={environmentName}
-         packageName={packageName}
-         {...(versionSegment !== undefined ? { versionSegment } : {})}
-         routePath={routePath}
-         edit={edit}
-         reports={reports}
-      >
-         {children}
-      </LegacyAliasRoute>
-   );
+   const unlisted = (children: React.ReactNode) => <>{children}</>;
    const early = notFoundUntilListed && !edit && !report;
    if (!decided && early) return unlisted(notFound);
    // A listing that failed, with no earlier answer for this path to decide

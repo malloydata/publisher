@@ -1710,6 +1710,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "modelPage": "explorer",
          "operationalState": "serving",
          "versionPromotion": "on-publish"
@@ -1832,6 +1851,25 @@
          "frozenConfig": false,
          "includeHiddenFilesAndSources": false,
          "initialized": true,
+         "inputFindings": [
+            {
+               "environment": "org",
+               "findings": [
+                  {
+                     "cause": "contract",
+                     "code": "load-contract-absent",
+                     "detectedAt": "<time>",
+                     "message": "The version is a host's and has no contract from its host, so its inputs are not checked.",
+                     "phase": "load",
+                     "scope": "package",
+                     "severity": "warn",
+                     "why": "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation."
+                  }
+               ],
+               "package": "sales",
+               "versionId": "1.0.0"
+            }
+         ],
          "modelPage": "explorer",
          "operationalState": "serving",
          "versionPromotion": "on-publish"
