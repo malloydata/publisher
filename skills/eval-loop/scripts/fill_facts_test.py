@@ -321,6 +321,59 @@ class ReviewedRules(unittest.TestCase):
             self.assertEqual((row["caveat"], row["facts_pending"]), ("new", "false"))
 
 
+class LatencyBase(unittest.TestCase):
+    """A latency change whose confirm was compared with its own baseline (no side base): its effect's `before` is a
+    baseline replay that counts, the newest by its start."""
+
+    def change(self, baselines: list[tuple[str, str, float]], voided: tuple[str, ...] = ()) -> dict:
+        """Baseline replays (label, start, total ms), then the confirm `l-wf1-99`, compared with the first baseline."""
+        def m(run, role, at, cid=""):
+            return {"run_id": run, "measurement_id": f"ms-{run}", "workflow_run_id": WF, "target": T, "kind": "latency",
+                    "instrument": "replay", "role": role, "status": "complete", "started_at": at, "candidate_id": cid}
+
+        def card(run, total):
+            return {"scorecard_id": f"sc-{run}", "measurement_id": f"ms-{run}", "instrument": "replay", "target": T,
+                    "at": AT, "workflow_run_id": WF,
+                    "totals_json": f'{{"p50_ms": {total / 4}, "p95_ms": {total / 2}, "total_ms": {total}}}'}
+        cid, confirm = f"{WF}_c1", "l-wf1-99"
+        runs = [(r, "baseline", at, total) for r, at, total in baselines] + [(confirm, "confirm", "2026-03-09T23:00:00+00:00", 300.0)]
+        return {
+            "workflow": [{"workflow_run_id": WF, "target": T, "started_at": "2026-03-09T09:00:00+00:00"}],
+            "measurement": [m(r, role, at, cid if role == "confirm" else "") for r, role, at, _ in runs],
+            "scorecard": [card(r, total) for r, _, _, total in runs],
+            "measurement_item": [{"run_id": confirm, "qid": "w1", "median_ms": 300, "served_from": "storage"}],
+            "measurement_void": [{"run_id": r, "workflow_run_id": WF, "target": T, "at": AT, "by": "ana",
+                                  "why": "wrong model"} for r in voided],
+            "candidate": [{"candidate_id": cid, "workflow_run_id": WF, "target": T, "kind": "latency", "n": 1}],
+            "candidate_run": [{"candidate_id": cid, "role": role, "run_id": r, "workflow_run_id": WF, "target": T}
+                              for r, role, _, _ in runs],
+            "comparison": [{"comparison_id": "cp1", "instrument": "replay", "workflow_run_id": WF, "candidate_run_id": confirm,
+                            "base_run_id": baselines[0][0], "base_kind": "baseline", "at": AT}],
+        }
+
+    def before(self, stored: dict) -> tuple:
+        c = derive(stored)["candidate"][(f"{WF}_c1",)]
+        return c["effect_before"], c["effect_after"], c["baseline_run_id"]
+
+    def test_a_voided_baseline_is_not_the_before(self):
+        got = self.before(self.change([("l-wf1-1", "2026-03-09T10:00:00+00:00", 500.0),
+                                       ("l-wf1-2", "2026-03-09T11:00:00+00:00", 900.0)], voided=("l-wf1-2",)))
+        self.assertEqual(got, (500.0, 300.0, None))
+
+    def test_the_newest_baseline_is_read_by_its_start_not_its_label(self):
+        got = self.before(self.change([("l-wf1-9", "2026-03-09T10:00:00+00:00", 500.0),
+                                       ("l-wf1-10", "2026-03-09T11:00:00+00:00", 700.0)]))
+        self.assertEqual(got, (700.0, 300.0, None))
+
+    def test_a_voided_side_base_is_not_the_before(self):
+        """The confirm was compared with a replay beside it, which a person then voided: the comparison still names
+        it, and the before is the change's own baseline that counts."""
+        stored = self.change([("l-wf1-1", "2026-03-09T10:00:00+00:00", 500.0),
+                              ("l-wf1-2", "2026-03-09T22:00:00+00:00", 900.0)], voided=("l-wf1-2",))
+        stored["comparison"][0].update(base_run_id="l-wf1-2", base_kind="beside")
+        self.assertEqual(self.before(stored), (500.0, 300.0, "l-wf1-2"))
+
+
 class PartOfTheRecord(unittest.TestCase):
     """A folder that holds part of the target's record (PR #2686 review)."""
 

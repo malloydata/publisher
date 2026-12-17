@@ -1130,6 +1130,15 @@ def latest_confirm(confirms: Iterable[dict[str, Any]]) -> str | None:
     return max(ok, key=lambda c: str(c.get("started_at") or ""))["run_id"] if ok else None
 
 
+def own_baseline(baselines: Iterable[dict[str, Any]]) -> str | None:
+    """The base a latency change's effect is read against when its confirm was compared with none beside it or in
+    its run (side_baseline): its own baseline replay, the newest by its start that is usable
+    (measure_rules.usable_replay, so never a voided one), as the keep rule's base is the newest replay of the
+    unchanged model (noise_and_base). Each baseline: `run_id`, `started_at`, `usable`. None with none usable."""
+    ok = [b for b in baselines if b.get("usable") and b.get("started_at")]
+    return max(ok, key=lambda b: (measure_rules.instant(str(b["started_at"])), str(b["run_id"])))["run_id"] if ok else None
+
+
 def side_baseline(comparisons: Iterable[dict[str, Any]], confirm_run_id: str | None) -> tuple[str | None, str | None]:
     """(the base replay, how it was chosen) for a confirm, from its newest
     stored replay Comparison: a base replayed beside it or earlier in its own

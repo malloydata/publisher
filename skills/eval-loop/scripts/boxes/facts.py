@@ -345,7 +345,11 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         if c.get("kind") == "latency":
             confirm = decide_rules.latest_confirm(replay[r] for r in roles.get("confirm", []) if r in replay and r in own)
             base, basis = decide_rules.side_baseline(comparisons, confirm)
-            before = base or next((r for r in sorted(roles.get("baseline", []), reverse=True) if r in replay), None)
+            # The side base when it still counts (a person may void it after the confirm was compared with it),
+            # else the change's own baseline that counts (decide_rules.own_baseline).
+            counted = {r for r in replay if r in own and replay[r]["usable"]}
+            before = base if base in counted else decide_rules.own_baseline(
+                replay[r] for r in roles.get("baseline", []) if r in counted)
             put("candidate", (cid,), confirm_run_id=confirm, baseline_run_id=base, baseline_basis=basis,
                 effect_kind="measured" if confirm else None,
                 effect_before=replay[before]["total_ms"] if confirm and before in replay else None,
