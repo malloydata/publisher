@@ -302,6 +302,9 @@ describe("a package published from a signed https .zip", () => {
          expect(echoed.manifestLocation).toBe(NAMED_MANIFEST);
          expect(echoWarnings()).toEqual([
             expect.objectContaining({
+               environmentName: ENV_NAME,
+               packageName: PKG,
+               versionId: "1.0.0",
                manifestLocation: NAMED_MANIFEST,
                failure: "refused",
             }),
@@ -574,7 +577,11 @@ describe("a package published from a signed https .zip", () => {
       expect(patched.description).toBe("echoed");
       expect(patched.manifestLocation).toBe(`${SIGNED_ORIGIN}/limited.zip`);
       expect(echoWarnings()).toEqual([
-         expect.objectContaining({ failure: "unreachable" }),
+         expect.objectContaining({
+            environmentName: ENV_NAME,
+            packageName: PKG,
+            failure: "unreachable",
+         }),
       ]);
    });
 
@@ -597,7 +604,12 @@ describe("a package published from a signed https .zip", () => {
       );
       expect(patched.description).toBe("Sales, renamed");
       expect(echoWarnings()).toEqual([
-         expect.objectContaining({ failure: "unreachable" }),
+         expect.objectContaining({
+            environmentName: ENV_NAME,
+            packageName: PKG,
+            versionId: "1.0.0",
+            failure: "unreachable",
+         }),
       ]);
    });
 
@@ -740,6 +752,21 @@ describe("a package published from a signed https .zip", () => {
             }),
          );
          expect(answer.status).toBe(400);
+         expect(echoWarnings()).toEqual([]);
+      });
+
+      it("says nothing of an echo it then fails to answer", async () => {
+         await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
+         manifestReadsTimeOut = true;
+         spied(env, "getPackage").mockRejectedValue(
+            new Error("the version is gone"),
+         );
+         logged.length = 0;
+         await versionController
+            .setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: `${SIGNED_ORIGIN}/plain-manifest.json`,
+            })
+            .catch(() => undefined);
          expect(echoWarnings()).toEqual([]);
       });
 

@@ -280,7 +280,7 @@ export const STAGING_DIR_NAME = ".staging";
 const MAX_LAST_BOUND_MANIFESTS = 256;
 /** The credentialed records' own bound: each is the only copy of a read the stored location can no longer repeat, so ordinary binds never evict one. */
 const MAX_CREDENTIALED_MANIFESTS = 1024;
-/** The bytes of every kept record together, whatever their count: a manifest may be 64 MiB, and the memory governor does not see these. */
+/** The bytes of every kept record together, whatever their count: an https manifest read is capped at 64 MiB, other schemes' are not, and the memory governor does not see these. */
 const MAX_KEPT_MANIFEST_BYTES = 256 * 1024 * 1024;
 /**
  * How many connection edits' changed names an environment keeps, so a load
@@ -9892,8 +9892,18 @@ export class Environment {
       }
       // The bytes bound: the ordinary records go first, the least recently bound first. A credentialed record goes only for another credentialed bind, and the one just bound only if it is ordinary.
       let bytes = 0;
-      for (const kept of this.lastBoundManifests.values()) {
-         bytes += kept.manifest.bytes ?? 0;
+      let olderOrdinary = 0;
+      for (const [other, kept] of this.lastBoundManifests) {
+         const size = kept.manifest.bytes ?? 0;
+         bytes += size;
+         if (other !== key && kept.manifest.credentialed !== true) {
+            olderOrdinary += size;
+         }
+      }
+      // An ordinary record that cannot fit beside the credentialed ones goes alone, not after every older ordinary one.
+      if (!credentialed && bytes - olderOrdinary > MAX_KEPT_MANIFEST_BYTES) {
+         this.lastBoundManifests.delete(key);
+         return;
       }
       for (const evictCredentialed of credentialed ? [false, true] : [false]) {
          for (const [oldest, kept] of this.lastBoundManifests) {

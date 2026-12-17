@@ -1139,7 +1139,7 @@ export class PackageController {
          target.getPackageMetadata().manifestLocation,
       );
       return update(applied).catch(async (error: unknown) => {
-         // An echo of the stored https manifest whose bare URL cannot be read (a signed link, after a restart): the refused bind changed nothing, so the other fields apply alone.
+         // An echo of the stored https manifest whose read fails, whatever the failure (a signed link's bare URL after a restart, a timeout): the refused bind changed nothing, so the other fields apply alone.
          if (!isUnreadableEcho(echoes, error)) throw error;
          const unchanged = await update(unechoed, undefined);
          logEchoAnswered(manifest.location as string, error, {

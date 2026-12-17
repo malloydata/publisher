@@ -347,7 +347,7 @@ There is no directory scan: a package on disk serves only once it is registered.
 Publisher keeps no signature. It records a signed link's location without its userinfo, query and
 fragment, and keeps the manifest a signed request read in memory only: a reload or an unload under
 memory pressure binds from that copy, and deleting the package or version drops it. A restart, an archive, an
-eviction (a credentialed copy has a bound of its own, 1,024, apart from the 256 ordinary last-bound ones, and every kept copy of an environment together is held to 256 MiB, each counted by its size as fetched, the ordinary ones going first, and only a credentialed bind evicts a credentialed copy, which the memory governor does not count) or a
+eviction (the kept copies are not counted by the memory governor: a credentialed copy has a bound of its own, 1,024, apart from the 256 ordinary last-bound ones, and every kept copy of an environment together is held to 256 MiB, each counted by its size as fetched, the ordinary ones going first, and only a credentialed bind evicts a credentialed copy) or a
 first signed bind that failed transiently leaves none, and a signed read that failed is never retried by reading
 the bare URL: the binding stays `bind_failed` until the host binds again.
 

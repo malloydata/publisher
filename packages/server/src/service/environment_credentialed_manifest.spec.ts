@@ -683,6 +683,48 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(kept()).toEqual(["huge@v1"]);
    });
 
+   it("drops an ordinary record that cannot fit alone, and keeps the older ordinary ones", async () => {
+      const MIB = 1024 * 1024;
+      const remember = (name: string, bytes: number, credentialed: boolean) =>
+         (
+            env as unknown as {
+               rememberBoundManifest(
+                  pkg: unknown,
+                  bound: { uri: string; manifest: FetchedManifest },
+               ): void;
+            }
+         ).rememberBoundManifest(
+            { getPackageName: () => name, getVersionId: () => "v1" },
+            {
+               uri: `https://h.test/${name}.json`,
+               manifest: {
+                  tableNameManifest: {},
+                  extractEntries: {},
+                  digest: name,
+                  bytes,
+                  ...(credentialed ? { credentialed: true } : {}),
+               },
+            },
+         );
+      remember("signed", 64 * MIB, true);
+      remember("plain-0", 64 * MIB, false);
+      remember("plain-1", 64 * MIB, false);
+      // Past the whole bound on its own: no older ordinary record is worth evicting for it.
+      remember("plain-huge", 300 * MIB, false);
+      expect([...internals().lastBoundManifests.keys()]).toEqual([
+         "signed@v1",
+         "plain-0@v1",
+         "plain-1@v1",
+      ]);
+      // Fits beside the credentialed record once the older ordinary ones go: they go, oldest first.
+      remember("plain-big", 100 * MIB, false);
+      expect([...internals().lastBoundManifests.keys()]).toEqual([
+         "signed@v1",
+         "plain-1@v1",
+         "plain-big@v1",
+      ]);
+   });
+
    it("drops what it kept when the package goes", async () => {
       await credentialedBind();
       await env.deletePackage("pkg");
