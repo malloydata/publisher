@@ -7958,6 +7958,21 @@ class ServedGuardTest(Base):
             self.assertEqual(self.R("measure", "--", "--share")[0], 0)
         self.assertEqual(shared, [(f"q-{wf}-1a", True)])
 
+    def test_a_run_the_caller_said_not_to_share_is_not_shared(self):
+        """R took `--no-share` off the words to tell the runner not to share, then shared the run itself by the
+        store's rule, so `R measure -- --no-share` shared a run that was a record. The caller's word now holds."""
+        import run_store
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        shared = []
+        with mock.patch.object(run_store, "after_run", lambda cfg, run, share: shared.append((run.name, share))):
+            self.assertEqual(self.R("measure", "--", "--no-share")[0], 0)
+        run = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1]
+        self.assertEqual(run.count("--no-share"), 1)
+        self.assertEqual(shared, [], "the caller said not to share it")
+
     def test_a_refused_run_r_could_not_move_aside_is_never_recorded(self):
         """A run the server moved under is set aside by moving its folder. When that move failed, the run stayed
         in runs/ with its step stopped, and the next R measure read it back and recorded it. The refusal is now

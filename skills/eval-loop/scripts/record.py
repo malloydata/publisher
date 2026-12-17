@@ -6078,10 +6078,11 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     through it: a run moved_during finds the server moved under is set aside and refused
     (set_aside_moved). Every measurement R runs goes through here: a candidate's check, its reruns, and
     the reruns a confirm check runs on its own. A run is shared to the set's [store] only after that check
-    passes, as `eval.py run` would have shared it (a record, or `--share` among the words): the runner is
-    told not to share it itself, because a run it shared before R refused it holds its label in the store.
-    The runner's exit code; the caller handles a run that wrote no run.json."""
-    share = "--share" in words
+    passes, as `eval.py run` would have shared it (a record, or `--share` among the words), and never when
+    the caller said `--no-share`: the runner is told not to share it itself, because a run it shared before
+    R refused it holds its label in the store. The runner's exit code; the caller handles a run that wrote
+    no run.json."""
+    share, hold = "--share" in words, "--no-share" in words
     words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
     rc, _ = call(words, a.env_file)
     if not (run / "run.json").is_file():
@@ -6089,7 +6090,7 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     moved = moved_during(a, st)
     if moved:
         set_aside_moved(a, st, run, seq, task, label, words_, moved, again)
-    if rc == 0:
+    if rc == 0 and not hold:
         share_run(a, run, share)
     return rc
 
