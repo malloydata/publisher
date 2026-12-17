@@ -8,6 +8,7 @@
  * integration spec; skipped without it.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { spawn } from "child_process";
 import { createHash } from "crypto";
@@ -226,10 +227,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
    async function recorded<T>(run: () => Promise<T>) {
       const original = DuckDBConnection.prototype.runSQL;
       const seen: string[] = [];
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: DuckDBConnection,
          ...args: Parameters<typeof original>
       ) {
@@ -1361,10 +1359,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       ) {
          const original = DuckDBConnection.prototype.runSQL;
          const seen: string[] = [];
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(async function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
@@ -4628,10 +4623,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                inlining,
             );
             const original = DuckDBConnection.prototype.runSQL;
-            const spy = spyOn(
-               DuckDBConnection.prototype,
-               "runSQL",
-            ).mockImplementation(function (
+            const spy = spyOnDuckDB("runSQL").mockImplementation(function (
                this: DuckDBConnection,
                ...args: Parameters<typeof original>
             ) {
@@ -5281,10 +5273,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
 
       it("answers an out-of-memory in the flush after the commit as a 500, not as a load that wrote nothing", async () => {
          const original = DuckDBConnection.prototype.runSQL;
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
@@ -5313,10 +5302,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const object = await parquet("SELECT 1 AS id, 'a' AS v");
          await merge("noop_flush", [object]);
          const original = DuckDBConnection.prototype.runSQL;
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
@@ -5341,10 +5327,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const object = await parquet("SELECT 1 AS id, 'a' AS v");
          await merge("noop_floor", [object]);
          const original = DuckDBConnection.prototype.runSQL;
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
@@ -5371,10 +5354,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const object = await parquet("SELECT 1 AS id, 'a' AS v");
          await merge("noop_oom_flush", [object]);
          const original = DuckDBConnection.prototype.runSQL;
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
@@ -5404,10 +5384,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
          const changed = await parquet("SELECT 1 AS id, 'changed' AS v");
          const original = DuckDBConnection.prototype.runSQL;
-         const spy = spyOn(
-            DuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
+         const spy = spyOnDuckDB("runSQL").mockImplementation(function (
             this: DuckDBConnection,
             ...args: Parameters<typeof original>
          ) {
