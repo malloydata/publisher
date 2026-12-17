@@ -1115,7 +1115,7 @@
     "src/service/versions/materialization_scope.spec.ts": 5,
     "src/service/versions/package_content_hash.spec.ts": 26,
     "src/service/versions/run_history_reads.spec.ts": 32,
-    "src/service/versions/semver.spec.ts": 5,
+    "src/semver.spec.ts": 5,
     "src/service/versions/version_bind_load_in_place.spec.ts": 2936,
     "src/service/versions/version_binding_record_precheck.spec.ts": 393,
     "src/service/versions/version_build_metadata_order.spec.ts": 724,

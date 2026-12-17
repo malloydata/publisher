@@ -224,7 +224,7 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";

@@ -17,7 +17,7 @@
 import type express from "express";
 import { API_PREFIX } from "./constants";
 import { logger } from "./logger";
-import { isSemver } from "./service/versions/semver";
+import { isSemver } from "./semver";
 import { LATEST_VERSION_ALIAS } from "./service/versions/version_service";
 
 /** What separates the package name from its version in a combined name. */
