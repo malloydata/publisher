@@ -361,17 +361,17 @@ class CheckTests(unittest.TestCase):
                 }
             ],
         }
-        with subprocess.Popen([sys.executable, str(SCRIPT), "sync"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as child:
-            child.stdin.write(json.dumps(run) + "\n")
-            child.stdin.flush()
-            events = []
-            for line in child.stdout:
-                events.append(json.loads(line))
-                if events[-1]["type"] == "finished":
-                    break
-            child.stdin.close()
+        child = subprocess.Popen([sys.executable, str(SCRIPT), "sync"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            stdout, _ = child.communicate(json.dumps(run) + "\n", timeout=120)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            self.fail("the child neither finished nor left within 120s")
+        events = [json.loads(line) for line in stdout.splitlines()]
         failed = [event for event in events if event["type"] == "stream_failed"]
         self.assertEqual([event["code"] for event in failed], ["type-mismatch"], events)
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, events)  # one stream's failure is not the run's
         return failed[0]["code"]
 
 

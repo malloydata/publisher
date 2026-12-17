@@ -185,7 +185,9 @@ class LiveRunTests(unittest.TestCase):
         self.assertEqual(self.count("orders"), 13)
 
         # 5. An expiry of every snapshot changes nothing the driver reads: the next run resumes where the table is, rather than from 2000.
-        self.send("DELETE", f"{self.admin}/catalogs/{self.catalog}/snapshots?olderThan=2100-01-01T00:00:00Z")
+        expired = self.send("DELETE", f"{self.admin}/catalogs/{self.catalog}/snapshots?olderThan=2100-01-01T00:00:00Z")
+        self.assertNotIn("code", expired, expired)
+        self.assertGreater(expired["snapshotsExpired"], 0, expired)  # the latest snapshot is kept, so the earlier loads' are what goes
         out = self.ok(None, "--type", "orders.total=number", SOURCES__SHOP__ORDER_COUNT="14")  # one column held to a type
         self.assertIn("range 0 2025-01-01T11:00:00Z", out)
         self.assertNotIn("2000-01-01", out.split("stream products")[0])  # the replace stream is whole by definition
