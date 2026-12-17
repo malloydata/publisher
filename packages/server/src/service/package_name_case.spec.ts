@@ -1,0 +1,219 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * SD-A6 (docs/design/server-domain.md §1.2): a package is identified by its
+ * folded name, and display keeps the case. A package's folder is named after
+ * it, and on macOS and Windows `Sales` and `sales` are one folder, so:
+ *
+ *  - a publish of a name that differs only in case from a package the
+ *    environment holds, or from a folder in it, is refused with 409
+ *    `PACKAGE_NAME_CASE_CONFLICT`, on every OS;
+ *  - a request naming a package in another case answers 404, naming the
+ *    registered spelling;
+ *  - a config or a store holding such a pair fails the boot, changing nothing.
+ */
+
+import fs from "fs";
+import path from "path";
+import { afterEach, describe, expect, it } from "bun:test";
+import { PackageNotFoundError, PackageVersionError } from "../errors";
+import {
+   bootDomainServer,
+   type DomainServer,
+} from "../test_helpers/domain_harness";
+import type { ResourceRepository } from "../storage/DatabaseInterface";
+import type { EnvironmentStore } from "./environment_store";
+
+let server: DomainServer | undefined;
+afterEach(async () => {
+   await server?.close();
+   server = undefined;
+});
+
+async function refusal(promise: Promise<unknown>): Promise<unknown> {
+   try {
+      await promise;
+   } catch (error) {
+      return error;
+   }
+   throw new Error("expected a refusal");
+}
+
+function repositoryOf(store: EnvironmentStore): ResourceRepository {
+   return (
+      store as unknown as {
+         storageManager: { getRepository(): ResourceRepository };
+      }
+   ).storageManager.getRepository();
+}
+
+describe("a publish whose name differs only in case", () => {
+   it("is refused beside a versioned package, and leaves it serving", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      await server.settle();
+      const error = await refusal(
+         server.packages.addPackage("org", {
+            name: "Sales",
+            location: server.source("Sales", "2.0.0"),
+         }),
+      );
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NAME_CASE_CONFLICT",
+      );
+      expect((error as PackageVersionError).status).toBe(409);
+      expect((error as Error).message).toContain("sales");
+
+      const versions = await server.versionService("org");
+      expect(await versions.isVersioned("Sales")).toBe(false);
+      expect(
+         (await server.versions.listVersions("org", "sales")).map((v) => v.id),
+      ).toEqual(["1.0.0"]);
+   });
+
+   it("is refused beside an unregistered folder of another spelling", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      fs.mkdirSync(path.join(org.getEnvironmentPath(), "Orders"));
+      const error = await refusal(
+         server.packages.addPackage("org", {
+            name: "orders",
+            location: server.source("orders", "1.0.0"),
+         }),
+      );
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NAME_CASE_CONFLICT",
+      );
+      expect((error as Error).message).toContain("Orders");
+   });
+
+   it("is refused under the package lock, where two first publishes meet", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      await server.packages.addPackage("org", {
+         name: "sales",
+         location: server.source("sales", "1.0.0"),
+      });
+      // Past the request's early check, as a publish that passed it before
+      // the other committed would be.
+      const versions = await server.versionService("org");
+      const error = await refusal(
+         versions.publish(
+            "Sales",
+            async (staging) => {
+               fs.cpSync(server!.source("Sales", "1.0.0"), staging, {
+                  recursive: true,
+               });
+            },
+            { sourceLocation: "test", promotion: "on-publish" },
+         ),
+      );
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NAME_CASE_CONFLICT",
+      );
+      expect(org.packageNode("sales")?.life).toBe("live");
+   });
+
+   it("is refused in an environment body's package list", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const error = await refusal(
+         server.store.addEnvironment({
+            name: "other",
+            packages: [
+               { name: "Sales", location: server.source("x", "1.0.0") },
+               { name: "sales", location: server.source("y", "1.0.0") },
+            ],
+            connections: [],
+         } as Parameters<EnvironmentStore["addEnvironment"]>[0]),
+      );
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NAME_CASE_CONFLICT",
+      );
+   });
+});
+
+describe("a request naming a package in another case", () => {
+   it("answers 404 naming the registered spelling, and touches nothing", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      await server.settle();
+      const org = await server.environment("org");
+      const node = org.packageNode("sales")!;
+
+      for (const attempt of [
+         () => server!.packages.getPackage("org", "SALES", false),
+         () => server!.versions.listVersions("org", "SALES"),
+         () => server!.versions.getVersion("org", "SALES", "1.0.0"),
+         () => server!.packages.deletePackage("org", "SALES"),
+         () => org.unloadPackage("SALES"),
+      ]) {
+         const error = await refusal(attempt());
+         expect(error).toBeInstanceOf(PackageNotFoundError);
+         expect((error as Error).message).toContain("named sales");
+      }
+      expect(org.packageNode("SALES")).toBeUndefined();
+      expect(org.packageNode("sales")).toBe(node);
+      expect(node.life).toBe("live");
+      expect(
+         (await server.packages.getPackage("org", "sales", false)).name,
+      ).toBe("sales");
+   });
+
+   it("finds a mixed-case package only as spelled, under its own name", async () => {
+      server = await bootDomainServer([{ name: "dev", packages: ["Sales"] }], {
+         PUBLISHER_WATCH: "dev",
+      });
+      const dev = await server.environment("dev");
+      await server.packages.reloadPackage("dev", "Sales");
+      await server.settle();
+      expect((await dev.getPackage("Sales" as never)).getPackageName()).toBe(
+         "Sales",
+      );
+      expect(await refusal(dev.getPackage("sales" as never))).toBeInstanceOf(
+         PackageNotFoundError,
+      );
+      // Reported under its own spelling, never the folded key.
+      expect(
+         (await dev.registeredManifests()).map((m) => m.packageName),
+      ).not.toContain("sales");
+      expect(dev.peekPackage("sales")).toBeUndefined();
+      expect(dev.peekPackage("Sales")?.getPackageName()).toBe("Sales");
+   });
+});
+
+describe("a boot holding two packages whose names differ only in case", () => {
+   it("fails from the config, naming both spellings", async () => {
+      server = await bootDomainServer([
+         { name: "org", packages: ["Sales", "sales"] },
+      ]);
+      const initError = server.store.getInitError();
+      expect(initError).toContain("Sales and sales");
+      expect(initError).toContain("Remove or rename one");
+      expect(server.store.getLoadedEnvironments()).toEqual([]);
+   });
+
+   it("fails from the store, and leaves the rows and folders as they were", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      await server.settle();
+      const repository = repositoryOf(server.store);
+      const [row] = await repository.listEnvironments();
+      // A pair a release before 0.27.0 could keep on a case-sensitive disk.
+      await repository.createPackage({
+         environmentId: row.id,
+         name: "Sales",
+         description: undefined,
+         manifestPath: "",
+      } as Parameters<ResourceRepository["createPackage"]>[0]);
+      const folder = (await server.environment("org")).getEnvironmentPath();
+      const before = fs.readdirSync(folder).sort();
+
+      await server.restart();
+      expect(server.store.getInitError()).toContain("Sales and sales");
+      expect(server.store.getInitError()).toContain("publisher.db");
+      const names = (await repositoryOf(server.store).listPackages(row.id)).map(
+         (p) => p.name,
+      );
+      expect(names.sort()).toEqual(["Sales", "sales"]);
+      expect(fs.readdirSync(folder).sort()).toEqual(before);
+   });
+});

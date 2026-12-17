@@ -54,6 +54,7 @@ import {
    PublisherConfigError,
    withFilesystemPath,
    PackageLoadTimeoutError,
+   PackageVersionError,
 } from "../errors";
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { errorCodeOf } from "../error_code";
@@ -63,6 +64,7 @@ import {
    assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
+   caseVariantPairOf,
    lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
@@ -1528,6 +1530,12 @@ export class EnvironmentStore
             );
          this.configTakesBuiltinName = environmentManifest.environments.some(
             (e) => takesBuiltinName(e.name),
+         );
+         // Before anything is restored or written: a pair of packages whose
+         // names differ only in case fails the boot (SD-A6).
+         await refuseCaseVariantPackages(
+            environmentManifest,
+            reInit ? null : this.storageManager.getRepository(),
          );
 
          await this.cleanupAndCreatePublisherPath();
@@ -3060,6 +3068,7 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
+      refuseCaseVariantPackageList(environment.packages || []);
       const existingEnvironment = this.environments.get(
          environmentKeyOf(environmentName),
       );
@@ -3236,6 +3245,7 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
+      refuseCaseVariantPackageList(environment.packages || []);
       // Under the environment's mutex, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
@@ -3851,4 +3861,54 @@ function versionContractStoreOf(
       repository.deleteVersionContract
       ? (repository as VersionContractStore)
       : undefined;
+}
+
+/**
+ * Refuse a boot whose config or store holds, in one environment, two packages
+ * whose names differ only in letter case (SD-A6). A package is keyed by its
+ * folded name, and on a case-insensitive file system the two share one
+ * folder, so neither can be served safely. Nothing is changed: the operator
+ * removes or renames one and starts again. `repository` is null on a boot
+ * that re-initializes the store, whose rows it is about to discard.
+ */
+async function refuseCaseVariantPackages(
+   config: ProcessedPublisherConfig,
+   repository: ResourceRepository | null,
+): Promise<void> {
+   const refuse = (where: string, environment: string, pair: string[]) => {
+      throw new Error(
+         `Environment ${environment} ${where} two packages whose names differ only in letter case, ` +
+            `${pair[0]} and ${pair[1]}. A package is identified by its name in any case, and on a ` +
+            `case-insensitive file system the two would share one folder. Remove or rename one ` +
+            `of them, then start the server again.`,
+      );
+   };
+   for (const environment of config.environments) {
+      const pair = caseVariantPairOf(environment.packages.map((p) => p.name));
+      if (pair)
+         refuse("in publisher.config.json declares", environment.name, pair);
+   }
+   if (!repository) return;
+   for (const row of await repository.listEnvironments()) {
+      const packages = await repository.listPackages(row.id);
+      const pair = caseVariantPairOf(packages.map((p) => p.name));
+      if (pair) refuse("in publisher.db holds", row.name, pair);
+   }
+}
+
+/**
+ * Refuse a request's package list naming two packages whose names differ only
+ * in letter case (SD-A6): 409 `PACKAGE_NAME_CASE_CONFLICT`, as a publish of
+ * either beside the other is.
+ */
+function refuseCaseVariantPackageList(packages: { name?: string }[]): void {
+   const pair = caseVariantPairOf(
+      packages.flatMap((p) => (p.name === undefined ? [] : [p.name])),
+   );
+   if (pair) {
+      throw new PackageVersionError(
+         "PACKAGE_NAME_CASE_CONFLICT",
+         `Packages ${pair[0]} and ${pair[1]} differ only in letter case, and the two would share a folder on a case-insensitive file system. Keep one of them, or rename one so the names differ in more than case.`,
+      );
+   }
 }

@@ -302,6 +302,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
+| `PACKAGE_NAME_CASE_CONFLICT`      | 409                | A publish whose package name differs only in letter case from a package the environment holds (its folder included): the two would share a folder on a case-insensitive file system. Publish under the existing spelling, or choose another name. |
 | `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |
 | `VERSION_IS_LATEST`               | 409                | The version is `latest`, so it cannot be archived, or deleted while other versions remain. |
 | `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |

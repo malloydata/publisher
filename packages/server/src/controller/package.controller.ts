@@ -865,6 +865,10 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
+      // A name that differs only in case from a package the environment
+      // holds is refused before anything is downloaded (SD-A6). A first
+      // versioned publish checks again under the package's lock.
+      await environment.assertNoPackageCaseConflict(packageName);
       const versions = environment.getVersionService();
       // Published versions are immutable, so a package that has them is not
       // replaced by registering a directory under its name.

@@ -121,6 +121,7 @@ import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
    assertSafeRelativeModelPath,
+   caseVariantOf,
    lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
@@ -1456,13 +1457,13 @@ export class Environment {
                if (
                   !underLock &&
                   version.requested() === undefined &&
-                  !this.packages.has(packageKeyOf(name)) &&
+                  !this.hasResident(name) &&
                   this.configuredPublishRetries.has(name)
                ) {
                   await this.retryConfiguredPublish(name);
                }
                if (
-                  this.packages.has(packageKeyOf(name)) &&
+                  this.hasResident(name) &&
                   (underLock || version.requested() === undefined)
                ) {
                   return undefined;
@@ -1833,10 +1834,7 @@ export class Environment {
 
    /** Whether `_package` is the copy this environment serves (unversioned or a cached version). */
    private isLoadedCopy(_package: Package): boolean {
-      if (
-         this.packages.get(packageKeyOf(_package.getPackageName())) === _package
-      )
-         return true;
+      if (this.resident(_package.getPackageName()) === _package) return true;
       return (this.versionService?.cache.entries() ?? []).some(
          ([, , version]) => version === _package,
       );
@@ -2126,7 +2124,7 @@ export class Environment {
     * of its versions. Never loads anything.
     */
    public hasLoadedPackage(name: string): boolean {
-      if (this.packages.has(packageKeyOf(name))) return true;
+      if (this.hasResident(name)) return true;
       return (
          (this.versionService?.cache.loadedVersionsOf(name).length ?? 0) > 0
       );
@@ -2215,7 +2213,7 @@ export class Environment {
          return undefined;
       }
       try {
-         const resident = this.packages.get(packageKeyOf(packageName));
+         const resident = this.resident(packageName);
          // A package whose load failed is reported by its error
          // (getFailedPackages, /status `loadErrors`), never listed beside
          // it: a read that does not load leaves it out, as the load it
@@ -2370,8 +2368,7 @@ export class Environment {
          : [];
       const serving = versionId
          ? servingVersions.includes(versionId)
-         : this.packages.has(packageKeyOf(packageName)) ||
-           servingVersions.length > 0;
+         : this.hasResident(packageName) || servingVersions.length > 0;
       return {
          serving,
          loading: loadingSince !== undefined,
@@ -2427,7 +2424,7 @@ export class Environment {
       if (
          versions &&
          (versionId.requested() !== undefined ||
-            (!this.packages.has(packageKeyOf(packageName)) &&
+            (!this.hasResident(packageName) &&
                (await versions.isVersioned(packageName))))
       ) {
          let named = versionId.requested();
@@ -2458,7 +2455,7 @@ export class Environment {
             ...servingVerdicts(loaded),
          };
       }
-      const resident = this.packages.get(packageKeyOf(packageName));
+      const resident = this.resident(packageName);
       if (
          resident === undefined &&
          !this.lifecycle.isRegistered(packageName) &&
@@ -2510,7 +2507,7 @@ export class Environment {
             const changed = this.connectionsChangedSince(generation);
             const loaded = [
                ...(result instanceof Package ? [result] : []),
-               ...[this.packages.get(packageKeyOf(packageName))],
+               ...[this.resident(packageName)],
                ...(this.versionService?.cache.entries() ?? [])
                   .filter(([name]) => name === packageName)
                   .map(([, , version]) => version),
@@ -2572,7 +2569,7 @@ export class Environment {
    /** Every copy of the package in memory: its single slot and its versions. */
    private residentCopiesOf(packageName: string): Package[] {
       const copies: Package[] = [];
-      const resident = this.packages.get(packageKeyOf(packageName));
+      const resident = this.resident(packageName);
       if (resident !== undefined) copies.push(resident);
       for (const [name, , version] of this.versionService?.cache.entries() ??
          []) {
@@ -2604,7 +2601,7 @@ export class Environment {
               : undefined;
       this.statusSnapshot.settle(
          touched !== undefined
-            ? [touched, this.packages.get(packageKeyOf(packageName))]
+            ? [touched, this.resident(packageName)]
             : this.residentCopiesOf(packageName),
       );
    }
@@ -2800,7 +2797,7 @@ export class Environment {
          // caller's own check and the write.
          await this.assertNotVersionedLocked(
             packageName,
-            this.packages.get(packageKeyOf(packageName)),
+            this.resident(packageName),
          );
          const target = safeJoinUnderRoot(
             this.environmentPath,
@@ -2812,7 +2809,7 @@ export class Environment {
             target,
          );
          const previous = await this._readModelFileLocked(target);
-         check(previous, this.packages.get(packageKeyOf(packageName)));
+         check(previous, this.resident(packageName));
          const createdDirs = await this._createModelFileDirsLocked(missing);
          try {
             await this._writeModelFileLocked(target, source);
@@ -3846,7 +3843,7 @@ export class Environment {
     * without bringing back a package that was unloaded or deleted.
     */
    public peekPackage(name: string): Package | undefined {
-      const unversioned = this.packages.get(packageKeyOf(name));
+      const unversioned = this.resident(name);
       if (unversioned !== undefined) return unversioned;
       // A versioned package by name means its loaded `latest`.
       return this.versionService?.peekLatestLoaded(name);
@@ -4021,7 +4018,7 @@ export class Environment {
       for (const { packageName, versionId } of publishing) {
          // An unversioned copy still serving keeps its package entry until
          // the first version commits.
-         if (this.packages.has(packageKeyOf(packageName))) continue;
+         if (this.hasResident(packageName)) continue;
          const list = entries.get(packageName) ?? [];
          if (list.some((entry) => entry.versionId === versionId)) continue;
          list.push({
@@ -4237,7 +4234,7 @@ export class Environment {
       const entries: ApiPackage[] = [];
       for (const packageName of names) {
          if (this.lifecycle.phaseOf(packageName) === "unloading") continue;
-         const resident = this.packages.get(packageKeyOf(packageName));
+         const resident = this.resident(packageName);
          if (resident === undefined) {
             // A versioned package is listed by its versions; a load in flight
             // only on request; anything else (configured and not loaded, an
@@ -4318,7 +4315,7 @@ export class Environment {
             loaded,
          ] of versions.cache.entries()) {
             if (unread !== undefined && !unread.has(packageName)) continue;
-            if (this.packages.has(packageKeyOf(packageName))) continue;
+            if (this.hasResident(packageName)) continue;
             const list = entries.get(packageName) ?? [];
             if (list.some((entry) => entry.versionId === versionId)) continue;
             const base = inline
@@ -4343,7 +4340,7 @@ export class Environment {
             packageName,
             versionId,
          } of versions.publishingVersions()) {
-            if (this.packages.has(packageKeyOf(packageName))) continue;
+            if (this.hasResident(packageName)) continue;
             const list = entries.get(packageName) ?? [];
             if (list.some((entry) => entry.versionId === versionId)) continue;
             list.push({
@@ -4527,10 +4524,12 @@ export class Environment {
             },
             isWatchMounted: (packageName) =>
                this.isWatchMountedPackage(packageName),
+            assertNoPackageCaseConflict: (packageName) =>
+               this.assertNoPackageCaseConflict(packageName),
             retireUnversioned: (packageName) => {
-               const unversioned = this.packages.get(packageKeyOf(packageName));
+               const unversioned = this.resident(packageName);
                if (!unversioned) return;
-               this.packages.delete(packageKeyOf(packageName));
+               this.dropResident(packageName);
                this.retireConnectionGeneration(`package ${packageName}`, () =>
                   unversioned.releaseConnections(),
                );
@@ -5135,7 +5134,7 @@ export class Environment {
    private reconcileIncompleteUpstream(pkg: Package): void {
       const versionId = pkg.getVersionId();
       if (versionId === undefined) {
-         if (this.packages.get(packageKeyOf(pkg.getPackageName())) === pkg) {
+         if (this.resident(pkg.getPackageName()) === pkg) {
             this.scheduleIncompleteUpstreamRefresh(pkg);
          }
          return;
@@ -7288,13 +7287,15 @@ export class Environment {
             loaded: this.peekVersion(v.packageName, v.versionId) !== undefined,
          });
       }
+      // A key of `packages` is folded (packageKeyOf); the copy keeps the
+      // name as spelled.
       const names = new Set([
          ...this.lifecycle.registeredNames(),
-         ...this.packages.keys(),
+         ...[...this.packages.values()].map((p) => p.getPackageName()),
       ]);
       for (const packageName of names) {
          if (versioned.has(packageName)) continue;
-         const resident = this.packages.get(packageKeyOf(packageName));
+         const resident = this.resident(packageName);
          const locations = new Set<string>();
          const bound = resident?.getManifestLocation();
          if (bound) locations.add(bound);
@@ -7567,6 +7568,10 @@ export class Environment {
    ): Promise<Package> {
       // The sink-side check (path_safety.ts); the brand says it already ran.
       assertSafePackageName(packageName);
+      // A name in another case than the package's own is not found (SD-A6):
+      // on a case-insensitive file system its folder would load as a
+      // second copy of that package.
+      await this.assertPackageSpelling(packageName);
       // A published version is immutable, so it has nothing to reload: a
       // versioned package answers with the named version (or `latest`) as it
       // is, resolved from its registry records, never the disk. An unversioned
@@ -7574,10 +7579,7 @@ export class Environment {
       // a version (`latest` names none), which it does not have (404).
       if (this.versionService) {
          const requested = options.versionId?.requested();
-         if (
-            requested !== undefined ||
-            !this.packages.has(packageKeyOf(packageName))
-         ) {
+         if (requested !== undefined || !this.hasResident(packageName)) {
             const versioned = await this.versionService.getLoaded(
                packageName,
                requested,
@@ -7589,7 +7591,7 @@ export class Environment {
             // not exist answers 404 without publishing anything.
             if (
                requested === undefined &&
-               !this.packages.has(packageKeyOf(packageName)) &&
+               !this.hasResident(packageName) &&
                this.configuredPublishRetries.has(packageName)
             ) {
                await this.retryConfiguredPublish(packageName);
@@ -7610,7 +7612,7 @@ export class Environment {
       // The one exception is a skill file read (`Package.getSkillSetFile`): it
       // takes no lock, but captures the load's identity before its await and
       // checks the file's sha after it, so a race answers `changed`, not stale bytes.
-      const _package = this.packages.get(packageKeyOf(packageName));
+      const _package = this.resident(packageName);
       if (_package !== undefined && !reload) {
          if (!this.unversionedReadsHeld.has(packageName)) return _package;
          // The package's first versioned publish has moved this copy's files
@@ -7632,10 +7634,7 @@ export class Environment {
             // Re-checked under the lock: a first versioned publish
             // may have committed while this waited, and its folder now holds
             // versions, not a package.
-            if (
-               this.versionService &&
-               !this.packages.has(packageKeyOf(packageName))
-            ) {
+            if (this.versionService && !this.hasResident(packageName)) {
                const versioned = await this.versionService.getLoaded(
                   packageName,
                   options.versionId?.requested(),
@@ -7657,7 +7656,7 @@ export class Environment {
       reload: boolean = false,
       refreshSchemas: boolean = false,
    ): Promise<Package> {
-      const existingPackage = this.packages.get(packageKeyOf(packageName));
+      const existingPackage = this.resident(packageName);
       if (existingPackage !== undefined && !reload) {
          return existingPackage;
       }
@@ -7775,7 +7774,7 @@ export class Environment {
                   },
                });
             } else {
-               this.packages.delete(packageKeyOf(packageName));
+               this.dropResident(packageName);
                this.transition(packageName, { type: "unregister" });
                this.noteFirstLoadFailure(packageName, error);
             }
@@ -7988,7 +7987,7 @@ export class Environment {
       validate: ((pkg: Package) => string | undefined) | undefined,
    ): Promise<Package | undefined> {
       const packagePath = safeJoinUnderRoot(this.environmentPath, packageName);
-      const existingPackage = this.packages.get(packageKeyOf(packageName));
+      const existingPackage = this.resident(packageName);
       if (existingPackage !== undefined) {
          // Already served: the checks answer the request, and the served
          // copy stays.
@@ -8030,7 +8029,7 @@ export class Environment {
             this.transition(packageName, { type: "unregister" });
             throw error;
          }
-         return this.packages.get(packageKeyOf(packageName));
+         return this.resident(packageName);
       });
    }
 
@@ -8079,7 +8078,7 @@ export class Environment {
       // copies until the swap), so gate it before the download.
       this.assertCanAdmitNewPackage(
          packageName,
-         this.packages.has(packageKeyOf(packageName))
+         this.hasResident(packageName)
             ? "reinstall a package"
             : "install a package",
          options.allowAdmission === true,
@@ -8384,11 +8383,11 @@ export class Environment {
       try {
          await this.assertNotVersionedLocked(
             packageName,
-            this.packages.get(packageKeyOf(packageName)),
+            this.resident(packageName),
          );
          if (
             options.reload &&
-            (!this.packages.has(packageKeyOf(packageName)) ||
+            (!this.hasResident(packageName) ||
                (options.deletionsWhenRead !== undefined &&
                   this.packageDeletionCount(packageName) !==
                      options.deletionsWhenRead))
@@ -8405,7 +8404,7 @@ export class Environment {
       // here: a package installed from another location since then serves
       // the newer tree, which the reload's fetch of the old one must not
       // replace, nor its recorded location be written back over.
-      const served = this.packages.get(packageKeyOf(packageName));
+      const served = this.resident(packageName);
       const servedLocation = served?.getPackageMetadata().location;
       if (
          options.reload &&
@@ -8433,7 +8432,7 @@ export class Environment {
       );
       let retiredPath: string | undefined;
 
-      const oldPackage = this.packages.get(packageKeyOf(packageName));
+      const oldPackage = this.resident(packageName);
       const oldExistsOnDisk = await fs.promises
          .access(canonicalPath)
          .then(() => true)
@@ -8768,7 +8767,7 @@ export class Environment {
                oldPackage.releaseConnections(),
             );
          }
-         this.packages.delete(packageKeyOf(packageName));
+         this.dropResident(packageName);
       }
       logger.debug("install.phase2.rollback", {
          environmentName: this.environmentName,
@@ -8843,7 +8842,7 @@ export class Environment {
       }
       return this.trackPackageLoad(packageName, () =>
          this.withPackageLock(packageName, async () => {
-            const pkg = this.packages.get(packageKeyOf(packageName));
+            const pkg = this.resident(packageName);
             if (!pkg) {
                throw new PackageNotFoundError(
                   `Package ${packageName} is not loaded`,
@@ -9004,7 +9003,7 @@ export class Environment {
       }
       return this.trackPackageLoad(packageName, () =>
          this.withPackageLock(packageName, () =>
-            loadAndCommit(this.packages.get(packageKeyOf(packageName))),
+            loadAndCommit(this.resident(packageName)),
          ),
       );
    }
@@ -9073,7 +9072,7 @@ export class Environment {
       // A recompile, so reported as loading while it runs (see trackPackageLoad).
       return this.trackPackageLoad(packageName, () =>
          this.withPackageLock(packageName, async () => {
-            const pkg = this.packages.get(packageKeyOf(packageName));
+            const pkg = this.resident(packageName);
             if (!pkg) {
                logger.warn(
                   "Cannot rebind serve bindings from the store: package not loaded",
@@ -9818,7 +9817,7 @@ export class Environment {
       assertSafePackageName(packageName);
       assertSafeRelativeModelPath(modelPath);
       return this.withPackageLock(packageName, async () => {
-         const pkg = this.packages.get(packageKeyOf(packageName));
+         const pkg = this.resident(packageName);
          if (!pkg) {
             throw new PackageNotFoundError(
                `Package ${packageName} is not loaded`,
@@ -10045,6 +10044,7 @@ export class Environment {
       body: ApiPackage,
       options: Parameters<Environment["updatePackageInMemory"]>[2] = {},
    ) {
+      await this.assertPackageSpelling(packageName);
       const updated = await this.updatePackageInMemory(
          packageName,
          body,
@@ -10082,10 +10082,7 @@ export class Environment {
             });
          } finally {
             // The PATCH changed the resident copy in place: /status reads it.
-            this.settleStatusSnapshot(
-               packageName,
-               this.packages.get(packageKeyOf(packageName)),
-            );
+            this.settleStatusSnapshot(packageName, this.resident(packageName));
          }
       });
    }
@@ -10143,7 +10140,7 @@ export class Environment {
          manifestBound?: boolean;
       },
    ) {
-      const _package = this.packages.get(packageKeyOf(packageName));
+      const _package = this.resident(packageName);
       if (!_package) {
          throw new PackageNotFoundError(`Package ${packageName} not found`);
       }
@@ -10448,9 +10445,14 @@ export class Environment {
       >;
    }[] {
       const copies: [string, string | undefined, Package][] = [
-         ...[...this.packages.entries()].map(
-            ([name, pkg]) =>
-               [name, undefined, pkg] as [string, undefined, Package],
+         // The copy's own name: a key of `packages` is folded (packageKeyOf).
+         ...[...this.packages.values()].map(
+            (pkg) =>
+               [pkg.getPackageName(), undefined, pkg] as [
+                  string,
+                  undefined,
+                  Package,
+               ],
          ),
          ...(this.versionService
             ? [...this.versionService.cache.entries()].map(
@@ -10591,7 +10593,7 @@ export class Environment {
       requestedVersion?: string,
    ): Promise<void> {
       if (requestedVersion !== undefined) return;
-      if (this.packages.has(packageKeyOf(packageName))) return;
+      if (this.hasResident(packageName)) return;
       if (!this.configuredPublishRetries.has(packageName)) return;
       if (this.versionService) {
          const loaded = await this.versionService.getLoaded(packageName);
@@ -10790,7 +10792,7 @@ export class Environment {
             (versionId !== undefined
                ? this.versionService?.cache.peek(packageName, versionId) !==
                  undefined
-               : this.packages.has(packageKeyOf(packageName)));
+               : this.hasResident(packageName));
          if (
             work !== "load" &&
             !serving &&
@@ -10873,7 +10875,9 @@ export class Environment {
     */
    public getStaleCompileErrors(): ReadonlyMap<string, StaleCompileError> {
       const stale = new Map(this.lifecycle.staleRecords());
-      for (const [packageName, pkg] of this.packages) {
+      for (const pkg of this.packages.values()) {
+         // The copy's name: a key of `packages` is folded (packageKeyOf).
+         const packageName = pkg.getPackageName();
          const kept = pkg.getKeptModelStaleness();
          if (kept && !stale.has(packageName)) stale.set(packageName, kept);
       }
@@ -10935,9 +10939,103 @@ export class Environment {
       }
    }
 
-   /** The package's node while it is registered (§1.1); never loads anything. */
+   /**
+    * The package's node while it is registered (§1.1), under exactly this
+    * spelling (SD-A6); never loads anything.
+    */
    public packageNode(packageName: string): PackageNode | undefined {
-      return this.packageNodes.get(packageName);
+      const node = this.packageNodes.get(packageName);
+      return node?.name === packageName ? node : undefined;
+   }
+
+   /**
+    * The unversioned copy served under exactly `name`. `packages` is keyed
+    * by the folded name (packageKeyOf, SD-A6), so a read checks the
+    * spelling: a name that differs only in case is another package, and
+    * never reads this one's copy.
+    */
+   private resident(name: string): Package | undefined {
+      const pkg = this.packages.get(packageKeyOf(name));
+      return pkg !== undefined && pkg.getPackageName() === name
+         ? pkg
+         : undefined;
+   }
+
+   private hasResident(name: string): boolean {
+      return this.resident(name) !== undefined;
+   }
+
+   /** Stop serving the unversioned copy under exactly `name`, if any. */
+   private dropResident(name: string): void {
+      if (this.hasResident(name)) this.packages.delete(packageKeyOf(name));
+   }
+
+   /**
+    * The spelling of a package this environment holds whose name differs
+    * from `name` only in letter case (SD-A6): its registered node, its
+    * served copy, or its folder, which an unloaded package, versioned or
+    * not, still has. Undefined when there is none. `strict`, for a
+    * publish: a folder of another spelling counts even when one spelled
+    * `name` exists beside it, as it can on a case-sensitive file system.
+    */
+   private async packageCaseVariant(
+      name: string,
+      strict: boolean,
+   ): Promise<string | undefined> {
+      const node = this.packageNodes.get(name);
+      if (node !== undefined && node.name !== name) return node.name;
+      const served = this.packages.get(packageKeyOf(name));
+      if (served !== undefined && served.getPackageName() !== name) {
+         return served.getPackageName();
+      }
+      if (!strict && node !== undefined) return undefined;
+      let entries: string[];
+      try {
+         entries = await fs.promises.readdir(this.environmentPath);
+      } catch {
+         return undefined;
+      }
+      if (!strict && entries.includes(name)) return undefined;
+      return caseVariantOf(name, entries);
+   }
+
+   /**
+    * Refuse a request that names a package in another letter case than the
+    * one it was registered under (SD-A6): 404, naming the registered
+    * spelling. A package is identified by its folded name, but requests
+    * match it only as spelled.
+    */
+   public async assertPackageSpelling(name: string): Promise<void> {
+      if (
+         this.hasResident(name) ||
+         this.packageNodes.get(name)?.name === name
+      ) {
+         return;
+      }
+      const registered = await this.packageCaseVariant(name, false);
+      if (registered !== undefined) {
+         throw new PackageNotFoundError(
+            `Package ${name} not found in environment ${this.environmentName}; ` +
+               `it has a package named ${registered}. Package names match only as spelled, letter case included.`,
+         );
+      }
+   }
+
+   /**
+    * Refuse a publish of `name` beside a package whose name differs only
+    * in letter case (SD-A6): 409 `PACKAGE_NAME_CASE_CONFLICT`. On a
+    * case-insensitive file system the two would share one folder, so a
+    * folder of another spelling refuses it on every OS.
+    */
+   public async assertNoPackageCaseConflict(name: string): Promise<void> {
+      const registered = await this.packageCaseVariant(name, true);
+      if (registered !== undefined) {
+         throw new PackageVersionError(
+            "PACKAGE_NAME_CASE_CONFLICT",
+            `Package name ${name} differs only in letter case from the package ${registered} in environment ${this.environmentName}, ` +
+               `and the two would share a folder on a case-insensitive file system. Publish it as ${registered}, or choose a name that differs in more than case.`,
+         );
+      }
    }
 
    /**
@@ -10973,6 +11071,9 @@ export class Environment {
       packageName: string,
       options: DeletePackageOptions = {},
    ): Promise<void> {
+      // Before anything is marked: on a case-insensitive file system the
+      // folder of the package registered in another case is this name's too.
+      await this.assertPackageSpelling(packageName);
       this.packagesBeingDeleted.set(
          packageName,
          (this.packagesBeingDeleted.get(packageName) ?? 0) + 1,
@@ -11035,7 +11136,7 @@ export class Environment {
             // Nor may a restore an earlier boot could not finish bring it back.
             await this.discardPendingRestores(packageName);
 
-            const _package = this.packages.get(packageKeyOf(packageName));
+            const _package = this.resident(packageName);
             if (!_package) {
                // A versioned package: every version goes, loaded or loading, with
                // the folder that holds them all. Only one: the folder of a
@@ -11124,7 +11225,7 @@ export class Environment {
 
             const retiredPath = await this.retirePackageDirectory(packageName);
 
-            this.packages.delete(packageKeyOf(packageName));
+            this.dropResident(packageName);
             this.packageDeletions.set(
                packageName,
                this.packageDeletionCount(packageName) + 1,
@@ -11241,9 +11342,10 @@ export class Environment {
     */
    public async unloadPackage(packageName: string): Promise<void> {
       assertSafePackageName(packageName);
+      await this.assertPackageSpelling(packageName);
       await this.abortPackageRuns(packageName, true);
       return this.withPackageLock(packageName, async () => {
-         const _package = this.packages.get(packageKeyOf(packageName));
+         const _package = this.resident(packageName);
          if (!_package) {
             return;
          }
@@ -11254,7 +11356,7 @@ export class Environment {
          );
          // Eviction and clearing a recorded failure belong together.
          this.clearPackageLoadFailure(packageName);
-         this.packages.delete(packageKeyOf(packageName));
+         this.dropResident(packageName);
          this.transition(packageName, { type: "unregister" });
       });
    }
