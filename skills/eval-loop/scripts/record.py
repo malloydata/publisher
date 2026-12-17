@@ -6125,14 +6125,17 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     marks = st.setdefault("run_marks", {})
     first = marks.get(run.name)
     first = first if first and not first.get("checked") and run_part_done(run) else None
+    from boxes import pin_rules
     now, line = st.get("index_load"), (st.get("index") or {}).get("line")
-    if first and same_content_served_by_r(st, first, now, line):
-        # Between turns the only change is a load R's own serve made, of the content the run began on (a
-        # confirm check serves the kept edits back between its reruns, then the base again): it has not moved.
-        first = {**first, "load": now}
+    ident = pin_rules.index_identity((st.get("index") or {}).get("counts") or {})
+    if first and same_content_served_by_r(st, first, now, ident):
+        # Between turns the only change is a load R's own serve made, of the content and index the run began
+        # on (a confirm check serves the kept edits back between its reruns, then the base again): it has not
+        # moved. This turn is checked against the load and full index line it begins on.
+        first = {**first, "load": now, "line": line}
     marks[run.name] = {
-        "load": now, "line": line,
-        **({"load": first.get("load"), "line": first.get("line")} if first else {}),
+        "load": now, "line": line, "ident": ident,
+        **({"load": first.get("load"), "line": first.get("line"), "ident": first.get("ident")} if first else {}),
         "seq": seq, "task": task, "label": words_, "share": None if hold else share}
     st.save()
     rc, _ = call(words, a.env_file)
@@ -6152,15 +6155,16 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     return rc
 
 
-def same_content_served_by_r(st: State, first: dict, now: dict | None, line: str | None) -> bool:
+def same_content_served_by_r(st: State, first: dict, now: dict | None, ident: dict) -> bool:
     """Whether a run stopped for the turn (its first turn's mark `first`) may go on from load `now`: the
     server loaded again since that turn ended, and the load it serves now is one R's own serve made, of the
-    same content (sourceContentSha) and the same index line the run began on. A load R did not make, or
-    other content, is not: the run's end check then sets it aside."""
+    same content (sourceContentSha) and an index that holds what the run began on (pin_rules.index_identity:
+    a rebuild changes its time and its written/reused split, never what it holds). A load R did not make,
+    other content, or another index is not: the run's end check then sets it aside."""
     end, was = first.get("turn_end"), first.get("load") or {}
     return bool(end and now and now != end and now == st.get("r_served_load")
                 and now.get("sourceContentSha") and now.get("sourceContentSha") == was.get("sourceContentSha")
-                and line == first.get("line"))
+                and ident and ident == first.get("ident"))
 
 
 # A rerun set aside this many times (the server moved under it) is refused rather than paid for again.

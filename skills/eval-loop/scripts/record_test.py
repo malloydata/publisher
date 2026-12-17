@@ -8239,18 +8239,18 @@ class ServedGuardTest(Base):
         self.assertIn(f"move {run} to", msg)
         self.assertTrue((run / "events.jsonl").is_file())
 
-    def continued(self, between: dict, r_served: dict | None):
+    def continued(self, between: dict, r_served: dict | None, rebuilt: dict | None = None):
         """A run that stops for one turn on load r1, then goes on from `between` (what the server serves at
-        the next turn; `r_served` the load R's own last serve left). Returns the refusal, or None."""
+        the next turn; `r_served` the load R's own last serve left; `rebuilt` the index the next turn reads,
+        by default the same reply). Returns the refusal, or None."""
         from boxes import pin_rules, pin_rules_test
         self.index = [pin_rules_test.built()]
-        line = pin_rules.index_record(self.index[0])["line"]
         first = {"sourceContentSha": "c-base", "servedRevision": "r1"}
         self.loads = [first]
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         st = record.State.load(self.out)
-        st.update({"index_load": first, "index": {"line": line}})
+        st.update({"index_load": first, "index": pin_rules.index_record(self.index[0])})
         label = "k-rerun"
         run = record.run_dir(a, label)
         words = ["EVAL", "run", "--label", label, "--out", str(run), "--set", str(self.set)]
@@ -8260,7 +8260,10 @@ class ServedGuardTest(Base):
         (run / "events.jsonl").write_text("{}\n")  # the first turn's answers
         # Between turns: R served the kept edits back and then the base again (or something else reloaded).
         self.loads = [between]
-        st.update({"index_load": between, "r_served_load": r_served})
+        if rebuilt is not None:
+            self.index = [rebuilt]
+        st.update({"index_load": between, "r_served_load": r_served,
+                   "index": pin_rules.index_record(self.index[0])})
         self.fake.no_run.clear()
         try:
             record.answer_run(a, st, words, run, 2, "", label, "a rerun", "R decide again")
@@ -8277,6 +8280,23 @@ class ServedGuardTest(Base):
         again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
         self.assertIsNone(self.continued(again, again))
         self.assertFalse((self.work / "set-aside").exists())
+
+    def test_a_rerun_continued_on_a_rebuilt_index_of_the_same_content_is_taken(self):
+        """Each serve rebuilds the index, and a rebuild of the same content reads otherwise: another build
+        time, and questions reused where they were written. The rerun compared the whole line across R's own
+        serve, so it was set aside every time. What the index holds is compared instead."""
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        rebuilt = pin_rules_test.built(questions={"written": 68, "reused": 0}, ms=9100,
+                                       vectors={"embedded": 281, "reused": 0})
+        self.assertIsNone(self.continued(again, again, rebuilt))
+
+    def test_a_rerun_continued_on_an_index_that_holds_other_entities_is_set_aside(self):
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        other = pin_rules_test.built()
+        other["totalEntities"] = other["embeddedEntities"] = 76
+        self.assertIn("is not recorded:", self.continued(again, again, other))
 
     def test_a_rerun_continued_after_a_reload_r_did_not_make_is_set_aside(self):
         again = {"sourceContentSha": "c-base", "servedRevision": "r3"}

@@ -242,6 +242,27 @@ def index_line(counts: dict[str, Any]) -> str:
     return "; ".join(said)
 
 
+# What an index holds once built, for index_identity: a rebuild of the same content gives the same values.
+IDENTITY_PARTS = {"questions": ("nodes", "missing"), "docParts": ("longDocs", "byModel", "byRules"),
+                  "vectors": ("rows", "dims")}
+
+
+def index_identity(counts: dict[str, Any]) -> dict[str, Any]:
+    """What an index holds, from index_counts, leaving out what differs between two builds of the same
+    content: how long the build took (`ms`), and how its work split between new and reused (questions
+    written or reused; vectors embedded, reused, deleted, characters embedded). Two builds of one model on
+    one server, R's own serve between them, compare equal here while their lines differ."""
+    out: dict[str, Any] = {k: counts[k] for k in ("status", *INDEX_ROWS) if k in counts}
+    for part, got in counts.items():
+        if not isinstance(got, dict):
+            continue
+        kept = {k: got[k] for k in IDENTITY_PARTS.get(part, ()) if k in got}
+        kept.update({k: got[k] for k in ("skipped", "failure") if k in got})
+        if kept:
+            out[part] = kept
+    return out
+
+
 def index_record(index: Any) -> dict[str, Any] | None:
     """What a measurement stores of the index it ran on (its `index` setting): {"report": the object as the
     server gave it, "counts", "line"}. None when the server gave none."""

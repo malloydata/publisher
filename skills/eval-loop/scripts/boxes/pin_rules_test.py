@@ -169,6 +169,20 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
     281 rows, 131 with most questions missing, or 77 with no model output and no vectors. Each measurement keeps
     the build's report as the server gave it and a few counts, and none is made on an index that is not whole."""
 
+    def test_an_index_rebuilt_on_the_same_content_holds_the_same(self):
+        from boxes import pin_rules as P
+        a = P.index_counts(built())
+        b = P.index_counts(built(questions={"written": 68, "reused": 0}, ms=9100,
+                                 vectors={"embedded": 281, "reused": 0, "charsEmbedded": 9000}))
+        self.assertNotEqual(P.index_line(a), P.index_line(b))
+        self.assertEqual(P.index_identity(a), P.index_identity(b))
+        self.assertEqual(P.index_identity(a)["questions"], {"nodes": 68, "missing": 0})
+        other = built()
+        other["totalEntities"] = 76
+        self.assertNotEqual(P.index_identity(P.index_counts(other)), P.index_identity(a))
+        skipped = P.index_counts(built(questions={"skipped": "the per-sync LLM call limit ran out"}))
+        self.assertNotEqual(P.index_identity(skipped), P.index_identity(a))
+
     def test_the_counts_r_prints_are_read_by_presence(self):
         from boxes import pin_rules as P
         c = P.index_counts(built())
