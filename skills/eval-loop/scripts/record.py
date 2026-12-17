@@ -11895,18 +11895,26 @@ def reload_target(a, st: State, tree: str | None = None, was: dict | None = None
             watch = None
         if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
             return adopted(a, st, base, env, tree, was)
-        got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
-        sha = got.get("sourceContentSha") if isinstance(got, dict) else None
-        known = served_shas(st).get(tree) if tree else None
-        if known and sha and sha != known:
-            return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
-                    f"as {known[:12]}: the server did not read the files R wrote")
-        if tree and sha:
-            served_shas(st)[tree] = sha
-            st.save()
-        return None
+        return reload_read(st, base, env, tree)
     except Exception as exc:  # noqa: BLE001
         return f"the reload of {target} was not confirmed ({exc})"
+
+
+def reload_read(st: State, base: str, env: str, tree: str | None) -> str | None:
+    """Ask the server to reload the target: the reply carries the content hash of the files it read then.
+    None when that is `tree`'s (or `tree` was never seen served, and the hash is learned as its own);
+    otherwise why not. Raises when the server does not answer."""
+    target = st.get("target")
+    got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
+    sha = got.get("sourceContentSha") if isinstance(got, dict) else None
+    known = served_shas(st).get(tree) if tree else None
+    if known and sha and sha != known:
+        return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
+                f"as {known[:12]}: the server did not read the files R wrote")
+    if tree and sha:
+        served_shas(st)[tree] = sha
+        st.save()
+    return None
 
 
 def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | None) -> str | None:
@@ -11916,16 +11924,21 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
 
     A watching server serves the load it had until it takes the files up a moment after the save. A new
     load proves a load happened, not what it read, so R checks its content: a tree R saw served before must
-    come back with the content hash it had then, and a tree new to R may not come back as another tree's,
-    and must hold for WATCH_SETTLE_S. The content hash of a tree R has never seen served is not known
-    beforehand (the server hashes the files it serves, and no route says which), so that last check is the
-    one a first serve rests on."""
+    come back with the content hash it had then (the reload path, reload_target, holds the same rule), and
+    a tree new to R must hold for WATCH_SETTLE_S. The content hash of a tree R has never seen served is not
+    known beforehand (the server hashes the files it serves, and no route says which), so that last check
+    is the one a first serve rests on. A new tree that comes back with another tree's hash is either a load
+    of the files before R wrote them (a second load from a burst of saves) or a tree that serves the same
+    content: the hash covers only the files the server serves (models, skills, the manifest's
+    declarations), and the tree every file of the model's folder, so two trees that differ in a data file
+    share one hash. R cannot tell which from the hash, so it asks the server to reload (reload_read), which
+    reads the files as they are now and says what it read: the rule of a server that does not watch."""
     target = st.get("target")
     shas = served_shas(st)
     known = shas.get(tree) if tree else None
     if was is None and not known:
         return None  # nothing written, and nothing known to check what is served against
-    others = {v: k for k, v in shas.items() if k != tree}
+    others = {v for k, v in shas.items() if k != tree}
     deadline = time.monotonic() + WATCH_ADOPT_S
     held = since = None
     last = None
@@ -11937,7 +11950,9 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
             if known:
                 if sha == known:
                     return None
-            elif sha not in others:
+            elif sha in others:
+                return reload_read(st, base, env, tree)
+            else:
                 if now != held:
                     held, since = now, time.monotonic()
                 if time.monotonic() - since >= WATCH_SETTLE_S:
@@ -11945,8 +11960,6 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
                         shas[tree] = sha
                         st.save()
                     return None
-            else:
-                held = since = None
         else:
             # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
             # only looks in a row that each saw the same new load.
@@ -11965,9 +11978,6 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
         return (f"the watching server serves {target} as content {(sha or '?')[:12]}, and model tree "
                 f"{(tree or '?')[:12]} was served as {known[:12]}: it does not hold the model R wrote "
                 f"({WATCH_ADOPT_S:.0f} s). {status}")
-    if sha in others:
-        return (f"the watching server serves {target} as content {sha[:12]}, which is model tree "
-                f"{others[sha][:12]}, not the one R wrote ({WATCH_ADOPT_S:.0f} s). {status}")
     return (f"the watching server's load of {target} did not hold still for {WATCH_SETTLE_S:.0f} s "
             f"within {WATCH_ADOPT_S:.0f} s")
 

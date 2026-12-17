@@ -8482,8 +8482,8 @@ class ServedGuardTest(Base):
 
     def test_a_new_load_that_does_not_hold_the_model_r_wrote_is_not_taken(self):
         """A new load proves the server loaded something, not that it read the model R asked for. A tree R saw
-        served before must come back with the content hash it had then; a tree new to R may not come back
-        as another tree's content."""
+        served before must come back with the content hash it had then; a tree new to R that comes back as
+        another tree's content is read again with a reload of R's own."""
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         st = record.State.load(self.out)
         a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
@@ -8493,16 +8493,18 @@ class ServedGuardTest(Base):
         self.loads = [base, cand]
         with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0):
             self.assertIsNone(record.reload_target(a, st, "t-cand", base))
-        # And the base back: the server reloads, but the load still holds the edit (a second load of it).
+        # And the base back: the server loads again, but the load still holds the edit (a second load of it).
+        # R does not learn the edit's content as the base's: its own reload reads the files R wrote.
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
         self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r3"}]
         with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0), \
                 mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
-            why = record.reload_target(a, st, "t-base", cand)
-        self.assertIn("which is model tree t-cand, not the one R wrote", why)
-        # The base is taken once it is served; then the edit again must come back as its own content.
-        self.loads = [base]
-        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0):
             self.assertIsNone(record.reload_target(a, st, "t-base", cand))
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st)["t-base"], "c-base")
+        # Then the edit again must come back as its own content.
         self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r5"}]
         with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
             why = record.reload_target(a, st, "t-cand", base)
@@ -8510,6 +8512,30 @@ class ServedGuardTest(Base):
         self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r6"}]
         with mock.patch("time.sleep"):
             self.assertIsNone(record.reload_target(a, st, "t-cand", base))
+
+    def test_a_tree_that_changes_no_served_file_is_taken_on_a_watched_server(self):
+        """Two model trees that differ only in a file the server does not hash (a data file, a README) are
+        served with one content hash. R refused the second, after waiting a minute, as "another tree's
+        content", while a server that does not watch took it. Now R asks the watching server to reload and
+        takes what that reload read."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        base = {"sourceContentSha": "c-base", "servedRevision": "r1"}
+        record.served_shas(st)["t-base"] = "c-base"
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = {"sourceContentSha": "c-base"}
+        self.loads = [base, {"sourceContentSha": "c-base", "servedRevision": "r2"}]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            self.assertIsNone(record.reload_target(a, st, "t-readme", base))
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(record.served_shas(st), {"t-base": "c-base", "t-readme": "c-base"})
+        # A reload that reads other content than a tree was served as is still refused.
+        self.reload_answer = {"sourceContentSha": "c-other"}
+        self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r3"}]
+        self.watch = {"enabled": False, "environmentName": ""}
+        self.assertIn("model tree t-readme was served as c-base", record.reload_target(a, st, "t-readme", None))
 
     def err_of(self, f) -> str:
         err = io.StringIO()
