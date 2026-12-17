@@ -66,7 +66,9 @@ describe("describeExtractColumns through a publisher proxy", () => {
    let probeBody: unknown;
    let extract: ExtractQuery;
 
-   const proxy = (): Connection =>
+   const proxy = (
+      connectionUri = `http://127.0.0.1:${server.port}/api/v0/projects/env/connections/remote`,
+   ): Connection =>
       recordConnectionType(
          {
             name: "remote",
@@ -78,7 +80,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
                name: "remote",
                type: "publisher",
                publisherConnection: {
-                  connectionUri: `http://127.0.0.1:${server.port}/api/v0/projects/env/connections/remote`,
+                  connectionUri,
                   accessToken: "token",
                },
             },
@@ -332,23 +334,28 @@ describe("describeExtractColumns through a publisher proxy", () => {
       }
    });
 
-   it("logs the remote it could not reach by its location without credentials, and the token never", async () => {
+   it("logs the remote it could not reach by its location without userinfo, query or fragment, and the token never", async () => {
       mode = "missing";
+      const base = `http://127.0.0.1:${server.port}/api/v0/projects/env/connections/remote`;
       const warn = sinon.stub(logger, "warn");
       try {
-         await describeExtractColumns(proxy(), extract, {
-            target: { queryName: "q" },
-         });
+         // A URI that carries a credential, as a pasted one can.
+         await describeExtractColumns(
+            proxy(`http://user:p4ssw0rd@${base.slice(7)}?sig=S3CRET#frag`),
+            extract,
+            { target: { queryName: "q" } },
+         );
          const failure = (warn.args as unknown[][]).find(
             ([message]) =>
                message === "extract describe through a publisher proxy failed",
          );
          const { remote } = failure![1] as { remote: string };
-         expect(remote).toStartWith(
-            `http://127.0.0.1:${server.port}/api/v0/projects/env/connections/remote`,
-         );
+         expect(remote).toStartWith(base);
          expect(remote).not.toMatch(/[?#@]/);
-         expect(JSON.stringify(warn.args)).not.toContain("token");
+         const logged = JSON.stringify(warn.args);
+         for (const secret of ["token", "p4ssw0rd", "S3CRET", "frag"]) {
+            expect(logged).not.toContain(secret);
+         }
       } finally {
          warn.restore();
       }
