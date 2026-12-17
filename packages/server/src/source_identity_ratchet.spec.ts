@@ -45,9 +45,12 @@ const ALLOWED: Record<string, number> = {
    "service/materialization/plan/rollup_plan.ts": 1,
    "service/materialization/run/materialization_scheduler.ts": 2,
    "service/materialization/run/reclaimer.ts": 3,
+   // A version slot's lock key (`package@version`), not a sourceID: moved
+   // here from version_service.ts's two lock-map keys (SD-Q14).
+   "service/package_node.ts": 1,
    "service/postgres_conninfo.ts": 2,
    "service/versions/version_cache.ts": 5,
-   "service/versions/version_service.ts": 10,
+   "service/versions/version_service.ts": 8,
    "settings/reference.ts": 1,
    "storage/duckdb/MaterializationRepository.ts": 1,
 };

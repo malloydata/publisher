@@ -55,7 +55,6 @@ import {
    withSpan,
 } from "../telemetry";
 import { measurePackageOperation } from "../package_load_metrics";
-import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "async_hooks";
 import crypto from "crypto";
 import * as fs from "fs";
@@ -115,7 +114,7 @@ import {
    toPublicConnections,
 } from "./connection_public_view";
 import { recordManifestBind } from "../materialization_metrics";
-import { PackageNode, PackageRegistry } from "./package_node";
+import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
 import { withheldFatalText } from "./duckdb_fatal";
@@ -124,7 +123,6 @@ import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    caseVariantOf,
-   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
@@ -225,7 +223,11 @@ import {
    backoffAfter,
    type ConfiguredPublishRetry,
 } from "./configured_publish_retry";
-import { VersionRegistry, VersionService } from "./versions/version_service";
+import {
+   type SlotLock,
+   VersionRegistry,
+   VersionService,
+} from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
 import { versionSpellingKey } from "../semver";
 import { isVersionFault } from "./versions/load_fault";
@@ -249,6 +251,7 @@ import {
    waitUnlessAborted,
    withPackageLoadDeadline,
 } from "./package_load_deadline";
+import { Lock, locks } from "./locks";
 import {
    ownedVersionOf,
    ServingReader,
@@ -823,6 +826,23 @@ export interface EnvironmentUpdate {
    storageDestinations?: ApiConnection[];
 }
 
+/** What only the store knows about an environment's row: {@link Environment.bindVersions}. */
+export interface VersionRowHooks {
+   downloaderFor(
+      packageName: string,
+      location: string,
+   ): (stagingPath: string) => Promise<PackageFetched | void>;
+   /** A package went with its last version: drop what is kept on it. */
+   packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
+   /** Delete what is derived from the package on the transaction that deletes its row. */
+   purgeWithPackageRow?(
+      packageName: string,
+      tx: TransactionQueries,
+   ): Promise<void>;
+   /** Where a standalone server keeps its versions' input contracts. */
+   contracts?: VersionContractStore;
+}
+
 export class Environment {
    /** Each package's unversioned copy, while one is loaded. */
    private packages: Map<PackageKey, Package> = new Map();
@@ -918,25 +938,16 @@ export class Environment {
     * service's cache, keyed by (package, version).
     */
    private versionService: VersionService<Package> | null = null;
-   // Lock order, outermost first: the environment store's environment
-   // mutex, this environment's connectionMutex, a packageMutex, then a
-   // version's locks (VersionService.withVersionLock, in version order when
-   // several are held, then a version's files lock), then the package's
-   // placement lock (packagePlacementMutexes, rank 47 in
-   // docs/design/server-domain.md §2.1), under which only the store's
-   // connection is taken. Never take one while holding a later one (AB/BA
-   // deadlock). No connection edit takes a packageMutex today (the plan
-   // refresh an edit starts runs under neither); the order is what any path
-   // that holds both must follow.
-   private packageMutexes = new Map<string, Mutex>();
-   /**
-    * One per package name (folded): held by a placement of a new version's
-    * folder, and by a package delete from moving the package's folder aside
-    * until its rows' delete settles, so no placement lands in a fresh
-    * `<pkg>/` between the two (#2345). Last in the lock order, after a
-    * version's locks: nothing is taken while holding it.
-    */
-   private packagePlacementMutexes = new Map<string, Mutex>();
+   // Lock order, outermost first (docs/design/server-domain.md §2.1,
+   // SD-Q14): the store's environment registry and the environment's node,
+   // this environment's connectionMutex, its package registry, a package
+   // node's lock, then its version slots' locks (in version order when
+   // several are held), then the package's placement lock (`packagePlacement`,
+   // rank 47), under which only the store's connection is taken. Never take
+   // one while holding a later one (AB/BA deadlock); the test-only held set
+   // (service/locks) fails a spec that does. No connection edit takes a
+   // package lock today (the plan refresh an edit starts runs under
+   // neither); the order is what any path that holds both must follow.
    /**
     * Each package's phase and the problems it carries (load and mount
     * failures, staleness), changed only through {@link transition}.
@@ -989,7 +1000,7 @@ export class Environment {
    private static readonly openEnvironments = new Set<WeakRef<Environment>>();
    private readonly openEnvironmentRef = new WeakRef<Environment>(this);
    private malloyConfig: EnvironmentMalloyConfig;
-   private connectionMutex = new Mutex();
+   private readonly connectionMutex: Lock;
    private retiredConnectionGenerations =
       new Set<RetiredConnectionGeneration>();
    private apiConnections: ApiConnection[];
@@ -1147,6 +1158,7 @@ export class Environment {
       assertSafeEnvironmentPath(environmentPath);
       this.environmentName = environmentName;
       this.environmentPath = environmentPath;
+      this.connectionMutex = new Lock("connections", environmentName);
       this.lifecycle = new PackageLifecycle(environmentName);
       this.statusSnapshot = new StatusSnapshot(environmentName);
       Environment.openEnvironments.add(this.openEnvironmentRef);
@@ -2066,7 +2078,7 @@ export class Environment {
    public async runConnectionUpdateExclusive<T>(
       fn: () => Promise<T>,
    ): Promise<T> {
-      return this.connectionMutex.runExclusive(fn);
+      return this.connectionMutex.run(fn);
    }
 
    private retireConnectionGeneration(
@@ -2078,7 +2090,9 @@ export class Environment {
          releaseConnections,
       };
       generation.timer = setTimeout(() => {
-         void this.releaseRetiredConnectionGeneration(generation);
+         locks.detach(() =>
+            this.releaseRetiredConnectionGeneration(generation),
+         );
       }, RETIRED_CONNECTION_DRAIN_MS);
       (
          generation.timer as ReturnType<typeof setTimeout> & {
@@ -2542,61 +2556,94 @@ export class Environment {
    }
 
    /**
-    * One mutex per package name (folded, see lockKeyOf), never replaced: replacing would let two
-    * loads race on the canonical directory. `deletePackage` keeps the entry
-    * so a re-install serializes against straggling readers, so the map grows
-    * with distinct names ever served; there is no sweep for unbounded
-    * create/delete of unique names.
-    */
-   private getOrCreatePackageMutex(packageName: string): Mutex {
-      // Keyed by the folded name: `Sales` and `sales` are one folder on a
-      // case-insensitive file system, so an install of one and a delete of
-      // the other must not run side by side.
-      const key = lockKeyOf(packageName);
-      let packageMutex = this.packageMutexes.get(key);
-      if (packageMutex === undefined) {
-         packageMutex = new Mutex();
-         this.packageMutexes.set(key, packageMutex);
-      }
-      return packageMutex;
-   }
-
-   /**
-    * Run `fn` holding the per-package mutex, which every path that mutates or
-    * reads `{environmentPath}/{packageName}/` must go through (lock ordering:
-    * see `packageMutexes`). Not reentrant: inside `fn`, use the `_xxxLocked`
-    * variants or it deadlocks.
+    * Run `fn` holding the package's lock, a field of its node (SD-Q14),
+    * which every path that mutates or reads `{environmentPath}/{packageName}/`
+    * must go through. A name with no node reserves one under the package
+    * registry's lock, so `Sales` and `sales` (one folder on a
+    * case-insensitive file system) meet at one node and one lock. Not
+    * reentrant: inside `fn`, use the `_xxxLocked` variants or it deadlocks.
     */
    public async withPackageLock<T>(
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
+      const { node, granted } = await this.packageNodes.acquire(packageName);
       // Inside a package load, the wait ends when the load is cancelled.
       return runExclusiveUnlessAborted(
-         this.getOrCreatePackageMutex(packageName),
+         this.settledOnRelease(node, granted, node.lock),
          "waiting for the package lock",
          fn,
       );
    }
 
    /**
-    * Run `fn` holding the package's placement lock (see
-    * `packagePlacementMutexes`): a placement of a new version's folder, or a
-    * package delete's move aside through its rows' delete.
+    * One of a version's locks, on its slot in the package's node (SD-Q14);
+    * the acquire is started before this resolves.
+    */
+   private async versionSlotLock(
+      packageName: string,
+      versionId: string,
+      kind: "versionSlot" | "versionSlotFiles",
+   ): Promise<SlotLock> {
+      for (;;) {
+         const node = await this.packageNodes.nodeFor(packageName);
+         // A node that died while this waited for the registry is not
+         // locked: ask again, which reserves a new one.
+         if (node.life === "dead") continue;
+         const slot = node.versionSlot(versionId);
+         const lock = kind === "versionSlot" ? slot.lock : slot.filesLock;
+         return this.settledOnRelease(node, lock.acquire(), lock, slot);
+      }
+   }
+
+   /**
+    * A lock of `node` (or of its `slot`) whose acquire has started: its
+    * release lets an idle slot go, and the node die when it is neither
+    * registered nor in use any more.
+    */
+   private settledOnRelease(
+      node: PackageNode,
+      granted: Promise<() => void>,
+      lock: Pick<Lock, "holding">,
+      slot?: VersionSlot,
+   ): SlotLock {
+      return {
+         acquire: () =>
+            granted.then((release) => () => {
+               release();
+               if (slot) node.releaseSlot(slot);
+               this.packageNodes.settle(node);
+            }),
+         holding: (fn) => lock.holding(fn),
+      };
+   }
+
+   /**
+    * Run `fn` holding the package's placement lock (`placementLock` on its
+    * node, #2345): a placement of a new version's folder, or a package
+    * delete's move aside through its rows' delete. Last in the lock order
+    * but the store's connection.
     */
    public async withPackagePlacement<T>(
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
       assertSafePackageName(packageName);
-      const key = lockKeyOf(packageName);
-      let mutex = this.packagePlacementMutexes.get(key);
-      if (mutex === undefined) {
-         mutex = new Mutex();
-         this.packagePlacementMutexes.set(key, mutex);
+      for (;;) {
+         const node = await this.packageNodes.nodeFor(packageName);
+         // A node that died while this waited for the registry is not
+         // locked: ask again, which reserves a new one.
+         if (node.life === "dead") continue;
+         const lock = node.placementLock;
+         const held = this.settledOnRelease(node, lock.acquire(), lock);
+         const release = await held.acquire();
+         try {
+            return await held.holding(fn);
+         } finally {
+            release();
+         }
       }
-      return mutex.runExclusive(fn);
    }
 
    /**
@@ -4373,7 +4420,7 @@ export class Environment {
       this.statusVersionsRetry = setTimeout(
          () => {
             this.statusVersionsRetry = undefined;
-            void this.retryStatusVersions();
+            locks.detach(() => this.retryStatusVersions());
          },
          Math.min(
             STATUS_VERSIONS_RETRY_FIRST_MS *
@@ -4603,31 +4650,32 @@ export class Environment {
     * Give this environment its version rules, backed by the registry rows of
     * `environmentId`. Idempotent per id. `hooks` are what only the store
     * knows: how to fetch a location, and how to write the package's row.
+    *
+    * The version rules are one object for the environment's whole life
+    * (docs/design/server-domain.md, Appendix F, SD-Q6): bound again to
+    * another row id (the environment's row was deleted under it and minted
+    * anew), they keep their locks, pending rebinds and in-flight publishes,
+    * read and write the new row, forget what they read from the old one and
+    * release their cached copies ({@link VersionService.rebindRow}).
     */
    public bindVersions(
       registry: VersionRegistry,
       environmentId: string,
-      hooks: {
-         downloaderFor(
-            packageName: string,
-            location: string,
-         ): (stagingPath: string) => Promise<PackageFetched | void>;
-         /** A package went with its last version: drop what is kept on it. */
-         packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
-         /** Delete what is derived from the package on the transaction that deletes its row. */
-         purgeWithPackageRow?(
-            packageName: string,
-            tx: TransactionQueries,
-         ): Promise<void>;
-         /** Where a standalone server keeps its versions' input contracts. */
-         contracts?: VersionContractStore;
-      },
+      hooks: VersionRowHooks,
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
       this.contractStore = hooks.contracts;
+      this.versionHooks = hooks;
+      if (this.versionService) {
+         this.versionService.rebindRow(environmentId);
+         return this.versionService;
+      }
+      // The host reads the row id and the store's hooks at each call, so a
+      // rebind replaces them in place.
+      const rowHooks = (): VersionRowHooks => this.versionHooks!;
       this.versionService = new VersionService<Package>(
          registry,
          environmentId,
@@ -4670,11 +4718,14 @@ export class Environment {
                   : undefined,
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
-            downloaderFor: hooks.downloaderFor,
+            downloaderFor: (packageName, location) =>
+               rowHooks().downloaderFor(packageName, location),
             admit: (packageName, reason) =>
                this.assertCanAdmitNewPackage(packageName, reason, false),
             withPackageLock: (packageName, fn) =>
                this.withPackageLock(packageName, fn),
+            versionSlotLock: (packageName, versionId, kind) =>
+               this.versionSlotLock(packageName, versionId, kind),
             withPackagePlacement: (packageName, fn) =>
                this.withPackagePlacement(packageName, fn),
             holdingUnversionedReads: async (packageName, fn) => {
@@ -4726,7 +4777,15 @@ export class Environment {
                this.forgetVersionTransientFailures(
                   this.versionTransientFailures(packageName, versionId),
                );
-               this.versionArchivedHook?.(packageName, versionId);
+               // After-release work: its reclaim takes the version's lock
+               // again, so it holds nothing this archive holds.
+               const archived = this.versionArchivedHook;
+               if (archived) {
+                  locks.detach(() => {
+                     archived(packageName, versionId);
+                     return Promise.resolve();
+                  });
+               }
             },
             recheckUnarchived: async (packageName, versionId) => {
                await this.versionUnarchivedHook?.(packageName, versionId);
@@ -4752,15 +4811,24 @@ export class Environment {
                this.queryRecheckInterval.delete(
                   versionInputsKey(packageName, versionId),
                );
-               this.versionDeletedHook?.(packageName, versionId);
+               const deleted = this.versionDeletedHook;
+               if (deleted) {
+                  locks.detach(() => {
+                     deleted(packageName, versionId);
+                     return Promise.resolve();
+                  });
+               }
             },
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
-            purgeWithPackageRow: hooks.purgeWithPackageRow
-               ? (packageName, tx) =>
-                    hooks.purgeWithPackageRow!(packageName, tx)
-               : undefined,
+            get purgeWithPackageRow() {
+               const purge = rowHooks().purgeWithPackageRow;
+               return purge
+                  ? (packageName: string, tx: TransactionQueries) =>
+                       purge(packageName, tx)
+                  : undefined;
+            },
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),
             holdsCapturedContract: (loaded) =>
@@ -4771,7 +4839,11 @@ export class Environment {
                const store = this.contractStore;
                if (!store) return;
                await store
-                  .deleteVersionContract(environmentId, packageName, versionId)
+                  .deleteVersionContract(
+                     this.boundEnvironmentId!,
+                     packageName,
+                     versionId,
+                  )
                   .catch((error) =>
                      logger.warn(
                         "Could not discard a refused publish's contract",
@@ -4854,7 +4926,7 @@ export class Environment {
                this.forgetPackageHostMarks(packageName);
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
-               hooks.packageRemoved?.(packageName, purgeAttempted);
+               rowHooks().packageRemoved?.(packageName, purgeAttempted);
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
@@ -4866,7 +4938,9 @@ export class Environment {
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
                this.reconcileRefusedRecheck(packageName, loaded);
-               void this.settleSharedBindings(packageName, loaded);
+               locks.detach(() =>
+                  this.settleSharedBindings(packageName, loaded),
+               );
                // The package's load failure, and the retrieval index (keyed
                // by package name), both belong to the version a request
                // without a version reaches: only `latest` clears or feeds them.
@@ -4881,6 +4955,8 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** The store's hooks for the bound row ({@link bindVersions}). */
+   private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
    /** The verdicts a re-check's load keeps, by `<package>@<version>`, while it runs. */
@@ -5104,7 +5180,7 @@ export class Environment {
                      packageName,
                      versionId,
                      (previous) =>
-                        this.retireReplacedCopy(
+                        this.releaseVersionCopy(
                            packageName,
                            versionId,
                            previous,
@@ -5179,12 +5255,14 @@ export class Environment {
          this.queryRecheckInterval.get(key) ?? QUERY_RECHECK_INTERVAL_MS;
       if (last !== undefined && now - last < interval) return;
       this.queryRecheckAt.set(key, now);
-      void this.recheckVersion(packageName, versionId, "query").catch((error) =>
-         logger.warn("A query's re-check of a version's inputs failed", {
-            packageName,
-            versionId,
-            code: errorCodeOf(error),
-         }),
+      locks.detach(() =>
+         this.recheckVersion(packageName, versionId, "query").catch((error) =>
+            logger.warn("A query's re-check of a version's inputs failed", {
+               packageName,
+               versionId,
+               code: errorCodeOf(error),
+            }),
+         ),
       );
    }
 
@@ -5280,12 +5358,14 @@ export class Environment {
             if (this.planRefreshesClosed || !this.isLoadedCopy(pkg)) return;
             pkg.markBuildPlanStale();
             const again = () => this.scheduleIncompleteUpstreamRefresh(pkg);
-            void trackBackgroundWork(() =>
-               pkg.refreshBuildPlan({
-                  keepOnFailure: true,
-                  isStale: () => this.servesOlderModel(pkg),
-               }),
-            ).then(again, again);
+            locks.detach(() =>
+               trackBackgroundWork(() =>
+                  pkg.refreshBuildPlan({
+                     keepOnFailure: true,
+                     isStale: () => this.servesOlderModel(pkg),
+                  }),
+               ).then(again, again),
+            );
          },
          refusedRecheckDelay(
             attempt,
@@ -7082,16 +7162,12 @@ export class Environment {
          }
       } catch (error) {
          if (keptServing) {
-            const failure = this.transientRetries.failed(
-               retryKey,
-               error,
-               () =>
-                  void this.rebindVersionFromStore(
-                     packageName,
-                     versionId,
-                     read,
-                     { keepServingOnTransient: true },
-                  ),
+            const failure = this.transientRetries.failed(retryKey, error, () =>
+               locks.detach(() =>
+                  this.rebindVersionFromStore(packageName, versionId, read, {
+                     keepServingOnTransient: true,
+                  }),
+               ),
             );
             logger.warn(
                failure.exhausted
@@ -7129,32 +7205,25 @@ export class Environment {
    }
 
    /**
-    * Release `copy`, a version's copy another took the place of: now,
-    * unless a build of the version is running, which may hold it; then once
-    * the build settles (see registerVersionBuild).
+    * Release a version's copy that serves no more (evicted, replaced, or let
+    * go by a rebind): its connections drain, then close. While a build of
+    * the version is running it may still hold the copy, so the copy is held
+    * until the build settles instead (see registerVersionBuild), or until
+    * the environment closes (closeAllConnections).
     */
-   private retireReplacedCopy(
-      packageName: string,
-      versionId: string,
-      copy: Package,
-   ): void {
-      if (!this.isVersionBuilding(packageName, versionId)) {
-         this.releaseVersionCopy(packageName, versionId, copy);
-         return;
-      }
-      const k = versionKey(packageName, versionId);
-      const held = this.pendingVersionReleases.get(k) ?? [];
-      held.push(copy);
-      this.pendingVersionReleases.set(k, held);
-   }
-
-   /** Release a version's copy that serves no more: its connections drain, then close. */
    private releaseVersionCopy(
       packageName: string,
       versionId: string,
       loaded: Package,
    ): void {
       this.stopRefusedRecheck(packageName, versionId, loaded);
+      if (this.isVersionBuilding(packageName, versionId)) {
+         const k = versionKey(packageName, versionId);
+         const held = this.pendingVersionReleases.get(k) ?? [];
+         if (!held.includes(loaded)) held.push(loaded);
+         this.pendingVersionReleases.set(k, held);
+         return;
+      }
       this.retireConnectionGeneration(
          `package ${packageName} version ${versionId}`,
          () => loaded.releaseConnections(),
@@ -11306,7 +11375,7 @@ export class Environment {
       // starts on a version this delete is removing.
       await this.withPackageLock(packageName, () =>
          this.withEveryVersionLock(packageName, async () => {
-            void this.abortPackageRuns(packageName, false);
+            locks.detach(() => this.abortPackageRuns(packageName, false));
             // Before the early return: a failed package is never in `packages`,
             // and a stale entry would report a loadError for an unconfigured one.
             this.clearPackageLoadFailure(packageName);
@@ -11599,7 +11668,7 @@ export class Environment {
          if (!_package) {
             return;
          }
-         void this.abortPackageRuns(packageName, false);
+         locks.detach(() => this.abortPackageRuns(packageName, false));
          this.transition(packageName, { type: "beginUnload" });
          this.retireConnectionGeneration(`package ${packageName}`, () =>
             _package.releaseConnections(),
@@ -11639,8 +11708,8 @@ export class Environment {
                await afterPreviousRelease?.();
             },
          );
-      } else {
-         void afterPreviousRelease?.();
+      } else if (afterPreviousRelease) {
+         locks.detach(afterPreviousRelease);
       }
    }
 
@@ -11739,6 +11808,18 @@ export class Environment {
       // Every loaded version too: each holds its own MalloyConfig. Evicting retires their connections,
       // which the release of retired generations below then closes at once.
       this.versionService?.cache.evictAll();
+      // And the versions' copies held for a build still running (evicted
+      // just now, or taken out of service before): nothing serves from a
+      // closed environment, so they are retired now, not when the build
+      // settles, and closed with the rest below.
+      for (const [k, held] of [...this.pendingVersionReleases]) {
+         for (const copy of held) {
+            this.retireConnectionGeneration(`held version ${k}`, () =>
+               copy.releaseConnections(),
+            );
+         }
+      }
+      this.pendingVersionReleases.clear();
 
       try {
          await this.malloyConfig.releaseConnections();

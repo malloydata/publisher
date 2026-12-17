@@ -109,6 +109,7 @@ import {
    trackBackgroundWork,
    trackBackgroundWorkAfter,
 } from "./service/background_work";
+import { locks } from "./service/locks";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -530,11 +531,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
          // Counted for the memory governor until its drops settle.
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.reclaimVersionTables(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.reclaimVersionTables(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -547,11 +550,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.cleanUpDeletedVersion(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.cleanUpDeletedVersion(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
