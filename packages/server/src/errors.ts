@@ -630,28 +630,17 @@ export function statementRejection(
    return undefined;
 }
 
-/**
- * The 400s {@link statementRejection} answered for a statement the database
- * refused over the rows it read. Their message can quote the value a cast
- * refused, and a given's value is a literal in the statement, so the access
- * record keeps {@link STATEMENT_DATA_RECORDED_TEXT} for them, as it keeps a
- * connection error's generic text; the caller is answered the message.
- */
-const statementDataRejections = new WeakSet<Error>();
-
 /** What the access record says for an error {@link isStatementDataRejection} names. */
 export const STATEMENT_DATA_RECORDED_TEXT =
    "The database refused a value the statement read.";
 
 function statementDataRejection(message: string): InvalidArgumentError {
-   const error = new InvalidArgumentError(message);
-   statementDataRejections.add(error);
-   return error;
+   return new StatementDataRejection(message);
 }
 
 /** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
 export function isStatementDataRejection(error: unknown): boolean {
-   return error instanceof Error && statementDataRejections.has(error);
+   return error instanceof StatementDataRejection;
 }
 
 /** Whether `error` is Snowflake failing the statement over the data it read. */
@@ -1387,6 +1376,16 @@ export class InvalidArgumentError extends BadRequestError {
       return "invalid_argument";
    }
 }
+
+/**
+ * A 400 {@link statementRejection} answers for a statement the database
+ * refused over the rows it read: a class, not a module-level set of errors
+ * (SD-K-D2). Its message can quote the value a cast refused, and a given's
+ * value is a literal in the statement, so the access record keeps
+ * {@link STATEMENT_DATA_RECORDED_TEXT} for it, as it keeps a connection
+ * error's generic text; the caller is answered the message.
+ */
+class StatementDataRejection extends InvalidArgumentError {}
 
 /**
  * A dashboard write was refused because the text does not compile; the message

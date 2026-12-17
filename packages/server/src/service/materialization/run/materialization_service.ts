@@ -162,6 +162,7 @@ import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
+import { locks } from "../../locks";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -2837,8 +2838,10 @@ export class MaterializationService {
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
-         void trackBackgroundWork(() =>
-            this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+            ),
          );
       }
 

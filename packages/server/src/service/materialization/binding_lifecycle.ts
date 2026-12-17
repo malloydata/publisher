@@ -114,6 +114,7 @@ import {
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
 import { HOST_COLLATIONS } from "./simulation_facts";
+import { locks } from "../locks";
 import type {
    BuildManifest,
    FreshnessManifest,
@@ -723,7 +724,7 @@ export class BindingLifecycle implements BoundTables {
       }
       const run = { again: false };
       this.rebinding = run;
-      void (async () => {
+      locks.detach(async () => {
          try {
             do {
                run.again = false;
@@ -745,7 +746,7 @@ export class BindingLifecycle implements BoundTables {
          } finally {
             this.rebinding = undefined;
          }
-      })();
+      });
    }
 
    /**

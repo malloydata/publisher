@@ -6575,6 +6575,14 @@ components:
           description:
             Instance-wide default theme for the Malloy renderer and the
             Publisher app shell.
+        watchedEnvironment:
+          type: string
+          readOnly: true
+          description: >-
+            The environment watch mode mounts from its source folders, which
+            the admin API's `watch-mode` resource starts and stops. Absent
+            when nothing is watched, and from a server that predates it. The
+            Console reads it to offer a watched package's edits.
 
     Theme:
       type: object

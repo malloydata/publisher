@@ -1,10 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
 import { getInstanceTheme, sanitizeTheme, Theme } from "../config";
 import { logger } from "../logger";
 import type { CatalogDriver } from "../storage/catalog_driver";
+import { Lock } from "./locks";
 
 /** Where the theme row lives: the catalog database, and whether it is open yet. */
 export interface ThemeStorage {
@@ -21,10 +21,10 @@ const THEME_ROW_ID = "default";
  * block only seeds an empty table; runtime edits live in the DB.
  *
  * Stored payloads pass through `sanitizeTheme` on read so an outdated shape
- * never reaches the editor. A Mutex keeps the cache and the DB from diverging.
+ * never reaches the editor. A lock (`themeStore`, rank 85) keeps the cache and the DB from diverging.
  */
 export class ThemeStore {
-   private mutex = new Mutex();
+   private readonly lock = new Lock("themeStore");
    private cached: Theme | undefined;
    private cacheLoaded = false;
 
@@ -44,7 +44,7 @@ export class ThemeStore {
 
    /** Idempotent. Loads the persisted theme, seeding an empty table from config. */
    async initialize(): Promise<void> {
-      await this.mutex.runExclusive(async () => {
+      await this.lock.run(async () => {
          await this.loadLocked();
       });
    }
@@ -57,7 +57,7 @@ export class ThemeStore {
    }
 
    async set(theme: Theme): Promise<Theme> {
-      return this.mutex.runExclusive(async () => {
+      return this.lock.run(async () => {
          await this.persistLocked(theme);
          this.cached = theme;
          this.cacheLoaded = true;
@@ -67,7 +67,7 @@ export class ThemeStore {
 
    /** Drops the persisted row so the theme falls back to the config seed, if any. */
    async reset(): Promise<Theme | undefined> {
-      return this.mutex.runExclusive(async () => {
+      return this.lock.run(async () => {
          await this.db.run("DELETE FROM themes WHERE id = ?", [THEME_ROW_ID]);
          this.cached = undefined;
          this.cacheLoaded = false;

@@ -8,7 +8,6 @@ import {
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
 } from "../package_load_deadline";
-import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -24,7 +23,7 @@ import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { isConnectionFailure } from "../../storage/postgres/catalog_health";
-import { assertSafePackageName, lockKeyOf } from "../../path_safety";
+import { assertSafePackageName } from "../../path_safety";
 import { redactLocation } from "../../redaction";
 import type { ManifestPreread } from "../materialization/domain/types";
 import { isHttpsArchiveURL } from "../package_sources/https_archive_source";
@@ -142,10 +141,23 @@ export interface VersionHost<P> {
    /** Run `fn` holding the package's lock (the one unversioned reads take). */
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
+    * Start taking one of a version's two locks, which live on its slot in
+    * the package's node (docs/design/server-domain.md §1.2, SD-Q14):
+    * `versionSlot` for its rows and copy, `versionSlotFiles` for its folder.
+    * The acquire starts before this resolves; run the work through the
+    * returned lock, whose release settles the node.
+    */
+   versionSlotLock(
+      packageName: string,
+      versionId: string,
+      kind: "versionSlot" | "versionSlotFiles",
+   ): Promise<SlotLock>;
+   /**
     * Run `fn`, the placement of a new version's folder, holding the
     * package's placement lock, which a package delete holds from moving the
     * package's folder aside until its rows' delete settles (#2345). Last in
-    * the lock order: taken inside the version's locks, and nothing inside it.
+    * the lock order but the store's connection: taken inside the version's
+    * locks, and only the store's connection is taken inside it.
     */
    withPackagePlacement?<T>(
       packageName: string,
@@ -458,6 +470,15 @@ interface Adoption<P> {
    previous?: string;
 }
 
+/**
+ * One of a version's locks with its acquire already started
+ * ({@link VersionHost.versionSlotLock}).
+ */
+export interface SlotLock {
+   acquire(): Promise<() => void>;
+   holding<T>(fn: () => Promise<T>): Promise<T>;
+}
+
 /** {@link VersionService.withCopyEvictedOnFailure}: evict nothing. */
 const NO_RESIDENT = Symbol("no resident");
 
@@ -482,8 +503,6 @@ function scopeConflict(
 
 export class VersionService<P = unknown> {
    readonly cache: VersionCache<P>;
-   private readonly versionLocks = new Map<string, Mutex>();
-   private readonly filesLocks = new Map<string, Mutex>();
    /**
     * Each version a manifest bind is rebinding, by `package@version`, with
     * its row as it was before the bind wrote the new `manifestPath`. Until
@@ -523,7 +542,7 @@ export class VersionService<P = unknown> {
 
    constructor(
       private readonly registry: VersionRegistry,
-      private readonly environmentId: string,
+      private environmentId: string,
       private readonly store?: VersionStore,
       private readonly host?: VersionHost<P>,
    ) {
@@ -540,6 +559,27 @@ export class VersionService<P = unknown> {
          retainedOnRefusal: (packageName, versionId, loaded) =>
             this.host?.retainedOnRefusal?.(packageName, versionId, loaded),
       });
+   }
+
+   /**
+    * Bind these rules to another row of the same environment (its row was
+    * deleted under it and minted anew; docs/design/server-domain.md,
+    * Appendix F, SD-Q6). The rules stay one object: the pending rebinds,
+    * the publishes in flight, the failed restores and the read manifests are
+    * kept, since the versions, their folders and their content are the same;
+    * the version locks are kept too, as fields of the package nodes' slots
+    * (SD-Q14), which a rebind does not touch. What was read from the old row (`records`,
+    * `latestSeen`, `latestWritten`) is forgotten, and every cached copy is
+    * released through the cache's evict path: the new row names no version
+    * yet, so none is served from it. Call it under the environment's lock.
+    */
+   rebindRow(environmentId: string): void {
+      if (environmentId === this.environmentId) return;
+      this.environmentId = environmentId;
+      this.records.clear();
+      this.latestSeen.clear();
+      this.latestWritten.clear();
+      this.cache.evictAll();
    }
 
    /** A copy of a version was cached: report it served ({@link VersionHost.onVersionLoaded}). */
@@ -1057,7 +1097,7 @@ export class VersionService<P = unknown> {
                   );
                }
             };
-            await this.withFilesLock(packageName, dirName, () =>
+            await this.withFilesLock(packageName, versionId, () =>
                host.withPackagePlacement
                   ? host.withPackagePlacement(packageName, placing)
                   : placing(),
@@ -1320,7 +1360,7 @@ export class VersionService<P = unknown> {
    ): Promise<PublishResult<P>> {
       const host = this.requireHost();
       const store = this.requireStore();
-      await this.withFilesLock(packageName, existing.dirName, async () => {
+      await this.withFilesLock(packageName, existing.versionId, async () => {
          if (!(await store.isPlaced(packageName, existing.dirName))) {
             await store.place(staged);
          }
@@ -2023,7 +2063,7 @@ export class VersionService<P = unknown> {
             // Its own folder only: a publish of another version may be placing
             // its folder beside it.
             try {
-               await this.withFilesLock(packageName, current.dirName, () =>
+               await this.withFilesLock(packageName, current.versionId, () =>
                   store.remove(packageName, current.dirName),
                );
             } catch (error) {
@@ -2703,10 +2743,12 @@ export class VersionService<P = unknown> {
    }
 
    /**
-    * Run `fn` holding one version's lock. Keyed by the folded package name
-    * (lockKeyOf) and the version's spelling key, so two versions that are one version written two ways (`1.0.0-RC1`
-    * and `1.0.0-rc1`, which would share a folder on a case-insensitive
-    * filesystem; `01.0.0` and `1.0.0`) never run side by side.
+    * Run `fn` holding one version's lock, on its slot in the package's node
+    * (SD-Q14). A slot is keyed by the folded package name and the version's
+    * spelling key, so two versions that are one version written two ways
+    * (`1.0.0-RC1` and `1.0.0-rc1`, which would share a folder on a
+    * case-insensitive filesystem; `01.0.0` and `1.0.0`) never run side by
+    * side.
     */
    async withVersionLock<T>(
       packageName: string,
@@ -2715,9 +2757,10 @@ export class VersionService<P = unknown> {
    ): Promise<T> {
       // Inside a package load (a publish), the wait ends when it is cancelled.
       return runExclusiveUnlessAborted(
-         lockFor(
-            this.versionLocks,
-            `${lockKeyOf(packageName)}@${versionSpellingKey(versionId)}`,
+         await this.requireHost().versionSlotLock(
+            packageName,
+            versionId,
+            "versionSlot",
          ),
          "waiting for the version's lock",
          fn,
@@ -2752,13 +2795,16 @@ export class VersionService<P = unknown> {
     */
    private async withFilesLock<T>(
       packageName: string,
-      dirName: string,
+      versionId: string,
       fn: () => Promise<T>,
    ): Promise<T> {
+      // The slot's folder lock: a version's folder is its id with `+` as `_`
+      // (versionDirName), one folder per slot.
       return runExclusiveUnlessAborted(
-         lockFor(
-            this.filesLocks,
-            `${lockKeyOf(packageName)}@${dirName.toLowerCase()}`,
+         await this.requireHost().versionSlotLock(
+            packageName,
+            versionId,
+            "versionSlotFiles",
          ),
          "waiting for the version's files",
          fn,
@@ -2897,7 +2943,7 @@ export class VersionService<P = unknown> {
          throw versionArchived(packageName, versionId);
       }
       host.admit(packageName, "load a package version");
-      await this.withFilesLock(packageName, row.dirName, () =>
+      await this.withFilesLock(packageName, row.versionId, () =>
          this.restoreIfMissing(row),
       );
       // A registered version was accepted when it was published; the cache
@@ -3045,15 +3091,6 @@ export function promoteOnPublish(
 
 /** How long a failed restore of a version's folder is not tried again. */
 const RESTORE_RETRY_AFTER_MS = 60_000;
-
-function lockFor(locks: Map<string, Mutex>, key: string): Mutex {
-   let lock = locks.get(key);
-   if (!lock) {
-      lock = new Mutex();
-      locks.set(key, lock);
-   }
-   return lock;
-}
 
 /** A short rendering of a refused value: never more than 64 characters. */
 function echo(raw: unknown): string {
