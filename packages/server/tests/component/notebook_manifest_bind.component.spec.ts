@@ -620,10 +620,13 @@ describe("a refused PUT to a version that was not loaded", () => {
 describe("a manifest PUT naming a location that holds no usable manifest", () => {
    for (const refusal of REFUSALS) {
       it(`answers ${refusal.status} ${refusal.reason} for ${refusal.what}, and keeps the manifest bound before`, async () => {
-         const { pkg, id } = await publishLive();
-         await makeTable(pkg, "summary_host", 42);
+         const published = await publishLive();
+         const { id } = published;
+         await makeTable(published.pkg, "summary_host", 42);
          const host = writeManifest("host.json", id, "summary_host");
-         await versions().setManifest(PKG, "1.0.0", host);
+         // The copy the bind serves: one loaded again, which sets the
+         // contract the publish captured aside, in place of the published one.
+         const pkg = await versions().setManifest(PKG, "1.0.0", host);
 
          const refused = await withUnreadable(() =>
             versions()

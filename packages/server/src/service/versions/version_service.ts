@@ -475,6 +475,11 @@ interface PreloadedCopy<P> {
    row: Version;
 }
 
+/** A manifest bind's load ahead of the lock to set a capture aside failed. */
+interface CaptureAsideFailed {
+   captureAsideFailed: true;
+}
+
 interface Adoption<P> {
    copy?: P;
    previous?: string;
@@ -2285,7 +2290,9 @@ export class VersionService<P = unknown> {
                            manifestLocation,
                         );
                      }
-                     if (pending) this.discardOffCache(packageName, pending);
+                     if (pending && "fresh" in pending) {
+                        this.discardOffCache(packageName, pending);
+                     }
                      pending = undefined;
                   }
                   this.pendingRebinds.set(key, current);
@@ -2306,7 +2313,9 @@ export class VersionService<P = unknown> {
                },
             );
          } finally {
-            if (pending) this.discardOffCache(packageName, pending);
+            if (pending && "fresh" in pending) {
+               this.discardOffCache(packageName, pending);
+            }
          }
       });
    }
@@ -2333,13 +2342,44 @@ export class VersionService<P = unknown> {
       manifestLocation: string | null,
       contractLocation: string | undefined,
       bindingRecord: BindingRecord | undefined,
-   ): Promise<PreloadedCopy<P> | undefined> {
+   ): Promise<PreloadedCopy<P> | CaptureAsideFailed | undefined> {
       const host = this.requireHost();
       const { versionId } = before;
       if (manifestLocation !== null) host.prefetchManifest?.(manifestLocation);
       if (contractLocation !== undefined) return undefined;
-      if (this.cache.peek(packageName, versionId) !== undefined) {
-         return undefined;
+      const resident = this.cache.peek(packageName, versionId);
+      if (resident !== undefined) {
+         // A copy held to a contract this server captured, about to be bound
+         // to a host's manifest naming no contract location: the bind serves
+         // a copy loaded again, live, in its place (docs/inputs.md, §2). It
+         // is loaded here, under the manifest the bind names, so the
+         // capture is set aside without a load under the lock. A bind with a
+         // binding record checks it on the copy served now first, so it
+         // loads under the lock, after the check, as before.
+         if (
+            manifestLocation === null ||
+            bindingRecord !== undefined ||
+            host.holdsCapturedContract?.(resident) !== true
+         ) {
+            return undefined;
+         }
+         const generation = this.cache.generationOf(packageName, versionId);
+         try {
+            const fresh = await this.loadOffCache(
+               packageName,
+               versionId,
+               manifestLocation,
+            );
+            return { fresh, generation, row: before };
+         } catch (error) {
+            // As a load under the lock that fails: the copy served is bound
+            // in place, and serves until its next load.
+            logger.warn(
+               "A version bound to a host's manifest could not load again without the contract this server captured; the copy bound in place serves until its next load",
+               { packageName, versionId, code: errorCodeOf(error) },
+            );
+            return { captureAsideFailed: true };
+         }
       }
       if (
          bindingRecord !== undefined ||
@@ -2393,9 +2433,15 @@ export class VersionService<P = unknown> {
       manifestLocation: string | null,
       contractLocation: string | undefined,
       bindingRecord: BindingRecord | undefined,
-      preloaded?: PreloadedCopy<P>,
+      before?: PreloadedCopy<P> | CaptureAsideFailed,
    ): Promise<P> {
       const host = this.requireHost();
+      // A load setting a capture aside that failed before the lock is not
+      // tried again under it: the copy served is bound in place.
+      const captureAsideFailed =
+         before !== undefined && "captureAsideFailed" in before;
+      const preloaded =
+         before !== undefined && "fresh" in before ? before : undefined;
       let current: Version;
       try {
          current = await this.getVersion(packageName, versionId);
@@ -2591,6 +2637,7 @@ export class VersionService<P = unknown> {
          if (
             contractLocation === undefined &&
             manifestLocation !== null &&
+            !captureAsideFailed &&
             host.holdsCapturedContract?.(loaded) === true
          ) {
             loaded = await this.loadSettingCaptureAside(

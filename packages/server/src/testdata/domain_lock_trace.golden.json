@@ -55,6 +55,7 @@
       "L3(sales@1.1.0)"
    ],
    "manifest bind": [
+      "L3'(sales@1.0.0)",
       "L3(sales@1.0.0)"
    ],
    "manifest clear": [

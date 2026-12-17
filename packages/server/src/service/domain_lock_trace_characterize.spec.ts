@@ -145,6 +145,15 @@ beforeAll(async () => {
       s.versions.updateVersion("org", "sales", "1.1.0", { archived: false }),
    );
    const manifest = manifestFile();
+   const org = await s.environment("org");
+   // A loaded version holding the contract this server captured, bound to
+   // a host's manifest naming no contract location: the bind serves a copy
+   // loaded again, which sets the capture aside. Its folder is removed
+   // first, so that load's restore (the one load step that takes a lock)
+   // shows where the load runs.
+   fs.rmSync(path.join(org.getEnvironmentPath(), "sales", "1.0.0"), {
+      recursive: true,
+   });
    await step("manifest bind", () =>
       s.versions.setManifest("org", "sales", "1.0.0", {
          manifestLocation: manifest,
@@ -155,7 +164,6 @@ beforeAll(async () => {
          manifestLocation: null,
       }),
    );
-   const org = await s.environment("org");
    org.unloadVersionForMemory("sales", "1.1.0");
    await step("manifest bind on a cold version", () =>
       s.versions.setManifest("org", "sales", "1.1.0", {
@@ -275,6 +283,17 @@ describe("the locks each operation takes", () => {
    // version's SD-L3, and a load takes the folder's SD-L3' only to place a
    // folder it fetched again, fetching it holding no lock. So the bind's
    // SD-L3 nests nothing, and a restore's SD-L3' is taken on its own.
+   // SD-P2c: a warm manifest bind whose copy holds a captured contract
+   // loads its capture-aside copy off the cache before it takes the
+   // version's SD-L3, so the load's restore takes SD-L3' on its own. Before
+   // SD-P2c moved it, the load ran under SD-L3 ("L3 > L3'").
+   it("a warm manifest PUT that sets a captured contract aside loads before SD-L3", () => {
+      expect(trace["manifest bind"]).toEqual([
+         "L3'(sales@1.0.0)",
+         "L3(sales@1.0.0)",
+      ]);
+   });
+
    it("a manifest PUT on a cold version loads it before SD-L3, which then nests nothing", () => {
       expect(trace["manifest bind on a cold version"]).toEqual([
          "L3(sales@1.1.0)",
