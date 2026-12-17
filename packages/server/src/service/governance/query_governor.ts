@@ -2433,26 +2433,38 @@ export class QueryGovernor {
    }
 
    /** Memo for {@link authoredStages}. */
-   private authoredStagesMemo?: Set<string>;
+   private authoredStagesMemo?: Map<string, Set<string>>;
 
    /**
-    * Every first stage the author wrote over a source, as compared by
+    * Every first stage the author wrote, keyed by the `sourceID` of the source
+    * it reads, as compared by
     * {@link assertHiddenBasesReadOnlyThroughAuthoredStages}: each query node
-    * (a `structRef` with a `pipeline`) anywhere in the on-disk model.
+    * (a `structRef` with a `pipeline`) anywhere in the on-disk model. Keyed so
+    * a stage passes only over the source it was written over. Query text has
+    * no way to move an authored stage onto another source (`+` and `->` both
+    * keep the query's own base, and a stage the caller writes carries its own
+    * locations), so the key holds by construction rather than by a case a
+    * spec can build.
     */
-   private authoredStages(): Set<string> {
+   private authoredStages(): Map<string, Set<string>> {
       if (this.authoredStagesMemo) return this.authoredStagesMemo;
-      const stages = new Set<string>();
+      const contents = this.modelDef?.contents ?? {};
+      const stages = new Map<string, Set<string>>();
       const seen = new Set<object>();
-      const stack: unknown[] = [this.modelDef?.contents];
+      const stack: unknown[] = [contents];
       while (stack.length > 0) {
          const node = stack.pop();
          if (!node || typeof node !== "object" || seen.has(node)) continue;
          seen.add(node);
          const { structRef, pipeline } = node as IrQueryLike;
          if (structRef !== undefined && Array.isArray(pipeline)) {
+            const source = sourceIdOf(structRef, contents);
             const first = stageKey(pipeline[0]);
-            if (first) stages.add(first);
+            if (source && first) {
+               let forSource = stages.get(source);
+               if (!forSource) stages.set(source, (forSource = new Set()));
+               forSource.add(first);
+            }
          }
          for (const child of Object.values(node)) stack.push(child);
       }
@@ -2522,7 +2534,9 @@ export class QueryGovernor {
                base !== undefined &&
                exportedBases.has(base) &&
                !this.host.isCuratedSource(base) &&
-               !this.authoredStages().has(stageKey(pipeline[0]) ?? "")
+               !this.authoredStages()
+                  .get(sourceIdOf(base, onDisk) ?? "")
+                  ?.has(stageKey(pipeline[0]) ?? "")
             ) {
                throw this.notQueryable(
                   "Query target is not queryable.",
@@ -4325,6 +4339,16 @@ export class BuildQueryCallerDependentError extends Error {
       );
       this.name = "BuildQueryCallerDependentError";
    }
+}
+
+/** The `sourceID` of a `structRef`: a `contents` name or an inline struct. */
+function sourceIdOf(
+   ref: unknown,
+   contents: Record<string, unknown>,
+): string | undefined {
+   const struct = typeof ref === "string" ? contents[ref] : ref;
+   const id = (struct as { sourceID?: unknown } | undefined)?.sourceID;
+   return typeof id === "string" ? id : undefined;
 }
 
 /** A stage compared by content, its own source locations left out. */
