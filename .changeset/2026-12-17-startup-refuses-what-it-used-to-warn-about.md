@@ -16,7 +16,7 @@ Startup refuses what it used to warn about and ignore
   - `PUBLISHER_ALLOW_PROXY_CONNECTIONS=yes`, which was off;
   - `DISABLE_RESPONSE_LOGGING=yes`, which did not disable;
   - `"frozenConfig": "false"`, which froze the server;
-  - `"frozenConfig": "${VAR}"` with the variable unset or set to anything but `true`, which also froze the server, since the old reading took any string as on. It now fails closed: set the variable to `true` or `false`, or write a JSON boolean.
+  - `"frozenConfig": "${VAR}"` with the variable set to anything but `true`, which also froze the server, since the old reading took any string as on. It now fails closed: set the variable to `true` or `false`, or write a JSON boolean.
 
   Write `true` or `false`, or move to the setting's derived name, which reads every boolean the same way.
 
