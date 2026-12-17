@@ -138,6 +138,29 @@
             "dimension": "amount"
           }
         ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "crossFile": {
+              "modelFile": "<pkg>/dims.malloy"
+            },
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 4
+                }
+              },
+              "url": "<pkg>/dims.malloy"
+            },
+            "sourceID": "customer_dim@<pkg>/dims.malloy",
+            "sourceName": "customer_dim"
+          }
+        ],
         "persist": {
           "name": "order_facts"
         },

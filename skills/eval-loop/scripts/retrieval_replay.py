@@ -215,7 +215,7 @@ def response_checks(event: dict[str, Any], targets: list[dict[str, Any]]) -> dic
     cards = (event.get("rankedSummary") or {}).get("cards")
     if cards:
         seen: dict[tuple, int] = {}
-        for source, package, _path in cards:
+        for source, package, *_rest in cards:
             seen[(package, source)] = seen.get((package, source), 0) + 1
         out["one_card_per_source"] = sorted(f"{s} on {n} cards" for (_p, s), n in seen.items() if n > 1)
     warnings = event.get("warnings")

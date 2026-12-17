@@ -18,7 +18,7 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import (measure_answer, measure_replay, pin, pin_replay, score_answer, score_replay,
+from boxes import (measure_answer, measure_replay, pin, pin_replay, score_answer, score_replay, score_rules,
                    score_search, store as box_store, values)
 
 import ledger  # noqa: E402
@@ -47,7 +47,9 @@ def run_scorecard(set_dir: pathlib.Path, run_dir: pathlib.Path, w: values.Worklo
     routes = routes or pin.routes(set_dir, w, s)
     # A model version nobody wrote routes for has none: a Scorecard never names a Routes value that holds
     # nothing, because no row would hold it and the Scorecard could not be made again (box.py redo).
-    return m, score_answer.score(m, k, w, by, routes=routes if routes.items else None), by
+    # What the model version says each join reads, from the fields Pin stored for it (score_rules.joins_of).
+    joins = score_rules.joins_of(st.fields_of_version(s.id, s.content_hash)) if st is not None else None
+    return m, score_answer.score(m, k, w, by, routes=routes if routes.items else None, joins=joins), by
 
 
 def keep_scorecard(st: box_store.Store, m: values.Measurement, sc: values.Scorecard, by: values.Scorer,
@@ -384,7 +386,8 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
 
 def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: values.Subject,
                  send: Any, run_id: str, fields: list[dict[str, Any]] | None = None,
-                 bookkeeping: dict[str, Any] | None = None, batch: str = "", timeout: int | None = None
+                 bookkeeping: dict[str, Any] | None = None, batch: str = "", timeout: int | None = None,
+                 index: dict[str, Any] | None = None
                  ) -> tuple[values.Measurement, values.Scorecard, list[values.Finding]]:
     """Measure, Score and Diagnose the search check of the served model `s`
     with `w`'s searches, and store each value under `run_id`. `send` asks
@@ -395,12 +398,14 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
         st.write_workload(w)
     if not st.rows("subject", subject_id=s.id):
         st.write_subject(s)
-    if fields and st.subject_fields(s.id) is None:
-        st.write_subject_fields(s.id, fields)
-    m = measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout} if timeout else None)
+    st.keep_subject_fields(s.id, fields)
+    # `index`: the state of the search index the check ran on (pin_rules.index_record), kept as a setting.
+    settings = {**({"timeout": timeout} if timeout else {}), **({"index": index} if index else {})}
+    m = measure_search.measure(w.items, s, w.id, send, settings=settings or None)
     by = score_search.scorer()
     routes = pin.routes_for(st, w.set_dir, w, s.id)
-    sc = score_search.score(m, k, w, by, routes)
+    sc = score_search.score(m, k, w, by, routes,
+                            joins=score_rules.joins_of(st.fields_of_version(s.id, s.content_hash)))
     st.write_measurement(m, s, w, run_id=run_id, bookkeeping=bookkeeping, batch=batch)
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)

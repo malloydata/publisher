@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The composition root of the main API and MCP: what `server.ts` starts when
-// `servingApiEnabled` is on, after it has checked the Node version, applied the
+// `role` is not `admin`, after it has checked the Node version, applied the
 // command line and checked which APIs the config enables. The admin listener
 // starts here too when the config leaves `adminApiEnabled` on and its port is
 // set.
@@ -123,6 +123,13 @@ import { externalEnv, type Settings } from "./settings";
 import { initFailedLine } from "./redaction";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
 
+/** What each `role` runs, in the words the startup log uses. */
+const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
+   serve: "serve (the main API, MCP and the Console; the admin API too, on its own port, once PUBLISHER_ADMIN_PORT is set)",
+   build: "build (only the routes a build host drives; no MCP or Console)",
+   admin: "admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve)",
+};
+
 /** The settings the root reads directly; the config getters it calls read the installed ones. */
 export type AppSettings = Pick<Settings, "get">;
 
@@ -133,7 +140,8 @@ export interface BuiltApp {
    environmentStore: EnvironmentStore;
    /** The main API (REST, the Console, data apps). */
    rest: express.Express;
-   mcp: express.Express;
+   /** Null for a `build` process, which serves no MCP. */
+   mcp: express.Express | null;
    /** The admin API, or null when no admin port is configured. */
    admin: express.Express | null;
    /**
@@ -146,7 +154,7 @@ export interface BuiltApp {
 /** The listeners `listen()` bound, and the shutdown SIGTERM runs. */
 export interface RunningServers {
    rest: http.Server;
-   mcp: http.Server;
+   mcp: http.Server | null;
    admin: http.Server | null;
    /** Drain, close every listener, the OTel SDK and the worker pool, then exit, as on SIGTERM. */
    shutdown(): Promise<void>;
@@ -243,6 +251,7 @@ export function prepareBoot(): void {
  */
 export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    prepareBoot();
+   const buildHost = settings.get("role") === "build";
 
    const PUBLISHER_PORT = settings.get("port");
    const PUBLISHER_HOST = settings.get("host");
@@ -295,6 +304,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Validated at boot so a typo fails startup rather than the first DuckDB
    // query, which matters most to an operator relying on `local-only` for a
    // no-network guarantee. The log records the posture the server booted with.
+   // `admin` reads like a privilege level; the line says it is the admin API alone.
+   logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
    logger.info(
       `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
@@ -501,7 +512,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }),
    );
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
-      retrieval.onPackageLoaded(environmentName, pkg);
+      // A build host serves no query, so nothing would read the index.
+      if (!buildHost) retrieval.onPackageLoaded(environmentName, pkg);
       // A load derived the package's build plan: what its swept runs owe
       // goes, once every environment has loaded, so each loaded copy can
       // say which tables it is bound to.
@@ -622,18 +634,20 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       querySlots,
    };
 
-   const mcpApp = createMcpApp(appServices);
+   const mcpApp = buildHost ? null : createMcpApp(appServices);
 
    const app = createMainApp({
       controllers: appServices,
+      role: settings.get("role"),
       dataAppRuntimePath: path.join(
          path.dirname(__filename_esm),
          "runtime",
          "publisher.js",
       ),
-      // In development the Console is proxied to the Vite dev server instead.
-      consoleRoot: isDevelopment ? undefined : ROOT,
-      proxyConsoleToDevServer: isDevelopment,
+      // In development the Console is proxied to the Vite dev server instead;
+      // a build process has none.
+      consoleRoot: isDevelopment || buildHost ? undefined : ROOT,
+      proxyConsoleToDevServer: isDevelopment && !buildHost,
       frameAncestors: settings.get("frameAncestors"),
       // Opt-in (`rateLimit`).
       rateLimitPerMinute: settings.get("rateLimit"),
@@ -725,7 +739,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             }
          }
       });
-      const mcpServer = mcpApp.listen(
+      const mcpServer = mcpApp?.listen(
          MCP_PORT,
          MCP_HOST,
          function (this: import("net").Server) {
@@ -779,13 +793,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          "error",
          fatalListenError("REST", PUBLISHER_PORT, "--port", mcpServer),
       );
-      mcpServer.on(
+      mcpServer?.on(
          "error",
          fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
       // MCP execute_query takes timeoutMs too.
-      longTimeouts(mcpServer, undefined, { requestTimeoutMs: querySocketMs });
+      if (mcpServer)
+         longTimeouts(mcpServer, undefined, {
+            requestTimeoutMs: querySocketMs,
+         });
 
       const adminServer =
          adminApp === null || ADMIN_PORT === null
@@ -810,7 +827,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // the drain (readiness has been failing for memory.stuckExitAfterMs), so
       // access records and telemetry are flushed and the store is closed.
       // Armed once every listener has bound, so the shutdown closes them all.
-      void whenListening([mainServer, mcpServer, ...otherServers]).then(() =>
+      void whenListening([
+         mainServer,
+         ...(mcpServer ? [mcpServer] : []),
+         ...otherServers,
+      ]).then(() =>
          memoryGovernor?.setExit((code) =>
             exitStuckProcess(
                code,
@@ -819,7 +840,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                   // The scheduler stops as the shutdown begins (onShutdownBegin).
                   drainAndShutdown(
                      mainServer,
-                     mcpServer,
+                     mcpServer ?? null,
                      0,
                      SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
                      otherServers,
@@ -831,12 +852,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
       return {
          rest: mainServer,
-         mcp: mcpServer,
+         mcp: mcpServer ?? null,
          admin: adminServer,
          shutdown: () =>
             drainAndShutdown(
                mainServer,
-               mcpServer,
+               mcpServer ?? null,
                SHUTDOWN_DRAIN_DURATION_SECONDS,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
                otherServers,
@@ -862,7 +883,7 @@ function fatalListenError(
    label: string,
    requestedPort: number,
    flag: string,
-   sibling: http.Server,
+   sibling: http.Server | undefined,
 ): (error: NodeJS.ErrnoException) => void {
    return (error) => {
       if (error.code === "EADDRINUSE") {
@@ -873,7 +894,7 @@ function fatalListenError(
          );
       }
       try {
-         sibling.close();
+         sibling?.close();
       } catch {
          // Best effort: the process is exiting either way.
       }

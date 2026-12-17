@@ -86,7 +86,7 @@ import type { SettingsContext } from "./settings_env";
  */
 export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    frozenConfig: () => isPublisherConfigFrozen(),
-   servingApiEnabled: () => getServerApiSettings().servingApiEnabled,
+   role: () => getServerApiSettings().role,
    adminApiEnabled: () => getServerApiSettings().adminApiEnabled,
    port: () => readiness().port,
    host: () => settings.get("host"),

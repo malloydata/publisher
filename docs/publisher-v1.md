@@ -90,7 +90,7 @@ Publisher reads its settings from three places, and which place a setting lives 
 
 - **`publisher.config.json`** began as the list of what to serve, and grew server-wide settings one at a
   time: `frozenConfig`, `theme`, `mcp.includeHiddenFilesAndSources` and the `retrieval` block. With the
-  admin API, `servingApiEnabled` and `adminApiEnabled` arrive already following this design: each is a
+  admin API, `servingApiEnabled` (since superseded by `role`) and `adminApiEnabled` arrive already following this design: each is a
   key in the file, a derived variable and a derived flag, read with the precedence section 3.4 describes.
 - **Environment variables** carry everything else, about 60 of them, most added for container
   deployments.
@@ -1104,6 +1104,8 @@ In [#1871](https://github.com/malloydata/publisher/pull/1871), stacked on #1847 
 - **An old file key** (`"projects"`) fails startup as an unknown key.
 - **An old variable** is read by nothing, so its setting is at its default. Startup warns about each one that is set, naming the variable that replaced it: `MCP_PORT is set, but this release no longer reads it: set PUBLISHER_MCP_PORT (mcp.port) instead.` Some defaults are the permissive side of their setting: `S3_CREDENTIAL_CHAIN_POLICY=off` left in place makes the s3 credential chain `any`, `DISABLE_RESPONSE_LOGGING=true` logs response bodies, and `LOG_LEVEL=warn` is `debug`. A refusal would be safer for those, but it would stop processes that set the same names for other reasons: a Kubernetes Service named `mcp` puts `MCP_PORT` in every pod in its namespace, and `LOG_LEVEL` is a common name. One table in the registry lists the old variables, for the warning and for a test that setting all of them changes no setting.
 
+A retired entry that `becomes` another setting (`servingApiEnabled`, which becomes `role`) is the one exception: set to `false` it is read as that setting through 0.x, and at 1.0.0 it refuses startup rather than falling to the default, which would turn an admin-only process into a serving one.
+
 Acceptance: setting every old variable changes no setting and logs one warning each; every old flag, and `"projects"` in the file, fail startup; the release notes carry the mapping table.
 
 ## 5. What 1.0 removes
@@ -1842,7 +1844,7 @@ match the derived names.
 | Today | Key | Variable | Flag | Notes |
 |---|---|---|---|---|
 | `frozenConfig` (file) | `frozenConfig` | `PUBLISHER_FROZEN_CONFIG` | `--frozen-config` | strict boolean |
-| `servingApiEnabled`, `PUBLISHER_SERVING_API_ENABLED`, `--[no-]serving-api-enabled` | `servingApiEnabled` | unchanged | unchanged | already follows this design |
+| `servingApiEnabled`, `PUBLISHER_SERVING_API_ENABLED`, `--[no-]serving-api-enabled` | `role` | `PUBLISHER_ROLE` | `--role` | deprecated name: `false` in any old form is read as `role: admin` with a warning, `true` warns, and a disagreeing `role` fails startup; `build` is new |
 | `adminApiEnabled`, `PUBLISHER_ADMIN_API_ENABLED`, `--[no-]admin-api-enabled` | `adminApiEnabled` | unchanged | unchanged | already follows this design |
 | `PUBLISHER_PORT`, `--port` | `port` | unchanged | unchanged | |
 | `PUBLISHER_HOST`, `--host` | `host` | unchanged | unchanged | |

@@ -546,12 +546,16 @@ def settings_moved(c: Any) -> list[str]:
     accept.check counts them: a run setting (accept.RUN_SETTINGS) only when
     both sides recorded it."""
     import accept  # here, not at the top: accept imports this module
+    from boxes import compare_rules
     b, k = c.base_totals, c.candidate_totals
     moved = set(b.get("settings_differ") or []) | set(k.get("settings_differ") or [])
     bs, ks = b.get("settings") or {}, k.get("settings") or {}
+    # A setting Compare gates itself when both sides recorded it (the Scorer's tally and veto): one side
+    # that never recorded it is a Scorecard made before it was kept, not a setting that moved.
+    gated = compare_rules.SETTING_RULES.get("answer") or {}
     for key in set(bs) | set(ks):
         x, y = bs.get(key), ks.get(key)
-        if key in accept.RUN_SETTINGS and None in (x, y):
+        if (key in accept.RUN_SETTINGS or key in gated) and None in (x, y):
             continue
         if x != y:
             moved.add(key)

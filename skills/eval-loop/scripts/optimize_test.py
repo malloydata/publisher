@@ -940,6 +940,14 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         with mock.patch.object(optimize.Run, "afford", afford):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.no_unconfirmed_edit_is_served()
+        # The answer candidate was still open when the run stopped: it ends undecided because the run ended,
+        # never "open" with no decision (paid run 10's c3).
+        st = record.State.load(self.out)
+        self.assertEqual([c["id"] for c in st.cands().values() if c.get("last") == "open"], [])
+        ended = [e for e in record.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
+        self.assertEqual([e["event"] for e in ended], ["undecided"])
+        self.assertTrue([d for d in record.read_rows(self.out, "decision")
+                         if d["candidate_id"] == ended[0]["candidate_id"] and d["reason"] == "run_ended"])
 
     def test_a_refusal_between_two_candidates(self):
         real = record.show_report
@@ -1218,8 +1226,10 @@ class GitOptimizeTest(OptimizeBase):
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
         record.serve_model = self._serve
         # No model server here: nothing to reload, check or wait for.
-        self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index)
+        self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
+                        record.served_load)
         record.reload_target = lambda a, st: None
+        record.served_load = lambda a, st: None
         record.watch_guard = lambda a: None
         record.served_guards = lambda *a, **k: None
         record.wait_for_index = lambda *a, **k: None
@@ -1231,7 +1241,8 @@ class GitOptimizeTest(OptimizeBase):
 
     def tearDown(self):
         del type(self.fake).serving
-        (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index) = self._server
+        (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
+         record.served_load) = self._server
         super().tearDown()
 
     def agent(self, words):

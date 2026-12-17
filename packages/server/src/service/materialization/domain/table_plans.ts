@@ -499,7 +499,8 @@ export interface MaterializePlan {
    buildsOver?: MaterializeParent;
    /**
     * The planned sources this source's build reaches through a join (at any
-    * depth), rather than extends, declared in its own file: its build copy
+    * depth), rather than extends, declared in its own file or one it imports
+    * (`crossFile`): its build copy
     * re-roots each on its generated build source, so the build reads the
     * joined side's table, not its origin, and orders after it. Their build
     * sources are part of this build's SQL, so a rebuild of a joined side
@@ -527,6 +528,16 @@ export interface JoinedStoredSide {
     * No input of this source's own build, so no edge of it.
     */
    carried?: true;
+   /**
+    * Declared in another model file, which the plan's own file imports
+    * (absent: in the plan's own file). Its `declaration` is in that file:
+    * the build copy imports a copy of it with the side re-rooted on the
+    * build source that file's own companion plans.
+    */
+   crossFile?: {
+      /** That file, as an absolute path. */
+      modelFile: string;
+   };
 }
 
 /**

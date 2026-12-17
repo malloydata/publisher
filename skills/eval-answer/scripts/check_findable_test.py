@@ -346,8 +346,9 @@ def fake_model_doc(queries=(), fields=(("carrier", "dimension"),)):
             "queries": [dict(q) for q in queries]}
 
 
-def read_stubbed(doc, read=None):
-    """`compiled_entities`' per-doc walk (or `read`'s), with the two HTTP calls stubbed."""
+def read_stubbed(doc, read=None, entities=None):
+    """`compiled_entities`' per-doc walk (or `read`'s), with the HTTP calls stubbed. `entities` is what the
+    package's entities route answers; with none, that route is not there (404)."""
     import json as _json
     import urllib.request as _u
     real = _u.urlopen
@@ -360,6 +361,11 @@ def read_stubbed(doc, read=None):
 
     def fake(req, timeout=30):
         url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.endswith("/entities"):
+            if entities is None:
+                import urllib.error as _e
+                raise _e.HTTPError(url, 404, "Not Found", None, None)
+            return Resp(entities)
         return Resp([{"path": "m.malloy"}] if url.endswith("/models")
                     else doc)
 
@@ -424,6 +430,69 @@ class FieldFacts(unittest.TestCase):
             ("region", "dimension", True, True), ("total", "measure", False, False),
             ("status", "dimension", False, False), ("buyer.state", "dimension", False, True)])
         self.assertEqual({r["model_path"] for r in rows}, {"m.malloy"})
+
+    DOC = {"sourceInfos": [{"name": "orders", "schema": {"fields": [
+        {"name": "total", "kind": "measure"},
+        {"name": "buyer", "kind": "join", "schema": {"fields": [
+            {"name": "state", "kind": "dimension"},
+            {"name": "home", "kind": "join", "schema": {"fields": [{"name": "city", "kind": "dimension"}]}}]}},
+        {"name": "lines", "kind": "join", "schema": {"fields": [{"name": "sku", "kind": "dimension"}]}}]}}]}
+    # The server's entities route: what each join field joins. `buyer` reads the source `customers`, a
+    # name no field path holds; `lines` reads a table inside the join, which has no card of its own.
+    ENTITIES = [{"modelPath": "m.malloy", "fields": [
+        {"name": "total", "source": "orders", "kind": "measure"},
+        {"name": "buyer", "source": "orders", "kind": "join",
+         "join": {"sourceName": "customers", "sourcePath": "m.malloy", "nested": False, "relationship": "one"}},
+        {"name": "lines", "source": "orders", "kind": "join", "join": {"nested": True, "relationship": "many"}}]}]
+
+    def test_a_field_reached_through_a_join_says_which_source_the_join_reads(self):
+        """From the server's own word (the entities route), never from the join's name: `buyer` reads
+        `customers`. A deeper path names the source its FIRST join reads. A join that reads no named
+        source says none."""
+        rows = read_stubbed(self.DOC, read=check_findable.field_facts, entities=self.ENTITIES)
+        self.assertEqual({r["name"]: r["joined_source"] for r in rows},
+                         {"total": "", "buyer.state": "customers", "buyer.home.city": "customers", "lines.sku": ""})
+        # Every row says the joins were read, so an empty `joined_source` means "reads no named source".
+        self.assertEqual({r["joins_read"] for r in rows}, {True})
+        self.assertEqual(read_stubbed(self.DOC, read=check_findable.join_sources, entities=self.ENTITIES),
+                         {("m.malloy", "orders", "buyer"): "customers"})
+
+    def test_a_server_without_the_entities_route_says_nothing_of_what_a_join_reads(self):
+        """Not read is not "reads nothing": the route's answer is None, and each row says the joins were
+        not read. Score then counts no field on a joined source's own card and says the joins were not
+        known (score_rules.joins_of), so a later read that succeeds is not a gain an edit made."""
+        rows = read_stubbed(self.DOC, read=check_findable.field_facts)
+        self.assertEqual({r["name"]: r["joined_source"] for r in rows},
+                         {"total": "", "buyer.state": "", "buyer.home.city": "", "lines.sku": ""})
+        self.assertEqual({r["joins_read"] for r in rows}, {False})
+        self.assertIsNone(read_stubbed(self.DOC, read=check_findable.join_sources))
+        # An answer that is no list of models is not read either. A package with no join is: {}.
+        self.assertIsNone(read_stubbed(self.DOC, read=check_findable.join_sources, entities={"error": "x"}))
+        self.assertEqual(read_stubbed(self.DOC, read=check_findable.join_sources, entities=[]), {})
+
+    def test_a_join_is_read_from_the_model_file_its_field_is_read_from(self):
+        """Two model files declare a source `orders` whose join `buyer` reads another source in each. A
+        field's row is read from one of them (`model_path` when it declares the source), and its join is
+        read from that same file, never from whichever file the entities route lists first."""
+        import io
+        import json as _json
+        entities = [{"modelPath": path, "fields": [
+            {"name": "buyer", "source": "orders", "kind": "join", "join": {"sourceName": reads, "nested": False}}]}
+            for path, reads in (("a.malloy", "customers"), ("b.malloy", "people"))]
+
+        def fake(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/entities"):
+                return io.BytesIO(_json.dumps(entities).encode())
+            if url.endswith("/models"):
+                return io.BytesIO(_json.dumps([{"path": "a.malloy"}, {"path": "b.malloy"}]).encode())
+            return io.BytesIO(_json.dumps({**self.DOC, "path": url.rsplit("/", 1)[1]}).encode())
+        for path, reads in (("a.malloy", "customers"), ("b.malloy", "people")):
+            with mock.patch("urllib.request.urlopen", fake):
+                rows = check_findable.field_facts("http://x", "e", "p", path)
+            self.assertEqual({r["name"]: (r["model_path"], r["joined_source"]) for r in rows
+                              if r["name"].startswith("buyer.")},
+                             {"buyer.state": (path, reads), "buyer.home.city": (path, reads)}, path)
 
 
 class Staleness(unittest.TestCase):

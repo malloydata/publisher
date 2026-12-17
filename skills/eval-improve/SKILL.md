@@ -103,12 +103,15 @@ A package-skill edit makes no structural claim, so its `probes` can be short.
 Still probe every number and every claim about what a measure counts before you
 write it into a guide: nothing compiles a guide.
 
-Compile-check the edit (scope `file` for an edit), then reload the package and
-confirm it is not serving a stale model. A check at scope `append` can answer
+Compile-check the edit (scope `file` for an edit), then make the server read it
+once and confirm it is not serving a stale model. A server that watches your
+files recompiles a saved file by itself and builds its search index: do not
+reload it as well, or a second build starts over the first. Reload only a
+server that does not watch. A check at scope `append` can answer
 403 `INHERITED_FILTER_UNVERIFIED` for a source imported from a file whose base
 has a `where:`, while `/query` serves the same query: check again at scope
 `file`, and say you did. Skill files are part of the package's content hash, so
-a skill-only edit must move `sourceContentSha`; after the reload, read the guide
+a skill-only edit must move `sourceContentSha`; once it has moved, read the guide
 back from the server.
 
 This step needs a target you control: a local server, or a host that can run a
@@ -397,7 +400,8 @@ the acceptance check until the conductor settles each one.
 
 ## Step 5: Verify, report, hand off
 
-Compile, reload, and run one trivial query against each source you touched. Then
+Compile, let the server read the edit once (above), and run one trivial query
+against each source you touched. Then
 record the proposal (every proposal is recorded, kept or not):
 
 - **An optimize workflow, run with `R`:** `R candidate` opened the candidate
