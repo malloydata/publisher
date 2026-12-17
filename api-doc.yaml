@@ -2241,7 +2241,9 @@ paths:
             The request is malformed, or a `reload=true` of an unversioned
             package fetched an archive this server will not extract (`reason`
             `PACKAGE_ARCHIVE_INVALID`: not a zip, corrupt, or holding a
-            symbolic link).
+            symbolic link), a tree with no publisher.json (no `reason`), or a
+            tree whose publisher.json names an `https://` `manifestLocation`
+            (no `reason`: only a request to this server names one).
           content:
             application/json:
               schema:
