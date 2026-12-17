@@ -173,9 +173,6 @@ function harness(
             listVersionsByEnvironment: async () => [
                { packageName: "pv", versionId: "1.0.0" },
             ],
-            deleteIncrementalLedgerEntry: async () => {
-               locks.push("forget");
-            },
          }) as never,
       host: {} as never,
       lifecycle: {} as never,
@@ -275,12 +272,7 @@ describe("ownership", () => {
       expect(h.statements).toEqual([
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
       ]);
-      expect(h.locks).toEqual([
-         `run:${PKG}:-`,
-         `table:${PKG}`,
-         "drop",
-         "forget",
-      ]);
+      expect(h.locks).toEqual([`run:${PKG}:-`, `table:${PKG}`, "drop"]);
       expect(
          await metrics.collectCounter(
             "publisher_materialization_drop_tables_total",
@@ -541,7 +533,6 @@ describe("what the warehouse refuses", () => {
          `DROP TABLE IF EXISTS "analytics"."orders_t"`,
          `DROP TABLE IF EXISTS ${TablePath.renderManifest(`${TABLE}${backupSuffix(recorded.sourceEntityId)}`, "postgres")}`,
       ]);
-      expect(h.locks).toContain("forget");
       expect(await failures()).toBe(1);
       expect(
          await metrics.collectCounter(

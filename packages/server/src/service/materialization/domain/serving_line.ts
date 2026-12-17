@@ -111,6 +111,72 @@ export function servingReaderOf(pkg: ScopedPackage): ServingReader {
 export const SUPERSEDED_TABLES_KEY = "supersededTables";
 
 /**
+ * Where a run records each incremental table it rebuilds in full, just
+ * before the rebuild's swap writes the served name: `{ table, at }`, `at` an
+ * ISO time. A run that swapped its rebuild in and then stopped before its
+ * manifest committed leaves the table holding rows no committed boundary
+ * describes (a merge seed may even hold a key twice), while the boundary in
+ * force is still the older entry's. Read on every run, whatever its status
+ * ({@link reseededAfter}), so no delta starts from a boundary written before
+ * a rebuild of its table.
+ */
+export const RESEEDED_TABLES_KEY = "reseededTables";
+
+/** One table a run rebuilt in full, as {@link RESEEDED_TABLES_KEY} records it. */
+export interface ReseedRecord {
+   table: string;
+   at: string;
+}
+
+/** The reseeds `metadata` records, each well-formed. */
+export function reseedsIn(
+   metadata: Record<string, unknown> | null,
+): ReseedRecord[] {
+   const records = metadata?.[RESEEDED_TABLES_KEY];
+   return Array.isArray(records)
+      ? records.filter(
+           (r): r is ReseedRecord =>
+              typeof r === "object" &&
+              r !== null &&
+              typeof (r as ReseedRecord).table === "string" &&
+              typeof (r as ReseedRecord).at === "string",
+        )
+      : [];
+}
+
+/**
+ * Whether a boundary built at `builtAt` on `physicalTableName` predates a
+ * full rebuild of that table that one of `runs` (any status, `excludeId`
+ * aside) recorded ({@link RESEEDED_TABLES_KEY}): its run swapped a rebuild
+ * in after the boundary's build, so the table no longer holds what the
+ * boundary describes. A rebuild that committed has a newer entry of its own,
+ * built after its record. A boundary with no `builtAt` predates every
+ * rebuild. Tables are compared as {@link tableIdentity} does, so two names
+ * that may be one table are taken as one: the safe direction, a seed.
+ */
+export function reseededAfter(
+   runs: readonly Materialization[],
+   excludeId?: string,
+): (physicalTableName: string, builtAt: string | undefined) => boolean {
+   const newest = new Map<string, number>();
+   for (const m of runs) {
+      if (m.id === excludeId) continue;
+      for (const r of reseedsIn(m.metadata)) {
+         const at = Date.parse(r.at);
+         if (Number.isNaN(at)) continue;
+         const key = tableIdentity(r.table);
+         newest.set(key, Math.max(newest.get(key) ?? at, at));
+      }
+   }
+   return (physicalTableName, builtAt) => {
+      const at = newest.get(tableIdentity(physicalTableName));
+      if (at === undefined) return false;
+      const built = builtAt === undefined ? NaN : Date.parse(builtAt);
+      return Number.isNaN(built) || at > built;
+   };
+}
+
+/**
  * Where a published version's run records the tables it writes, once they are
  * known: at its start for a run with instructions, before it builds for an
  * auto-run, whether its tables are shared or its version's own. Two active
@@ -222,8 +288,10 @@ export function newestServingEntries(
  *
  * An entry is taken only while it is the newest record of its table: never
  * one its run has marked superseded (SUPERSEDED_TABLES_KEY), nor one naming
- * a table a later committed run recorded again (for any source), since
- * either way the table no longer holds what the entry says.
+ * a table a later committed run recorded again (for any source), nor one
+ * built before a run of any status rebuilt its table in full
+ * ({@link reseededAfter}), since in each case the table no longer holds what
+ * the entry says.
  */
 export function newestIncrementalEntries(
    runs: RunRecord[],
@@ -242,6 +310,8 @@ export function newestIncrementalEntries(
    const out: Record<string, ManifestEntry> = {};
    // Each table a newer run recorded, by where it lives.
    const newer = new Set<string>();
+   // Each table a run of any status rebuilt in full after an entry's build.
+   const rebuiltSince = reseededAfter(runs, excludeId);
    for (const m of committed) {
       const superseded = new Set(
          tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY).map(tableIdentity),
@@ -254,7 +324,8 @@ export function newestIncrementalEntries(
             out[address] ||
             !entry.ledger ||
             superseded.has(tableIdentity(entry.physicalTableName)) ||
-            newer.has(table)
+            newer.has(table) ||
+            rebuiltSince(entry.physicalTableName, entry.builtAt)
          ) {
             continue;
          }

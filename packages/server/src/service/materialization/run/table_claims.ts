@@ -18,6 +18,8 @@ import { logger } from "../../../logger";
 import type { RunStore } from "../host";
 import {
    isVersionOwnedRun,
+   RESEEDED_TABLES_KEY,
+   reseedsIn,
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
@@ -218,6 +220,29 @@ export class TableClaims {
             id,
             instructions,
          );
+      });
+   }
+
+   /**
+    * Record, on run `id`, that it rebuilt `physicalTableName` in full
+    * (RESEEDED_TABLES_KEY, materialization_scope.ts), just before the
+    * rebuild's swap writes the served name. Not under the package's table
+    * lock: it is written from inside a build, which may hold an owned-name
+    * lock, and that lock comes after the table lock (run/README.md). While a
+    * run builds, only it writes its own record: markSuperseded and
+    * markHeldElsewhere write only runs whose manifests name entries, which a
+    * building run's does not yet.
+    */
+   async recordReseed(id: string, physicalTableName: string): Promise<void> {
+      const run = await this.repository().getMaterializationById(id);
+      await this.repository().updateMaterialization(id, {
+         metadata: {
+            ...(run?.metadata ?? {}),
+            [RESEEDED_TABLES_KEY]: [
+               ...reseedsIn(run?.metadata ?? null),
+               { table: physicalTableName, at: new Date().toISOString() },
+            ],
+         },
       });
    }
 

@@ -29,7 +29,6 @@ import { withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
-import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface";
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
@@ -1253,31 +1252,42 @@ export interface ExtensionParent {
 
 /**
  * A recorded boundary as the plan reads it: the value, plus the table and the
- * declaration it was established under. Both a local ledger row and a
- * caller-returned wire `LedgerEntry` fit this shape and go through the same
- * checks.
+ * declaration it was established under. It is read off a wire `LedgerEntry`:
+ * the one a host echoes in `buildInstructions.ledger`, or, with no echo, the
+ * one on the bound manifest entry (indexCallerLedger). Either goes through the
+ * same checks.
+ *
+ * The declarations are recorded, not merely described: a change to
+ * `watermark=` or `merge_key=` changes the DML without moving the source's
+ * content address, so comparing them against the plan's current declaration
+ * (see ledgerLineageMismatch) is what forces a re-seed.
  */
-export type RecordedBoundary = Pick<
-   IncrementalLedgerEntry,
-   | "sourceEntityId"
-   | "coveredThroughValue"
-   | "coveredThroughType"
-   | "markRule"
-   | "watermarkDimension"
-   | "mergeKeyDimensions"
-   | "derivedStrategy"
-   | "physicalTableName"
-   | "connectionName"
-> & {
+export interface RecordedBoundary {
+   /** The source's content address as of the build that last advanced it. */
+   sourceEntityId: string;
+   /** Canonical scalar text of the boundary, never a rendered literal. */
+   coveredThroughValue: string;
+   /** The watermark's Malloy type, which decides how the value is rendered. */
+   coveredThroughType: string;
+   /** Which rule placed it (domain/watermark.ts); absent reads as `unknown`. */
+   markRule?: MarkRule;
+   /** The `watermark=` dimension it was computed over. */
+   watermarkDimension: string;
+   /** The `merge_key=` dimensions, in declared order; empty for range replace. */
+   mergeKeyDimensions: string[];
+   derivedStrategy: IncrementalStrategy;
+   /** The table it is a fact about, on its connection. */
+   physicalTableName: string;
+   connectionName: string;
    /**
-    * The keys of a caller-returned wire entry this release does not know,
-    * exactly as sent. The ledger is opaque to hosts and the publisher may add
-    * keys to it, so they are carried onto the entry the run reports
-    * (ledgerExtensionKeys) rather than stripped. Absent for a local ledger
-    * row, and for an entry with no such keys.
+    * The keys of the wire entry this release does not know, exactly as
+    * read. The ledger is opaque to hosts and the publisher may add keys to
+    * it, so they are carried onto the entry the run reports
+    * (ledgerExtensionKeys) rather than stripped. Absent for an entry with no
+    * such keys.
     */
    extensions?: Readonly<Record<string, unknown>>;
-};
+}
 
 /**
  * Why a recorded boundary cannot be built on, or undefined when it can. Each
@@ -1967,7 +1977,7 @@ export async function seedCoveredThrough(
  * row, NULLs grouped as equal as the merge matches them. Such a table equals
  * live, but a later delta that reads the key once would match every stored
  * copy and rewrite them all as that one row, so no boundary is recorded and
- * the source is rebuilt in full until the key is unique (advanceLedgerAfterSeed).
+ * the source is rebuilt in full until the key is unique (boundaryAfterSeed).
  */
 export async function probeRepeatedKey(
    runner: SqlRunner,
