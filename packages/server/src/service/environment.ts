@@ -11085,14 +11085,16 @@ export class Environment {
       packageName: string,
       options: DeletePackageOptions = {},
    ): Promise<void> {
-      // Before anything is marked: on a case-insensitive file system the
-      // folder of the package registered in another case is this name's too.
-      await this.assertPackageSpelling(packageName);
+      // Marked first, so the name reads as being deleted for the whole
+      // delete, the spelling check included.
       this.packagesBeingDeleted.set(
          packageName,
          (this.packagesBeingDeleted.get(packageName) ?? 0) + 1,
       );
       try {
+         // On a case-insensitive file system the folder of the package
+         // registered in another case is this name's too (SD-A6).
+         await this.assertPackageSpelling(packageName);
          await this.deletePackageMarked(packageName, options);
       } finally {
          const left = (this.packagesBeingDeleted.get(packageName) ?? 1) - 1;
