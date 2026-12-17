@@ -661,12 +661,10 @@ def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
         if record.snapshot_tree(run.ns) == base_tree:
             return True  # already the base: R decide served it, or the conductor undid its edit
         try:
-            ok = record.write_tree(run.ns, base_tree)
+            ok = record.write_and_reload(run.ns, st, base_tree)
         except OSError as exc:  # a file the edit made a folder, say: the caller stops the run
             run.say(f"{cid or 'the edit'}: writing the base back failed: {exc}")
             ok = False
-        if ok:
-            record.reload_target(run.ns, st)
     else:
         return True  # nothing recorded to restore from: no [model] repo, no serve command
     if ok:

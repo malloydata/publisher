@@ -1255,7 +1255,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # words (exact, copy, alias, in_docs) are a converted record's.
         ("delivery", "varchar", ("first_search", "later_search", "listing", "exact", "copy", "alias", "in_docs",
                                  "missing", "")),
-        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V),
+        # Which card held the need (score_rules.FOUND_ON): the route's own source's, or the own card of a
+        # source the route joins, whose join the route's source's card listed. Empty when none did.
+        ("found_on", "varchar", (*score_rules.FOUND_ON, ""))]),
     # A Finding (boxes/diagnose_search.py): items that miss or are shaky on
     # one needed field for one cause, its eval-diagnose code and owner, and
     # per item what was searched and what came back instead, as JSON.
@@ -1352,7 +1355,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # as rules (check_findable.rule_sentences), joined by " | ", with the words that did it. With no
         # chat model configured a rule sentence is not embedded or keyword-indexed, so search cannot find
         # the field by it. With a model configured the model splits the doc and this does not say how.
-        ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V)]),
+        ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V),
+        # For a field reached through a join: the source its first join reads, as the server's entities
+        # route names it (check_findable.join_sources). Empty for a field of the source itself, and for a
+        # join that reads no named source. Score reads it to say a field on that source's own card was
+        # within reach (score_rules.joins_of).
+        ("joined_source", "varchar", V),
+        # Whether Pin could read that route when it stored this row. False, or empty on a row stored
+        # before this column, says nothing was read: an empty `joined_source` is then not "reads no named
+        # source", and Score says the model's joins were not known.
+        ("joins_read", "boolean", V)]),
     # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
     # and the question: what it entered and read, as the served model reports it (`known` False when the
     # server sent no report), whether it failed and its error, and whether it is the final query, whose
@@ -1404,6 +1416,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED)),
         ("route_seq", "integer", V), ("source", "varchar", V), ("source_rank", "integer", V),
         ("missing", "varchar", V), ("first_missing", "varchar", V), ("by_listing", "varchar", V),
+        # The needs held by the own card of a source the route joins (score_rules.found_on), joined by commas.
+        ("by_join", "varchar", V),
         ("ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
         # The words of the first search; and, when a later search or a listing was needed, the search that
         # fell short just before it, the scope it was sent under and the first fields it returned.
@@ -1427,7 +1441,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("qid", "varchar", V), ("source", "varchar", V), ("field", "varchar", V),
         ("delivery", "varchar", ("first_search", "later_search", "listing", "no_call")),
-        ("call_seq", "integer", V)]),
+        ("call_seq", "integer", V),
+        # Which card held the field when a call delivered it (score_rules.FOUND_ON).
+        ("found_on", "varchar", (*score_rules.FOUND_ON, ""))]),
     # The server's own trace of each ranked call a search check sent (boxes/measure_rules.trace_of): one
     # row per candidate of each target, in the server's fused rank order. `run_id`, `qid`, `attempt` and
     # `seq` name the call as its `tool_call` row does. `cosine` is the closeness of the target's words to
@@ -1905,7 +1921,11 @@ def eval_run(a, label: str) -> list[str]:
     """The start of every `EVAL run` R makes. The run folder is passed as
     --out: the eval run otherwise writes under eval.toml's workdir, and R
     reads it under --workdir when one is given."""
-    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label)), CONDUCTED]
+    from boxes import pin_rules
+    index = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label)), CONDUCTED,
+            # The state of the search index R read before this run (index_whole): the run keeps it.
+            *(["--search-index-file", str(index)] if index.is_file() else [])]
 
 
 def paid_for(run: pathlib.Path) -> tuple[int, int]:
@@ -2379,6 +2399,11 @@ def cmd_show(a) -> int:
         out.append(f"spent: {rep['spent']}")
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
+    if (st.get("index") or {}).get("line"):
+        # The search index as R read it before the last measurement it started (index_whole). A measurement
+        # refused after that read never ran, so this is not said as the index a measurement ran on.
+        out.append(f"read before the last measurement started: {st['index']['line']}"
+                   + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
@@ -4164,6 +4189,55 @@ def cmd_caveat(a) -> int:
     return 0
 
 
+def settle_open_change(a, st: State) -> None:
+    """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
+    ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
+    for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
+    served after the run is one the run decided. Files changed after the edit was measured are not written
+    over. A run that was found void has already recorded its changes undecided."""
+    oc = st.open_candidate()
+    if not oc:
+        return
+    c = oc[1]
+    try:
+        on_disk = snapshot_tree(a)
+    except (Refused, OSError):
+        on_disk = None
+    if c.get("kind") == "quality" and not c.get("cand_tree") and on_disk:
+        # The edit as the conductor left it, before anything is written back over it.
+        try:
+            record_tree(a, st, c)
+        except (Refused, OSError):
+            pass
+    leave_undecided(a, st, c, "run_ended")
+    # Its edit is put back only while it is the model served: the files hold it, or R served it. A caller
+    # that already put a model back (eval.py optimize serves the model before every unconfirmed edit) is
+    # left as it is.
+    served = c.get("serving") == "candidate" or bool(
+        on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
+    if not served:
+        return
+    # R served the edit, and the files have been changed since: they hold no model this run recorded (no
+    # change's edit and no model a change started from). Writing the model before the edit over them would
+    # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
+    # stand. With a serve command the files are not what is served, and the command is asked as before.
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a):
+        print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
+              f"they were changed after the edit was measured. They are left as they are, and nothing is put "
+              f"back. They stand at git tree {on_disk[:12]} of the model's repository; the change's stored "
+              f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
+              f"open what the files hold as a new change", file=sys.stderr)
+        return
+    try:
+        back = serve_before(a, st, c)
+    except (Refused, OSError):
+        back = False
+    print(f"# {c['id']}: its edit is put back: the model served is the one before it" if back else
+          f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
+          f"by hand; its diff is stored with the change", file=sys.stderr)
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -4186,6 +4260,7 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
+    settle_open_change(a, st)
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
               else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
@@ -5719,19 +5794,9 @@ def side_complete(side: list[dict], slices: dict[str, str]) -> bool:
 # and how often it asks. run_baseline's own gate waits two minutes, which a
 # large package can outlast.
 def index_state(base: str, env: str, target: str) -> dict | None:
-    """The target's `GET …/embedding-index`, or the package resource's
-    `embeddingIndex` on a server from before that route. None when neither
-    has one (a server with no index to describe)."""
-    import urllib.error
-    import urllib.parse
-    root = f"api/v0/environments/{urllib.parse.quote(env)}/packages/{urllib.parse.quote(target)}"
-    try:
-        got = publisher_rest.get_json(base, f"{root}/embedding-index")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-        got = (publisher_rest.get_json(base, root) or {}).get("embeddingIndex")
-    return got if isinstance(got, dict) else None
+    """The target's embedding-index object (pin_rules.index_state)."""
+    from boxes import pin_rules
+    return pin_rules.index_state(base, env, target)
 
 
 def live_search_mode(a) -> str | None:
@@ -5785,6 +5850,53 @@ def search_ready(a, st: State) -> None:
     the run pinned (search_mode_guard)."""
     if wait_for_index(a, st):
         search_mode_guard(a, st)
+        index_whole(a, st)
+
+
+def index_whole(a, st: State) -> None:
+    """Before every measurement of the served model, once its index has finished building: the index is
+    whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
+    measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
+    answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
+    A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
+    out: it is not this measurement's, and the runner then reads the index itself."""
+    from boxes import pin_rules
+    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+
+    def none_kept() -> None:
+        st.pop("index", None)
+        f.unlink(missing_ok=True)
+        st.save()
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        target = st.get("target") or cfg.get("model", "package")
+        index = index_state(base, env, target)
+    except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
+        return none_kept()
+    kept = pin_rules.index_record(index)
+    if kept is None:
+        return none_kept()
+    as_is = (getattr(a, "index_as_is", "") or "").strip()
+    mode = st.get("pinned_search_mode")
+    why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
+    if why:
+        by_setting = pin_rules.index_faults(index, mode)["skipped"] and not pin_rules.index_faults(index, mode)["broken"]
+        raise Refused(f"{target}'s search index is not whole: {why}. Nothing was measured and nothing was paid "
+                      f"for. What it holds: {kept['line']}.",
+                      f"wait for its build or fix what it names (the server's log has the build's own line), then "
+                      f"run this again; GET {base.rstrip('/')}/api/v0/environments/{env}/packages/{target}"
+                      f"/embedding-index shows it"
+                      + ('; or, when the server is set to skip that step, R measure --index-as-is "<the reason>"'
+                         if by_setting else ""))
+    if as_is and pin_rules.index_faults(index, mode)["skipped"]:
+        kept = {**kept, "as_is": as_is}
+        print(f"# measured on the index as it is: {as_is}", file=sys.stderr)
+    st["index"] = kept
+    f.write_text(json.dumps(kept))
+    st.save()
+    print(f"# {target}: {kept['line']}", file=sys.stderr)
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -7334,7 +7446,7 @@ def measure_search(a, st: State) -> int:
                                                        headers=measure_rules.TRACE_HEADERS), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
                                     "role": ""},
-        batch=label, timeout=timeout)
+        batch=label, timeout=timeout, index=st.get("index"))
     print(f"# {label}: {measure_search_box.said(m.items)}; {len(found)} finding(s) (R show, or "
           f"{box_diagnose_words(a, sc.id)})", file=sys.stderr)
     held_out = {q for q, sp in case_splits(a.set_dir).items() if sp not in WORKING_SPLITS}
@@ -7842,19 +7954,11 @@ def reach_tries(a, store, m, sc, aimed: list[str]) -> dict[str, list[dict]]:
 
 
 def version_fields(store, subject_id: str, content_hash: str | None = None) -> list[dict] | None:
-    """The fields of a Subject's model version: those Pin stored for it, else those stored for another
-    Subject of the same content (an answer run's Subject and the search check's pin of the same model
-    are two Subjects, and the fields are stored once). None when no Subject of that content has any.
-    An edit that stands directly on the base stands on a run's Subject: read by its id alone, its
-    fields were missing, and every field of the edit read as one the edit added."""
-    got = store.subject_fields(subject_id)
-    if got:
-        return got
-    content = content_hash or next((r.get("content_hash") for r in store.rows("subject", subject_id=subject_id)), None)
-    if not content:
-        return None
-    return next((fs for fs in (store.subject_fields(r["subject_id"])
-                               for r in store.rows("subject", content_hash=content)) if fs), None)
+    """The fields of a Subject's model version (Store.fields_of_version): those Pin stored for it, else
+    those stored for another Subject of the same content. An edit that stands directly on the base stands
+    on a run's Subject: read by its id alone, its fields were missing, and every field of the edit read
+    as one the edit added."""
+    return store.fields_of_version(subject_id, content_hash)
 
 
 def then_out_of_reach(a, store, label: str):
@@ -8200,8 +8304,7 @@ def keep_edit_routes(a, st: State, store, base, s, fields: list | None, cand: di
     try:
         if not store.rows("subject", subject_id=s.id):
             store.write_subject(s)
-        if fields and store.subject_fields(s.id) is None:
-            store.write_subject_fields(s.id, fields)
+        store.keep_subject_fields(s.id, fields)
         keep_routes(a, store, s)
     except (pin.PinRefused, OSError, ValueError) as exc:
         print(f"# the edit's routes were not kept in the record: {str(exc).splitlines()[0]}", file=sys.stderr)
@@ -9892,14 +9995,14 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
             # The answer check of the edits kept at search beneath it: the search loop is over.
             st.cands()[str(cand)]["covers"] = list(covers)
             close_search_loop(st)
-    if role == "confirm" and p.get("cid") and verdict == "VALID":
-        # A quality confirm that measured the candidate validly keeps it:
-        # Decide's word is kept (decide_rules.OUTCOMES); `confirmed` is the
-        # latency replay's stored event. An invalid check decides nothing.
-        event(a, st, p["cid"], "kept", target=st.get("target"))
-        c = st.cands().get(str(cand)) if p["cid"].startswith(st.wf) else None
-        if c is not None and c.get("last") not in ("pr_opened", "merged", "published"):
-            c["last"] = "kept"
+    if role == "confirm" and p.get("cid"):
+        # A quality check of one named candidate (`R measure --confirm <candidate>`) is a measurement. It
+        # decides nothing: no rule reads it, so it writes no `kept`. Before, a valid one kept the candidate,
+        # whatever the answers said, and an open or dropped candidate measured this way became kept with no
+        # Decision behind it. A candidate is kept, dropped or undecided only by a rule (R decide).
+        print(f"# check {n} measured {p['cid']} and decides nothing: a change is kept, dropped or undecided "
+              f"only by a rule (R decide; the confirm check of kept edits is a plain R measure, twice, then "
+              f"R check and R decide)", file=sys.stderr)
     st["pending"] = None
 
 
@@ -11227,9 +11330,7 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         rc, _ = call(["sh", "-c", cmd.format(side="candidate", candidate=under, tree=tree or "")], a.env_file)
         ok = rc == 0
     else:
-        ok = bool(tree) and write_tree(a, tree)
-        if ok:
-            reload_target(a, st)
+        ok = bool(tree) and write_and_reload(a, st, tree)
     if ok:
         c["serving"] = "baseline"
         st.save()
@@ -11390,19 +11491,78 @@ def write_tree(a, tree: str) -> bool:
     return True
 
 
-def reload_target(a, st: State) -> None:
-    """Ask the model server to reload the target, best effort: watch mode
-    reloads a saved file by itself, and R measure waits for the index."""
+# How long R waits for a watching server to take up files R wrote, and between two looks.
+WATCH_ADOPT_S = 60.0
+WATCH_ADOPT_PAUSE_S = 0.25
+
+
+def served_load(a, st: State) -> dict | None:
+    """What the model server says it serves now (publisher_rest.package_identity: the content hash, and
+    the id of the load, which is new on every load whatever changed), or None when eval.toml names no
+    server or it does not answer. Read before R writes a tree, so reload_target can tell when a watching
+    server has taken the files up."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        if not cfg.path:
+            return None
+        return publisher_rest.package_identity(cfg.model_publisher(), cfg.get("model", "environment"),
+                                               st.get("target")) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def reload_target(a, st: State, was: dict | None = None) -> None:
+    """Make the model server read the target's files again, once. A server that watches the environment
+    recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
+    build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
+    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+
+    A watching server takes the files up a moment after they are saved, and serves the load it had until
+    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
+    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
+    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
+    measurement's own guards refuse a stale package."""
     try:
         import config
         cfg = config.load(a.set_dir)
         if not cfg.path:
             return
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        try:
+            watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+        except (OSError, ValueError):
+            watch = None
+        if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
+            if was:
+                deadline = time.monotonic() + WATCH_ADOPT_S
+                while True:
+                    now = publisher_rest.package_identity(base, env, st.get("target"))
+                    if now and now != was:
+                        return
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(WATCH_ADOPT_PAUSE_S)
+                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
+                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
+                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
+                      file=sys.stderr)
+            return
         publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
     except Exception as exc:  # noqa: BLE001
         print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
               file=sys.stderr)
+
+
+def write_and_reload(a, st: State, tree: str) -> bool:
+    """Make the model's files those of `tree` (write_tree) and have the model server read them
+    (reload_target, which waits for a watching server to take them up when a file changed). False when
+    the files could not be written."""
+    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    if not write_tree(a, tree):
+        return False
+    reload_target(a, st, was) if was else reload_target(a, st)
+    return True
 
 
 def serve_command(a) -> str | None:
@@ -11462,10 +11622,7 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
         return rc == 0
-    if tree and write_tree(a, tree):
-        reload_target(a, st)
-        return True
-    return False
+    return bool(tree) and write_and_reload(a, st, tree)
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
@@ -14822,6 +14979,11 @@ def parser() -> argparse.ArgumentParser:
                    help="latency, with --confirm and the candidate's rewritten --workload: the "
                         "queries whose callers the candidate rewrote to run a stored named query or "
                         "view by name, comma-separated. Each must return the baseline's rows")
+    m.add_argument("--index-as-is", default="", dest="index_as_is",
+                   help="the reason to measure on a search index whose build skipped a step for want of a model, "
+                        "on a server that has one: the server is set to skip that step. Stored with the "
+                        "measurement's index state. A build that failed, was capped or left fields without a "
+                        "question is refused whatever is given")
     m.add_argument("--why", default="",
                    help="quality: the reason to start the answer check of the kept edits while search "
                         "findings are open, which ends the search phase; stored on the row of the candidate "
