@@ -440,6 +440,23 @@ class CommitTests(RunTestCase):
         self.assertEqual(self.publisher.loads[0][3]["maxDeletedRows"], 40)
 
     @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_empty_replace_keeps_an_integer_column_an_integer(self):
+        def pull(found, window, label):
+            return self.fake_source.pull(found, window, label, rows=0)
+
+        stream = dlt_sync.ChildStream("products", {}, None, None, None)
+        columns = {"sku": "VARCHAR", "big": "BIGINT", "mid": "INTEGER", "small": "SMALLINT", "tiny": "TINYINT", "ubig": "UBIGINT", "umid": "UINTEGER", "usmall": "USMALLINT", "utiny": "UTINYINT"}
+        self.publisher.tables[("shop", "products")] = {"columns": columns, "rows": 5, "cursor_max": None}
+        self.publisher.columns_in_objects = []
+        events, _, err = self.drive([stream], {"products": FakeSource.found("replace", ("sku",), None, stream="products")}, states={"products": dlt_sync.TableState(5, None, None)}, pull=pull)
+        self.assertEqual(events.failures, 0, err)
+        (_, objects), = self.publisher.columns_in_objects
+        self.assertEqual(
+            objects[0][1],
+            {"sku": "string", "big": "int64", "mid": "int32", "small": "int16", "tiny": "int8", "ubig": "uint64", "umid": "uint32", "usmall": "uint16", "utiny": "uint8"},
+        )
+
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_replace_of_a_column_this_tool_did_not_stage_is_refused_with_the_fix(self):
         def pull(found, window, label):
             return self.fake_source.pull(found, window, label, rows=0)

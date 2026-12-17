@@ -1988,7 +1988,9 @@ def replace_plan(before: int, rows: int, keyed: bool) -> ReplacePlan:
     return ReplacePlan(True, before)
 
 
-# The DuckDB types a table this skill made holds, as the Malloy type that stages as it; an object of no rows is typed from them.
+# The DuckDB types a table this skill made holds, as the Malloy type or Arrow integer that stages as it; an object of no rows is typed from them.
+# An integer a source yields undeclared is staged as it comes, so its table column keeps that width.
+EMPTY_INTEGERS = {"TINYINT": "int8", "SMALLINT": "int16", "INTEGER": "int32", "BIGINT": "int64", "UTINYINT": "uint8", "USMALLINT": "uint16", "UINTEGER": "uint32", "UBIGINT": "uint64"}
 EMPTY_KINDS = {"VARCHAR": "string", "DOUBLE": "number", "BOOLEAN": "boolean", "DATE": "date", "TIMESTAMP": "timestamp", "TIMESTAMP WITH TIME ZONE": "timestamptz", "JSON": "json"}
 
 
@@ -1999,6 +2001,9 @@ def write_empty_object(path: Path, columns: Mapping[str, str]) -> None:
 
     fields = []
     for name, duck_type in columns.items():
+        if duck_type.upper() in EMPTY_INTEGERS:
+            fields.append(pa.field(name, getattr(pa, EMPTY_INTEGERS[duck_type.upper()])()))
+            continue
         kind = EMPTY_KINDS.get(duck_type.upper())
         if kind is None:
             raise Refusal(f"column {name} is {duck_type}, which an empty extract cannot be typed as", "the table holds a type this tool did not stage; empty it in Publisher, or `reset` the sync")
