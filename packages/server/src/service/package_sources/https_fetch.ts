@@ -48,6 +48,39 @@ const TRANSIENT_S3_NAMES = new Set([
 const TRANSPORT_CODE =
    /^(?:ECONN[A-Z]+|ETIMEDOUT|ESOCKETTIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|EPROTO|UND_ERR_[A-Z_]+|ERR_SOCKET_[A-Z_]+|REQUEST_SEND_ERROR|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_[A-Z0-9_]+|ERR_TLS_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
 
+/** The HTTP status an error carries, in any of the shapes the stores' clients give it. */
+function statusOf(error: Record<string, unknown>): number | undefined {
+   return [
+      error.status,
+      (error.response as { status?: unknown } | undefined)?.status,
+      (error.$metadata as { httpStatusCode?: unknown } | undefined)
+         ?.httpStatusCode,
+      // @azure/storage-blob's RestError
+      error.statusCode,
+      // A gaxios or GCS numeric `code` is a status; a DOMException's (an AbortError's 20) is a legacy error number.
+      typeof error.code === "number" && error.code >= 100
+         ? error.code
+         : undefined,
+   ].find((value) => typeof value === "number") as number | undefined;
+}
+
+/**
+ * Whether a read failed because nothing is at the location: a missing file, an
+ * object store's missing key or bucket, or a 404 in any client's shape. The
+ * one answer for a build manifest and an input contract.
+ */
+export function isNotFoundRead(error: unknown): boolean {
+   if (typeof error !== "object" || error === null) return false;
+   const e = error as Record<string, unknown>;
+   return (
+      e.code === "ENOENT" ||
+      e.code === "ENOTDIR" ||
+      e.name === "NoSuchKey" ||
+      e.name === "NoSuchBucket" ||
+      statusOf(e) === 404
+   );
+}
+
 /**
  * The one classifier of a failed location read, for an https download, an
  * object store's SDK error and a manifest alike. Refused: any 4xx but 408 and
@@ -81,18 +114,7 @@ export function classifyFetchFailure(
       ) {
          return "unreachable";
       }
-      const status = [
-         current.status,
-         (current.response as { status?: unknown } | undefined)?.status,
-         (current.$metadata as { httpStatusCode?: unknown } | undefined)
-            ?.httpStatusCode,
-         // @azure/storage-blob's RestError
-         current.statusCode,
-         // A gaxios or GCS numeric `code` is a status; a DOMException's (an AbortError's 20) is a legacy error number.
-         typeof current.code === "number" && current.code >= 100
-            ? current.code
-            : undefined,
-      ].find((value) => typeof value === "number") as number | undefined;
+      const status = statusOf(current);
       if (status !== undefined) {
          return status >= 400 &&
             status < 500 &&

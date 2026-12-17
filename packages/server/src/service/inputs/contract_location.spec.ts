@@ -12,6 +12,7 @@ import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
 import * as materialization from "../materialization";
+import { classifyFetchFailure } from "../package_sources/https_fetch";
 import {
    assertContractLocationAllowed,
    isTransientRead,
@@ -345,7 +346,10 @@ describe("a contract read that fails for now", () => {
       setContractReadRetryDelaysForTests([1, 1]);
       const { spy, calls } = flaky([
          Object.assign(new Error("Service Unavailable"), { code: 503 }),
-         new Error(`Timed out after 30000ms reading ${contractFile}`),
+         Object.assign(
+            new Error(`Timed out after 30000ms reading ${contractFile}`),
+            { code: "ETIMEDOUT" },
+         ),
       ]);
       try {
          // Read whole on the third try: what is there is decoded (and
@@ -399,8 +403,13 @@ describe("a contract read that fails for now", () => {
          // @azure/storage-blob's RestError
          { code: "ServerBusy", statusCode: 503 },
          { code: "REQUEST_SEND_ERROR" },
+         // As the fetch path reads them: S3 answers a RequestTimeout 400, and a TLS error is the network's.
+         { name: "RequestTimeout", $metadata: { httpStatusCode: 400 } },
+         { code: "CERT_HAS_EXPIRED" },
+         { code: "ERR_TLS_CERT_ALTNAME_INVALID" },
       ]) {
          expect(isTransientRead(transient)).toBe(true);
+         expect(classifyFetchFailure(transient)).toBe("unreachable");
       }
       for (const permanent of [
          { code: 403 },

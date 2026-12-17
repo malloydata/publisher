@@ -21,7 +21,6 @@ import {
    azureBlobObjectStream,
    isAzureBlobURL,
    isAzureIdentityURL,
-   isAzureNotFound,
 } from "../../azure_blob";
 import { createHash } from "crypto";
 import { constants as fsConstants } from "fs";
@@ -35,6 +34,7 @@ import {
    guardedFetch,
    HttpFetchError,
    httpsGet,
+   isNotFoundRead,
    transportCode,
 } from "../../package_sources/https_fetch";
 import {
@@ -74,27 +74,7 @@ export class ManifestUnusableError extends Error {
  * when the caller may not list the bucket, so a refusal is not read as one.
  */
 export function isManifestNotFound(error: unknown): boolean {
-   if (typeof error !== "object" || error === null) return false;
-   const e = error as {
-      code?: unknown;
-      status?: unknown;
-      name?: unknown;
-      $metadata?: { httpStatusCode?: unknown };
-   };
-   return (
-      e.code === "ENOENT" ||
-      e.code === "ENOTDIR" ||
-      // @google-cloud/storage's ApiError
-      e.code === 404 ||
-      // An https manifest's 404
-      e.status === 404 ||
-      // @aws-sdk/client-s3
-      e.name === "NoSuchKey" ||
-      e.name === "NoSuchBucket" ||
-      e.$metadata?.httpStatusCode === 404 ||
-      // @azure/storage-blob: BlobNotFound, ContainerNotFound
-      isAzureNotFound(error)
-   );
+   return isNotFoundRead(error);
 }
 
 const isJsonObject = (value: unknown): value is Record<string, unknown> =>
@@ -360,8 +340,12 @@ export async function readLocationBounded(
    bounds: { maxBytes: number; timeoutMs: number },
 ): Promise<Uint8Array> {
    const abort = new AbortController();
+   // A transport code, so a read that timed out classifies as unreachable (classifyFetchFailure).
    const timedOut = () =>
-      new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`);
+      Object.assign(
+         new Error(`Timed out after ${bounds.timeoutMs}ms reading ${uri}`),
+         { code: "ETIMEDOUT" },
+      );
    let stream:
       | (NodeJS.ReadableStream & { destroy?: (e?: Error) => void })
       | undefined;
