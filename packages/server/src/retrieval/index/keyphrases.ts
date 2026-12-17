@@ -386,7 +386,9 @@ export async function resolveKeyphrases(args: {
       const first = failure ?? unusable;
       if (first !== undefined) report.failure = publicMessage(first);
       if (capped) report.skipped = "the per-sync LLM call limit ran out";
-      incomplete = capped || failure !== undefined;
+      // A budget of none (no LLM key now) is not retried on a timer: the
+      // key's arrival starts the next build (engine_state.ts).
+      incomplete = (capped && llm.budget.limit > 0) || failure !== undefined;
    } else if (unkeyed.length > 0) {
       report.skipped = noLlmReason;
    }

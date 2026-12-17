@@ -261,6 +261,30 @@ describe("field keyphrases", () => {
       expect(report.written).toBe(0);
    });
 
+   it("asks for a later build when the call budget runs out, but not when there was none to spend", async () => {
+      const run = async (limit: number) => {
+         const chat = keyphraseChat();
+         return resolveKeyphrases({
+            catalog: await catalogOf(),
+            db,
+            environmentName: "env",
+            packageName: "fixture",
+            llm: {
+               chat: chat.model,
+               concurrency: 1,
+               budget: new SyncRequestBudget(limit),
+            },
+         });
+      };
+      const spent = await run(2);
+      expect(spent.report.skipped).toBe("the per-sync LLM call limit ran out");
+      expect(spent.incomplete).toBe(true);
+      // No LLM key now: the key's arrival starts the next build, not a timer.
+      const none = await run(0);
+      expect(none.report.written).toBe(0);
+      expect(none.incomplete).toBe(false);
+   });
+
    it("keeps a reply it could not store, and serves it", async () => {
       const failingWrites = new Proxy(db, {
          get(target, prop, receiver) {
