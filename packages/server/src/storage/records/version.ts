@@ -34,6 +34,13 @@ export interface Version {
     */
    hostOwned: boolean;
    /**
+    * Who controls the version, as stored in `versions.owner`: `standalone`
+    * or `host:<id>` (a v0 bind or instructed run adopts as `host:legacy`).
+    * Null on a row the release before inserted after a rollback, which is
+    * read from {@link hostOwned}; absent where a row was not read.
+    */
+   owner?: string | null;
+   /**
     * `hash_mismatch`: the version's folder went missing and its location no
     * longer hashes to what was published, so it is not fetched again until
     * the version is placed again (a publish of the same content). Absent or

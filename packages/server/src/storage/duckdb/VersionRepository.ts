@@ -155,8 +155,8 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, NULL, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false)
                 RETURNING *`,
@@ -169,6 +169,9 @@ export class VersionRepository {
                   version.sourceLocation,
                   version.manifestPath,
                   version.hostOwned === true,
+                  // Written beside `host_owned`, which the release before
+                  // reads, for one minor.
+                  version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
                   now,
@@ -517,9 +520,10 @@ export class VersionRepository {
    ): Promise<Version> {
       // The mark is set only by a bind that bound (markHostOwned). A row the
       // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads).
+      // named a manifest (the old value, which SET reads). Its owner, when
+      // the release before wrote the row (NULL), is read the same way.
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = coalesce(owner, CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) THEN 'host:legacy' ELSE 'standalone' END), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -557,7 +561,8 @@ export class VersionRepository {
       versionId: string,
    ): Promise<void> {
       await this.db.run(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, updated_at = ? WHERE ${KEY} AND host_owned IS NOT TRUE`,
+         // A v0 adopt: `host:legacy`, unless a host already owns it.
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, owner = CASE WHEN owner LIKE 'host:%' THEN owner ELSE 'host:legacy' END, updated_at = ? WHERE ${KEY} AND (host_owned IS NOT TRUE OR owner IS NULL OR owner NOT LIKE 'host:%')`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -649,11 +654,14 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // NULL on a row the backfill could not reach: host-owned when it names
-      // a manifest.
+      // The owner when the row has one; else, on a row the backfill could
+      // not reach (NULL), host-owned when it names a manifest.
       hostOwned:
-         row.host_owned === true ||
-         (row.host_owned == null && row.manifest_path != null),
+         row.owner != null
+            ? String(row.owner).startsWith("host:")
+            : row.host_owned === true ||
+              (row.host_owned == null && row.manifest_path != null),
+      owner: text(row.owner),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.
       archived: row.archive_status === "archive",

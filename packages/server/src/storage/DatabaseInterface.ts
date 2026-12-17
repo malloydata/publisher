@@ -268,8 +268,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<Version>;
    /**
     * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
-    * manifest that bound, or built it. Never cleared. A version with no row
-    * (yet) is left alone.
+    * manifest that bound, or built it. Writes its owner `host:legacy` (v0's
+    * implicit adopt) unless a host owns it already, and `host_owned` beside
+    * it. Never cleared on v0. A version with no row (yet) is left alone.
     */
    markVersionHostOwned(
       environmentId: string,

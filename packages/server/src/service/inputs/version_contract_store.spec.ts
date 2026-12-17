@@ -2968,7 +2968,7 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
 
       // Bound to a manifest, with host_owned not set: a host's too.
       await db.run(
-         `UPDATE versions SET host_owned = false, manifest_path = 'gs://host/m.json'
+         `UPDATE versions SET host_owned = false, owner = 'standalone', manifest_path = 'gs://host/m.json'
           WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
          [ENV_ID, PKG, "1.0.0"],
       );

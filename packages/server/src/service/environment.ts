@@ -115,9 +115,12 @@ import { recordManifestBind } from "../materialization_metrics";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
 import type { VersionCleanupEvent } from "./version_slot";
 import {
+   decodeOwner,
+   encodeOwner,
    isHostOwner,
    LEGACY_HOST,
    ownerPolicy,
+   sameOwner,
    STANDALONE,
    type VersionOwner,
 } from "./versions/version_owner";
@@ -6557,7 +6560,7 @@ export class Environment {
          // With no manifest, the generations this server's own runs bound,
          // read before the compile, so a bound generation outlasts an origin
          // that cannot be described (a standalone restart).
-         const stored =
+         let stored =
             manifest ||
             !ownerPolicy(rowOwner(version)).bindingSources.has("run_store")
                ? undefined
@@ -6572,10 +6575,23 @@ export class Environment {
          // A compile started under a binding record a newer one superseded
          // never becomes active (docs/inputs.md, §9, item 30): compiled
          // again, under the record now applied.
+         // The same holds for its owner (SD-I11): a compile started before a
+         // host adopted the version may have read this server's store. The
+         // slot holds the owner the row names (read, not a transition).
+         const owned = rowOwner(version);
+         if (isHostOwner(owned)) {
+            this.stateSlot(packageName, version.versionId).owner = owned;
+         }
+         const ownerOf = () =>
+            encodeOwner(
+               this.peekSlot(packageName, version.versionId)?.owner ??
+                  STANDALONE,
+            );
          let loaded: Package | undefined;
          for (let attempt = 0; loaded === undefined; attempt++) {
             const startedUnder = this.peekSlot(packageName, version.versionId)
                ?.inputs.appliedGeneration;
+            const ownerUnder = ownerOf();
             const compiled = await this.compileVersionCopy(
                packageName,
                versionPath,
@@ -6597,7 +6613,11 @@ export class Environment {
                stored,
             );
             const slot = this.stateSlot(packageName, version.versionId);
-            if (slot.inputs.appliedGeneration === startedUnder) {
+            const ownerChanged = ownerOf() !== ownerUnder;
+            if (
+               slot.inputs.appliedGeneration === startedUnder &&
+               !ownerChanged
+            ) {
                loaded = compiled;
                // From here a record applied before the copy reaches the
                // cache is applied to it as well (applyBindingRecord).
@@ -6608,6 +6628,13 @@ export class Environment {
                `package ${packageName} version ${version.versionId} (superseded compile)`,
                () => compiled.releaseConnections(),
             );
+            // Adopted by a host meanwhile: this server's store is not read.
+            if (
+               ownerChanged &&
+               !ownerPolicy(slot.owner).bindingSources.has("run_store")
+            ) {
+               stored = undefined;
+            }
             if (attempt >= MAX_SUPERSEDED_COMPILES - 1) {
                throw new CompileSupersededError(
                   `Version ${version.versionId} of package ${packageName} was sent newer binding records while it compiled, ${MAX_SUPERSEDED_COMPILES} times; send the request again.`,
@@ -6620,6 +6647,7 @@ export class Environment {
                   versionId: version.versionId,
                   startedUnder,
                   appliedGeneration: slot.inputs.appliedGeneration,
+                  ownerChanged,
                },
             );
          }
@@ -6704,10 +6732,8 @@ export class Environment {
          });
          // Marked by its row; one whose manifest binds below is marked by
          // that bind (markHostOwned).
-         const owner = rowOwner(version);
-         if (isHostOwner(owner)) {
+         if (isHostOwner(rowOwner(version))) {
             loaded.materialization().markHostOwned();
-            this.stateSlot(packageName, version.versionId).owner = owner;
          }
          try {
             await this.bindManifestIfConfigured(loaded, manifest);
@@ -7225,15 +7251,45 @@ export class Environment {
     */
    private async markHostOwned(pkg: Package, strict = false): Promise<void> {
       const versionId = pkg.getVersionId();
-      const mz = pkg.materialization();
       if (versionId === undefined) return;
-      const slot = this.stateSlot(pkg.getPackageName(), versionId);
-      // The copy's own mark: the slot's may be set already by the caller
-      // (markVersionHostOwned), and the row still needs the write.
-      if (mz.isHostOwned() && !slot.ownerUnrecorded) return;
-      mz.markHostOwned();
-      slot.owner = LEGACY_HOST;
-      await this.recordHostOwned(pkg.getPackageName(), versionId, strict);
+      await this.transitionOwner(pkg.getPackageName(), versionId, LEGACY_HOST, {
+         strict,
+         copy: pkg,
+      });
+   }
+
+   /**
+    * The one writer of a version's owner (§1.4.3, SD-I10): the slot's
+    * `owner`, the loaded copy's mark, and the row's `owner` (with
+    * `host_owned` beside it). The caller holds the version's lock, which is
+    * its slot's. On /api/v0 the only transition is the implicit adopt, to
+    * `host:legacy`, by a bind that bound or a host's instructed run; v1's
+    * release and transfer are not reachable here. A copy already marked,
+    * whose mark reached the row, writes nothing again.
+    *
+    * `strict` throws a row write that fails; otherwise it is logged and kept
+    * for the next bind to write again (recordHostOwned).
+    */
+   private async transitionOwner(
+      packageName: string,
+      versionId: string,
+      to: VersionOwner,
+      options: { strict: boolean; copy?: Package },
+   ): Promise<void> {
+      if (!sameOwner(to, LEGACY_HOST)) {
+         throw new Error(
+            `Version ${versionId} of package ${packageName}: only a host's adopt (host:legacy) changes its owner on /api/v0`,
+         );
+      }
+      const slot = this.stateSlot(packageName, versionId);
+      const copy = options.copy?.materialization();
+      if (copy?.isHostOwned() && !slot.ownerUnrecorded) {
+         slot.owner = to;
+         return;
+      }
+      copy?.markHostOwned();
+      slot.owner = to;
+      await this.recordHostOwned(packageName, versionId, options.strict);
    }
 
    /**
@@ -7251,16 +7307,15 @@ export class Environment {
       if (!versions) return;
       const markOwned = () =>
          versions.withVersionLock(packageName, versionId, async () => {
-            this.stateSlot(packageName, versionId).owner = LEGACY_HOST;
             const loaded = versions.cache.peek(packageName, versionId);
             // Strict: a run whose host mark is not on the row fails before
             // it commits, rather than leave tables a restart would bind
             // from this server's own store.
-            if (!loaded) {
-               await this.recordHostOwned(packageName, versionId, true);
-               return;
-            }
-            await this.markHostOwned(loaded, true);
+            await this.transitionOwner(packageName, versionId, LEGACY_HOST, {
+               strict: true,
+               copy: loaded,
+            });
+            if (!loaded) return;
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
             if (
@@ -12080,6 +12135,9 @@ function decodesAsContract(stored: string): boolean {
  * The owner a version's row names, read alone (§1.4.1): what a site that
  * decides from the row, before or without a copy, asks the policy of.
  */
-function rowOwner(version: { hostOwned: boolean }): VersionOwner {
-   return version.hostOwned ? LEGACY_HOST : STANDALONE;
+function rowOwner(version: {
+   hostOwned: boolean;
+   owner?: string | null;
+}): VersionOwner {
+   return decodeOwner(version.owner, version.hostOwned);
 }
