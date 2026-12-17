@@ -542,8 +542,8 @@
                "size": 6558
             },
             "scripts/boxes/pin_rules.py": {
-               "digest": "sha256:d4103f9257b7a735d9b400c3f7070f5b69473649e8b10643c2dbc4de37a956fd",
-               "size": 29778
+               "digest": "sha256:a71d9710dad24b9981079a2f7c46440ec1442b59d153f95abe4db82e1f46654a",
+               "size": 30072
             },
             "scripts/boxes/propose_rules.py": {
                "digest": "sha256:8f9eba63a5622c5d0066e922f363fe18a8ee14b93ecb49cf2e1447ed61fd04ac",
