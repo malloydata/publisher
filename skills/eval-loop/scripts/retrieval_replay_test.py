@@ -573,6 +573,13 @@ class EndToEnd(unittest.TestCase):
             local = ns(target="local", publisher="http://x")
             got, skipped, model = rr.routes_of_served(local)
             self.assertEqual((sorted(got), skipped, model), (["q1"], None, "abc123"))
+            # Served Z, routes only for other versions: nothing is route-scored, so the run names no version and
+            # says why.
+            unittest.mock.patch.object(rr.pin_rules, "served_pins", return_value={"packageSha": "zzz"}).start()
+            got, skipped, model = rr.routes_of_served(local)
+            unittest.mock.patch.stopall()
+            self.assertEqual((got, skipped, model),
+                             ({}, "route scoring skipped: the set holds no routes for the served content hash zzz", None))
             with self.assertRaisesRegex(SystemExit, "is not the model version the server serves \\(abc123\\)"):
                 rr.routes_of_served(ns(target="local", publisher="http://x", routes_model="other"))
 

@@ -548,6 +548,8 @@ def resolve(a: argparse.Namespace) -> config.Config:
 
 # What a replay records when the set holds routes and none could be read.
 ROUTES_SKIPPED = "route scoring skipped: no served content hash"
+# ... and when the served version is one the set holds no routes for.
+ROUTES_SKIPPED_SERVED = "route scoring skipped: the set holds no routes for the served content hash {served}"
 
 
 def routes_of_served(a: argparse.Namespace) -> tuple[dict[str, dict[str, Any]], str | None, str | None]:
@@ -584,7 +586,12 @@ def routes_of_served(a: argparse.Namespace) -> tuple[dict[str, dict[str, Any]], 
                                "for this version first (golden_routes.py)")
         return got, None, named
     if served:
-        return golden_routes.routes_for(a.set_dir, served), None, served
+        got = golden_routes.routes_for(a.set_dir, served)
+        if held and not got:
+            # The set holds routes, none of the served version: no case is scored by its routes, and the run must
+            # not name a version it scored nothing by.
+            return {}, ROUTES_SKIPPED_SERVED.format(served=served), None
+        return got, None, served
     return {}, (ROUTES_SKIPPED if held else None), None
 
 
@@ -662,8 +669,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     routes, routes_skipped, routes_model = routes_of_served(a)
     if routes_skipped:
         print(f"! {routes_skipped}. The set holds routes, and none was read, so each case is scored by its "
-              "targets' own labels alone. Fix: pass --routes-model <contentHash> naming the model version "
-              "the host serves.", flush=True)
+              "targets' own labels alone. Fix: "
+              + ("write the routes for the version served (golden_routes.py), or serve a version the set holds "
+                 "routes for." if routes_skipped != ROUTES_SKIPPED else
+                 "pass --routes-model <contentHash> naming the model version the host serves."), flush=True)
     events, rows = [], []
     for i, case in enumerate(cases, 1):
         args = request_for(case, scope)
