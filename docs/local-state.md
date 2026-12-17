@@ -48,8 +48,8 @@ it serves, so nothing here is deleted under a running server.
 | `publisher.db` and `publisher.db.wal`                                                | The storage layer (`storage/`). The API is its only writer.                                                                                                                                                                                                                                                                                                                                                                                                  | **Durable truth**: environments, connections, secrets, packages, versions and `latest`, materialization runs, manifest entries and bindings, the theme, the search index. A version's row is what makes its folder real.                                                                                                                                                                                               | No. Deleting it forgets every package and version; a boot from the config then publishes the configured packages again as new versions.                                                                   | Opened, and its log replayed. Runs a previous process left `PENDING` or `MANIFEST_ROWS_READY` (whoever held their lease, since only one process opens the store) are marked `FAILED` ("Interrupted: the server restarted during this run") before anything reads the store, so each frees its build slot. The tables such a run wrote are dropped the next time its package's build plan is derived (its load, or a run of it), unless something still names or serves them. Rows are never rebuilt from the folders.                                                                                  | **Yes, with its `.wal`, taken together** (stop the server, or copy both files at one moment). A copy of the database file alone loses what the log held. |
 | `publisher.config.json`                                                              | You.                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Your declared configuration.                                                                                                                                                                                                                                                                                                                                                                                           | No.                                                                                                                                                                                                       | Read at boot; on a boot with an existing database the persisted copy wins for what the API changed (see [configuration.md](configuration.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Yes, with your other configuration.                                                                                                                      |
 | `publisher_data/<environment>/<package>/<version folder>/`                           | `VersionStore` (`service/versions/version_store.ts`). One folder per version row; the name is derived from the version id. Write-once.                                                                                                                                                                                                                                                                                                                       | Content the catalog addresses. A folder with a row is the version's files; a folder with no row is garbage.                                                                                                                                                                                                                                                                                                            | A folder with a row: no, the version stops loading (the server re-fetches it from the version's recorded source location when it can, and refuses the version when it cannot). A folder with no row: yes. | A version folder with no row is removed at startup (a publish that placed it and never committed, or a delete that removed the row and not the folder). A package folder that holds only version folders and has no package row is removed whole (a first publish that placed it and never committed). Folders with rows are untouched and load on first read.                                                                                                                                                                                                                                         | Yes. They are the only copy of a published version's files unless its source location can be fetched again.                                              |
-| `.staging/`                                                                          | `VersionStore.stage` and `Environment.installPackage`.                                                                                                                                                                                                                                                                                                                                                                                                       | None. A download in flight.                                                                                                                                                                                                                                                                                                                                                                                            | Yes.                                                                                                                                                                                                      | The whole folder is removed when the environment is created at startup, before the first package loads. A staged tree is never reused: a retried publish downloads again.                                                                                                                                                                                                                                                                                                                                                                                                                              | No.                                                                                                                                                      |
-| `.retired/`                                                                          | `Environment.installPackage` and `deletePackage`, and a DuckDB connection's delete.                                                                                                                                                                                                                                                                                                                                                                          | None. The previous tree, renamed aside during a delete, or once a swap commits, and removed after it. A `<name>.duckdb-<uuid>/` entry holds a deleted `duckdb` connection's database file and its `.wal`, moved aside so a connection created again under that name starts empty; while the move is unfinished (the file was open, as on Windows) the entry holds `pending-move.json`, naming the files still to move. | Yes, except an entry holding `pending-move.json`: it is the only record that the file at the connection's path is the deleted database.                                                                   | Removed at startup with `.staging/`, except entries holding `pending-move.json`: before any connection opens, each such move is finished and its entry removed. One that still cannot finish is kept and run before the path is next opened; after three failed tries an open of the path is refused (`503` `CONNECTION_UNRECOVERABLE`) until the file is removed or the server restarts.                                                                                                                                                                                                              | No.                                                                                                                                                      |
+| `.staging/`                                                                          | `VersionStore.stage` and `Environment.installPackage`.                                                                                                                                                                                                                                                                                                                                                                                                       | None. A download in flight.                                                                                                                                                                                                                                                                                                                                                                                            | Yes.                                                                                                                                                                                                      | The whole folder is removed when the environment is created at startup, before the first package loads, except `.placing/`: each of its markers goes only once the startup cleanup has removed its version folder or found its row, so a startup cut before then leaves the next one the marker. A staged tree is never reused: a retried publish downloads again.                                                                                                                                                                                                                                                                                                                                                                                                                              | No.                                                                                                                                                      |
+| `.retired/`                                                                          | `Environment.installPackage` and `deletePackage`, and a DuckDB connection's delete.                                                                                                                                                                                                                                                                                                                                                                          | None. The previous tree, renamed aside during a delete, or once a swap commits, and removed after it. A `<name>.duckdb-<uuid>/` entry holds a deleted `duckdb` connection's database file and its `.wal`, moved aside so a connection created again under that name starts empty; while the move is unfinished (the file was open, as on Windows) the entry holds `pending-move.json`, naming the files still to move. | Yes, except an entry holding `pending-move.json`: it is the only record that the file at the connection's path is the deleted database; and a package's tree that a delete whose rows' delete failed could not put back (its rows remain), which the next start puts back.                                                                   | Removed at startup with `.staging/`, except entries holding `pending-move.json`: before any connection opens, each such move is finished and its entry removed. One that still cannot finish is kept and run before the path is next opened; after three failed tries an open of the path is refused (`503` `CONNECTION_UNRECOVERABLE`) until the file is removed or the server restarts.                                                                                                                                                                                                              | No.                                                                                                                                                      |
 | `.temp_<hash>/` and `.temp_<hash>.zip`                                               | `EnvironmentStore`, for a configured package's location, at boot.                                                                                                           | None. A download in flight, and its archive.                                                                                                                                                                             | Yes.                                                                                                                                                                                                      | Removed at startup, with `.staging/` and `.retired/`.                                                                                                                                                                                                                                                                                                                 | No.                                                                                                                                                      |
 | `.restoring/`                                                                        | `Environment.installPackage`. Each `<uuid>/` entry holds a `package` file naming the package and, in `tree/`, the package's previous tree, from before the candidate moves in until the install commits (then a `committed` file is written beside it and it moves to `.retired/`) or its rollback puts it back at the canonical path. A crash in that window, the candidate's load, gates and bind included, puts the previous tree back at the next start. | **The package's tree** while its entry holds one: it can be the only copy of what the package served.                                                                                                                                                                                                                                                                                                                  | No. Not while it holds a `tree/` and no `committed` file, as the tree may be the package's only tree. An entry with no `tree/`, or with a `committed` file, is garbage.                                   | Finished at startup, before `.staging/` and `.retired/` are swept: each entry's tree goes back to its package's canonical path, and the tree standing there is moved to `.staging/`. An entry with no `tree/`, or with a `committed` file (an install that committed but could not move the tree on or remove it), is removed. An install that commits a newer tree, or a delete of the package, drops the package's entries first, so none replays over it. One that cannot be finished is kept, with the canonical tree left where it stood, and tried again at the next start; the error is logged. | Yes, while it holds an entry.                                                                                                                            |
 | `.legacy/`                                                                           | `VersionStore.holdLegacy`. A package that predates versions has its tree moved here while its first versioned publish compiles, so the publish can put it back if it fails.                                                                                                                                                                                                                                                                                  | The held tree, until that publish commits.                                                                                                                                                                                                                                                                                                                                                                             | Not while a publish of that package could be running. After a crash: see the next column.                                                                                                                 | Settled at startup, before anything loads. A held tree is dropped when its package has versions (the publish committed before the crash) or when the package folder already holds a `publisher.json`. Otherwise it is put back, and the package is unversioned again, serving what it served before. Of several held for one package, the newest is the one put back.                                                                                                                                                                                                                                  | No.                                                                                                                                                      |
@@ -143,40 +143,141 @@ A clean stop closes `publisher.db` last, which checkpoints it, so after one the 
 replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.
 A copy taken from a running server, or after a crash, still needs the `.wal` with it. A boot cannot tell a copy that left the `.wal` behind from a store that was closed: both open with no log to replay and count as `previous_close="no_wal"`, so the copy restores whatever it held without the commits that lived only in the log.
 
-Such a boot is not silent when the package files say what the store lost (from 0.26.2). The files
-under `publisher_data/` are not in the log, so a package folder the store has no row for is the trace
-of the lost commits. When the boot finds folders that cannot be one crashed first publish (an
-environment folder with no row, more than one versioned package folder, a folder with more than one
-version, or any versioned one after an open with no `.wal`), it logs `store_rows_missing` at error level, lists each package in
-`/status` `loadErrors` with the code `store-rows-missing`, counts them in `PUBLISHER_READY`'s
-`load_errors=`, and keeps that environment's folders, which the crash cleanup would otherwise remove.
-A package folder in the layout before versions (a `publisher.json` at its top) is not counted unless
-its environment has no row either: deleting a package that failed to load keeps that folder, so it is
-no sign of a loss. It still boots
-and serves what the store holds; the strict readiness probe is not failed by it. To recover, restore
-`publisher.db` together with its `.wal` from a backup, or create the environment again and publish each
-package again; an entry clears once its package loads and serves again (a load that fails leaves it),
-and does not come back when the package or its environment is later deleted.
+Such a boot is refused when the package files say what the store lost (from 0.27.0; 0.26.2 booted
+and reported it). The files under `publisher_data/` are not in the log, so a package folder the store
+has no row for is the trace of the lost commits. When the boot finds folders that cannot be one
+crashed first publish (an environment folder with no row, more than one versioned package folder, a
+folder with more than one version, or any versioned one after an open with no `.wal`), it logs
+`store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders (the first ten,
+and how many more) and the ways to recover, and exits with code 1, without serving. It refuses before
+the crash cleanup runs and before anything an interrupted write left aside (under `.creating/`,
+`.deleting/`, `.retired/`) is settled, so no folder is removed or moved. `publisher.db` itself is opened,
+migrated and closed as on any boot, so the next boot is refused again until one of the fixes below is
+made, and a backup to restore is the one taken with its `.wal`, not what the refused boot left. A
+package folder in the layout before versions (a `publisher.json` at its top) is not counted unless its
+environment has no row either: deleting a package that failed to load keeps that folder, so it is no
+sign of a loss. The check runs only on a catalog in `publisher.db`; a [catalog on
+Postgres](#a-catalog-on-postgres) has no such log to lose.
 
-Before publishing a reported package again, copy its whole `publisher_data/<env>/<pkg>/` folder to a
-place outside `publisher_data/`, and publish each version from its `<copy>/<version>/` folder. A publish of a package with no version
-rows takes over the package's folder: it moves the folder aside and removes it once the publish
-commits, so every other kept version in it goes with it.
+A configured package's folder is not counted on a boot that publishes it again from the config,
+unless it holds more than one version folder: that publish places one and takes over the folder, so
+any other version in it was published through the API and its row is what the store lost.
 
-A reported package in the layout before versions (reported only when its environment has no row) has
-its `publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
+Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
+marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
+The marker reads `placing` until just before the row's transaction and `committing` from then on.
+Each record a boot reads this way (the `committing` marker, a create's `.create.json`, a package
+delete's intent) is written to a temporary file, flushed, renamed into place and its folder flushed,
+all before the transaction it guards. A
+`placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
+removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
+no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
+committing marker; see below), the folder kept. That holds for a further version of a package the store still has too.
+An environment created through the API mounts its packages under `publisher_data/.creating/` until
+its row is written, and keeps that stage until its packages' rows are. Each create has a stage of its own,
+`.creating/<env>-<id>/`. Just before its row it records there its id, the id of the row it writes, and
+the packages it staged (`.create.json`): a boot that finds that row moves in what is still staged and
+registers every package the record names that is in place, the ones the create had already moved in
+too. A stage whose record names another row, such as one a failed create left before a later create
+of the same name succeeded, is never settled into that environment: it is judged as a create with no
+row. A delete of an environment or a versioned package moves its folder aside
+(`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
+folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
+and so is the package of an environment create cut after its row was written. An environment delete marks its folder aside (`.delete-committed`) once
+its row is gone, so a folder a failed remove left is removed at the next boot whatever the log. A
+create's stage with a record and no row is removed only after an open that replayed a `.wal`; after
+one with no `.wal` the boot is refused (`recovery_unsettled`), and so is a delete's folder whose row is
+gone with no such mark. A package delete
+writes its intent (`<env>/.staging/.deleting/<pkg>`, naming its `.retired/` entry exactly as
+`<pkg>-<id>`, flushed to disk with its folder before anything moves) before its folder
+goes aside, and removes it once its rows' delete commits or the folder is back; a boot settles each
+intent left by the rows, and the sweep keeps it and its entry until then. From the move aside to the
+rows' delete, a further version's publish cannot place a folder in a fresh `<pkg>/`.
+
+Recovery destroys only what is provably uncommitted. Before settling anything an interrupted write left
+aside, the boot decides whether each leftover can be settled safely. When one cannot, it keeps every
+byte, logs `recovery_unsettled` at error level, prints `PUBLISHER_INIT_FAILED` naming each path, its
+kind, why, and the steps that settle it, and exits with code 1 without settling anything. A refusal is
+expected after a clean restart too: a clean stop leaves no `.wal`, so the rows no longer say what a
+write cut earlier committed. A clean stop with no write under way leaves no leftover of any kind. The
+kinds, and the exact steps for each (the message names the real paths):
+
+- **committing marker** (`<env>/.staging/.placing/<pkg>/<version>`): a publish reached its row's
+  transaction, and the store, opened with no `.wal`, has no row for the version. Restore
+  `publisher.db` together with its `publisher.db.wal` from the same backup and start again. Without
+  that log: if that publish had answered success, move `<env>/<pkg>/<version>/` out of
+  `publisher_data/`, remove the marker, start, and publish it again from the moved copy; if it had
+  not, remove the folder and the marker; then start again.
+- **package delete intent** (`<env>/.staging/.deleting/<pkg>`, naming `<env>/.retired/<entry>`):
+  - its rows remain and `<env>/<pkg>/` was made again while the folder was aside: keep the copy to
+    serve, either by moving `.retired/<entry>` out of `publisher_data/`, or by moving `<env>/<pkg>/`
+    out and then `.retired/<entry>` to `<env>/<pkg>/`; remove the intent; then start again.
+  - its rows remain and the intent cannot be read (torn, or never flushed), so which folder it set
+    aside is unknown: if `<env>/<pkg>/` is absent, move the package's folder from
+    `<env>/.retired/<pkg>-<id>/` back there (if there are several, the newest); if it is present, keep
+    the copy to serve and move the others out of `publisher_data/`; remove the intent; then start
+    again.
+  - its rows are gone after an open with no `.wal`: restore `publisher.db` with its `.wal` and start
+    again. Without that log: if that delete had answered success, remove `.retired/<entry>` and the
+    intent; if it had not, move `.retired/<entry>` out of `publisher_data/`, remove the intent, start,
+    and publish the package again from the moved copy; then start again.
+- **create record** (`publisher_data/.creating/<env>-<id>/`, holding `.create.json`):
+  - the create reached its row, which the store, opened with no `.wal`, does not have; or its record
+    is missing or cannot be read while a row of its environment's name exists: restore `publisher.db` with its `.wal` and start again. Without that log: if that
+    create had answered success, move the package folders in the stage out of `publisher_data/`,
+    remove the stage, start, create the environment if it is not listed, and publish them again from
+    the moved copies; if it had not, remove the stage; then start again.
+  - not refused: a stage that holds no package folder and whose record names a row no environment
+    has (a finished create whose stage could not be removed, its environment deleted since). It
+    holds nothing to lose, and the boot removes it.
+  - a package is both staged and already in `publisher_data/<env>/`: for each, keep the copy to serve,
+    moving the other out of `publisher_data/`; then start again.
+- **environment delete folder** (`publisher_data/.deleting/<env>-<id>/`):
+  - its row remains and `publisher_data/<env>/` was made again: keep the copy to serve, either by
+    moving the set-aside folder out of `publisher_data/`, or by moving `publisher_data/<env>/` out (the
+    next start puts the set-aside folder back); then start again.
+  - its row is gone after an open with no `.wal`, and it holds no `.delete-committed`: restore
+    `publisher.db` with its `.wal` and start again. Without that log: if that delete had answered
+    success, remove the folder; if it had not, move it out of `publisher_data/`, start, create the
+    environment, and publish its packages again from the moved copy; then start again.
+
+On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
+remove in place, after the rows, that earlier releases did. That keeps these crash windows open:
+a crash or a failed remove there can still leave a folder no row names, and the next boot is then
+refused. The fallback is safe, since a refused boot keeps every package folder, but recovery is by hand (see
+below). The check never reads a dot-named folder. A check that
+cannot read the store does not refuse the boot, which may be a passing failure: it logs
+`store_rows_check_failed` at warn and skips the crash cleanup of folders no row names for that
+process, so none is removed.
+
+To recover, stop and do one of these:
+
+- **Restore** `publisher.db` together with its `publisher.db.wal`, from the same backup, and start
+  again.
+- **Publish again.** Move each named `publisher_data/<env>/<pkg>/` folder to a place outside
+  `publisher_data/`, start the server, create each environment the message names as missing, and
+  publish each version from its `<copy>/<version>/` folder. Move the whole folder: a publish of a
+  package with no version rows takes over the package's folder, moving it aside and removing it once
+  the publish commits, so a version left in it is gone.
+- **Discard** them: start once with `--initialize-storage` (`PUBLISHER_INITIALIZE_STORAGE=true`),
+  which wipes the store and every package copy under `publisher_data/` and boots from
+  `publisher.config.json`. Nothing created through the API survives it.
+
+A named package in the layout before versions (named only when its environment has no row) has its
+`publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
 `<copy>/` itself. If that `publisher.json` has no `version`, or one that is not semver, set one (for
 example `"1.0.0"`) first: a publish without one is refused with `PACKAGE_VERSION_MISSING`, and one with
 a non-semver `version` with `PACKAGE_VERSION_INVALID`.
 
-What the boot does not catch, or does not keep:
+What the boot does not catch:
 
 - One package folder holding one version, after an open that replayed a log (`previous_close` `unclean`),
   in an environment the store still has. A first publish that crashed before its commit leaves the
-  same trace, so it is not reported, and the crash cleanup removes the folder as before.
+  same trace, so it is not refused, and the crash cleanup removes the folder as before.
 - A package whose first versioned publish replaced a tree in the layout before versions, committed,
-  and stopped before it dropped the old tree it held in `.legacy/`. The crash cleanup puts that old
-  tree back in place of the version folders, which are removed, kept or not.
+  and stopped before it dropped the old tree it held in `<env>/.legacy/`. The refusal touches neither,
+  but once the boot goes ahead the crash cleanup puts that old tree back in the package's place, as
+  after any crash, so move the version folders aside first.
 
 ## Run leases and stops
 
@@ -234,8 +335,9 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 Stop the server, then copy, as one set:
 
 - `publisher.db` and `publisher.db.wal`;
-- `publisher_data/`, excluding `.staging/`, `.retired/` and the DuckDB spill directory (they are
-  swept on the next start, so copying them only copies garbage). `.install-records/`, `.restoring/`,
+- `publisher_data/`, excluding `.staging/` and the DuckDB spill directory (they are swept on the
+  next start, so copying them only copies garbage). `.install-records/`, `.restoring/`, `.retired/`
+  (an entry can be the only tree of a package whose delete failed, which the next start puts back),
   every version folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
@@ -254,4 +356,7 @@ interrupted move left in `.unusable/<time>/` or discard it, then delete the jour
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The
 restart removes such a folder, so the restored root is consistent, but it does not contain what was
-published after the copy of the database.
+published after the copy of the database. When the copy holds more such folders than one crashed
+first publish leaves, the restart is refused instead (`store_rows_missing`,
+[above](#the-recovery-contract)): take the backup again with the server stopped, or move those
+folders aside.
