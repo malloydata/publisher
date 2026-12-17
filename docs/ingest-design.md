@@ -421,6 +421,11 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
 
 `secrets: {}` keeps the stored secrets and `secrets: null` clears them, as connections' rule says.
 
+An environment read names a sync's set secrets in `withheldFields` by reading their values, so a secret under a key
+this release cannot read fails the read ([upgrading-to-0.27.md](upgrading-to-0.27.md)). The target, with the encryption
+release: the `secrets` table keeps key names readable apart from values, so a read that only names withheld fields
+never decrypts. Connections take the same path when their credentials move into `secrets`.
+
 **The commit's load record** gains `pipeline {generation, run}`; the table's name gives its handle. **The run's status entry** for a stream carries `dlt.previousOwner: "<env>/<pkg>"` only on the build that took the mark.
 
 **One owner per fact:**
