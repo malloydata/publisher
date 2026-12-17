@@ -760,6 +760,37 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       );
    }, 60_000);
 
+   it("a create that fails after its row committed keeps its stage for the next boot", async () => {
+      const s = await emptyBoot();
+      // The row commits; binding its version registry then fails.
+      spy(
+         spyOn(
+            s as unknown as {
+               bindVersionRegistry(...args: unknown[]): Promise<void>;
+            },
+            "bindVersionRegistry",
+         ).mockRejectedValue(new Error("the registry did not bind")),
+      );
+      await expect(
+         s.addEnvironment({
+            name: ENV,
+            connections: [],
+            packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+         }),
+      ).rejects.toThrow("the registry did not bind");
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      expect(fs.readdirSync(creating)).toHaveLength(1);
+
+      await expectNextBootServes();
+      // Its row is there, so the boot moves its package in and lists it.
+      const listed = (
+         await (
+            await store!.getEnvironment(parseEnvironmentName(ENV))
+         ).listPackages()
+      ).map((p) => p.name);
+      expect(listed).toEqual(["sales"]);
+   }, 60_000);
+
    it("a create's stage beside a row, with no record, is refused, its stage kept", async () => {
       const s = await emptyBoot();
       // The crash: the move out of `.creating/` never returns.

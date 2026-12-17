@@ -3720,7 +3720,26 @@ export class EnvironmentStore
                error: closeError,
             }),
          );
-         if (staged) await removeSetAside(staged);
+         // The row may have committed before what followed it failed (its
+         // version registry's bind): the stage then goes only once the row
+         // is provably absent, and stays for the boot's replay otherwise.
+         if (staged) {
+            const row = await this.storageManager
+               .getRepository()
+               .getEnvironmentByName(environmentName)
+               .then(
+                  (found) => (found ? "present" : "absent"),
+                  () => "unknown",
+               );
+            if (row === "absent") {
+               await removeSetAside(staged);
+            } else {
+               logger.error(
+                  "An environment create failed after its row may have committed; its stage is kept for the next boot",
+                  { environmentName, row },
+               );
+            }
+         }
          throw error;
       }
       if (staged) {
