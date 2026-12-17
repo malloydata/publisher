@@ -686,8 +686,8 @@
                "size": 51326
             },
             "scripts/golden_routes.py": {
-               "digest": "sha256:6d03834ed8ee3fa2d20819113e8b2836cda14482ce8d96a0115fb62beb675727",
-               "size": 67240
+               "digest": "sha256:27ee4f8d88e96d4ceeaea245fdd44bae19f7bce38494495125a3a020e5aa3bc6",
+               "size": 67460
             },
             "scripts/history_export.py": {
                "digest": "sha256:3315f2e9a0984991c39609fc3d2635c1a2f04232de800c2e46c52a08fbb511a4",
