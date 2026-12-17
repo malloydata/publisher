@@ -12,6 +12,7 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    internalErrorToHttpError,
    PackageFetchFailedError,
@@ -388,6 +389,31 @@ describe("a package published from a signed https .zip", () => {
       } finally {
          await restarted.closeAllConnections();
       }
+   });
+
+   it("still answers 400 to an echo of a file:// manifest that has gone, since only a signed https link loses its signature", async () => {
+      const file = path.join(root, "manifest.json");
+      fs.writeFileSync(file, JSON.stringify({ entries: {} }));
+      const manifestLocation = pathToFileURL(file).href;
+      await publish(SIGNED, manifestLocation);
+      const before = await controller.getPackage(
+         ENV_NAME,
+         PKG,
+         false,
+         VersionRef.parse("1.0.0"),
+      );
+      fs.rmSync(file);
+
+      const gone = await controller
+         .updatePackage(ENV_NAME, PKG, {
+            ...before,
+            description: "Sales, renamed",
+         } as never)
+         .catch((err: unknown) => err as Error);
+
+      const answer = internalErrorToHttpError(gone as Error, { log: false });
+      expect(answer.status).toBe(400);
+      expect(answer.json).toMatchObject({ reason: "MANIFEST_UNAVAILABLE" });
    });
 
    it("still refuses a versioned PATCH that names another manifest the host refuses, with 400 MANIFEST_UNAVAILABLE", async () => {

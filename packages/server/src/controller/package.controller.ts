@@ -52,7 +52,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import type { ManifestPreread } from "../service/materialization";
-import { isHttpsArchiveURL } from "../service/package_sources";
+import { isAzureBlobURL, isHttpsArchiveURL } from "../service/package_sources";
 import { formatPublishRejections } from "../service/publish_checks";
 import { refuseUnderSimulation } from "../service/simulation";
 import {
@@ -1262,11 +1262,16 @@ export class PackageController {
             // Nothing in memory says the echo was signed (a restart, an archive
             // or an eviction forgot it), and the host refuses the bare URL: the
             // refused bind put the binding back, so the echo changes nothing.
+            // Only an https link loses a signature; a gone gs://, s3://, Azure
+            // or file:// manifest is the caller's to hear about.
             const refused =
                error instanceof ManifestBindFailedError &&
                (error.fetchFailure === "refused" ||
                   error.problem === "not_found");
-            if (!echoes || !refused) throw error;
+            const signable =
+               manifestLocation.startsWith("https://") &&
+               !isAzureBlobURL(manifestLocation);
+            if (!echoes || !signable || !refused) throw error;
          }
       }
       return environment.describePackage(loaded);
