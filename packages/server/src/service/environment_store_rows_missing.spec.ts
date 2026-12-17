@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
+import { parseEnvironmentName, parsePackageName } from "./identity";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -133,6 +134,32 @@ describe("a store that lost rows, at the environment store (#2345)", () => {
       const environment = await repository.getEnvironmentByName(ENV);
       await repository.ensurePackage(environment!.id, "lost");
       await s.deletePackageFromDatabase(ENV, "lost");
+      expect(await rowsMissing(s)).toEqual([]);
+   }, 60_000);
+
+   it("keeps the record while its package only loads, and after that load fails", async () => {
+      const s = await bootAfterLoss();
+      const environment = await s.getEnvironment(parseEnvironmentName(ENV));
+      const transition = (type: string) =>
+         (
+            environment as unknown as {
+               transition(name: string, event: { type: string }): void;
+            }
+         ).transition("lost", { type });
+      // A read began loading the folder: a /status poll now must not retire.
+      transition("beginLoad");
+      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
+      // The load failed (the folder holds versions, no manifest of its own).
+      transition("unregister");
+      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
+      // A real read of it fails the same way and keeps the record too.
+      await environment
+         .getPackage(parsePackageName("lost"), false)
+         .catch(() => undefined);
+      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
+      // Only a load that serves recovers it.
+      transition("beginLoad");
+      transition("loaded");
       expect(await rowsMissing(s)).toEqual([]);
    }, 60_000);
 

@@ -1860,20 +1860,22 @@ export class EnvironmentStore
    }
 
    /**
-    * Retire the {@link storeRowsMissing} records whose package is registered
-    * again: its recovery succeeded, so a later delete of the package or its
-    * environment does not bring the record back. A record not recovered stays.
+    * Retire the {@link storeRowsMissing} records whose package loaded and
+    * serves again: its recovery succeeded, so a later delete of the package or
+    * its environment does not bring the record back. A record not recovered
+    * stays, and so does one whose package is only registered or mid-load: a
+    * read can begin loading the folder and then fail, which recovers nothing.
     */
    private retireRecoveredRowsMissing(): void {
       this.storeRowsMissing = this.storeRowsMissing.filter(
          (folder) =>
-            this.environments
+            !this.environments
                .get(folder.environment)
-               ?.getPackageStatus(folder.package) === undefined,
+               ?.isPackageServing(folder.package),
       );
    }
 
-   /** The `/status` entries for {@link storeRowsMissing}: each until its package is registered again. */
+   /** The `/status` entries for {@link storeRowsMissing}: each until its package serves again. */
    private storeRowsMissingEntries(): LoadError[] {
       this.retireRecoveredRowsMissing();
       return this.storeRowsMissing.map((folder) => ({
