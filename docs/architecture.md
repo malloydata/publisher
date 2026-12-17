@@ -215,9 +215,7 @@ table and owned-name locks. Two rules hold today and are kept by the design:
 - **Long work stays outside the package and version locks.** A download and a build's warehouse work run with no
   lock: the result is checked against the current state under the lock and installed only if it is still current.
   The exceptions are known. A version reclaim decides under the table lock and then drops under the version lock,
-  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename,
-  superseded-generation and swept-run reclaims and a caller's drop still drop under the table lock
-  (`service/materialization/run/README.md`). A run's commit loads its manifest under the version lock (the package
+  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename, superseded-generation and swept-run reclaims and a caller's drop still drop under every lock they hold: the table lock, or, for the rename and superseded-generation reclaims of an unversioned package, the package lock alone (`service/materialization/run/README.md`). A run's commit loads its manifest under the version lock (the package
   lock for an unversioned package) on purpose, so a query sent after `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
@@ -233,8 +231,7 @@ promotion on publish, which moves it inside the publish, under the new version's
 conditional move), a package delete
 that takes every version's lock first, and a version reclaim that no longer holds the table lock across its DROPs.
 
-**Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version,
-`TableSet` for a package's tables), each lock a field on its object, ranked by depth; one acquisition module
+**Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version; a package's tables stay in `TableClaims` until v1's storage replaces it), each lock a field on its object, ranked by depth; one acquisition module
 (`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
 and one create/delete protocol; an environment delete that reclaims its tables and fails closed; and the per-version
 state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
