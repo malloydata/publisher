@@ -243,7 +243,7 @@ when a manifest names the next snapshot.*
 
 ## 6. The skill: dlt's external-run path
 
-This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check` and
+This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check`, the built-in sources and
 the child's core, and its `run` driver becomes a writer of the builder's table through the builder's primitive
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
 `Idempotency-Key`, with no server change, so it cannot make the table's count and its load one step: the skill holds a lock per sync on its own machine, so one `run` of a sync at a time, and a writer outside it can still load a table between the count and the load. `run` checks once that its serving connection reads the catalog it writes. The skill writes only while the

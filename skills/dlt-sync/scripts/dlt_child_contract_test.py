@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -26,6 +27,8 @@ from pathlib import Path
 import unittest.mock
 
 import dlt_sync
+from source_mocks import mock_github, mock_stripe
+from source_mocks.served import Served
 
 try:
     import dlt
@@ -312,6 +315,71 @@ def tempdir():
     return where
 '''
 
+VMPROBE = '''
+import dlt
+
+
+@dlt.source(name="vmprobe")
+def vmprobe():
+    @dlt.resource(name="probe", write_disposition="replace")
+    def probe():
+        with open("/proc/self/status") as status:
+            yield {"vm": next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))}
+
+    return probe
+'''
+
+DECOY = '''
+import dlt
+
+
+@dlt.source(name="decoy")
+def NAME():
+    @dlt.resource(name="decoy", write_disposition="replace")
+    def decoy():
+        yield {"id": 1}
+
+    return decoy
+'''
+
+# The declared types of each built-in stream: what the source yields for its fixture, under convert_value's lossless rule.
+STRIPE_COLUMNS = {
+    "charges": [("id", "string"), ("created", "number"), ("amount", "number"), ("amount_captured", "number"), ("currency", "string"), ("status", "string"), ("paid", "boolean"), ("livemode", "boolean"), ("description", "string"), ("failure_code", "string"), ("billing_details", "string"), ("metadata", "string"), ("outcome", "string"), ("refunds", "string"), ("payment_method_details", "string")],
+}
+REPO_COLUMNS = {
+    "issues": [("id", "number"), ("number", "number"), ("title", "string"), ("state", "string"), ("comments", "number"), ("user", "string"), ("labels", "string"), ("created_at", "timestamp"), ("updated_at", "timestamptz"), ("closed_at", "timestamptz")],
+    "pull_requests": [("id", "number"), ("number", "number"), ("title", "string"), ("draft", "boolean"), ("merged_at", "timestamp"), ("created_at", "timestamptz"), ("head", "string")],
+    "commits": [("sha", "string"), ("committed_at", "timestamptz"), ("commit", "string"), ("author", "string")],
+}
+REPO_BASE = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+
+def repo_stamp(hours):
+    return (REPO_BASE + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def repo_fixture():
+    """Rows shaped like the forge's: nested objects, null timestamps, and pull requests inside the issues listing."""
+    issues = [
+        {
+            "id": 1000 + i, "number": i, "title": f"issue {i}", "state": "closed" if i % 3 == 0 else "open", "comments": i % 4,
+            "user": {"login": "octo", "id": 7}, "labels": [{"name": "bug"}] if i % 2 else [],
+            "created_at": repo_stamp(i), "updated_at": repo_stamp(i + 1), "closed_at": repo_stamp(i + 2) if i % 3 == 0 else None,
+            **({"pull_request": {"url": "u"}} if i % 5 == 4 else {}),
+        }
+        for i in range(30)
+    ]
+    pulls = [
+        {"id": 2000 + i, "number": i, "title": f"pull {i}", "draft": i % 2 == 0, "merged_at": repo_stamp(i) if i % 3 == 0 else None, "created_at": repo_stamp(i), "head": {"ref": f"b{i}"}}
+        for i in range(12)
+    ]
+    commits = [
+        {"sha": f"{i:040x}", "commit": {"message": f"change {i}", "committer": {"name": "octo", "date": repo_stamp(i * 3)}}, "author": {"login": "octo"} if i % 4 else None}
+        for i in range(25)
+    ]
+    return {"issues": issues, "pulls": pulls, "commits": commits}
+
+
 SCHEMAS = {}
 
 
@@ -371,8 +439,9 @@ class RequiredTests(unittest.TestCase):
     def test_the_contract_tests_can_run(self):
         self.assertTrue(DLT_AT_PINS, "dlt, pyarrow and PyYAML at the script's pins must be importable")
         self.assertIsNotNone(shutil.which("uv"), "uv must be on PATH, so the child starts from its own header")
-        for name in ("pydantic", "pandas"):
-            self.assertTrue(importable(name), f"{name} must be importable, so the item-kind tests run")
+        for name in ("pydantic", "pandas", "openpyxl"):
+            self.assertTrue(importable(name), f"{name} must be importable, so the item-kind and built-in tests run")
+        self.assertIsNotNone(shutil.which("openssl"), "openssl must be on PATH, so the url built-in has a TLS mock")
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
@@ -406,7 +475,7 @@ class ChildContractTests(unittest.TestCase):
             directory.mkdir()
         for directory in (self.staging, self.out, self.staging / "dlt"):
             directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
-        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR)):
+        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE)):
             (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
 
@@ -883,7 +952,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertIsNotNone(child.wait(15), "the child leaves on its own, under uv as under Python run directly")
         self.assertEqual(self.leftovers(), [])
 
-    # --- helpers for the tests below, which read a run's staged rows
+    # --- the built-in sources (builtin:<name>) against a mock of each upstream: the real child, every event validated
 
     def column_stream(self, name, columns, **over):
         return self.stream(name, type=[{"name": n, "type": t} for n, t in columns], **over)
@@ -895,10 +964,366 @@ class ChildContractTests(unittest.TestCase):
         return rows
 
     def assert_clean(self, events, stderr=""):
-        """Nothing failed: in particular no stream fails type-mismatch on its own fixture."""
+        """Nothing failed: in particular no stream fails type-mismatch on the built-in's own fixture."""
         self.assertEqual([e for e in events if e.get("code") == "type-mismatch"], [], stderr)
         self.assertEqual([e for e in events if e["type"] == "stream_failed" or e.get("outcome") == "failed"], [], stderr)
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
+
+    def serve(self, mock):
+        self.addCleanup(mock.stop)
+        return mock
+
+    def stripe_input(self, **over):
+        extra = over.pop("stream", {})
+        streams = [self.column_stream(name, columns, **extra) for name, columns in STRIPE_COLUMNS.items()]
+        return self.run_input(source="builtin:stripe", secrets={"key": "sk_test_SEKRET"}, asOf=over.pop("asOf", "2026-01-01T00:00:00Z"), streams=streams, **over)
+
+    def stripe_mock(self):
+        mock = self.serve(mock_stripe.serve(mock_stripe.stripe_args(charges=2000)))
+        self.child_env["STRIPE_API_BASE"] = mock.base
+        return mock
+
+    def stats(self, mock):
+        with urllib.request.urlopen(f"{mock.base}/__stats") as response:
+            return json.loads(response.read())
+
+    def test_the_stripe_stream_is_planned_as_a_merge_by_id_on_created_and_pulls_nothing(self):
+        mock = self.stripe_mock()
+        events, _ = self.run_to_end(self.stripe_input(planOnly=True))
+        self.assert_clean(events)
+        planned = [e for e in events if e["type"] == "planned"]
+        self.assertEqual([p["stream"] for p in planned], list(STRIPE_COLUMNS))
+        for plan in planned:
+            self.assertEqual((plan["mode"], plan["cursor"], plan["key"]), ("merge", "created", ["id"]))
+            self.assertEqual(len(plan["ranges"]), 8)
+            self.assertEqual((plan["ranges"][0]["from"], plan["ranges"][-1]["to"]), (946684800, 1767225600))
+        self.assertEqual(self.stats(mock)["requests"], 0)  # a plan reads no row
+
+    def test_charges_full_is_a_replace_stream_that_pulls_every_charge_unwindowed(self):
+        mock = self.stripe_mock()
+        run = self.stripe_input()
+        run["streams"] = [self.column_stream("charges_full", STRIPE_COLUMNS["charges"])]
+        events, stderr = self.run_to_end(run)
+        self.assert_clean(events, stderr)
+        (plan,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("charges_full", "replace", None, ["id"], 1))
+        rows = self.rows_by_stream(events)["charges_full"]
+        self.assertEqual(len(rows), 2000)
+        self.assertEqual(len({row["id"] for row in rows}), 2000)
+        self.assertFalse([k for k in self.stats(mock)["last_query"] if k.startswith("created")])
+
+    def test_a_stripe_pull_sends_the_range_as_created_bounds_and_stages_every_row_in_it(self):
+        mock = self.stripe_mock()
+        events, stderr = self.run_to_end(self.stripe_input(asOf="2025-12-30T00:00:00Z", stream={"boundary": "2025-12-25T00:00:00Z"}))
+        self.assert_clean(events, stderr)
+        low, high = 1766620800 - 3600, 1767052800  # the boundary less the lag, and the run clock
+        query = self.stats(mock)["last_query"]
+        self.assertEqual((int(query["created[gte]"]), int(query["created[lt]"])), (low, high))
+        rows = self.rows_by_stream(events)
+        self.assertEqual(sorted(rows), sorted(STRIPE_COLUMNS))
+        for name, found in rows.items():
+            self.assertGreater(len(found), 5, name)
+            self.assertEqual(len({row["id"] for row in found}), len(found), name)
+            self.assertTrue(all(low <= row["created"] < high for row in found), name)
+        self.assertEqual(rows["charges"][0]["id"][:3], "ch_")
+        self.assertEqual(json.loads(rows["charges"][0]["billing_details"]).keys(), {"address", "email", "name", "phone"})
+        self.assertNotIn("sk_test_SEKRET", stderr)
+
+    def repo_input(self, **over):
+        extra = over.pop("stream", {})
+        streams = [self.column_stream(name, columns, **extra) for name, columns in REPO_COLUMNS.items()]
+        secrets = over.pop("secrets", {"token": "ghp_SEKRET"})
+        return self.run_input(source="builtin:github", settings={"owner": "octo", "repo": "cat"}, secrets=secrets, asOf=over.pop("asOf", "2024-02-01T00:00:00Z"), streams=streams, **over)
+
+    def repo_mock(self):
+        mock = self.serve(mock_github.serve(repo_fixture(), token="ghp_SEKRET"))
+        self.child_env["GITHUB_API_BASE"] = mock.base
+        return mock
+
+    def test_the_github_streams_are_planned_with_their_modes_keys_and_cursors(self):
+        self.repo_mock()
+        events, _ = self.run_to_end(self.repo_input(planOnly=True))
+        self.assert_clean(events)
+        planned = {e["stream"]: e for e in events if e["type"] == "planned"}
+        self.assertEqual({n: (p["mode"], p["cursor"], p["key"]) for n, p in planned.items()}, {
+            "issues": ("merge", "updated_at", ["id"]),
+            "pull_requests": ("replace", None, ["id"]),
+            "commits": ("merge", "committed_at", ["sha"]),
+        })
+        self.assertEqual([len(planned[n]["ranges"]) for n in ("issues", "pull_requests", "commits")], [8, 1, 8])
+
+    def test_a_github_pull_stages_each_streams_rows_with_timestamps_and_without_pull_requests_among_the_issues(self):
+        self.repo_mock()
+        events, stderr = self.run_to_end(self.repo_input(asOf="2024-01-06T00:00:00Z", stream={"boundary": "2024-01-01T00:00:00Z"}))
+        self.assert_clean(events, stderr)
+        rows = self.rows_by_stream(events)
+        fixture = repo_fixture()
+        self.assertEqual(sorted(r["id"] for r in rows["issues"]), sorted(i["id"] for i in fixture["issues"] if "pull_request" not in i))
+        self.assertEqual(sorted(r["id"] for r in rows["pull_requests"]), sorted(p["id"] for p in fixture["pulls"]))
+        self.assertEqual(sorted(r["sha"] for r in rows["commits"]), sorted(c["sha"] for c in fixture["commits"]))
+        issue = min(rows["issues"], key=lambda r: r["id"])
+        self.assertEqual((issue["updated_at"], issue["created_at"]), (datetime(2024, 1, 1, 1, tzinfo=UTC), datetime(2024, 1, 1)))
+        self.assertEqual(json.loads(issue["user"]), {"login": "octo", "id": 7})
+        commit = min(rows["commits"], key=lambda r: r["sha"])
+        self.assertEqual(commit["committed_at"], datetime(2024, 1, 1, tzinfo=UTC))
+        self.assertNotIn("ghp_SEKRET", stderr)
+
+    def tls_mock(self, body):
+        """An https server on loopback whose certificate the child trusts through REQUESTS_CA_BUNDLE."""
+        key, cert = self.root / "key.pem", self.root / "cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+        hits, queries = [], []
+
+        def respond(path, query, headers):
+            hits.append(path)
+            queries.append(query)
+            return mock.status, {"Content-Type": "application/octet-stream"}, body
+
+        mock = self.serve(Served(respond, str(cert), str(key)))
+        mock.hits, mock.queries, mock.status = hits, queries, 200
+        self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
+        return mock
+
+    def url_files(self):
+        """Each format's fixture: its bytes, the declared types of its columns, and what the child stages for it."""
+        import io
+
+        import openpyxl
+        import pyarrow as pa
+
+        csv = b"id,name,amount,active,joined,seen\n1,ann,1.5,true,2024-01-02,2024-01-02 03:04:05\n2,bob,2,false,2024-01-03,2024-01-03 04:05:06\n3,,,true,,\n"
+        ndjson = b'{"id":1,"name":"ann","tags":["a","b"],"meta":{"k":1},"active":true}\n{"id":2,"name":"bob","tags":[],"meta":{},"active":false}\n{"id":3}\n'
+        table = pa.table({
+            "id": pa.array([1, 2, 3], pa.int64()),
+            "name": pa.array(["ann", "bob", None]).dictionary_encode(),
+            "active": pa.array([True, False, None]),
+            "joined": pa.array([date(2024, 1, 2), date(2024, 1, 3), None], pa.date32()),
+            "seen": pa.array([datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), None], pa.timestamp("us", "UTC")),
+            "price": pa.array([Decimal("1.50"), Decimal("2.25"), None], pa.decimal128(10, 2)),
+            "small": pa.array([1, 2, None], pa.int8()),
+            "meta": pa.array([{"k": 1}, {"k": 2}, None]),
+            "tags": pa.array([["a"], [], None]),
+        })
+        parquet = io.BytesIO()
+        pq.write_table(table, parquet)
+        book = openpyxl.Workbook()
+        book.active.append(["id", "name", "amount", "when"])
+        book.active.append([1, "ann", 1.5, datetime(2024, 1, 2, 3, 4, 5)])
+        book.active.append([2, "bob", 2, datetime(2024, 1, 3, 4, 5, 6)])
+        xlsx = io.BytesIO()
+        book.save(xlsx)
+        return {
+            "csv": (csv, [("id", "number"), ("name", "string"), ("amount", "number"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamp")], [
+                {"id": 1.0, "name": "ann", "amount": 1.5, "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5)},
+                {"id": 2.0, "name": "bob", "amount": 2.0, "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6)},
+                {"id": 3.0, "name": "", "amount": None, "active": True, "joined": None, "seen": None},  # a text column keeps an empty field as text
+            ]),
+            "json": (ndjson, [("id", "number"), ("name", "string"), ("tags", "string"), ("meta", "string"), ("active", "boolean")], [
+                {"id": 1.0, "name": "ann", "tags": '["a","b"]', "meta": '{"k":1}', "active": True},
+                {"id": 2.0, "name": "bob", "tags": "[]", "meta": "{}", "active": False},
+                {"id": 3.0, "name": None, "tags": None, "meta": None, "active": None},
+            ]),
+            "parquet": (parquet.getvalue(), [("id", "number"), ("name", "string"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamptz"), ("price", "number"), ("small", "number"), ("meta", "string"), ("tags", "string")], [
+                {"id": 1.0, "name": "ann", "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), "price": 1.5, "small": 1.0, "meta": '{"k":1}', "tags": '["a"]'},
+                {"id": 2.0, "name": "bob", "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), "price": 2.25, "small": 2.0, "meta": '{"k":2}', "tags": "[]"},
+                {"id": 3.0, "name": None, "active": None, "joined": None, "seen": None, "price": None, "small": None, "meta": None, "tags": None},
+            ]),
+            "xlsx": (xlsx.getvalue(), [("id", "number"), ("name", "string"), ("amount", "number"), ("when", "timestamp")], [
+                {"id": 1.0, "name": "ann", "amount": 1.5, "when": datetime(2024, 1, 2, 3, 4, 5)},
+                {"id": 2.0, "name": "bob", "amount": 2.0, "when": datetime(2024, 1, 3, 4, 5, 6)},
+            ]),
+        }
+
+    def url_input(self, mock, fmt, columns, **over):
+        return self.run_input(source="builtin:url", settings={"url": f"{mock.base}/data", "format": fmt}, secrets={}, streams=[self.column_stream("file", columns)], **over)
+
+    def test_the_url_source_plans_one_replace_range_and_stages_each_format_under_its_declared_types(self):
+        for fmt, (body, columns, expected) in self.url_files().items():
+            for path in self.out.iterdir():
+                path.unlink()
+            mock = self.tls_mock(body)
+            events, _ = self.run_to_end(self.url_input(mock, fmt, columns, planOnly=True))
+            self.assert_clean(events)
+            (plan,) = [e for e in events if e["type"] == "planned"]
+            self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("file", "replace", None, None, 1), fmt)
+            self.assertEqual(mock.hits, [], f"{fmt}: a plan fetches nothing")
+            events, stderr = self.run_to_end(self.url_input(mock, fmt, columns))
+            self.assert_clean(events, f"{fmt}: {stderr}")
+            self.assertEqual(self.rows_by_stream(events)["file"], expected, fmt)
+            self.assertEqual(mock.hits, ["/data"], fmt)
+            self.assertEqual(self.leftovers(), [], f"{fmt}: the download is scratch, removed with it")
+
+    def test_a_query_in_settings_url_fails_every_stream_source_error_before_any_fetch(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["url"] += "?token=SETTINGSQUERY"
+        events, stderr = self.run_to_end(run)
+        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("stream_failed", "source-error"), ("finished", None)])
+        self.assertIn("secrets.url", stderr)
+        self.assertEqual(mock.hits, [])
+
+    def test_secrets_url_carries_the_query_and_it_appears_in_no_event_and_no_stderr_line(self):
+        body, columns, expected = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns)
+        del run["settings"]["url"]
+        run["secrets"] = {"url": f"{mock.base}/data?token=SECRETQUERY&sig=a%2Fb"}
+        events, stderr = self.run_to_end(run)
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_by_stream(events)["file"], expected)
+        self.assertEqual(mock.queries, [{"token": "SECRETQUERY", "sig": "a/b"}])
+        for leak in ("SECRETQUERY", "a%2Fb"):
+            self.assertNotIn(leak, json.dumps(events))
+            self.assertNotIn(leak, stderr)
+        # A failing fetch (a 404 on the same query) does not echo it either.
+        run["secrets"]["url"] = f"{mock.base}/data?token=SECRETQUERY&fail"
+        mock.status = 404
+        events, stderr = self.run_to_end(run)
+        self.assertNotIn("SECRETQUERY", json.dumps(events) + stderr)
+
+    def test_a_token_in_secrets_url_is_in_no_file_under_staging_and_dlt_keeps_no_trace_before_the_scratch_is_removed(self):
+        # A failed fetch is where it landed: the extract step's trace stays (normalize never runs to replace it) with the
+        # resolved config and the transport's error text, which holds the url's path and query.
+        for status in (200, 404, 503):
+            with self.subTest(status=status):
+                self.assert_no_token_or_trace_on_disk(status)
+
+    def assert_no_token_or_trace_on_disk(self, status):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        mock.status = status
+        run = self.url_input(mock, "csv", columns)
+        del run["settings"]["url"]
+        run["secrets"] = {"url": f"{mock.base}/data?token=TOKENINURL"}
+        # Every removal of a tree (a range's dlt directory, then the whole scratch) is scanned first: for the token, and
+        # for a trace.pickle, which dlt fills with the config values it resolved and writes group-readable.
+        hook = self.root / f"hook{status}"
+        hook.mkdir()
+        leaks = self.root / f"leaks{status}.log"
+        (hook / "sitecustomize.py").write_text(
+            "import os, shutil\n"
+            "_real = shutil.rmtree\n"
+            "def _scan(path):\n"
+            "    token = os.environ['LEAK_TOKEN'].encode()\n"
+            "    for base, dirs, files in os.walk(path):\n"
+            "        for name in dirs + files:\n"
+            "            full = os.path.join(base, name)\n"
+            "            if name == 'trace.pickle' or token in full.encode() or (os.path.isfile(full) and token in open(full, 'rb').read()):\n"
+            "                open(os.environ['LEAK_LOG'], 'a').write(full + '\\n')\n"
+            "def rmtree(path, *args, **kwargs):\n"
+            "    _scan(path)\n"
+            "    return _real(path, *args, **kwargs)\n"
+            "shutil.rmtree = rmtree\n"
+        )
+        self.child_env.update(PYTHONPATH=str(hook), LEAK_TOKEN="TOKENINURL", LEAK_LOG=str(leaks))
+        events, stderr = self.run_to_end(run)
+        if status == 200:
+            self.assert_clean(events, stderr)
+        else:
+            self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
+        self.assertNotIn("TOKENINURL", json.dumps(events) + stderr)
+        self.assertEqual(leaks.read_text() if leaks.exists() else "", "", "dlt left a trace or the token in a file under staging.dir")
+        for path in self.staging.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"TOKENINURL", path.read_bytes(), str(path))
+
+    def test_no_planned_event_carries_a_source_version_whatever_the_source(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        for plan_only in (True, False):
+            for path in self.out.iterdir():
+                path.unlink()
+            events, stderr = self.run_to_end(self.url_input(mock, "csv", columns, planOnly=plan_only))
+            self.assert_clean(events, stderr)
+            self.assertTrue([e for e in events if e["type"] == "planned"])
+            self.assertTrue(all("sourceVersion" not in e for e in events), plan_only)
+        events, _ = self.run_to_end(self.run_input(planOnly=True))  # a source in sources.dir
+        self.assertTrue(all("sourceVersion" not in e for e in events))
+
+    def test_secrets_url_wins_over_settings_url(self):
+        body, columns, expected = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["url"] = f"{mock.base}/from-settings"
+        run["secrets"] = {"url": f"{mock.base}/from-secrets"}
+        events, stderr = self.run_to_end(run)
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_by_stream(events)["file"], expected)
+        self.assertEqual(mock.hits, ["/from-secrets"])
+
+    def test_options_reach_the_url_source_through_run_input_and_a_refused_one_fails_the_run(self):
+        mock = self.tls_mock(b"junk\n1;a\n2;b\n")
+        columns = [("column_0", "number"), ("column_1", "string")]
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["options"] = {"delimiter": ";", "skip": 1, "header": False}
+        events, stderr = self.run_to_end(run)
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_by_stream(events)["file"], [{"column_0": 1.0, "column_1": "a"}, {"column_0": 2.0, "column_1": "b"}])
+        for bad in ({"skip": -1}, {"unknown": 1}, {"header": "yes"}, ["header"]):
+            run["settings"]["options"] = bad
+            events, _ = self.run_to_end(run)
+            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "source-error")], bad)
+        self.assertEqual(mock.hits, ["/data"], "only the valid run fetched")
+
+    def test_a_download_that_would_pass_staging_max_bytes_fails_staging_full(self):
+        mock = self.tls_mock(b"id,pad\n" + b"".join(b"%d,%s\n" % (i, b"x" * 90) for i in range(220_000)))  # about 20 MiB
+        run = self.url_input(mock, "csv", [("id", "number"), ("pad", "string")])
+        run["staging"]["maxBytes"] = 4 << 20
+        events, _ = self.run_to_end(run)
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "staging-full")], events)
+        self.assertEqual(self.objects(events), [])
+
+    def test_a_file_that_decodes_to_far_more_than_it_weighs_fails_stream_too_large_inside_the_memory_bound(self):
+        import pyarrow as pa
+
+        # What a child holds before it reads, measured by a probe source in a run of its own: the bound is that plus url.MEMORY_BYTES of headroom.
+        events, _ = self.run_to_end(self.run_input(source="vmprobe.py:vmprobe", streams=[self.column_stream("probe", [("vm", "number")])]))
+        entry = int(self.rows_by_stream(events)["probe"][0]["vm"])
+        for path in self.out.iterdir():
+            path.unlink()
+        value = pa.array(["x" * (400 << 20)])
+        buffer = io.BytesIO()
+        pq.write_table(pa.table({f"c{i}": value for i in range(8)}), buffer, compression="zstd")
+        del value
+        self.assertLess(len(buffer.getvalue()), 1 << 20)  # eight 400 MiB strings, in well under a megabyte
+        mock = self.tls_mock(buffer.getvalue())
+        run = self.url_input(mock, "parquet", [(f"c{i}", "string") for i in range(8)])
+        child = self.start(run)
+        events = self.events(child)
+        child.stdin.close()
+        _, _, usage = os.wait4(child.pid, 0)
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "stream-too-large")], events)
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
+        # Resident memory is within virtual size, which the bound holds under what the process had plus 3 GiB (Linux reports KiB); unbounded this file takes several times that.
+        self.assertLess(usage.ru_maxrss * 1024, entry + (3 << 30) + (256 << 20), "the child's peak resident memory passed what the address-space bound allows")
+
+    def test_the_public_network_refuses_a_url_that_resolves_to_a_private_address_before_any_request(self):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        events, _ = self.run_to_end(self.url_input(mock, "csv", columns, network="public"))
+        failure = [e for e in events if e["type"] == "stream_failed"]
+        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "source-error")], events)
+        self.assertEqual(mock.hits, [])
+
+    def test_a_built_in_is_the_skills_own_file_whatever_the_sources_directory_holds(self):
+        for name in ("url", "stripe", "github"):
+            (self.sources / f"{name}.py").write_text(DECOY.replace("NAME", name))
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        events, _ = self.run_to_end(self.url_input(mock, "csv", columns, planOnly=True))
+        self.assert_clean(events)
+        self.assertEqual([e["stream"] for e in events if e["type"] == "planned"], ["file"])
+
+    def test_an_unknown_or_path_like_built_in_fails_the_run_before_any_stream_is_planned(self):
+        for name in ("nope", "../x", "../sources/url", "url.py"):
+            events, stderr = self.run_to_end(self.run_input(source=f"builtin:{name}", streams=[self.stream("file")]))
+            self.assertEqual([e["type"] for e in events], ["started", "finished"], name)
+            self.assertEqual(events[-1]["code"], "source-error", name)
+            self.assertIn("is not a built-in source", stderr, name)
+            self.assertEqual(list(self.out.iterdir()), [], name)
 
     def test_a_sources_temporary_files_are_in_the_dlt_directory_the_host_counts_and_removes(self):
         events, _ = self.run_to_end(self.run_input(source="tempdir.py:tempdir", streams=[self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string")])]))
