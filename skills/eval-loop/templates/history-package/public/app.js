@@ -1045,7 +1045,7 @@ function candidateLeadBlock(id) {
       const st = candidateStory(id, evidence)
       const why = candidateWhy(c, st)
       // A latency change's reason is the keep rule itself: said whole, never folded.
-      put(body, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
+      put(body, isTrue(c.facts_pending) ? missing(CHANGE_FACTS_PENDING) : null, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
       if (c.kind === 'quality') {
         // What a reader must know before the numbers: an edit that adds business meaning with no attested source is
         // flagged for a person; the overfit note the run's end stored; the questions its decision set aside for sign-off.
@@ -2992,6 +2992,9 @@ function replayBytes(m) {
   if (!m.bytes_recorded) return facts([time])
   return [facts([time, ['Bytes read, one run of each query', bytes(m.bytes_once)], ['Bytes read a day', bytes(m.bytes_weighted)]]), m.bytes_recorded < m.queries ? missing(`The database reported bytes for ${m.bytes_recorded} of ${m.queries} queries.`) : null]
 }
+// A change another run decided after its own run's facts were filled (a confirm written in another folder): its row
+// says so (candidate_shown.facts_pending).
+const CHANGE_FACTS_PENDING = 'This change was decided again after its facts were filled: another run recorded an event of it on a machine that holds that run only. Until its facts are filled again, its status and effect here may be out of date. python3 fill_facts.py over the whole record fills them.'
 // A hosted run's own facts are written as it goes; those that need the target's other runs are not (record.write_facts).
 const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was recorded on a machine that holds its own run only, or filling them failed. Until they are, a number or state worked out from other rows (each kept change’s number, the current search check, the recently asked window) may be missing or out of date. python3 fill_facts.py over the whole record fills them.'
 /** What became of a simulated option, and why it was or was not chosen. */

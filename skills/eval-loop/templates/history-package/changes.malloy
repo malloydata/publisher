@@ -476,7 +476,7 @@ source: candidates is candidate_listed extend {
   view: candidate_row is {
     // `row_kind` says this is a change's row, so the app adds its words (withWords)
     group_by: row_kind is 'change', candidate_id, workflow_run_id, kind, target, base_version, base_candidate_id, option_id,
-      target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
+      target_qids, status, facts_pending, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
       overfit_why, routes_written,
       candidate_status.title, candidate_status.titled, candidate_status.n,
       candidate_status.undecided, candidate_status.stop_reason,

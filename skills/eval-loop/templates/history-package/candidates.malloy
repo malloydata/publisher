@@ -17,10 +17,17 @@ source: candidate_standing_event is workflow_event extend {
   where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
-#(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists.
+#(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists. `facts_pending`: an event of it is stored that is newer than its stored facts (its last_event_at): another run's folder decided it (a confirm of a published change, written on a machine that holds that run only), and its facts are filled only over the whole record (fill_facts.py).
 source: candidate_shown is candidate extend {
-  join_one: cr is workflow_event -> { where: from_table = 'candidate_run'; group_by: candidate_id } on cr.candidate_id = candidate_id
-  where: (base_subject_id ?? '') = '' or cr.candidate_id is not null
+  join_one: cr is workflow_event -> {
+    where: from_table = 'candidate_run' | 'candidate_event'
+    group_by: candidate_id
+    aggregate:
+      runs is count() { where: from_table = 'candidate_run' }
+      newest_event_at is max(`at`) { where: from_table = 'candidate_event' }
+  } on cr.candidate_id = candidate_id
+  where: (base_subject_id ?? '') = '' or cr.runs > 0
+  dimension: facts_pending is (cr.newest_event_at > last_event_at) ?? false
 }
 
 #(doc) The candidates the history shows, with the stored number and title under stored names (`stored_n`, `stored_title`). The source that reports a candidate's status declares `n` and `title` for what a page shows. The rename is here and not beside those declarations because Publisher refuses a document that moves a column aside and declares its old name in one text.

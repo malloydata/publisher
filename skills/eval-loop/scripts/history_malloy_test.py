@@ -297,7 +297,7 @@ def setUpModule():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
     # Records whose facts were filled as they were written, never again: stored as they are (no refill).
-    for name, writer in (("run_only", run_only),):
+    for name, writer in (("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
         fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
@@ -601,6 +601,20 @@ def run_only(d: pathlib.Path) -> None:
     one_file_hash(d)
     with contextlib.redirect_stdout(io.StringIO()):
         record.fill_facts(d, whole=False)
+
+
+def decided_elsewhere(d: pathlib.Path) -> None:
+    """A latency change of one run, filled over the whole record while it waited; then another run's folder stored its
+    confirm's decision (a measure-latency run confirming a published change), with no fill over the whole record."""
+    w = history_model_test.write
+    cid = f"{LWF}_c1"
+    w(d, "candidate", [{"candidate_id": cid, "workflow_run_id": LWF, "kind": "latency", "n": 1, "title": "tables"}])
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": LWF, "at": "2026-12-10T01:00:00+00:00",
+                              "event": "predicted", "metric": "p95_ms", "before": 900.0, "after": 300.0}])
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d)
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": "t_2612130000", "at": "2026-12-13T01:00:00+00:00",
+                              "event": "kept"}])
 
 
 def search_after_run(d: pathlib.Path) -> None:
@@ -2151,6 +2165,14 @@ class ChangeFamily(Served):
 class FactsAsTimePasses(Served):
     """Facts filled once, read later with nothing written since: what a reader sees changes with the clock alone, or
     says it is out of date."""
+
+    def test_a_change_another_run_decided_after_its_facts_were_filled_says_so(self):
+        got = self.run_view("decided_elsewhere", "candidates", "candidate_row", "", "t")
+        self.assertEqual([(r["candidate_id"], r["status"], r["facts_pending"]) for r in got],
+                         [(f"{LWF}_c1", "predicted", True)])
+        # A record filled over the whole record never says so.
+        self.assertEqual({r["facts_pending"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
+                         {False})
 
     def test_a_search_check_added_after_the_run_is_not_in_the_runs_list_or_counts(self):
         every = {r["run_id"] for r in self.run_view("search_after_run", "search_checks", "over_time", "", "t")}
