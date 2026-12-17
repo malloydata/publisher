@@ -2068,7 +2068,8 @@ paths:
             `reason` `PACKAGE_FETCH_FAILED`: nothing is there, or the location
             refused the request or its credential (a 4xx but 408 and 429, a 400
             for an expired signed URL, a refused redirect or address, an
-            unresolvable host, a missing local path). Fix the location or
+            https download's host that does not resolve, a missing local path).
+            Fix the location or
             re-sign its URL and send again. The message names no upstream
             status.
           content:
@@ -2080,7 +2081,8 @@ paths:
         "502":
           description: >-
             The package's location could not be reached (a 408, a 429, a 5xx, a
-            reset, a timeout, a TLS error), `reason` `PACKAGE_FETCH_FAILED`.
+            reset, a timeout, a TLS error, a GitHub clone whose host does not
+            resolve), `reason` `PACKAGE_FETCH_FAILED`.
             Nothing is installed; send the request again shortly. The message
             names no upstream status.
           content:
@@ -2343,11 +2345,17 @@ paths:
         refused the read, 422 when what is there is not a build manifest, 503 with `Retry-After: 5`
         when the location could not be reached or it failed on a transient database error (the
         database had no session to read the tables it binds, say; send it again shortly), and
-        otherwise 500, except for an echo of the recorded `https://` location, which answers 200
-        unchanged whatever its read's failure. That holds on a
-        versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
-        they were, and it serves what it served before, the manifest it had bound or, with none,
-        live (or this server's own store, where the server restores unversioned packages from it).
+        otherwise 500. On a versioned package nothing of the PATCH is applied then, and on an
+        unversioned one its metadata and publisher.json stay as they were; the package serves
+        what it served before, the manifest it had bound or, with none, live (or this server's
+        own store, where the server restores unversioned packages from it).
+
+        The one exception is an echo: naming the recorded `https://` location again, with no
+        query, fragment or userinfo, asks for no change, and when its read fails, whatever the
+        failure, the request answers 200 with the package as it is served. The PATCH's other
+        fields are applied (on an unversioned package they are written; on a versioned one a
+        `description` is, as for any PATCH). A fresh signed link to the recorded object is not an
+        echo but a request to read it, and is refused as above.
         A manifest that binds with some of its tables declined (one the warehouse does not hold,
         say) is not a failure: it answers 200, and those sources answer live.
 
@@ -2953,9 +2961,13 @@ paths:
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
-        Naming the version's recorded `https://` location again is an echo, which asks for no
+        Naming the version's recorded `https://` location again, with no query, fragment or
+        userinfo and with no `contractLocation` or `bindingRecord`, is an echo, which asks for no
         change: when its read fails, whatever the failure, it answers 200 with the version as it is
         served, and the server logs one warning (docs/packages.md, "A signed link after a restart").
+        A fresh signed link to the recorded object, or an echo that also names a
+        `contractLocation` or a `bindingRecord`, is not an echo: a failed read of it is refused
+        as for any other location, and the contract location is put back.
         Releases before this one answered 200 here and reported the failure only as
         `manifestBindingStatus` `bind_failed`. A publish that names a `manifestLocation` still
         loads the version and reports a failed bind that way.

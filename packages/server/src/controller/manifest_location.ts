@@ -97,36 +97,51 @@ export function versionManifestRequest(
 }
 
 /**
- * Whether `error` is the failed read of an https manifest a request named by the
- * location the package records, so the request asks for no change and is
- * answered unchanged, whatever the read's failure. An https link (an Azure SAS
- * one too) is stored without its signature, so after a restart its echo reads
- * the bare URL, which the host refuses, or which times out looking for a server
- * identity. Said once at warn: the answer is silent otherwise. A bind that
- * applied part of the manifest is the caller's to hear about.
+ * Whether a request names the https manifest the package records and carries no
+ * credential: it asks for no change. A link with a signature, a query or a
+ * fragment is a request to read that object, not an echo of it, so a failed
+ * read is its caller's to hear about. Decided once per request, against the
+ * location recorded before anything is bound.
+ */
+export function echoesRecorded(
+   request: ManifestRequest,
+   recorded: string | null | undefined,
+): boolean {
+   return (
+      !request.preread &&
+      typeof request.location === "string" &&
+      request.location === recorded &&
+      /^https:/i.test(request.location)
+   );
+}
+
+/**
+ * Whether `error` is the failed read of an echo (see {@link echoesRecorded}), so
+ * the request is answered unchanged, whatever the read's failure. An https link
+ * (an Azure SAS one too) is stored without its signature, so after a restart
+ * its echo reads the bare URL, which the host refuses, or which times out
+ * looking for a server identity. A bind that applied part of the manifest is the
+ * caller's to hear about.
  */
 export function isUnreadableEcho(
-   sent: string | null | undefined,
-   recorded: string | null | undefined,
+   echoes: boolean,
    error: unknown,
-   context: Record<string, unknown> = {},
-): boolean {
-   if (
-      typeof sent !== "string" ||
-      sent !== recorded ||
-      !/^https:/i.test(sent) ||
-      !(error instanceof ManifestBindFailedError) ||
-      error.applied
-   ) {
-      return false;
-   }
+): error is ManifestBindFailedError {
+   return echoes && error instanceof ManifestBindFailedError && !error.applied;
+}
+
+/** Said once, when an echo's failed read has been answered unchanged: the answer is silent otherwise. */
+export function logEchoAnswered(
+   location: string,
+   error: ManifestBindFailedError,
+   context: Record<string, unknown>,
+): void {
    logger.warn(
       "A manifest location echoed back could not be read; answered unchanged",
       {
          ...context,
-         manifestLocation: redactLocation(sent),
+         manifestLocation: redactLocation(location),
          failure: error.fetchFailure ?? error.problem ?? "unclassified",
       },
    );
-   return true;
 }

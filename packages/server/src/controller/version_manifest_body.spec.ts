@@ -25,6 +25,7 @@ function serverRecordingBinds() {
    /** Each contract location a bind named (undefined: none). */
    const contracts: (string | undefined)[] = [];
    const versions = {
+      getVersion: async () => ({ versionId: "1.0.0", manifestPath: null }),
       setManifest: async (
          _pkg: string,
          _version: string,

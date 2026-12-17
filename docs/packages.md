@@ -362,13 +362,17 @@ with access, and answers the files-missing `424` (no `reason`) when the fetch fa
 identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
 One rule covers every route (the versioned and the unversioned `PATCH`, and `PUT …/manifest`): naming the recorded
-`https://` `manifestLocation` of the package or version again is an echo, and asks for no change. When the manifest
-was bound from a signed link the server kept, it binds that copy and reads nothing in process. Any other echo reads
-the recorded URL, and when that read fails, whatever the failure (the host refuses it or holds nothing there, it
-cannot be reached or times out, an Azure read finds no identity, or the bytes are not a manifest), the request is
-answered unchanged, with its other fields applied, and the server logs one warning naming the failure's class and the
-redacted location. A bind that failed after it began to apply, and an echo of a `gs://`, `s3://` or local location,
-answer as for a new location. To bind a rebuilt manifest, send a fresh signed link, or a different location.
+`https://` `manifestLocation` of the package or version again, with no query, fragment or userinfo, is an echo, and
+asks for no change. (A scheme or host in another case is the same location.) When the manifest was bound from a
+signed link the server kept, it binds that copy and reads nothing in process. Any other echo reads the recorded URL,
+and when that read fails, whatever the failure (the host refuses it or holds nothing there, it cannot be reached or
+times out, an Azure read finds no identity, or the bytes are not a manifest), the request is answered unchanged, with
+its other fields applied, and the server logs one warning naming the failure's class and the redacted location. A
+fresh signed link to the recorded object is not an echo but a request to read it, so a read of it that fails answers
+as for a new location (`400` or `503`), as does a `PUT` that also names a `contractLocation` or a `bindingRecord`,
+which asks for more than an echo. A bind that failed after it began to apply, and an echo of a `gs://`, `s3://` or
+local location, answer as for a new location. To bind a rebuilt manifest, send a fresh signed link, or a different
+location.
 
 ### Annotations that do nothing
 
@@ -522,7 +526,8 @@ follow from how an install is recorded:
   `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
   expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
   could not be reached or the bind failed on a transient database error (send it again shortly), and
-  otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
+  otherwise 500; nothing of that `PATCH` is applied (except that an echo of the recorded `https://`
+  manifest whose read fails is answered unchanged with its other fields applied, as above): `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied

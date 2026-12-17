@@ -5,17 +5,15 @@ import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
 import { contractForms } from "../service/inputs/contract";
 import {
+   echoesRecorded,
    isUnreadableEcho,
+   logEchoAnswered,
    type ManifestRequest,
    versionManifestRequest,
    MANIFEST_LOCATION_FORMS,
 } from "./manifest_location";
 import { components } from "../api";
-import {
-   BadRequestError,
-   ManifestBindFailedError,
-   PackageNotFoundError,
-} from "../errors";
+import { BadRequestError, PackageNotFoundError } from "../errors";
 import type {
    ConfigFreezeReader,
    PackageLookup,
@@ -147,7 +145,7 @@ export class VersionController {
          environmentName,
          "binding a version's manifest",
       );
-      const { location, preread } = request.legacyPatch
+      const manifest = request.legacyPatch
          ? legacyPatchLocation(body)
          : putLocation(body, request.json ?? true);
       // Where the version's host keeps its input contract (docs/inputs.md,
@@ -174,34 +172,40 @@ export class VersionController {
             ? undefined
             : parseBindingRecord(recorded, "`bindingRecord`");
       const { versions, environment } = await this.service(environmentName);
+      // Read before anything is bound: a failed bind may not have put its row
+      // back (VersionService.setManifest logs a failed restore and goes on).
+      const recordedRow = await versions.getVersion(packageName, version);
+      // An echo asks for no change. One that also names a contract location or
+      // a binding record asks for more, and a failed read of it is the bind's.
+      const echoes =
+         contractLocation === undefined &&
+         bindingRecord === undefined &&
+         echoesRecorded(manifest, recordedRow.manifestPath);
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
       const loaded: Package = await versions
          .setManifest(
             packageName,
             version,
-            location as string | null,
+            manifest.location as string | null,
             contractLocation,
             bindingRecord,
-            preread,
+            manifest.preread,
          )
          .catch(async (error: unknown) => {
-            // Naming the recorded location again asks for no change: a read of
-            // it that failed answers the version as it is served now.
-            if (!(error instanceof ManifestBindFailedError)) throw error;
-            const row = await versions.getVersion(packageName, version);
-            if (
-               !isUnreadableEcho(location, row.manifestPath, error, {
-                  packageName,
-               })
-            ) {
-               throw error;
-            }
-            return environment.getPackage(
+            // A read of the recorded location that failed answers the version as it is served now.
+            if (!isUnreadableEcho(echoes, error)) throw error;
+            const served = await environment.getPackage(
                parsePackageName(packageName),
                false,
-               { versionId: VersionRef.parse(row.versionId) },
+               { versionId: VersionRef.parse(recordedRow.versionId) },
             );
+            logEchoAnswered(manifest.location as string, error, {
+               environmentName,
+               packageName,
+               versionId: recordedRow.versionId,
+            });
+            return served;
          });
       return environment.describePackage(loaded);
    }

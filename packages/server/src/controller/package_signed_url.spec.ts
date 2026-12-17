@@ -628,6 +628,136 @@ describe("a package published from a signed https .zip", () => {
       expect(echoWarnings()).toEqual([]);
    });
 
+   describe("a fresh signed link to the recorded object", () => {
+      const WRONG = `${NAMED_MANIFEST}?sig=WRONG&exp=1`;
+      /** The error a request is refused with; a request that is answered fails the spec, naming what it answered. */
+      const refusal = async (send: () => Promise<unknown>) => {
+         const outcome = await send().then(
+            (answered) => ({ answered }),
+            (error: unknown) => ({ error }),
+         );
+         if ("answered" in outcome) {
+            throw new Error(
+               `answered 200 (${JSON.stringify(outcome.answered, bigintAsString).slice(0, 120)}), expected a refusal`,
+            );
+         }
+         return internalErrorToHttpError(outcome.error as Error, {
+            log: false,
+         });
+      };
+
+      /** A package with no versions, whose publisher.json records the manifest. */
+      const installBound = () =>
+         env.installPackage(
+            PKG,
+            async (stagingPath) => {
+               fs.mkdirSync(stagingPath, { recursive: true });
+               fs.writeFileSync(
+                  path.join(stagingPath, "publisher.json"),
+                  JSON.stringify({
+                     name: PKG,
+                     manifestLocation: NAMED_MANIFEST,
+                  }),
+               );
+            },
+            { update: { name: PKG } },
+         );
+
+      /** Each route's request for one location: an echo of the whole object, or the bare body. */
+      const routes = {
+         PUT: async (location: string) => {
+            await publish(SIGNED, SIGNED_MANIFEST);
+            return () =>
+               versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+                  manifestLocation: location,
+               });
+         },
+         "versioned PATCH": async (location: string) => {
+            await publish(SIGNED, SIGNED_MANIFEST);
+            const before = await controller.getPackage(
+               ENV_NAME,
+               PKG,
+               false,
+               VersionRef.parse("1.0.0"),
+            );
+            return () =>
+               controller.updatePackage(ENV_NAME, PKG, {
+                  ...before,
+                  manifestLocation: location,
+               } as never);
+         },
+         "unversioned PATCH": async (location: string) => {
+            await installBound();
+            return () =>
+               controller.updatePackage(ENV_NAME, PKG, {
+                  name: PKG,
+                  manifestLocation: location,
+               });
+         },
+      };
+
+      for (const [route, request] of Object.entries(routes)) {
+         it(`is refused with 400 MANIFEST_UNAVAILABLE when its signature is wrong, on a ${route}`, async () => {
+            const send = await request(WRONG);
+            logged.length = 0;
+            const answer = await refusal(send);
+            expect(answer.status).toBe(400);
+            expect(answer.json).toMatchObject({
+               reason: "MANIFEST_UNAVAILABLE",
+            });
+            expect(echoWarnings()).toEqual([]);
+         });
+
+         it(`answers 503 when its read times out, on a ${route}`, async () => {
+            const send = await request(SIGNED_MANIFEST);
+            manifestReadsTimeOut = true;
+            logged.length = 0;
+            expect((await refusal(send)).status).toBe(503);
+            expect(echoWarnings()).toEqual([]);
+         });
+      }
+
+      it("is told apart from an echo by a query or a fragment on the recorded URL", async () => {
+         const send = await routes.PUT(`${NAMED_MANIFEST}?x=1#f`);
+         manifestReadsTimeOut = true;
+         expect((await refusal(send)).status).toBe(503);
+      });
+
+      it("is the bind's refusal for another location whose failed bind could not put the row back, though the row now names it", async () => {
+         await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
+         const write = repo.setVersionManifestPath.bind(repo);
+         let writes = 0;
+         spied(repo, "setVersionManifestPath").mockImplementation((async (
+            ...args: Parameters<typeof write>
+         ) => {
+            // The bind's own write lands; the restore after its failure does not.
+            if (++writes > 1) throw new Error("disk full");
+            return write(...args);
+         }) as never);
+         const answer = await refusal(() =>
+            versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: `${SIGNED_ORIGIN}/other-manifest.json`,
+            }),
+         );
+         expect(answer.status).toBe(400);
+         expect(echoWarnings()).toEqual([]);
+      });
+
+      it("answers an unversioned PATCH that echoes its manifest with an upper-case scheme unchanged, as the lower-case one is", async () => {
+         await installBound();
+         manifestReadsTimeOut = true;
+         logged.length = 0;
+         const patched = await controller.updatePackage(ENV_NAME, PKG, {
+            name: PKG,
+            description: "echoed",
+            manifestLocation: NAMED_MANIFEST.replace("https:", "HTTPS:"),
+         });
+         expect(patched.description).toBe("echoed");
+         expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
+         expect(echoWarnings()).toHaveLength(1);
+      });
+   });
+
    it("refuses a relative manifestLocation on an unversioned PATCH, as on a version", async () => {
       await env.installPackage(
          PKG,

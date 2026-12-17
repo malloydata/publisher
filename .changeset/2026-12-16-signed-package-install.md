@@ -13,8 +13,8 @@ An existing deployment may notice these changes. [docs/upgrading-to-0.27.md](doc
 
 | Case                                                                          | Status | Reason                    |
 | ----------------------------------------------------------------------------- | ------ | ------------------------- |
-| The location refused: an expired link, a missing object or Azure blob, an unresolvable host | `424`  | `PACKAGE_FETCH_FAILED`    |
-| The location couldn't be reached: a 5xx, a 429, a timeout, a reset            | `502`  | `PACKAGE_FETCH_FAILED`    |
+| The location refused: an expired link, a missing object or Azure blob, an https download's host that does not resolve | `424`  | `PACKAGE_FETCH_FAILED`    |
+| The location couldn't be reached: a 5xx, a 429, a timeout, a reset, a TLS error, a GitHub clone whose host does not resolve | `502`  | `PACKAGE_FETCH_FAILED`    |
 | What was served isn't a package: not a zip, corrupt                           | `400`  | `PACKAGE_ARCHIVE_INVALID` |
 | Too large: past 2 GiB to download, or 8 GiB or 100,000 files to extract       | `413`  |                           |
 | A reload or a restore of a package installed from an https `.zip`: its recorded location holds no signature, so nothing is fetched (publish it again) | `424`  | `PACKAGE_RELOAD_UNAVAILABLE` |

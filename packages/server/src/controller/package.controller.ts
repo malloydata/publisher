@@ -61,7 +61,10 @@ import {
 import type { VersionService } from "../service/versions/version_service";
 import {
    isManifestLocation,
+   echoesRecorded,
    isUnreadableEcho,
+   logEchoAnswered,
+   type ManifestRequest,
    versionManifestRequest,
 } from "./manifest_location";
 import { changedFields, sameLocation } from "./versioned_patch";
@@ -1131,20 +1134,20 @@ export class PackageController {
                admitPatch(packageName, change, resident),
             manifestPreread: preread,
          });
-      const storedManifest = target.getPackageMetadata().manifestLocation;
-      const result = await update(applied).catch((error: unknown) => {
+      const echoes = echoesRecorded(
+         manifest,
+         target.getPackageMetadata().manifestLocation,
+      );
+      return update(applied).catch(async (error: unknown) => {
          // An echo of the stored https manifest whose bare URL cannot be read (a signed link, after a restart): the refused bind changed nothing, so the other fields apply alone.
-         if (
-            isUnreadableEcho(body.manifestLocation, storedManifest, error, {
-               packageName,
-            })
-         ) {
-            return update(unechoed, undefined);
-         }
-         throw error;
+         if (!isUnreadableEcho(echoes, error)) throw error;
+         const unchanged = await update(unechoed, undefined);
+         logEchoAnswered(manifest.location as string, error, {
+            environmentName: environment.getEnvironmentName(),
+            packageName,
+         });
+         return unchanged;
       });
-
-      return result;
    }
 
    /**
@@ -1175,9 +1178,7 @@ export class PackageController {
       ) {
          throw new BadRequestError("`description` must be a string.");
       }
-      const { location: manifestLocation, preread } = versionManifestRequest(
-         fields.manifestLocation,
-      );
+      const manifest = versionManifestRequest(fields.manifestLocation);
       // `latest` is resolved, judged and bound under the package's lock,
       // which a move of `latest` (setLatest) takes too, so such a move
       // cannot land while the PATCH runs. A further version's publish that
@@ -1189,8 +1190,7 @@ export class PackageController {
             versions,
             packageName,
             fields,
-            manifestLocation,
-            preread,
+            manifest,
          ),
       );
    }
@@ -1201,8 +1201,7 @@ export class PackageController {
       versions: VersionService<Package>,
       packageName: string,
       fields: Record<string, unknown>,
-      manifestLocation: string | null | undefined,
-      preread: ManifestPreread | undefined,
+      manifest: ManifestRequest,
    ): Promise<ApiPackage> {
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
@@ -1251,40 +1250,31 @@ export class PackageController {
       // A client that echoes the package back sends the location it was
       // given. One bound from a signed link is stored without its credential,
       // so nothing rebinds; an ordinary https manifest rebinds, as on PUT.
-      const echoes =
-         !preread &&
-         manifestLocation === version.manifestPath &&
-         manifestLocation !== null;
+      const echoes = echoesRecorded(manifest, version.manifestPath);
       const signedEcho =
          echoes &&
          environment.boundManifestSnapshot(served)?.credentialed === true;
       let loaded = served;
-      if (manifestLocation && !signedEcho) {
+      if (manifest.location && !signedEcho) {
          try {
             loaded = await versions.setManifest(
                packageName,
                latest,
-               manifestLocation,
+               manifest.location,
                undefined,
                undefined,
-               preread,
+               manifest.preread,
             );
          } catch (error) {
             // Nothing in memory says the echo was signed (a restart, an archive
             // or an eviction forgot it), and the bare URL cannot be read: the
             // refused bind put the binding back, so the echo changes nothing.
-            if (
-               !isUnreadableEcho(
-                  manifestLocation,
-                  version.manifestPath,
-                  error,
-                  {
-                     packageName,
-                  },
-               )
-            ) {
-               throw error;
-            }
+            if (!isUnreadableEcho(echoes, error)) throw error;
+            logEchoAnswered(manifest.location, error, {
+               environmentName: environment.getEnvironmentName(),
+               packageName,
+               versionId: latest,
+            });
          }
       }
       return environment.describePackage(loaded);

@@ -7,6 +7,7 @@ import { pathToFileURL } from "url";
 import { BadRequestError, ManifestBindFailedError } from "../errors";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
 import {
+   echoesRecorded,
    isManifestLocation,
    isUnreadableEcho,
    versionManifestRequest,
@@ -200,9 +201,44 @@ describe("a signed https manifest location", () => {
    });
 });
 
+describe("echoesRecorded", () => {
+   const BARE = "https://h.example.com/m.json";
+   const AZURE =
+      "https://acct.blob.core.windows.net/packages/pkg/manifest.json";
+   const echoes = (value: string | null | undefined, recorded: string | null) =>
+      echoesRecorded(versionManifestRequest(value), recorded);
+
+   it("is true for the recorded https location named again, in any case of scheme and host", () => {
+      expect(echoes(BARE, BARE)).toBe(true);
+      expect(echoes("HTTPS://H.Example.com/m.json", BARE)).toBe(true);
+      expect(echoes(AZURE, AZURE)).toBe(true);
+   });
+
+   it.each([
+      ["a signature", `${BARE}?sig=x`],
+      ["a fragment", `${BARE}#f`],
+      ["userinfo", "https://u:p@h.example.com/m.json"],
+   ])(
+      "is false for the recorded location with %s: it is a read, not an echo",
+      (_label, sent) => {
+         expect(echoes(sent, BARE)).toBe(false);
+      },
+   );
+
+   it.each([
+      ["another location", "https://h.example.com/other.json", BARE],
+      ["nothing recorded", BARE, null],
+      ["no location", undefined, BARE],
+      ["a clear", null, BARE],
+      ["a gs:// location", "gs://b/m.json", "gs://b/m.json"],
+      ["a file:// location", fileUrl("/m.json"), fileUrl("/m.json")],
+   ])("is false for %s", (_label, sent, recorded) => {
+      expect(echoes(sent, recorded)).toBe(false);
+   });
+});
+
 describe("isUnreadableEcho", () => {
    const BARE = "https://h.example.com/m.json";
-   const AZURE = "https://acct.blob.core.windows.net/c/m.json";
    const failed = (
       cause: unknown,
       options: {
@@ -221,63 +257,42 @@ describe("isUnreadableEcho", () => {
       );
 
    it.each([
-      [
-         "a host that refuses it",
-         BARE,
-         failed(null, { fetchFailure: "refused" }),
-      ],
+      ["a host that refuses it", failed(null, { fetchFailure: "refused" })],
       [
          "a host that cannot be reached",
-         BARE,
          failed(null, { fetchFailure: "unreachable" }),
       ],
-      [
-         "a location that holds nothing",
-         BARE,
-         failed(null, { problem: "not_found" }),
-      ],
-      [
-         "a manifest that is not valid",
-         BARE,
-         failed(null, { problem: "invalid" }),
-      ],
+      ["a location that holds nothing", failed(null, { problem: "not_found" })],
+      ["a manifest that is not valid", failed(null, { problem: "invalid" })],
       [
          "an Azure location whose identity read failed in any way",
-         AZURE,
          failed(new Error("the identity chain timed out")),
       ],
-   ])("is one for an echo of %s", (_label, location, error) => {
-      expect(isUnreadableEcho(location, location, error)).toBe(true);
+   ])("is one for an echo whose read hit %s", (_label, error) => {
+      expect(isUnreadableEcho(true, error)).toBe(true);
    });
 
    it.each([
-      [
-         "a location that is not the recorded one",
-         BARE,
-         `${BARE}x`,
-         failed(null),
-      ],
-      ["no location", undefined, BARE, failed(null)],
+      ["a request that is no echo", false, failed(null)],
       [
          "a bind that applied part of the manifest",
-         BARE,
-         BARE,
+         true,
          failed(null, { applied: true }),
       ],
-      [
-         "a gs:// location the host refuses",
-         "gs://b/m.json",
-         "gs://b/m.json",
-         failed(null, { fetchFailure: "refused" }),
-      ],
-      [
-         "a file:// location that has gone",
-         fileUrl("/m.json"),
-         fileUrl("/m.json"),
-         failed(null, { problem: "not_found" }),
-      ],
-      ["a failure that is no bind's", BARE, BARE, new Error("boom")],
-   ])("is not one for %s", (_label, sent, recorded, error) => {
-      expect(isUnreadableEcho(sent, recorded, error)).toBe(false);
+      ["a failure that is no bind's", true, new Error("boom")],
+   ])("is not one for %s", (_label, echoes, error) => {
+      expect(isUnreadableEcho(echoes, error)).toBe(false);
+   });
+
+   it("is not one for the failed read of a gs:// or file:// location, which echoesRecorded never calls an echo", () => {
+      for (const location of ["gs://b/m.json", fileUrl("/m.json")]) {
+         const echoes = echoesRecorded(
+            versionManifestRequest(location),
+            location,
+         );
+         expect(
+            isUnreadableEcho(echoes, failed(null, { fetchFailure: "refused" })),
+         ).toBe(false);
+      }
    });
 });
