@@ -1841,6 +1841,60 @@ class ModelChangeTest(ModelRepoBase):
         self.assertNotIn("serve_owed", self.state())
         self.assertEqual(len(self.state()["candidates"]), 2)
 
+    def test_a_model_a_decision_owes_is_served_before_the_run_ends(self):
+        """A decision could not serve the model the run goes on from, and the next step was R end, not another
+        measurement. R end ended the run with the model owed never served: the files or the server could still
+        hold the edit the decision undid. Now R end serves it first, and refuses, ending nothing, until it can."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        st["serve_owed"] = {"id": st["candidates"]["1"]["id"], "when": "next",
+                            "files": record.snapshot_tree(argparse.Namespace(set_dir=self.set))}
+        st.save()
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "done")
+        self.assertIn("was decided is not served (the line above says why)", msg)
+        self.assertIn("then R end again", msg)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertIn("serve_owed", self.state())
+        seen = []
+        with mock.patch.object(record, "reload_target", lambda *a_: seen.append(a_[2]) or None):
+            self.assertEqual(self.R("end", "--status", "done")[0], 0)
+        self.assertTrue(seen, "the owed model is served before the run ends")
+        self.assertNotIn("serve_owed", self.state())
+        self.assertIsNone(self.state().get("step"))
+
+    def test_kept_edits_not_served_again_are_served_before_the_run_ends(self):
+        """A reworded question's base answers could not serve the kept edits again, and R end was next. R end
+        ended the run on the model before the kept edits. Now it serves them first, or refuses."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.decide()
+        st = record.State.load(self.out)
+        c = st.cands()["1"]
+        self.assertEqual(c["last"], "kept")
+        record.record_tree(argparse.Namespace(out=self.out, set_dir=self.set), st, c)
+        # As reanswer_base leaves it: the files hold the model before the kept edits, which R could not serve again.
+        model.write_text(before)
+        st["kept_unserved"] = c["id"]
+        st.save()
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            msg = self.refused("end", "--status", "done")
+        self.assertIn("were not served again after R answered questions on the model before them, so the run "
+                      "would end on the wrong model", msg)
+        self.assertIn("then R end again", msg)
+        self.assertIsNotNone(self.state().get("step"))
+        self.assertEqual(self.R("end", "--status", "done")[0], 0)
+        self.assertEqual(model.read_text(), "source: s is t\n", "the kept edits are served again")
+        self.assertNotIn("kept_unserved", self.state())
+        self.assertIsNone(self.state().get("step"))
+
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
         self.git("switch", "-qc", "edit")

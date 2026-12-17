@@ -4299,6 +4299,10 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
+    # The model the run leaves served is one it decided: a model a decision owes, and kept edits R could not
+    # serve again, are served before anything is recorded, or R end refuses and the step stays open.
+    serve_kept_again(a, st, "R end")
+    serve_owed_again(a, st, "R end")
     settle_open_change(a, st)
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
@@ -4872,9 +4876,10 @@ def owe_serve(a, st: State, c: dict, when: str) -> None:
           f"(R serves it again before the next measurement)", file=sys.stderr)
 
 
-def serve_owed_again(a, st: State) -> None:
+def serve_owed_again(a, st: State, then: str = "") -> None:
     """Serve the model a decision could not serve after it (owe_serve), or refuse. It is the model the next
-    candidate starts from: the kept edit, the edits kept at search it stood on, or the base again."""
+    candidate starts from: the kept edit, the edits kept at search it stood on, or the base again. `then`
+    names the command the refusal says to run again (R end passes its own); by default, a measurement."""
     owed = st.get("serve_owed")
     if not owed:
         return
@@ -4893,21 +4898,24 @@ def serve_owed_again(a, st: State) -> None:
         raise Refused(f"the model the run goes on from after {owed['id']} was decided is not served, and the "
                       f"model's files have changed since (git tree {now_tree[:12]}), so R will not write it over "
                       f"them.",
-                      "put aside the edit made since, so the files hold what the decision left, then measure (or "
-                      "open the candidate) again: R serves that model first")
+                      f"put aside the edit made since, so the files hold what the decision left, then "
+                      f"{then or 'measure (or open the candidate)'} again: R serves that model first")
     ok = serve_model(a, st, c, "candidate") if c.get("last") == "kept" else serve_before(a, st, c)
     if not ok:
         raise Refused(f"the model the run goes on from after {c['id']} was decided is not served (the line above "
-                      f"says why), so a measurement now would measure another model.",
-                      "fix what the line above names (the serve command, git in the model's repository, or the "
-                      "model server), then measure again: R serves it first")
+                      f"says why), so " + ("the run would end on another model." if then else
+                                          "a measurement now would measure another model."),
+                      f"fix what the line above names (the serve command, git in the model's repository, or the "
+                      f"model server), then {then or 'measure'} again: R serves it first")
     st.pop("serve_owed")
     st.save()
 
 
-def serve_kept_again(a, st: State) -> None:
-    """Serve the kept edits a question repair could not serve again
-    (reanswer_base), or refuse. With the model's files in a repository, they
+def serve_kept_again(a, st: State, then: str = "") -> None:
+    """Serve the kept edits R could not serve again after it answered questions
+    on the model before them (a reworded question's base answers, reanswer_base,
+    or a confirm check's reruns), or refuse. `then` names the command the
+    refusal says to run again; by default, a measurement. With the model's files in a repository, they
     are written only over the files the repair left (the model before the kept
     edits), never over an edit made since: the conductor's open candidate, or
     a side R served for a rerun. Files that are the kept edits already are
@@ -4920,23 +4928,24 @@ def serve_kept_again(a, st: State) -> None:
     now_tree = snapshot_tree(a)
     if now_tree and now_tree != (kept or {}).get("cand_tree") and now_tree not in (
             (first or {}).get("base_tree"), (origin_candidate(st) or {}).get("cand_tree")):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded question "
-                      f"was answered on the model before them, and the model's files have changed since, so R "
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after R answered questions "
+                      f"on the model before them, and the model's files have changed since, so R "
                       f"will not write over them.",
-                      "make the model's files the kept edits again (put aside any edit made since), then "
-                      "measure again")
+                      f"make the model's files the kept edits again (put aside any edit made since), then "
+                      f"{then or 'measure'} again")
     if kept and now_tree and now_tree == kept.get("cand_tree"):
         # The files hold the kept edits, and they were not seen served: a write R could not confirm, which
         # makes R read what the server serves (write_and_reload) rather than take matching files as served.
         st["unconfirmed_write"] = {"tree": now_tree}
         st.save()
     if not kept or not serve_model(a, st, kept, "candidate"):
-        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
-                      f"question was answered on the model before them, so a measurement now would "
-                      f"measure the wrong model.",
-                      "fix what stopped R serving them (the serve command, git in the model's repository, "
-                      "or the model server not taking them up: the line above says which), then measure "
-                      "again: R serves them first")
+        raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after R answered "
+                      f"questions on the model before them, so " + ("the run would end on the wrong model." if then
+                                                                    else "a measurement now would measure the "
+                                                                         "wrong model."),
+                      f"fix what stopped R serving them (the serve command, git in the model's repository, "
+                      f"or the model server not taking them up: the line above says which), then "
+                      f"{then or 'measure'} again: R serves them first")
     st.pop("kept_unserved")
     st.save()
 
