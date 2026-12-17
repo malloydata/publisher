@@ -182,4 +182,44 @@ describe("a store that lost rows, at the environment store (#2345)", () => {
          read.mockRestore();
       }
    }, 60_000);
+
+   it("refuses an emptied store whose configured package's folder holds versions the API published", async () => {
+      root = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "env-store-rows-missing-")),
+      );
+      const serverRoot = path.join(root, "server");
+      fs.mkdirSync(serverRoot);
+      writeConfig(serverRoot, ["sales"]);
+      restoreSettings = installSettings({ cwd: serverRoot }).restore;
+      const s = await start(serverRoot);
+      // A second version, published through the API beside the config's.
+      const extra = path.join(root, "sources", "sales-2");
+      writePackageFiles(
+         extra,
+         { "model.malloy": MODEL },
+         { manifest: { name: "sales", version: "2.0.0" } },
+      );
+      const environment = s
+         .getLoadedEnvironments()
+         .find((e) => e.getEnvironmentName() === ENV)!;
+      await environment.getVersionService()!.publish(
+         "sales",
+         async (stagingPath) => {
+            await fs.promises.cp(extra, stagingPath, { recursive: true });
+         },
+         { sourceLocation: extra, promotion: "on-publish" },
+      );
+      await closeStore();
+      // The store is gone, its log with it; the folders are not.
+      for (const file of ["publisher.db", "publisher.db.wal"]) {
+         fs.rmSync(path.join(serverRoot, file), { force: true });
+      }
+      const salesDir = path.join(serverRoot, "publisher_data", ENV, "sales");
+      expect(fs.readdirSync(salesDir).sort()).toEqual(["1.0.0", "2.0.0"]);
+
+      const again = await start(serverRoot);
+      expect(again.storeRowsMissing?.packages).toEqual([`${ENV}/sales`]);
+      // Not taken over by the config's publish of 1.0.0.
+      expect(fs.readdirSync(salesDir).sort()).toEqual(["1.0.0", "2.0.0"]);
+   }, 60_000);
 });

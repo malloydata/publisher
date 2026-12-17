@@ -70,15 +70,18 @@ export function configuredOnThisBoot(
 }
 
 /**
- * Every package folder under `<root>/publisher_data/` that neither the store
- * (`stored`) nor the config (`configured`) names. A package folder is a
+ * Every package folder under `<root>/publisher_data/` that the store
+ * (`stored`) has no row for, and that this boot's config (`configured`) does
+ * not account for (see below). A package folder is a
  * directory holding a publisher.json, or version folders that each hold one;
  * a symlink (a watch mount), a dot-folder (the server's own: staging, a
  * delete's or a create's folder set aside) and anything else are not, and
  * neither is a version folder a publish placed and has not committed (its
- * marker under {@link PENDING_PLACEMENTS_DIR}). The built-in environment's
- * directory (it holds the {@link BUILTIN_MARKER}) is skipped whole: its rows
- * are written afresh on every boot. An environment a user named `logs` holds
+ * marker under {@link PENDING_PLACEMENTS_DIR}). A configured package counts
+ * only with more than one version folder: this boot's publish of it places
+ * one, and would take over a folder holding others. The built-in
+ * environment's directory (it holds the {@link BUILTIN_MARKER}) is skipped
+ * whole: its rows are written afresh on every boot. An environment a user named `logs` holds
  * no marker.
  */
 export async function findRowlessPackageFolders(
@@ -95,16 +98,18 @@ export async function findRowlessPackageFolders(
       const configuredPackages = configured.get(environment);
       const pending = await pendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
-         if (
-            storedPackages?.has(packageName) ||
-            configuredPackages?.has(packageName)
-         )
-            continue;
+         if (storedPackages?.has(packageName)) continue;
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
             pending.get(packageName),
          );
          if (versionFolders === undefined) continue;
+         // A configured package this boot publishes again from the config:
+         // that publish places one version, and takes over a folder holding
+         // others, which only the API could have published.
+         if (configuredPackages?.has(packageName) && versionFolders <= 1) {
+            continue;
+         }
          found.push({
             environment,
             package: packageName,
