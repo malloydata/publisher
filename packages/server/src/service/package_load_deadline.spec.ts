@@ -35,7 +35,11 @@ import {
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import { loadOutcomeOrThrow } from "./package_load_gates";
-import { currentSessionScope, inMetadataLane } from "./sessions/scope";
+import {
+   currentSessionScope,
+   inMetadataLane,
+   waitDeadlineOf,
+} from "./sessions/scope";
 import { SessionBroker } from "./sessions/broker";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -124,6 +128,24 @@ describe("withPackageLoadDeadline", () => {
             return "committed";
          }),
       ).resolves.toBe("committed");
+   });
+
+   it("stops lending its wait cutoff once it commits, and once it ends", async () => {
+      let scope: ReturnType<typeof currentSessionScope>;
+      await requestLoad("sales", async () => {
+         scope = currentSessionScope();
+         expect(waitDeadlineOf(scope)).toBeDefined();
+         commitLoad();
+         // A retry a committed load scheduled waits on its own bound.
+         expect(waitDeadlineOf(scope)).toBeUndefined();
+         return "committed";
+      });
+      let ended: ReturnType<typeof currentSessionScope>;
+      await requestLoad("sales", async () => {
+         ended = currentSessionScope();
+         expect(waitDeadlineOf(ended)).toBeDefined();
+      });
+      expect(waitDeadlineOf(ended!)).toBeUndefined();
    });
 
    it("answers a load's own failure, though the deadline passes during its cleanup", async () => {

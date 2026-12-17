@@ -222,8 +222,12 @@ export async function withPackageLoadDeadline<T>(
                signal: controller.signal,
                // Past the deadline by a grace, so the load's own timeout
                // answers first rather than a race with the broker's wait.
+               // Once the load commits or ends, work it scheduled (an unread
+               // table's retry) waits on its own bound, not this cutoff.
                waitUntil: () =>
-                  load.deadlineAt === undefined
+                  load.deadlineAt === undefined ||
+                  load.committed ||
+                  load.settled
                      ? undefined
                      : load.deadlineAt + WAIT_DEADLINE_GRACE_MS,
             },
