@@ -1399,8 +1399,12 @@ export class SessionBroker {
             }
             return breakerHeld() ? "breaker" : "cap";
          }
+         // Pooled generations only: a connection test's sessions are
+         // outside every pool, held by its token and the server's total.
          let acrossGens = want;
-         for (const g of conn.gens.values()) acrossGens += g.inUse[cls];
+         for (const g of conn.gens.values()) {
+            if (g.pooled) acrossGens += g.inUse[cls];
+         }
          if (acrossGens > 2 * this.sizeOf(conn.current ?? gen, cls)) {
             return "cap";
          }

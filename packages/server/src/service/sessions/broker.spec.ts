@@ -1718,6 +1718,31 @@ describe("connection tests on the catalog connection's login token (phase 3)", (
          driver,
       });
 
+   it("leaves a catalog read room while tests on the same catalog connection hold sessions", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, waitMs: 40, queueMax: 0 }),
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      const probes = [
+         probeOf(broker, f.driver, 1),
+         probeOf(broker, f.driver, 2),
+      ];
+      const tests = await Promise.all(
+         probes.map((p) =>
+            withSessionScope({ lane: "metadata", path: "test" }, () =>
+               p.acquire("metadata", "test"),
+            ),
+         ),
+      );
+      // Two tests' sessions count toward no pool's drain bound.
+      const read = await catalog.acquire("metadata", "schema");
+      read.release();
+      for (const t of tests) t.release();
+      for (const p of probes) await p.close();
+      await catalog.close();
+   });
+
    it("logs in on the catalog connection's login token, never the connection's own, and holds no pool slot", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
