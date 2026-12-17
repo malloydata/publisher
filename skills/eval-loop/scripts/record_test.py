@@ -12521,6 +12521,40 @@ class ReanswerServesKeptTest(unittest.TestCase):
         st["origin"]["candidate"] = ""
         self.assertIsNone(record.base_candidate_of(st, st.cands()["3"]))
 
+    def test_an_open_candidates_edit_is_served_again_after_a_reworded_questions_answers(self):
+        """A question was reworded while candidate w_c2 was open and R served its edit. R answered the base
+        runs on the edit, then served the kept edits back, never w_c2's edit: w_c2 still said "candidate"
+        while the server served the kept edits, and its next measurement ran on the wrong side. Now R serves
+        w_c2's base for the answers, and its edit again afterwards."""
+        record.wait_for_index = lambda a, st: None
+        st = record.State.load(self.out)
+        st.cands()["2"] = {"id": "w_c2", "kind": "quality", "base_candidate": "w_c1", "base_tree": "T1",
+                           "cand_tree": "T2", "last": "open", "serving": "candidate"}
+        st.save()
+
+        def serve(a, st_, c, side):
+            self.served.append((c["id"], side))
+            c["serving"] = side
+            st_.save()
+            return True
+        record.serve_model = serve
+        served_at: list = []
+        self.after_answer = lambda d: served_at.append(self.served[-1])
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 1, "reworded")
+        self.assertEqual(served_at[0], ("w_c2", "baseline"), "the base runs answer on the candidate's base")
+        self.assertEqual(self.served[-1], ("w_c2", "candidate"))
+        self.assertNotIn(("w_c1", "candidate"), self.served[1:])
+        st = record.State.load(self.out)
+        self.assertEqual(st.cands()["2"]["serving"], "candidate")
+        self.assertNotIn("owed", st)
+        # When its edit cannot be served again, R owes it: the next command serves it first, or refuses.
+        record.serve_model = lambda a, st_, c, side: side == "baseline"
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.reanswer_base(self.a, record.State.load(self.out), "q1", 2, "reworded again")
+        owed = record.State.load(self.out)["owed"]
+        self.assertEqual((owed["side"], owed["id"], owed["tree"]), ("candidate", "w_c2", "T2"))
+
     def test_kept_edits_not_served_again_block_the_next_measurement_until_they_are(self):
         record.wait_for_index = lambda a, st: None
         self.serve_ok = False
