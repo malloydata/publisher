@@ -1100,7 +1100,10 @@ def guides(d: pathlib.Path) -> None:
     # Each timed call of the kept change's replay names the table that answered it: what a change's page reads to
     # say which queries a stored table answered.
     w(d, "timing_call", [{"run_id": runs[1][0], "workflow_run_id": lw, "query_id": "slow", "seq": n, "role": "timed",
-                          "ms": 26.0, "table_id": "tbl_q1"} for n in (1, 2, 3)])
+                          "ms": 26.0, "table_id": "tbl_q1"} for n in (1, 2, 3)]
+      # The baseline replay's timed calls ran live: no table answered them.
+      + [{"run_id": runs[0][0], "workflow_run_id": lw, "query_id": "slow", "seq": n, "role": "timed", "ms": 709.0}
+         for n in (1, 2, 3)])
     w(d, "candidate_run", [{"candidate_id": lc, "run_id": runs[1][0], "workflow_run_id": lw, "role": "confirm"},
                            {"candidate_id": lc, "run_id": runs[0][0], "workflow_run_id": lw, "role": "baseline"}])
     history_model_test.write_confirms(d)
@@ -2126,6 +2129,14 @@ class ChangeFamily(Served):
 class LatencyFamily(Served):
     """The latency pages and a latency candidate's effect, read from the replay's stored columns and the confirm's
     stored Comparison."""
+
+    def test_the_apps_tabled_query_lists_only_the_queries_a_table_answered(self):
+        """app.js Q.tabled groups only the timed calls a stored table answered, so its row limit is spent on those
+        alone: a replay's live calls (the baseline's here) take no row and cannot push a table's hit past the limit."""
+        app = (history_model.TEMPLATE / "app.js").read_text()
+        text = re.search(r"^  tabled: `(run: [^`]*)`", app, re.M)[1].replace("${S.lit(TARGET)}", "'t'")
+        got = SERVER.rows("guides", text)
+        self.assertEqual([(r["run_id"], r["query_id"], r["tabled"]) for r in got], [(f"l-{GUIDE_LWF}-2", "slow", 3)])
 
     def status(self, pkg: str, cols: str) -> list[dict]:
         return SERVER.rows(pkg, f"run: candidate_status -> {{ where: target = 't'; select: candidate_id, {cols}; "
