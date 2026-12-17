@@ -1297,8 +1297,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    // `#(rollup)`'s retired spelling, registered so every note on it, and
    // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
-   // (service/retired_preaggregate.ts) with the exact `#(rollup)` line to
-   // write.
+   // (service/retired_preaggregate.ts) with the register's generic rewrite.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],

@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { entryProblems } from "./expiry";
+import { guardRefusal } from "./notes";
 import { DEPRECATIONS } from "./registry";
 import type { Deprecation } from "./types";
 
@@ -274,5 +275,19 @@ describe("the deprecation register", () => {
             ),
          ).toEqual([]);
       });
+   });
+});
+
+describe("a guard's generic refusal", () => {
+   it("is read from the guard's register row", () => {
+      expect(guardRefusal("preaggregate-annotation")).toBe(
+         'write `#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), or remove a `#@ -preaggregate` line',
+      );
+   });
+
+   it("is refused for a row that is not a guard", () => {
+      expect(() => guardRefusal("persist-directive")).toThrow(
+         "The register has no guard persist-directive",
+      );
    });
 });

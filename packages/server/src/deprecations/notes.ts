@@ -16,7 +16,11 @@ import {
    recordDeprecatedUsage,
 } from "../deprecated_usage_metrics";
 import { logger } from "../logger";
-import { DEPRECATIONS, type DeprecatedFeature } from "./registry";
+import {
+   DEPRECATIONS,
+   type DeprecatedFeature,
+   type DeprecationId,
+} from "./registry";
 import type { Deprecation, Use } from "./types";
 
 /** The response header that marks a deprecated route (RFC 9745). */
@@ -104,6 +108,21 @@ export function deprecationWarning(
       throw new Error(`The register gives ${feature} no coded warning`);
    }
    return { code: warning.code, text: filled(warning.text, vars) };
+}
+
+/**
+ * The generic refusal of a guard: what to write instead, from its register
+ * row's `replacement`. A tombstone's exact rewrite goes at its `removeIn`;
+ * this is what the refusal says after.
+ */
+export function guardRefusal(id: DeprecationId): string {
+   const entry = (DEPRECATIONS as readonly Deprecation[]).find(
+      (e) => e.id === id,
+   );
+   if (entry?.kind !== "guard") {
+      throw new Error(`The register has no guard ${id}`);
+   }
+   return `write ${entry.replacement}`;
 }
 
 /** Narrower than `express.Response` so tests can pass a stub. */

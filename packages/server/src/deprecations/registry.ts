@@ -32,21 +32,6 @@ const SLIP_TO_0_28 = {
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
    {
-      id: "preaggregate-annotation",
-      kind: "tombstone",
-      surface: "annotation",
-      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
-      replacement:
-         "`#(rollup)`; 0.27.0 deletes the exact-rewrite generator, and a generic refusal read from this register stays",
-      stage: "refused",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "refused: the package fails to load, which is its own signal",
-      docs: "docs/preaggregation.md",
-   },
-   {
       id: "model-path-field",
       kind: "deprecation",
       surface: "api-field",
@@ -628,6 +613,21 @@ export const DEPRECATIONS = [
          },
       ],
       docs: "docs/publisher-v1.md",
+   },
+   {
+      id: "preaggregate-annotation",
+      kind: "guard",
+      surface: "annotation",
+      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
+      replacement:
+         '`#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), or remove a `#@ -preaggregate` line',
+      stage: "refused",
+      deprecatedIn: "0.15.0",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "refused permanently: the package fails to load (`preaggregate-retired`), which is its own signal; 0.27.0 removed the exact `#(rollup)` rewrite",
+      docs: "docs/preaggregation.md",
    },
    {
       id: "permanent-guards",
