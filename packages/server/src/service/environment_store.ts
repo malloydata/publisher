@@ -128,6 +128,7 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { PENDING_PLACEMENTS_DIR, VersionStore } from "./versions/version_store";
+import { syncDirectory, writeFileDurably } from "./durable_file";
 import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import { trackBackgroundWork } from "./background_work";
@@ -562,14 +563,14 @@ async function writeCreateRecord(
       environmentId,
       packages,
    };
-   const temporary = safeJoinUnderRoot(
-      staged,
-      `.create-${crypto.randomUUID()}`,
-   );
-   await fs.promises.writeFile(temporary, JSON.stringify(record));
-   await fs.promises.rename(
-      temporary,
+   // On disk, with the folders that hold it, before the row's transaction:
+   // a boot that found the row and no record could not tell this create's
+   // stage from another's.
+   await syncDirectory(path.dirname(path.dirname(staged)));
+   await syncDirectory(path.dirname(staged));
+   await writeFileDurably(
       safeJoinUnderRoot(staged, CREATE_RECORD),
+      JSON.stringify(record),
    );
 }
 
@@ -2325,10 +2326,16 @@ export class EnvironmentStore
             kind: "create record" as const,
             recovery: `${restore} if the create of environment '${name}' had answered success, move the package folders in ${relative(stage)} out of ${data_}, remove ${relative(stage)}, start, create '${name}' if it is not listed, and publish them again from the moved copies; if it had not, remove ${relative(stage)}; then start again.`,
          };
-         if (record === undefined && storedEnvironments.has(name)) {
+         if (
+            (record === undefined || record === null) &&
+            storedEnvironments.has(name)
+         ) {
+            // No record it can be trusted on, beside a row of its name:
+            // whether that row is this create's is unknown, so the stage is
+            // never removed on that evidence.
             unsettled.push({
                ...ambiguousCreate,
-               reason: `the stage of an environment create that did not finish, whose record (${CREATE_RECORD}) cannot be read, so neither its row nor the packages it placed are known`,
+               reason: `the stage of an environment create that did not finish, beside a row for '${name}', whose record (${CREATE_RECORD}) is ${record === null ? "missing" : "unreadable"}, so whether that row is this create's, and which packages it placed, is unknown`,
             });
          } else if (owns) {
             const both: string[] = [];
@@ -4023,7 +4030,7 @@ export class EnvironmentStore
             const record = await readCreateRecord(path.join(creating, entry));
             // Another create's stage, or one that never reached its row: it
             // goes (the recovery check refused any whose commit is unknown).
-            if (record !== undefined && !createOwnsRow(record, environmentId)) {
+            if (record && !createOwnsRow(record, environmentId)) {
                continue;
             }
             try {

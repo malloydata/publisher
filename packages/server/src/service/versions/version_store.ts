@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { syncDirectory, writeFileDurably } from "../durable_file";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -68,6 +69,8 @@ export async function readPendingPlacements(
          .readdir(path.join(root, entry.name))
          .catch(() => [] as string[]);
       for (const dirName of markers) {
+         // A write in flight (writeFileDurably's temporary file).
+         if (dirName.startsWith(".")) continue;
          const content = await fs.promises
             .readFile(path.join(root, entry.name, dirName), "utf8")
             .catch(() => "");
@@ -236,10 +239,18 @@ export class VersionStore {
     * the transaction, so a failure here leaves a `placing` marker.
     */
    async markCommitting(packageName: string, dirName: string): Promise<void> {
-      await fs.promises.writeFile(
-         this.pendingMarker(packageName, dirName),
-         COMMITTING,
-      );
+      const marker = this.pendingMarker(packageName, dirName);
+      // On disk, with the folders that hold it, before the transaction: a
+      // boot that finds its row and a `placing` marker, or none, would read
+      // a committed version as one that never committed.
+      for (const dir of [
+         this.environmentPath,
+         path.join(this.environmentPath, STAGING_DIR_NAME),
+         path.join(this.environmentPath, PENDING_PLACEMENTS_DIR),
+      ]) {
+         await syncDirectory(dir);
+      }
+      await writeFileDurably(marker, COMMITTING);
    }
 
    /** Whether a version's folder is on disk. */

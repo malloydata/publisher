@@ -668,6 +668,164 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       );
    }, 60_000);
 
+   it("each record a boot reads is on disk, with its folder, before the transaction it guards", async () => {
+      const { s, environment } = await firstBoot();
+      // What reached the disk, and when each transaction began.
+      const events: string[] = [];
+      const open = fs.promises.open;
+      spy(
+         spyOn(fs.promises, "open").mockImplementation((async (
+            target: fs.PathLike,
+            ...rest: unknown[]
+         ) => {
+            const handle = await (
+               open as (...args: unknown[]) => Promise<fs.promises.FileHandle>
+            )(target, ...rest);
+            const sync = handle.sync.bind(handle);
+            handle.sync = async () => {
+               await sync();
+               events.push(`sync ${String(target)}`);
+            };
+            return handle;
+         }) as typeof fs.promises.open),
+      );
+      const commitPublish = VersionRepository.prototype.commitPublish;
+      spy(
+         spyOn(VersionRepository.prototype, "commitPublish").mockImplementation(
+            function (this: VersionRepository, ...args) {
+               events.push("publish transaction");
+               return commitPublish.apply(this, args);
+            },
+         ),
+      );
+      const createEnvironment =
+         EnvironmentRepository.prototype.createEnvironment;
+      spy(
+         spyOn(
+            EnvironmentRepository.prototype,
+            "createEnvironment",
+         ).mockImplementation(function (this: EnvironmentRepository, ...args) {
+            events.push("create transaction");
+            return createEnvironment.apply(this, args);
+         }),
+      );
+
+      await publish(environment, "sales", "1.0.0");
+      await s.addEnvironment({
+         name: "created",
+         connections: [],
+         packages: [{ name: "kept", location: source("kept", "1.0.0") }],
+      });
+      await environment.deletePackage("sales", {
+         removeRecords: () => {
+            events.push("delete transaction");
+            return s.deletePackageFromDatabase(ENV, "sales");
+         },
+      });
+
+      const data = path.join(serverRoot, "publisher_data");
+      const synced = (predicate: (target: string) => boolean) =>
+         events.findIndex(
+            (e) => e.startsWith("sync ") && predicate(e.slice("sync ".length)),
+         );
+      const before = (record: number, folder: number, transaction: string) => {
+         expect(record).toBeGreaterThanOrEqual(0);
+         expect(folder).toBeGreaterThan(record);
+         expect(folder).toBeLessThan(events.indexOf(transaction));
+      };
+      // The committing marker: its file, then its folder.
+      const placing = path.join(data, ENV, ".staging", ".placing", "sales");
+      before(
+         synced((t) => path.dirname(t) === placing && t.endsWith(".tmp")),
+         synced((t) => t === placing),
+         "publish transaction",
+      );
+      // The create's record, then its stage.
+      const creating = path.join(data, ".creating");
+      before(
+         synced(
+            (t) =>
+               path.dirname(path.dirname(t)) === creating &&
+               path.basename(t).startsWith("..create.json."),
+         ),
+         synced((t) => path.dirname(t) === creating),
+         "create transaction",
+      );
+      // The package delete's intent, then its folder.
+      const deleting = path.join(data, ENV, ".staging", ".deleting");
+      before(
+         synced((t) => path.dirname(t) === deleting && t.endsWith(".tmp")),
+         synced((t) => t === deleting),
+         "delete transaction",
+      );
+   }, 60_000);
+
+   it("a create's stage beside a row, with no record, is refused, its stage kept", async () => {
+      const s = await emptyBoot();
+      // The crash: the move out of `.creating/` never returns.
+      const rename = fs.promises.rename;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) =>
+            String(from).includes(`${path.sep}.creating${path.sep}`) &&
+            !path.basename(String(from)).startsWith(".")
+               ? new Promise(() => {})
+               : rename(from, to)) as typeof fs.promises.rename),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      const record = () =>
+         fs.existsSync(creating)
+            ? fs
+                 .readdirSync(creating)
+                 .map((e) => path.join(creating, e, ".create.json"))
+                 .find((f) => fs.existsSync(f))
+            : undefined;
+      for (let i = 0; i < 300 && !record(); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // Until the row is in, too.
+      const row = async () =>
+         (await (
+            s as unknown as {
+               storageManager: {
+                  getRepository(): {
+                     getEnvironmentByName(name: string): Promise<unknown>;
+                  };
+               };
+            }
+         ).storageManager
+            .getRepository()
+            .getEnvironmentByName(ENV)) !== null;
+      for (let i = 0; i < 300 && !(await row()); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(await row()).toBe(true);
+      const found = record();
+      expect(found).toBeDefined();
+      // The record is gone (it never reached the disk), the row is not.
+      fs.rmSync(found!);
+
+      restoreSpies();
+      await closeStore();
+      nextOpenReplaysTheLog();
+      const again = await boot();
+      expect(again.recoveryUnsettled?.leftovers.map((l) => l.kind)).toEqual([
+         "create record",
+      ]);
+      expect(
+         fs.existsSync(
+            path.join(path.dirname(found!), "sales", "publisher.json"),
+         ),
+      ).toBe(true);
+   }, 60_000);
+
    it("a package delete cut before its rows went, its intent torn, is refused, its folder kept", async () => {
       const { environment } = await firstBoot();
       await publish(environment, "sales", "1.0.0");

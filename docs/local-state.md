@@ -163,7 +163,10 @@ any other version in it was published through the API and its row is what the st
 
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
-The marker reads `placing` until just before the row's transaction and `committing` from then on. A
+The marker reads `placing` until just before the row's transaction and `committing` from then on.
+Each record a boot reads this way (the `committing` marker, a create's `.create.json`, a package
+delete's intent) is written to a temporary file, flushed, renamed into place and its folder flushed,
+all before the transaction it guards. A
 `placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
 removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
 no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
@@ -218,7 +221,7 @@ kinds, and the exact steps for each (the message names the real paths):
     and publish the package again from the moved copy; then start again.
 - **create record** (`publisher_data/.creating/<env>-<id>/`, holding `.create.json`):
   - the create reached its row, which the store, opened with no `.wal`, does not have; or its record
-    cannot be read: restore `publisher.db` with its `.wal` and start again. Without that log: if that
+    is missing or cannot be read while a row of its environment's name exists: restore `publisher.db` with its `.wal` and start again. Without that log: if that
     create had answered success, move the package folders in the stage out of `publisher_data/`,
     remove the stage, start, create the environment if it is not listed, and publish them again from
     the moved copies; if it had not, remove the stage; then start again.
