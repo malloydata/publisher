@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { Mutex } from "async-mutex";
 import {
    BadRequestError,
    ConnectionSaveError,
@@ -19,6 +18,7 @@ import {
 import { ConnectionService } from "./connection_service";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
+import { type Lock, locks } from "./locks";
 import { installSettings } from "../test_helpers/settings_env";
 import { parseEnvironmentName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
@@ -526,7 +526,7 @@ describe("environment connection list persistence", () => {
          this: Environment,
          fn: () => Promise<T>,
       ): Promise<T> {
-         const mutex = (this as unknown as { connectionMutex: Mutex })
+         const mutex = (this as unknown as { connectionMutex: Lock })
             .connectionMutex;
          if (mutex.isLocked()) postBlocked();
          return originalExclusive.call(this, fn) as Promise<T>;
@@ -542,7 +542,14 @@ describe("environment connection list persistence", () => {
       repository.applyEnvironmentChange = async (environmentId, change) => {
          if (armed) {
             armed = false;
-            post = service.addConnection(ENV, "b", pg("b"));
+            // Its own request: it holds nothing the PATCH holds.
+            post = new Promise<void>((resolve, reject) =>
+               locks.detach(() =>
+                  service
+                     .addConnection(ENV, "b", pg("b"))
+                     .then(resolve, reject),
+               ),
+            );
             await Promise.race([post, blocked]);
          }
          return originalApply.call(repository, environmentId, change);

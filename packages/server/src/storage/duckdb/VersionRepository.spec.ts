@@ -8,6 +8,7 @@ import {
    type PackageVersionErrorReason,
 } from "../../errors";
 import { NewVersion } from "../DatabaseInterface";
+import { locks } from "../../service/locks";
 import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import type { ResourceRepository } from "../DatabaseInterface";
@@ -714,9 +715,15 @@ describe("VersionRepository", () => {
          let racing: Promise<unknown> | undefined;
          const raceAfter = (q: string) => {
             if (!racing && /^DELETE FROM versions WHERE/.test(q.trim())) {
-               racing = repo
-                  .commitPublish(newVersion("2.0.0"), always)
-                  .catch((err: unknown) => err);
+               // Its own request: started detached, as a request of its own
+               // holds none of the delete's locks.
+               racing = new Promise<unknown>((resolve) =>
+                  locks.detach(() =>
+                     repo
+                        .commitPublish(newVersion("2.0.0"), always)
+                        .then(resolve, resolve),
+                  ),
+               );
             }
          };
          const runUnlocked = conn.runUnlocked.bind(db);
@@ -766,9 +773,15 @@ describe("VersionRepository", () => {
                !racing &&
                /^DELETE FROM versions WHERE environment_id = \?$/.test(q.trim())
             ) {
-               racing = repo
-                  .commitPublish(newVersion("2.0.0"), always)
-                  .catch((err: unknown) => err);
+               // Its own request: started detached, as a request of its own
+               // holds none of the delete's locks.
+               racing = new Promise<unknown>((resolve) =>
+                  locks.detach(() =>
+                     repo
+                        .commitPublish(newVersion("2.0.0"), always)
+                        .then(resolve, resolve),
+                  ),
+               );
             }
          };
          const runUnlocked = conn.runUnlocked.bind(db);
