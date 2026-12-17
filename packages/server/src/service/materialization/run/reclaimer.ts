@@ -2769,7 +2769,7 @@ export class Reclaimer {
     *    `reader` reads built it for the same source, on the same connection
     *    and in the same destination. A host-instructed run's tables are the
     *    host's, and never count.
-    * 3. No other package has marked it as its own since (`ownedElsewhere`,
+    * 3. No other package has marked it as its own since (`markedElsewhere`,
     *    checked by the drop).
     * 4. The source is served from this run: its entry for the source is
     *    what `reader` serves now. Judged against what is served, not the

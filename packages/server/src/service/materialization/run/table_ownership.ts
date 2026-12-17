@@ -55,7 +55,7 @@
  * they act only on a name this package's own records or `name=` hold.
  *
  * A drop (deleting a run's tables, reclaiming a version's) skips a table
- * marked as another package's (see ownedElsewhere): a table this package
+ * marked as another package's (see markedElsewhere): a table this package
  * once wrote that another package has built since is no longer this
  * package's to drop.
  *
@@ -540,19 +540,6 @@ export async function markedElsewhere(
       if (marked !== undefined && marked !== owner) return { markedBy: marked };
    }
    return {};
-}
-
-/**
- * The package other than `owner` whose mark the table `physicalTableName`
- * names at `site` carries, or undefined (no such mark, no table, or the
- * probe cannot run). Never throws.
- */
-export async function ownedElsewhere(
-   site: Pick<TableSite, "dialect" | "segments" | "run">,
-   physicalTableName: string,
-   owner: string,
-): Promise<string | undefined> {
-   return (await markedElsewhere(site, physicalTableName, owner)).markedBy;
 }
 
 /**

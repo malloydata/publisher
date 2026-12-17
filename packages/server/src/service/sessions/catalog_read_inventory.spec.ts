@@ -75,7 +75,6 @@ const CATALOG_READ_FUNCTIONS: Record<string, readonly string[]> = {
    "service/materialization/run/table_ownership.ts": [
       "probeAt",
       "probeTableHolder",
-      "ownedElsewhere",
       "markedElsewhere",
       "tableExistsAt",
    ],
