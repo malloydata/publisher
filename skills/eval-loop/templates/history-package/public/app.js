@@ -3414,6 +3414,9 @@ function draw() {
       ...DETAIL_PAGES.map((d) => page(d.id, crumbText(d), DETAIL_RENDER[d.id], { hidden: true })),
     ],
     footer: 'Times are UTC. Readable by modelers only: this app shows every golden.',
+    // Each change's own title, which the agent wrote and every page names it by ("say best is undefined"): ?check=1
+    // does not read a word in it as one the page failed to draw. The names model's label is "Quality change 2: <title>".
+    quoted: () => [...names.candidate.values()].map((c) => (c.title || '').replace(/^(Quality|Latency) change \d+(: )?/, '')),
   })
   recordingBanner()
   drawTheRest()

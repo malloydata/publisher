@@ -276,8 +276,9 @@ const CODE = 'pre, code, kbd, samp, textarea, [data-code]'
 /** The words a page shows a reader, without the code it shows: what ?check=1 reads for "null", "NaN" and the like.
  *  Code is left out by where it sits, not by deleting its text from the page's: a value that happens to match some
  *  code's text ("undefined" beside a hidden "defined") is still read. A part that is not drawn (display: none) says
- *  nothing, as innerText would have it. */
-export function pageWords(root) {
+ *  nothing, as innerText would have it. `quoted` is text a person wrote that the page shows wherever it names a
+ *  thing (a title: "say best is undefined"), and so cannot sit in code: each is taken out of the words whole. */
+export function pageWords(root, quoted = []) {
   const drawn = (el) => !el.isConnected || typeof el.checkVisibility !== 'function' || el.checkVisibility()
   const words = (el) => {
     if (el.matches(CODE) || !drawn(el)) return ''
@@ -285,5 +286,5 @@ export function pageWords(root) {
     // An element with code inside: its own text and each child's words, the code children saying nothing.
     return [...el.childNodes].map((n) => (n.nodeType === 3 ? n.data : n.nodeType === 1 ? words(n) : '')).join(' ')
   }
-  return words(root)
+  return quoted.filter((q) => typeof q === 'string' && q.trim()).reduce((text, q) => text.split(q).join(' '), words(root))
 }

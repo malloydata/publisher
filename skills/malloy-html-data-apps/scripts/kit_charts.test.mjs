@@ -127,6 +127,20 @@ test('?check=1 leaves code out by where it sits, so a value matching code text i
   main.remove()
 })
 
+test('?check=1 takes text a person wrote out whole, and still reads the same word drawn as a value', async () => {
+  const { pageWords } = await import(`${KIT}core.js`)
+  const main = document.createElement('main')
+  document.body.append(main)
+  const title = 'Say names repeat and best is undefined'
+  main.innerHTML = `<p>Kept ${title}: 12 of 15 before.</p><a>${title}</a>`
+  assert.ok(/\bundefined\b/.test(pageWords(main)), 'unquoted, the title reads as a value the page failed to draw')
+  assert.ok(!/\bundefined\b/.test(pageWords(main, [title])), 'quoted, the title says nothing, wherever it sits')
+  main.innerHTML += '<p>Typical query undefined</p>'
+  assert.ok(/\bundefined\b/.test(pageWords(main, [title])), 'a value drawn as undefined is still caught')
+  assert.equal(pageWords(main, ['', null, '  ']), pageWords(main), 'an empty quote takes nothing out')
+  main.remove()
+})
+
 test("a card's SQL says so when its run was answered from somewhere else than the rows on screen", async () => {
   const { configure } = await import(`${KIT}state.js`)
   const { query } = await import(`${KIT}core.js`)

@@ -196,6 +196,10 @@ dataApp({
   them as a section, and `aboutPage()` lists them too. Never quote their text.
 - **`credit`** (`{ name, logo }`): "Made by" and who made the app in the masthead, their logo when the app ships one
   as an image (`logo: './logo.svg'`), else their name.
+- **`quoted`** (kit 1.3.0 and later): a function that returns text a person wrote which the app shows as part of its
+  own words, such as a title it names a thing by. `?check=1` takes each one out whole before it looks for
+  `undefined`, `NaN` or `null`, so a title like "say best is undefined" does not fail the page. Text an app shows on
+  its own (a note, a quote) goes in an element with `data-code` instead.
 - **`glossary`**: the words a newcomer may not know (`term`, the words that mean it in `match`, `plain`). An info
   mark explains the ones its own text uses.
 - **Periods** (`defaults.period`): `last_7`, `last_28`, `last_91`, `last_364` (days counted back from the data's

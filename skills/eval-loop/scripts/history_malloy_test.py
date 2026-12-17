@@ -913,7 +913,7 @@ def page_later(d: pathlib.Path) -> None:
     w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
     w(d, "candidate", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2, "edit_kind": "define",
-         "title": "Define the summer season", "gates": "search_unreached", "why": "the guide names the field",
+         "title": "Define the summer season; best is undefined", "gates": "search_unreached", "why": "the guide names the field",
          "attested_source": "the set's convention summer: questions.md, 2026-09-21; the finance handbook, s3",
          "overfit": "not_checked", "overfit_why": LATER_OVERFIT_WHY, "routes_written": "q2"},
         {"candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "quality", "n": 3, "edit_kind": "describe",
