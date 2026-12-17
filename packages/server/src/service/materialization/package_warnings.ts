@@ -385,6 +385,51 @@ export function lateRowWarnings(
    });
 }
 
+/** The warning on a source served from a table built past the build gate. */
+export const TEST_GATE_SKIPPED_CODE = "test-gate-skipped";
+
+/**
+ * One warning per source whose bound table a run built with `skipTestGate`
+ * (`ManifestEntry.testGateSkipped`): it serves without its `error`-severity
+ * data tests having passed on it, until a build with the gate replaces it.
+ */
+export function testGateSkippedWarnings(
+   plan: BuildPlan | null,
+   bound: ReadonlySet<string>,
+   extracts: readonly Pick<
+      PlannedExtract,
+      "sourceEntityId" | "queryName" | "modelPath"
+   >[] = [],
+): ApiPackageWarning[] {
+   if (bound.size === 0) return [];
+   const warning = (
+      modelPath: string | undefined,
+      subject: string,
+   ): ApiPackageWarning => ({
+      ...(modelPath ? { model: modelPath } : {}),
+      subject,
+      code: TEST_GATE_SKIPPED_CODE,
+      severity: "warn" as const,
+      message:
+         `its table was built with skipTestGate, so it serves ` +
+         `without its error-severity data tests having passed on ` +
+         `it (docs/testing.md, "Building past the gate"). The ` +
+         `next build with the gate checks it again.`,
+   });
+   return [
+      ...Object.values(plan?.sources ?? {}).flatMap((source) =>
+         source.sourceEntityId && bound.has(source.sourceEntityId)
+            ? [warning(source.modelPath, source.name)]
+            : [],
+      ),
+      ...extracts.flatMap((extract) =>
+         bound.has(extract.sourceEntityId)
+            ? [warning(extract.modelPath, extract.queryName)]
+            : [],
+      ),
+   ];
+}
+
 /** A source's unpassed incremental checks (PackageMaterialization's record). */
 export type IncrementalCheckState = Partial<
    Record<IncrementalCheck, IncrementalCheckFinding>

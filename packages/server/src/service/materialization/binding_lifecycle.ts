@@ -2482,6 +2482,21 @@ export class BindingLifecycle implements BoundTables {
       return bound;
    }
 
+   /**
+    * The bound database and extract entries a run built past the build gate
+    * (`testGateSkipped`), by content address: what the warning names.
+    */
+   boundTestGateSkipped(): ReadonlySet<string> {
+      const bound = new Set<string>();
+      for (const [id, entry] of Object.entries(this.databaseEntries ?? {})) {
+         if (entry.testGateSkipped) bound.add(id);
+      }
+      for (const entry of Object.values(this.extractEntries)) {
+         if (entry.testGateSkipped) bound.add(entry.sourceEntityId);
+      }
+      return bound;
+   }
+
    /** See host.ts, `boundMergeKeysNotUnique`. */
    boundMergeKeysNotUnique(): ReadonlyMap<string, MergeKeyNotUnique> {
       const bound = new Map<string, MergeKeyNotUnique>();

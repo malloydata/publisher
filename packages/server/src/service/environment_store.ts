@@ -643,6 +643,11 @@ const VERSION_HOOKS = [
  */
 export interface EnvironmentStoreDeps extends PackageSourceClients {
    storageManager?: StorageManager;
+   /**
+    * False for a test run's fixture load: its tables stand in for the
+    * warehouse, so no version it loads captures an inferred contract.
+    */
+   captureContracts?: boolean;
 }
 
 /**
@@ -674,6 +679,8 @@ export class EnvironmentStore
       StatusReader
 {
    public serverRootPath: string;
+   /** Whether the versions it loads may capture an inferred contract. */
+   private readonly captureContracts: boolean;
    private environments: Map<string, Environment> = new Map();
    /**
     * Environments that were configured but did not load, keyed by name: the
@@ -768,6 +775,7 @@ export class EnvironmentStore
     */
    constructor(serverRootPath: string, deps: EnvironmentStoreDeps = {}) {
       this.serverRootPath = serverRootPath;
+      this.captureContracts = deps.captureContracts !== false;
       // The inputs bound to the refusal provider, read per scrape.
       observeRefusedHandles(() => {
          let n = 0;
@@ -2018,6 +2026,7 @@ export class EnvironmentStore
          ...(versionContractStoreOf(repository)
             ? { contracts: versionContractStoreOf(repository) }
             : {}),
+         ...(this.captureContracts ? {} : { captureContracts: false }),
          downloaderFor: (packageName, location) => (stagingPath) =>
             this.downloadPackageInto(
                environmentName,

@@ -18,6 +18,7 @@ import {
    DatabasesApi,
    EnvironmentsApi,
    MaterializationsApi,
+   TestsApi,
    ModelsApi,
    PackagesApi,
    PublisherApi,
@@ -207,6 +208,7 @@ const getApiClients = (
          axiosInstance,
       ),
       watchMode: new WatchModeApi(config, basePath, axiosInstance),
+      tests: new TestsApi(config, basePath, axiosInstance),
       versions: new VersionsApi(config, basePath, axiosInstance),
    };
 };

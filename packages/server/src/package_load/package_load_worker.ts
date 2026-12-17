@@ -30,6 +30,7 @@ import {
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { parseMalloynb } from "../service/deprecated/malloynb";
+import { loadsModelPath } from "../service/testing/test_files";
 import {
    agentsNotReadFindings,
    declaredDeprecatedManifestKeys,
@@ -128,6 +129,7 @@ import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { authorSqlInventory } from "../service/author_sql_inventory";
 import { physicalTableReads } from "../service/physical_table_reads";
+import { modelTestInventory } from "../service/testing/model_tests";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -1125,6 +1127,20 @@ function makeUnrewrittenReader(
       readURL: async (url: URL): Promise<string> => {
          if (url.protocol === "file:") {
             const filePath = fileURLToPath(url);
+            // A load that is not a test run compiles no test file, so a read
+            // of one is a serving model importing it: what a test file
+            // holds is not served, and a broken one must not fail the load.
+            // Checked before an overlay's text, so a preview refuses what a
+            // save would.
+            const rel = path
+               .relative(job.packagePath, filePath)
+               .split(path.sep)
+               .join("/");
+            if (!rel.startsWith("../") && !loadsModelPath(rel)) {
+               throw new Error(
+                  `${rel} is a test file (docs/testing.md, "The skip rule"), which a serving model cannot import: move what the model shares with it into a serving model`,
+               );
+            }
             const held = inMemory.get(path.resolve(filePath));
             if (held !== undefined) return held;
             return readPackageURL(job.packagePath, url);
@@ -1440,7 +1456,10 @@ async function listPackageFiles(packagePath: string): Promise<string[]> {
 
 function filterModelPaths(allRelative: string[]): string[] {
    return allRelative.filter(
-      (p) => p.endsWith(MODEL_FILE_SUFFIX) || p.endsWith(NOTEBOOK_FILE_SUFFIX),
+      (p) =>
+         (p.endsWith(MODEL_FILE_SUFFIX) || p.endsWith(NOTEBOOK_FILE_SUFFIX)) &&
+         // The skip rule: test models load only in a test run.
+         loadsModelPath(p),
    );
 }
 
@@ -1717,6 +1736,7 @@ async function compileMalloyModel(
       annotationFindings: [...modelAnnotationFindings(modelDef)],
       authorSql: authorSqlInventory(modelDef),
       physicalTableReads: physicalTableReads(modelDef),
+      testInventory: modelTestInventory(modelDef),
    };
 }
 
@@ -2022,6 +2042,7 @@ async function compileNotebookModel(
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
+      testInventory: modelDef ? modelTestInventory(modelDef) : undefined,
    };
 }
 

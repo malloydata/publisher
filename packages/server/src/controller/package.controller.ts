@@ -69,6 +69,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { testResults } from "../service/testing/results_store";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
@@ -1019,6 +1020,9 @@ export class PackageController {
             packageName,
          );
       }
+      // Its test history goes with it: a package published again under the
+      // same name and content starts with no results, not the old ones.
+      testResults.forget(environmentName, packageName);
 
       return result;
    }

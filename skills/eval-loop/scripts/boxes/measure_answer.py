@@ -331,7 +331,8 @@ ANSWER_DENIED = ("mcp__publisher__compile_model",
                  "mcp__publisher__list_packages",
                  "mcp__publisher__list_reports",
                  "mcp__publisher__show_report",
-                 "mcp__publisher__report_api")
+                 "mcp__publisher__report_api",
+                 "mcp__publisher__run_tests")
 
 
 # get_context and executeQuery results arrive as "[Resource from publisher at

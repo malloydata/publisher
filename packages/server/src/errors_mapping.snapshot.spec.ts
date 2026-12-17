@@ -17,6 +17,7 @@ import {
    SkillSetsUnavailableError,
    SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
+   BuildTestsFailedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    DefinitionChangedError,
@@ -79,6 +80,8 @@ import {
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
+   TestRunNotFoundError,
+   TestRunActiveError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -486,6 +489,18 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ChainedShapeNotCarriedError("shape not carried"),
    ],
    [
+      "BuildTestsFailedError",
+      () =>
+         new BuildTestsFailedError("orders", [
+            {
+               name: "orders.order_id.unique",
+               message: "2 failing rows, 0 allowed",
+               failures: 2,
+               maxFailures: 0,
+            },
+         ]),
+   ],
+   [
       "ContractCaptureFailedError",
       () =>
          new ContractCaptureFailedError(
@@ -680,6 +695,11 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationNotFoundError",
       () => new MaterializationNotFoundError("No materialization m1"),
+   ],
+   ["TestRunNotFoundError", () => new TestRunNotFoundError("No test run r1")],
+   [
+      "TestRunActiveError",
+      () => new TestRunActiveError("A test run of p is in progress"),
    ],
    [
       "MaterializationConflictError",

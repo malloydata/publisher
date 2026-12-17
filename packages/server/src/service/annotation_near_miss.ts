@@ -112,6 +112,9 @@ import {
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
 import { rollupNoteFindings } from "./rollup_note";
+import { readTestNotes } from "./testing/test_discovery";
+import { TEST_INVALID_CODE } from "./testing/test_keys";
+import { isTestFileUrl } from "./testing/test_files";
 import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
@@ -458,10 +461,19 @@ export function annotationNearMisses(
        * plans no rollup, so its planner never reads them.
        */
       rollupKeys?: boolean;
+      /**
+       * Report the `#(test)` findings of a test file's notes too, as the
+       * test run that loads the file does. Absent: a test file's are left
+       * to that run, so a load never fails on them (testing design, open
+       * question 4).
+       */
+      testFiles?: boolean;
    } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
+   const leftToTestRun = (note: ScannedNote): boolean =>
+      !options.testFiles && isTestFileUrl(note.at?.url);
    for (const note of notes) {
       const where = {
          ...(note.subject ? { subject: note.subject } : {}),
@@ -652,9 +664,13 @@ export function annotationNearMisses(
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
+      // A misspelled test checks nothing and loads, and its silence reads as
+      // a pass (testing design, open question 10): it fails the load too.
+      const test = intended.route === "test";
+      if (test && leftToTestRun(note)) continue;
       findings.push({
          route: intended.route,
-         outcome: materialization ? "malformed" : "unservable",
+         outcome: materialization || test ? "malformed" : "unservable",
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,
@@ -681,6 +697,10 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
+      ...testNoteFindings(declared.filter((note) => !leftToTestRun(note))),
+      ...outputTestNoteFindings(
+         read.filter((note) => note.output && !leftToTestRun(note)),
+      ),
       ...(options.rollupKeys
          ? declared
               .filter((note) => routeOfNote(note.text.trimStart()) === "rollup")
@@ -729,6 +749,38 @@ function deletedKeyResetFindings(
          ...(subject ? { subject } : {}),
       })),
    );
+}
+
+/**
+ * The `#(test)` reader's findings on each authored note on that route
+ * (testing/test_note.ts), and one for each test name used twice in the
+ * model (D4). A note where the route does not attach is the placement
+ * check's.
+ */
+function testNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
+   return readTestNotes(notes).findings;
+}
+
+/**
+ * A `#(test)` note on a query's output field (`#(test) unique` before
+ * `group_by: a`): no test reads it, so it would check nothing while the run
+ * passes. A query is tested with `expect.*` on the query itself.
+ */
+function outputTestNoteFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   return notes
+      .filter((note) => routeOfNote(note.text.trimStart()) === "test")
+      .map((note) => ({
+         route: "test",
+         outcome: "malformed" as const,
+         code: TEST_INVALID_CODE,
+         message: `\`${shown(note.text)}\` is on an output field of a query, where no test reads it, so it checks nothing`,
+         rewrite:
+            "put the check on the source's field, or test the query with expect.rows, expect.file or expect.empty",
+         ...(note.subject ? { subject: note.subject } : {}),
+         ...(note.at ? { at: note.at } : {}),
+      }));
 }
 
 /**

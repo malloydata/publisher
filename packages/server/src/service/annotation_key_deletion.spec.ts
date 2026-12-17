@@ -572,7 +572,7 @@ describe("annotation-deleted-key-reset", () => {
    });
 
    it("never reads a reserved or retired route", () => {
-      for (const route of ["pipeline", "test", "contract", "dbt", "ingest"]) {
+      for (const route of ["pipeline", "contract", "dbt", "ingest"]) {
          const text = `#(${route}) -dbt\n#(${route}) dbt="model.shop.orders"`;
          expect([route, codes(text, route)]).toEqual([route, []]);
       }

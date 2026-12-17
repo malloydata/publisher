@@ -14,10 +14,12 @@
  * The checks throw before any table is touched.
  */
 
+import type { GateTest } from "../../testing/build_gate";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    MaterializationEligibilityError,
    TableOwnershipError,
+   BuildTestsFailedError,
    ContractCaptureFailedError,
    DefinitionChangedError,
    SchemaIncompatibleError,
@@ -75,6 +77,11 @@ import type { MechanismBuilder } from "./run_walk";
 /** One instructed run: what `InstructedBuild.run` reads. */
 export interface InstructedBuildOptions {
    compiled: RunPlan;
+   /**
+    * Each source's gated data tests, by source name (the build gate, D8).
+    * Absent: the package declares none.
+    */
+   testGates?: ReadonlyMap<string, readonly GateTest[]>;
    /**
     * The declared freshness window of each table, by address, at the run's
     * start: a rollup reads its base's stored table only when that table is
@@ -167,6 +174,12 @@ export interface StoredSoFar {
    entries(): Readonly<Record<string, ManifestEntry>>;
    /** See {@link InstructedRun.readFrom}. */
    readFrom(): ReadonlyMap<string, readonly string[]> | undefined;
+   /**
+    * The addresses the build gate refused so far (`tests_failed`): each
+    * keeps serving its previous table, which a later table in the walk
+    * reads in its place.
+    */
+   refusedByGate?(): ReadonlySet<string>;
 }
 
 /** The eligibility gate a source was cleared by. */
@@ -191,6 +204,7 @@ export interface InstructedRun
       | "freshness"
       | "onBuildStarted"
       | "rebuiltToVerify"
+      | "testGates"
    > {
    planFacts: ChainedPlanFacts;
    index: InstructionIndex;
@@ -673,8 +687,13 @@ export function recordInstructedBuildFailure(
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamConnectionUnprovenError ||
-      buildErr instanceof MergeKeyNullError
+      buildErr instanceof MergeKeyNullError ||
+      buildErr instanceof BuildTestsFailedError
          ? { code: buildErr.code }
+         : {}),
+      // The build gate's failing tests, by name and count (no row value).
+      ...(buildErr instanceof BuildTestsFailedError
+         ? { failedTests: buildErr.failedTests }
          : {}),
       // The session broker refused one of its statements: when to try again,
       // and why, as the 503 says it.

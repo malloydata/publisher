@@ -575,7 +575,7 @@ export function checkConfigPath(
 }
 
 /** Check mode, as the load-report-exit seam runs it. */
-const CHECK_MODE: TemporaryLoadMode = {
+export const CHECK_MODE: TemporaryLoadMode = {
    name: "Check mode",
    prefix: "publisher-check-",
    errorLine: checkErrorLine,

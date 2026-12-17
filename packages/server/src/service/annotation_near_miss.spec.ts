@@ -113,7 +113,7 @@ describe("annotationNearMisses", () => {
    });
 
    it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
-      for (const word of ["test", "pipeline", "contract"]) {
+      for (const word of ["pipeline", "contract"]) {
          const [finding, ...rest] = scan(`# ${word} unique`);
          expect(rest).toEqual([]);
          expect(finding).toMatchObject({
