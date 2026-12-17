@@ -182,9 +182,7 @@ describe("--help from the real entry point", () => {
          expect(run.exitCode).toBe(0);
          const out = run.stdout.toString();
          expect(out).toContain("Usage: malloy-publisher [options]");
-         expect(out).toContain(
-            "--serving-api-enabled, --no-serving-api-enabled",
-         );
+         expect(out).toContain("--role <value>");
          expect(out).toContain("--admin-port <n>");
          expect(out).toContain("(was --admin_port)");
          expect(out).not.toContain("PUBLISHER_READY");

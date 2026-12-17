@@ -36,6 +36,9 @@ names them: `../reference/framework.md`.
   model made is the exception: `R repair` applies it and nobody waits.
 - Each edit states its kind (step 2.2).
 - `R end` closes with the overfit note for each kept edit (step 5).
+- No change ends a run open. `R end` stores the diff of a change that is
+  still open, records it undecided (`run_ended`: the run ended before it
+  was decided), and puts its edit back when the files still hold it.
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden"). What diagnose wrote is in `R show`:
 under each failure cluster that names a working question it prints the cause
@@ -355,8 +358,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the field, the question and that try's searches: an answerer that
       searches the same way would never see the
       new field. Make those words reach it (the field's `#(doc)`, an
-      `#(index)`, or the package's search guide), reload and run `R measure`
-      again; or go past it with `--why`, which is stored. The script decides
+      `#(index)`, or the package's search guide), save and run `R measure`
+      again (the watching server recompiles a saved file; do not reload it
+      as well); or go past it with `--why`, which is stored. The script decides
       whether this check runs, from the edit's kind and whether the model's
       fields changed, and prints why when it does not. No flag skips it. `R
       measure --search` on an open answer candidate runs the same check by

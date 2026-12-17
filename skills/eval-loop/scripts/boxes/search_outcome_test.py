@@ -272,6 +272,159 @@ class TheHeadline(unittest.TestCase):
             self.assertTrue(R.SEARCH_OUTCOME_WORDS[k]["label"] and R.SEARCH_OUTCOME_WORDS[k]["words"], k)
 
 
+def joined_call(mode, ids, listed, ranked="lexical"):
+    """A call whose cards say which joins each source lists (`joins`: {source: [join names]})."""
+    return {**call(mode, ids, ranked), "joins": listed}
+
+
+class AFieldOnAJoinedSourcesOwnCard(unittest.TestCase):
+    """A route reads `species.common_name` on `observations`. The response holds the `species` source's own
+    card with `common_name`, and the `observations` card lists the join `species`. The answerer has what it
+    needs, so the field counts as found, and the reading says it was found on the joined source's card."""
+    # What the served model says each join reads (Pin keeps it: subject_field.joined_source).
+    MODEL = {"observations": {"species": "species", "sites": "sites"}}
+    NAME = "dimension:observations:species.common_name"
+    COUNT = "measure:observations:birds_counted"
+    ROUTE = routes(route("observations", ["species.common_name", "birds_counted"], {"birds_counted": "measure"}))
+    IDS = ["source:observations:observations", "measure:observations:birds_counted",
+           "source:species:species", "dimension:species:common_name"]
+
+    def test_it_is_found_and_the_reading_says_which_way(self):
+        got = R.search_outcome([joined_call("ranked", self.IDS, {"observations": ["species", "sites"], "species": []})],
+                               self.ROUTE, self.MODEL)
+        self.assertEqual((got["search_outcome"], got["source"], got["rank"], got["missing"], got["by_join"]),
+                         ("first_search", "observations", 1, [], [self.NAME]))
+
+    def test_without_the_rule_s_three_facts_it_is_what_it_was(self):
+        """The same response read with no model joins, as every record made before this was."""
+        got = R.search_outcome([joined_call("ranked", self.IDS, {"observations": ["species"]})], self.ROUTE)
+        self.assertEqual((got["search_outcome"], got["missing"], got["by_join"]), ("never", [self.NAME], []))
+
+    def test_a_field_on_the_route_s_own_card_is_not_said_to_be_found_through_a_join(self):
+        ids = ["source:observations:observations", self.COUNT, self.NAME, "source:species:species",
+               "dimension:species:common_name"]
+        got = R.search_outcome([joined_call("ranked", ids, {"observations": ["species"]})], self.ROUTE, self.MODEL)
+        self.assertEqual((got["search_outcome"], got["by_join"]), ("first_search", []))
+
+    def test_boundary_the_join_is_not_listed(self):
+        """The joined source's card holds the field. The route's source's card came back and lists no such
+        join (a stored call that kept no join list reads the same way), or did not come back at all."""
+        for listed in ({"observations": ["sites"], "species": []}, {"observations": []}, {}):
+            got = R.search_outcome([joined_call("ranked", self.IDS, listed)], self.ROUTE, self.MODEL)
+            self.assertEqual((got["search_outcome"], got["missing"], got["by_join"]), ("never", [self.NAME], []), listed)
+        alone = R.search_outcome([joined_call("ranked", self.IDS[2:], {"species": []})], self.ROUTE, self.MODEL)
+        self.assertEqual((alone["search_outcome"], sorted(alone["missing"])), ("never", sorted([self.NAME, self.COUNT])))
+
+    def test_boundary_the_field_is_on_an_unrelated_source_of_the_same_name(self):
+        """The model's join `species` on `observations` reads the source `taxa`. A source that happens to be
+        named `species` came back with a `common_name`. It is not the field the route reads."""
+        model = {"observations": {"species": "taxa"}}
+        got = R.search_outcome([joined_call("ranked", self.IDS, {"observations": ["species"]})], self.ROUTE, model)
+        self.assertEqual((got["search_outcome"], got["missing"], got["by_join"]), ("never", [self.NAME], []))
+        # With `taxa`'s own card in the response it is found: the map decides, not the name.
+        ids = [*self.IDS[:2], "source:taxa:taxa", "dimension:taxa:common_name"]
+        got = R.search_outcome([joined_call("ranked", ids, {"observations": ["species"]})], self.ROUTE, model)
+        self.assertEqual((got["search_outcome"], got["by_join"]), ("first_search", [self.NAME]))
+
+    def test_boundary_a_renamed_join(self):
+        """`join_one: bird is species`: the route reads `bird.common_name`, and the field is on the card of
+        the source `species`. Found when the model says `bird` reads `species`; never guessed from a name."""
+        need = "dimension:observations:bird.common_name"
+        r = routes(route("observations", ["bird.common_name", "birds_counted"], {"birds_counted": "measure"}))
+        calls = [joined_call("ranked", self.IDS, {"observations": ["bird"]})]
+        got = R.search_outcome(calls, r, {"observations": {"bird": "species"}})
+        self.assertEqual((got["search_outcome"], got["by_join"]), ("first_search", [need]))
+        for model in (None, {}, {"observations": {}}, {"checklists": {"bird": "species"}}):
+            got = R.search_outcome(calls, r, model)
+            self.assertEqual((got["search_outcome"], got["missing"]), ("never", [need]), model)
+
+    def test_a_join_and_a_source_of_one_name_are_not_matched_without_the_model_s_word(self):
+        got = R.search_outcome([joined_call("ranked", self.IDS, {"observations": ["species"]})], self.ROUTE, {})
+        self.assertEqual(got["search_outcome"], "never")
+
+    def test_the_joined_card_may_come_with_a_later_search(self):
+        first = joined_call("ranked", self.IDS[:2], {"observations": ["species"]})
+        second = joined_call("ranked", self.IDS[2:], {"species": []})
+        got = R.search_outcome([first, second], self.ROUTE, self.MODEL)
+        self.assertEqual((got["search_outcome"], got["call"], got["first_missing"], got["by_join"]),
+                         ("later_search", 1, [self.NAME], [self.NAME]))
+        listed = R.search_outcome([first, joined_call("listing", self.IDS[2:], {"species": []})], self.ROUTE, self.MODEL)
+        self.assertEqual((listed["search_outcome"], listed["by_listing"], listed["by_join"]),
+                         ("listing", [self.NAME], [self.NAME]))
+
+    def test_a_route_found_on_its_own_card_is_read_before_one_found_through_a_join(self):
+        """Two routes are complete after the same call. The one whose fields are all on its own source's
+        card is the reading, as it was before this rule, whatever the order of the sources."""
+        own = route("checklists", ["common_name", "birds_counted"], {"birds_counted": "measure"})
+        ids = [*self.IDS, "source:checklists:checklists", "dimension:checklists:common_name",
+               "measure:checklists:birds_counted"]
+        got = R.search_outcome([joined_call("ranked", ids, {"observations": ["species"]})],
+                               routes(self.ROUTE["routes"][0], own), self.MODEL)
+        self.assertEqual((got["search_outcome"], got["route"], got["source"], got["rank"], got["by_join"]),
+                         ("first_search", 1, "checklists", 3, []))
+
+    def test_a_deeper_path_is_read_off_the_joined_source_s_card(self):
+        """`sites.region.name` on `observations`: `sites` is the join, and the `sites` source's own card
+        holds `region.name`."""
+        r = routes(route("observations", ["sites.region.name"]))
+        ids = ["source:observations:observations", "source:sites:sites", "dimension:sites:region.name"]
+        got = R.search_outcome([joined_call("ranked", ids, {"observations": ["sites"]})], r, self.MODEL)
+        self.assertEqual((got["search_outcome"], got["by_join"]),
+                         ("first_search", ["dimension:observations:sites.region.name"]))
+
+    def test_each_need_says_which_card_held_it(self):
+        calls = [joined_call("ranked", self.IDS, {"observations": ["species"]})]
+        got = R.need_delivery(calls, [self.NAME, self.COUNT, "dimension:observations:season"], self.MODEL)
+        self.assertEqual([(g["need"], g["delivery"], g["found_on"]) for g in got],
+                         [(self.NAME, "first_search", "joined_source"), (self.COUNT, "first_search", "route_source"),
+                          ("dimension:observations:season", "no_call", "")])
+        self.assertEqual([g["found_on"] for g in R.need_delivery(calls, [self.NAME, self.COUNT])],
+                         ["", "route_source"])
+        fields = R.field_delivery(calls, "observations", ["species.common_name", "birds_counted"], self.MODEL)
+        self.assertEqual([(f["field"], f["delivery"], f["found_on"]) for f in fields],
+                         [("species.common_name", "first_search", "joined_source"),
+                          ("birds_counted", "first_search", "route_source")])
+
+    def test_the_sentence_says_how_many_were_found_that_way(self):
+        rows = [{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "by_join": [self.NAME]},
+                # A stored row holds the same list joined by commas.
+                {"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical", "by_join": self.NAME},
+                {"search_outcome": "first_search", "rank": 2, "ranked_by": "lexical", "by_join": ""},
+                {"search_outcome": "later_search", "ranked_by": "lexical", "by_join": [self.NAME]}]
+        self.assertEqual(R.search_counts(rows)["by_join"], 2)
+        self.assertEqual(R.search_sentence(R.search_counts(rows)),
+                         "The first search put everything a right answer reads on one source for 3 of 4 "
+                         "questions (2 on the first source returned). 1 more needed a second search, 0 a "
+                         "listing, 0 never got it. 0 questions have no field to search for. For 2 of the 3, a "
+                         "field was on the card of a source the route joins, and the route's own source listed "
+                         "the join. Searches were ranked by: lexical.")
+        self.assertNotIn("joins", R.search_sentence(R.search_counts(rows[2:3])))
+
+    def test_what_the_model_s_stored_fields_say_each_join_reads(self):
+        fields = [{"source": "observations", "name": "species.common_name", "kind": "dimension",
+                   "joined_source": "species"},
+                  {"source": "observations", "name": "bird.region.name", "kind": "dimension", "joined_source": "taxa"},
+                  {"source": "observations", "name": "inline.x", "kind": "dimension", "joined_source": ""},
+                  {"source": "observations", "name": "birds_counted", "kind": "measure"}]
+        self.assertEqual(R.joins_of(fields), {"observations": {"species": "species", "bird": "taxa"}})
+        self.assertIsNone(R.joins_of(None), "no stored fields: nothing is known of the model's joins")
+
+    def test_fields_stored_without_the_model_s_joins_say_nothing_of_them(self):
+        """Fields can be stored with no word on the joins: Pin could not read the entities route that day, or
+        the rows were stored before a row said which source a join reads. Read as "the model has no join",
+        Score would say it knew the joins, and a later pin that did read them would show a gain no edit made."""
+        own = {"source": "observations", "name": "birds_counted", "kind": "measure"}
+        through = {"source": "observations", "name": "species.common_name", "kind": "dimension"}
+        # Not read (`joins_read` false or absent, as rows stored before it are): not known.
+        self.assertIsNone(R.joins_of([own, through]))
+        self.assertIsNone(R.joins_of([{**own, "joins_read": False}, {**through, "joined_source": "", "joins_read": False}]))
+        self.assertIsNone(R.joins_of([]))
+        # Read, and no join reads a named source: known, and empty.
+        self.assertEqual(R.joins_of([{**own, "joins_read": True}, {**through, "joined_source": "", "joins_read": True}]), {})
+        # A row that names a joined source was read from the route, whether or not it says so.
+        self.assertEqual(R.joins_of([own, {**through, "joined_source": "species"}]), {"observations": {"species": "species"}})
+
+
 class WhichCallDeliveredAField(unittest.TestCase):
     def test_each_field_of_a_final_query(self):
         calls = [call("ranked", ["source:orders:orders", "dimension:orders:status"]),

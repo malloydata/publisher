@@ -276,7 +276,9 @@ def measure_run(run_dir: pathlib.Path, items: list[dict[str, Any]], subject: val
         instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
         search_mode=subject.search_mode, started_at=run.get("started") or "", ended_at=ledger.now(),
         finished=not any(measure_rules.void_kind(i["event"] or {"error": i["error"]}) for i in out),
-        items=out, settings={**settings, "run": run_dir.name})
+        # `index`: the state of the search index the run answered on (run.json `searchIndex`), when it kept one.
+        items=out, settings={**settings, "run": run_dir.name,
+                             **({"index": run["searchIndex"]} if run.get("searchIndex") else {})})
 
 
 ANSWER_TOOLS = ("mcp__publisher__get_context",
@@ -1348,7 +1350,12 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                                       # sources' docs: an entity there has
                                       # reached the answerer without being
                                       # a ranked entity (score_retrieval)
-                                      "docTokens": doc_tokens(payload or {})}})
+                                      "docTokens": doc_tokens(payload or {}),
+                                      # each source card with the joins it
+                                      # lists: Score reads a field on a
+                                      # joined source's own card by them
+                                      # (measure_rules.cards_of)
+                                      "cards": measure_rules.cards_of(payload or {})}})
 
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     usage = res.get("usage") or {}

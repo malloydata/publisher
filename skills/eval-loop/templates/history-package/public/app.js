@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
   countText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
+  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -95,6 +95,8 @@ const Q = {
   timeline: (id) => one('timeline', 'by_time', 'workflow_run_id', id),
   runSearch: (id) => one('retrieval_points', 'in_run', 'workflow_run_id', id),
   measurement: (id) => one('measurements', 'one', 'run_id', id),
+  // The state of the search index a measurement ran on: in the stored measurement's own settings.
+  measurementIndex: (id) => `run: stored_measurement -> { where: target = ${S.lit(TARGET)}, run_id = ${S.lit(id)}; select: settings_json; limit: 5 }`,
   splits: (id) => one('measurement_splits', 'by_split', 'run_id', id),
   answers: (id) => one('answers', 'by_question', 'run_id', id),
   timings: (id) => one('timings', 'by_query', 'run_id', id),
@@ -174,6 +176,9 @@ const Q = {
   checkFellShort: (run) => one('search_tries', 'fell_short_tries', 'check_run', run),
   // The routes of a model version taken from a right answer whose value no script checked (they rest on the judges).
   attestedRoutes: (version) => one('question_routes', 'attested', 'content_hash', version),
+  attestedHeldOut: (version) => one('question_routes', 'attested_held_out', 'content_hash', version),
+  // The held-out questions of the newest search check, by status: counted, never listed.
+  searchItemsHeldOut: all('search_answers', 'held_out_current'),
   searchRuns: all('search_checks', 'by_run'),
   // Each question at the newest search check, and each check's working questions by status, both beside how the
   // answers came out on the model version the check read (history.malloy search_answers).
@@ -1422,12 +1427,14 @@ const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', 
   { label: 'Who fixes it', cell: (r) => (searchFound(r.status) || r.defined_by ? '' : String(r.owners || '').split(',').filter(Boolean).map((o) => h('div', { text: OWNER[o] || o }))) }]
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
-    kicker: 'Each question at the latest search check', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.searchItems, Q.searchChecks, Q.searchRuns, Q.searchSentences],
+    kicker: 'Each question at the latest search check', span: 12, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.searchItems, Q.searchChecks, Q.searchRuns, Q.searchSentences, Q.searchItemsHeldOut],
     what: `A search check sends the calls the agents made in the last answer runs to search again, with no answer run paid for, and reads how each try got the fields a right answer reads. ${SEARCH_CHECK_COUNTS} A question’s status is the worst search outcome of any of its stored tries. ${SEARCH_NOT_A_LIMIT} “Its answers on this model” is how the question’s tries came out at the answer check of the same model version; it is empty when no answer run measured that version. ${searchBarLine()} ${searchLimitLine()} ${SEARCH_STALE}`,
     headline: ([, rows, , sentences]) => { const now = searchCurrent(rows); return now ? searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id))[0] ?? searchCountLine(now) : null },
-    draw: ([items, rows, runs, sentences], body) => {
+    draw: ([items, rows, runs, sentences, heldOut], body) => {
       const now = searchCurrent(rows)
       if (!now) return put(body, missing(NO_SEARCH_CHECK))
+      // A held-out question is counted under the table, by status, and never listed (words.js heldOutSearchWords).
+      const heldLine = heldOutSearchWords(arr(heldOut).filter((r) => r.run_id === now.run_id).map((r) => ({ label: searchStatusOf(r.status, r.lacks).label, questions: Number(r.questions) || 0 })))
       // Listings on their own line: each try of this check that needed a listing, or never got a field, with the
       // search that fell short just before it (search_tries -> fell_short_tries).
       const fell = h('div', { 'data-search-fell-short': now.run_id })
@@ -1445,19 +1452,24 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       // Routes that rest on the judges: taken from a right answer, value not checked by a script. Listed so a person can look.
       const attested = h('div', { 'data-search-attested': now.run_id })
       const version = arr(sentences).find((x) => x.check_run === now.run_id)?.model_version
-      if (version) kitQuery(Q.attestedRoutes(version)).then((routes) => {
+      // The working questions' routes are listed and the held-out ones counted. Each is asked for by itself: with
+      // only held-out questions holding such a route the list is empty, and the count is still said.
+      if (version) Promise.all([kitQuery(Q.attestedRoutes(version)).catch(() => []), kitQuery(Q.attestedHeldOut(version)).catch(() => [])]).then(([routes, held]) => {
         const list = arr(routes)
-        if (!list.length) return
+        const k = Number(arr(held)[0]?.questions) || 0
+        if (!list.length && !k) return
         put(attested, part(`Routes ${attestedLabel()} (${list.length})`, [
           h('p', { class: 'lead2__say', text: 'The judges called the answer right, and no script could find the golden’s value in its query’s rows. So each of these routes rests on the judges. Search reads it like any other route; a person may want to look.' }),
-          plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Source', cell: (r) => r.source },
+          list.length ? plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Source', cell: (r) => r.source },
             { label: 'Fields its final query read', cell: (r) => { try { return JSON.parse(r.fields_json || '[]').join(', ') } catch { return r.fields_json } } },
-            { label: 'From the answer run', cell: (r) => r.origin_from || '' }], { open: (r) => ['question', r.qid] })]))
+            { label: 'From the answer run', cell: (r) => r.origin_from || '' }], { open: (r) => ['question', r.qid] }) : null,
+          k ? h('p', { class: 'asked', 'data-attested-held-out': String(k), text: heldOutRoutesRestWords(k, list.length) }) : null]))
       }, () => {})
       put(body, searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id)).slice(1).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': now.run_id, text: t })),
         h('p', { class: 'lead2__say', text: searchCountLine(now) }), h('p', { class: 'lead2__say', text: SEARCH_NOT_A_LIMIT }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),
         h('p', { class: 'lead2__say', text: avoidedLine(avoidedOf(runs)) }),
-        fell, attested, plainTable(arr(items), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
+        fell, attested, plainTable(arr(items).filter((r) => !isHeldOut(r.qid)), SEARCH_ITEM_COLUMNS, { open: (r) => ['question', r.qid] }),
+        heldLine ? h('p', { class: 'asked', 'data-search-held-out': now.run_id, text: heldLine }) : null,
         more('What each word means', h('ul', { class: 'story' }, [...['first_search', 'later_search', 'listing', 'never'].map((x) => searchStatusOf(x)), searchStatusOf('no_route', 'definition'), searchStatusOf('no_route', 'data'), searchStatusOf('undecided')]
           .map((x) => h('li', {}, h('strong', { text: cap(x.label) }), `: ${x.words}.`)),
         h('li', {}, h('strong', { text: 'A question the data does not cover in full' }), ': it asks about a period or a place the data holds no rows for. The fields it needs exist, so it has a status like any other question, and a right answer says what the data holds.'))))
@@ -2451,10 +2463,10 @@ function measurementPage(s) {
     answersFold,
     fold('How it was measured', blocks(
       block({
-        kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id)],
+        kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id), Q.measurementIndex(id)],
         what: `The model it ran on, the agent and the judge, the turn limit, and what it took in time, turns and tokens. For a replay, what it cost the database. Each split's rate has a 95% confidence range: given how few questions there are, the true rate is likely inside it.`,
         headline: null,
-        draw: ([[m], sp], body) => {
+        draw: ([[m], sp, kept], body) => {
           if (!m) return hide(body)
           put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (query time)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Every question answered and judged (quality)'],
             ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the change` : m.test_package_words ? cap(m.test_package_words)
@@ -2462,7 +2474,7 @@ function measurementPage(s) {
             ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
             ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
             ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Agent turns', m.kind === 'quality' && m.turns_total != null ? `${count(m.turns_total)}${m.questions ? ` over ${plural(m.questions, 'answer')} (about ${countText(m.turns_total / m.questions)} each)` : ''}` : null], ['Agent tokens', m.kind === 'quality' && m.answerer_model != null ? (tokenWords(m.input_tokens, m.output_tokens) ? `${tokenWords(m.input_tokens, m.output_tokens)}${m.questions ? `, over ${plural(m.questions, 'answer')}` : ''}` : NO_TOKENS) : null],
-            ['Agent', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Search', m.retrieval_mode], ['Ended as', m.status],
+            ['Agent', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Search', m.retrieval_mode], ['Search index', searchIndexLine(arr(kept))], ['Ended as', m.status],
             ['Id', m.run_id], ['Stored as', [m.check_n != null ? `check ${m.check_n} of its run, try ${m.side === 'a' ? 1 : m.side === 'b' ? 2 : m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? ({ baseline: 'the model before the change', candidate: 'the model with a change', confirm: 'the published version' }[m.role] || m.role) : null].filter(Boolean).join('; ') || null]]))
           if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The agent, judge, turn limit and time were not stored: an older run did not record them.'))
           if (m.kind === 'latency' && usable(m)) put(body, part('What it cost the database', replayBytes(m)))

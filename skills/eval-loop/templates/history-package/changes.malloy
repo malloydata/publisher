@@ -345,6 +345,7 @@ source: candidate_status is candidate_as_stored extend {
       pick 'the acceptance check could not read its runs' when orr.outcome_reason = 'cannot_check'
       pick 'not measured: the golden audit found a call that names a place a held-out golden is kept' when orr.outcome_reason = 'golden_read'
       pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when orr.outcome_reason = 'reruns_not_served'
+      pick 'the run ended before it was decided' when orr.outcome_reason = 'run_ended'
       pick 'search could not judge a question on both sides' when orr.outcome_reason = 'every_item_judged'
       pick 'no question got a better search outcome' when orr.outcome_reason = 'a_question_got_better'
       pick 'search did not get better for the questions it was aimed at' when orr.outcome_reason = 'aimed_items_improve'
