@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { PackageFetched } from "../package_sources";
 import {
    commitLoad,
    outsideLoadSignal,
@@ -14,10 +15,12 @@ import {
    PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
    PackageNotFoundError,
+   PackageScopeConflictError,
    PackageVersionError,
    refuseVersionDelete,
    VersionFilesMissingError,
 } from "../../errors";
+import { errorCodeOf } from "../../error_code";
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { isConnectionFailure } from "../../storage/postgres/catalog_health";
@@ -28,11 +31,16 @@ import {
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
-import { compareSemver, isSemver, versionSpellingKey } from "./semver";
+import { compareSemver, isSemver, versionSpellingKey } from "../../semver";
 import { isVersionFault } from "./load_fault";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
-import { readPackageManifest } from "../package_manifest";
+import {
+   declaredPackageScope,
+   readPackageManifest,
+   resolvePackageScope,
+   type PackageScope,
+} from "../package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../simulation";
 import type { BindingRecord } from "../inputs/binding_record";
 
@@ -79,7 +87,7 @@ export interface VersionHost<P> {
          Version,
          "versionId" | "manifestPath" | "sourceLocation" | "hostOwned"
       > &
-         Partial<Pick<Version, "contentHash">>,
+         Partial<Pick<Version, "contentHash" | "gitRef">>,
       options?: {
          refreshSchemas?: boolean;
          contractLocation?: string;
@@ -117,7 +125,7 @@ export interface VersionHost<P> {
    downloaderFor(
       packageName: string,
       location: string,
-   ): (stagingPath: string) => Promise<void>;
+   ): (stagingPath: string) => Promise<PackageFetched | void>;
    /** Refuse new work under memory pressure (503). */
    admit(packageName: string, reason: string): void;
    /**
@@ -129,6 +137,16 @@ export interface VersionHost<P> {
    trackPublish?<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /** Run `fn` holding the package's lock (the one unversioned reads take). */
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
+   /**
+    * Run `fn`, the placement of a new version's folder, holding the
+    * package's placement lock, which a package delete holds from moving the
+    * package's folder aside until its rows' delete settles (#2345). Last in
+    * the lock order: taken inside the version's locks, and nothing inside it.
+    */
+   withPackagePlacement?<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    /**
     * Run `fn`, a package's first versioned publish, with reads of its
     * unversioned copy held back. That publish moves the copy's files aside
@@ -144,6 +162,20 @@ export interface VersionHost<P> {
    ): Promise<T>;
    /** Whether the package is a watch-mounted source directory. */
    isWatchMounted(packageName: string): Promise<boolean>;
+   /**
+    * The package's materialization scope is now `scope`, the scope of its
+    * `latest` (SD-K-D5): set on the package's node. Called after a publish
+    * and a move of `latest`.
+    */
+   notePackageScope(packageName: string, scope: PackageScope): void;
+   /**
+    * Refuse a package new to the environment whose name differs only in
+    * letter case from one it holds (SD-A6, 409
+    * `PACKAGE_NAME_CASE_CONFLICT`). Called under the package's lock, which
+    * is keyed by the folded name, so two first publishes of `Sales` and
+    * `sales` cannot both pass.
+    */
+   assertNoPackageCaseConflict(packageName: string): Promise<void>;
    /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
@@ -208,6 +240,11 @@ export interface VersionHost<P> {
    capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
+   /**
+    * Whether `loaded` is held to a contract this server captured (its
+    * publish's, or the one stored for it), not one read from a location.
+    */
+   holdsCapturedContract?(loaded: P): boolean;
    /**
     * Take `location` as the one `loaded` compiled against: a copy whose
     * contract equals the one there serves on, with no load
@@ -325,6 +362,12 @@ export interface PublishOptions<P> {
    /** The location the version is fetched from, recorded as given. */
    sourceLocation: string;
    /**
+    * The ref a GitHub clone of `sourceLocation` came from, when the clone
+    * was made before the publish (a configured package's, shared by the
+    * packages at one location); else the downloader's own answer is used.
+    */
+   gitRef?: string;
+   /**
     * Where the version's host keeps its input contract (docs/inputs.md,
     * §2): the load reads it from there in place of capturing its own.
     */
@@ -409,6 +452,19 @@ const NO_RESIDENT = Symbol("no resident");
  * manifest binding. The registry is the authority on which versions exist,
  * the store holds their files, and the cache their compiled models.
  */
+/** 409 `PACKAGE_SCOPE_CONFLICT`, with the advice every refusal ends on. */
+function scopeConflict(
+   message: string,
+   packageScope: PackageScope,
+   requestedScope: PackageScope,
+): PackageScopeConflictError {
+   return new PackageScopeConflictError(
+      `${message} To change the package's scope, delete the package and publish it again.`,
+      packageScope,
+      requestedScope,
+   );
+}
+
 export class VersionService<P = unknown> {
    readonly cache: VersionCache<P>;
    private readonly versionLocks = new Map<string, Mutex>();
@@ -742,7 +798,7 @@ export class VersionService<P = unknown> {
     */
    async publish(
       packageName: string,
-      downloader: (stagingPath: string) => Promise<void>,
+      downloader: (stagingPath: string) => Promise<PackageFetched | void>,
       options: PublishOptions<P>,
    ): Promise<PublishResult<P>> {
       const host = this.requireHost();
@@ -815,14 +871,33 @@ export class VersionService<P = unknown> {
       });
       try {
          await this.refuseWatchMounted(packageName);
-         if (await this.isVersioned(packageName)) {
-            return await this.publishStaged(staged, options, false);
+         const published = !(await this.isVersioned(packageName))
+            ? await host.withPackageLock(packageName, async () => {
+                 // A package new to the environment (SD-A6): refused under
+                 // the folded-name lock beside another spelling.
+                 await host.assertNoPackageCaseConflict(packageName);
+                 return host.holdingUnversionedReads(packageName, () =>
+                    this.publishStaged(staged, options, true),
+                 );
+              })
+            : (await this.latestOf(packageName)) === null
+              ? // No `latest` (explicit promotion, before the first): the
+                // scope check reads the other versions, so two publishes of
+                // different scopes would each pass it before the other's row
+                // commits. The package's lock, taken before the version's as
+                // a first publish takes it, makes check and commit one step.
+                await host.withPackageLock(packageName, () =>
+                   this.publishStaged(staged, options, false),
+                )
+              : await this.publishStaged(staged, options, false);
+         // A version this publish made latest, or the latest published again
+         // (as every boot does for a configured package): its scope is the
+         // package's. Read from what this server last saw of `latest`, not
+         // the registry, which would end what {@link mayBeLatest} keeps.
+         if (this.latestSeen.get(packageName) === published.version.versionId) {
+            await this.notePackageScope(published.version);
          }
-         return await host.withPackageLock(packageName, () =>
-            host.holdingUnversionedReads(packageName, () =>
-               this.publishStaged(staged, options, true),
-            ),
-         );
+         return published;
       } finally {
          // Committed or rolled back: a committed version is listed from its
          // row from here on.
@@ -904,6 +979,14 @@ export class VersionService<P = unknown> {
                   : `Version ${versionId} is the published version ${twin.versionId} written with leading zeros, and the two would compare equal. Publish under another version.`,
             );
          }
+         // `scope` is a package attribute (SD-K-D5): a version that declares
+         // another scope than the package's is refused.
+         await this.refuseScopeChange(
+            packageName,
+            versionId,
+            await declaredPackageScope(staged.stagingPath),
+            "published",
+         );
          // An id a delete freed: what that version still owes is reclaimed
          // before this one loads and its row clears the old records.
          // Simulation skips that reclaim, so the commit would delete records
@@ -933,6 +1016,7 @@ export class VersionService<P = unknown> {
          // under that lock are final: a concurrent first publish of another
          // version committed before this one got it.
          const first = holdingPackageLock && versions.length === 0;
+         const gitRef = options.gitRef ?? staged.gitRef;
          let held: Awaited<ReturnType<VersionStore["holdLegacy"]>> = null;
          let loaded: P | undefined;
          let committed: { version: Version; promoted: boolean };
@@ -940,18 +1024,23 @@ export class VersionService<P = unknown> {
          let commitOutcomeUnknown = false;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
-            await this.withFilesLock(packageName, dirName, async () => {
+            const placing = async (): Promise<void> => {
                // A folder with no row is a placement whose publish never
                // committed.
                if (await store.isPlaced(packageName, dirName)) {
                   await store.remove(packageName, dirName);
                }
-               if (!(await store.place(staged))) {
+               if (!(await store.place(staged, { pending: true }))) {
                   throw new Error(
                      `The folder for version ${versionId} of package ${packageName} appeared while it was being placed.`,
                   );
                }
-            });
+            };
+            await this.withFilesLock(packageName, dirName, () =>
+               host.withPackagePlacement
+                  ? host.withPackagePlacement(packageName, placing)
+                  : placing(),
+            );
             loaded = await host.loadVersion(
                packageName,
                store.versionPath(packageName, dirName),
@@ -961,6 +1050,7 @@ export class VersionService<P = unknown> {
                   sourceLocation: options.sourceLocation,
                   hostOwned: false,
                   contentHash: staged.contentHash,
+                  gitRef: gitRef ?? null,
                },
                options.refreshSchemas || options.contractLocation
                   ? {
@@ -1000,6 +1090,9 @@ export class VersionService<P = unknown> {
             // is a no-op), and a package deleted before the lock was taken is
             // a first version of an empty name again.
             // The request's description is written by the same commit.
+            // From here the placement may commit: its marker says so, for a
+            // boot that finds it and no row (#2345).
+            await store.markCommitting(packageName, dirName);
             try {
                committed = await this.registry.commitPublish(
                   {
@@ -1014,6 +1107,7 @@ export class VersionService<P = unknown> {
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
+                     ...(gitRef !== undefined ? { gitRef } : {}),
                   },
                   promoteOnPublish(versionId, options.promotion),
                   {
@@ -1083,6 +1177,8 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
+         // Its row is in: the folder is no longer an uncommitted placement.
+         await store.settle(packageName, dirName);
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
@@ -1314,6 +1410,22 @@ export class VersionService<P = unknown> {
                      versionId,
                      loaded,
                      options.bindingRecord,
+                  );
+               }
+               // A copy held to a capture, now bound to a host's manifest
+               // naming no contract location, loads again, live, as a
+               // manifest bind's does (setManifestLocked); a load that fails
+               // leaves it bound in place.
+               if (
+                  newManifest &&
+                  options.contractLocation === undefined &&
+                  host.holdsCapturedContract?.(loaded) === true
+               ) {
+                  return this.loadSettingCaptureAside(
+                     packageName,
+                     versionId,
+                     loaded,
+                     version,
                   );
                }
                return loaded;
@@ -1550,6 +1662,162 @@ export class VersionService<P = unknown> {
     * storage destination, then puts it back in service; it loads on its
     * next read. The state it is already in changes nothing.
     */
+   /**
+    * The package's materialization scope: its `latest` version's, read from
+    * that version's publisher.json (`package` when it declares none).
+    * Undefined when the package has no `latest`, or its files cannot be
+    * read or resolve no scope (its load reports why).
+    */
+   async packageScopeOf(
+      packageName: string,
+   ): Promise<PackageScope | undefined> {
+      const latest = await this.latestOf(packageName);
+      if (latest === null) return undefined;
+      const row = await this.registry.getVersion(
+         this.environmentId,
+         packageName,
+         latest,
+      );
+      // Read directly: filling publishedManifestOf's cache for the latest
+      // here would change when the scheduler reads it.
+      return row
+         ? declaredPackageScope(
+              this.requireStore().versionPath(packageName, row.dirName),
+           )
+         : undefined;
+   }
+
+   /**
+    * The materialization scope a published version declares, from its
+    * publisher.json as {@link publishedManifestOf} keeps it (the files are
+    * immutable); undefined when it cannot be read or resolved. For a version
+    * coming back into service, whose read the unarchive starts again anyway.
+    */
+   private async publishedScopeOf(
+      version: Pick<Version, "packageName" | "dirName">,
+   ): Promise<PackageScope | undefined> {
+      const manifest = await this.publishedManifestOf(version);
+      if (!manifest) return undefined;
+      try {
+         return resolvePackageScope(manifest.scope, manifest.materialization)
+            .scope;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * Refuse a version of `packageName` that declares another materialization
+    * scope than the package's (SD-K-D5): 409 `PACKAGE_SCOPE_CONFLICT`. The
+    * package's scope is its `latest`'s; with no `latest` (before the first
+    * promotion under `versionPromotion: explicit`), every unarchived version
+    * other than this one must declare the same scope, so the first promotion
+    * cannot switch it either. A scope that cannot be read on either side
+    * refuses nothing; the version that is `latest` is never refused.
+    */
+   private async refuseScopeChange(
+      packageName: string,
+      versionId: string,
+      requested: PackageScope | undefined,
+      action: "published" | "put back in service",
+   ): Promise<void> {
+      if (requested === undefined) return;
+      const { latest, versions } = await this.recordsOf(packageName);
+      if (latest === versionId) return;
+      let holder: string | undefined;
+      let packageScope: PackageScope | undefined;
+      if (latest !== null) {
+         holder = `its latest version ${latest}`;
+         packageScope = await this.packageScopeOf(packageName);
+      } else {
+         const peers = [...versions.values()]
+            .filter((v) => !v.archived && v.versionId !== versionId)
+            .sort((a, b) => a.versionId.localeCompare(b.versionId));
+         for (const peer of peers) {
+            const scope = await this.storedScopeOf(peer);
+            if (scope !== undefined && scope !== requested) {
+               holder = `its version ${peer.versionId}`;
+               packageScope = scope;
+               break;
+            }
+         }
+      }
+      if (packageScope === undefined || packageScope === requested) return;
+      throw scopeConflict(
+         `Version ${versionId} of package ${packageName} declares materialization scope "${requested}", ` +
+            `but the package's scope is "${packageScope}", the scope of ${holder}. ` +
+            `A version cannot be ${action} with another scope than the package's: ` +
+            `declare "materialization": { "scope": "${packageScope}" } in its publisher.json.`,
+         packageScope,
+         requested,
+      );
+   }
+
+   /**
+    * A published version's materialization scope, read directly from its
+    * publisher.json: not through publishedManifestOf, whose cache is the
+    * scheduler's.
+    */
+   private storedScopeOf(
+      version: Pick<Version, "packageName" | "dirName">,
+   ): Promise<PackageScope | undefined> {
+      return declaredPackageScope(
+         this.requireStore().versionPath(version.packageName, version.dirName),
+      );
+   }
+
+   /**
+    * Refuse making `target` the package's `latest` when it declares another
+    * materialization scope than the current `latest` (SD-K-D5).
+    */
+   private async refusePromotionScopeChange(target: Version): Promise<void> {
+      // The registry's rows, read directly: a read through recordsOf would
+      // wait on a read this move overtakes, and end what mayBeLatest keeps.
+      const latest = (
+         await this.registry.getPackageByName(
+            this.environmentId,
+            target.packageName,
+         )
+      )?.latestVersion;
+      if (!latest || latest === target.versionId) return;
+      const row = await this.registry.getVersion(
+         this.environmentId,
+         target.packageName,
+         latest,
+      );
+      if (!row) return;
+      const requested = await this.storedScopeOf(target);
+      const packageScope = await this.storedScopeOf(row);
+      if (
+         requested === undefined ||
+         packageScope === undefined ||
+         requested === packageScope
+      ) {
+         return;
+      }
+      throw scopeConflict(
+         `Version ${target.versionId} of package ${target.packageName} declares materialization scope "${requested}", ` +
+            `but the package's scope is "${packageScope}", the scope of its latest version ${latest}. ` +
+            `Making it latest would change the package's scope.`,
+         packageScope,
+         requested,
+      );
+   }
+
+   /**
+    * Set the package's node to the scope of `latest`, the version just made
+    * or found to be latest (SD-K-D5). Takes the version rather than reading
+    * the registry, which would end what {@link mayBeLatest} keeps.
+    */
+   private async notePackageScope(
+      latest: Pick<Version, "packageName" | "dirName">,
+   ): Promise<void> {
+      const scope = await this.storedScopeOf(latest);
+      if (scope !== undefined) {
+         this.requireHost().notePackageScope(latest.packageName, scope);
+      }
+   }
+
    async setArchived(
       packageName: string,
       rawVersion: unknown,
@@ -1584,6 +1852,15 @@ export class VersionService<P = unknown> {
             throw new PackageVersionError(
                "VERSION_BUILDING",
                `A materialization of version ${versionId} of package ${packageName} is running, and archiving would reclaim the tables it is writing. Wait for it, or stop it.`,
+            );
+         }
+         // A version back in service shares the package's scope (SD-K-D5).
+         if (!archived) {
+            await this.refuseScopeChange(
+               packageName,
+               versionId,
+               await this.publishedScopeOf(current),
+               "put back in service",
             );
          }
          // Still archived while this runs, so nothing loads it meanwhile.
@@ -2097,6 +2374,23 @@ export class VersionService<P = unknown> {
          } else if (adopt && !residentLeft && resident !== undefined) {
             host.adoptContractLocation?.(resident, contractLocation);
          }
+         // A copy held to a contract this server captured, now bound to a
+         // host's manifest naming no contract location: the version is the
+         // host's from here, and a host's version is never held to a
+         // capture (docs/inputs.md, §2). It loads again, live, and serves in
+         // its place, so the capture is set aside now, not on its next load.
+         if (
+            contractLocation === undefined &&
+            manifestLocation !== null &&
+            host.holdsCapturedContract?.(loaded) === true
+         ) {
+            loaded = await this.loadSettingCaptureAside(
+               packageName,
+               versionId,
+               loaded,
+               current,
+            );
+         }
          return loaded;
       } catch (error) {
          // A copy this bind loaded that never served is released; the copy
@@ -2177,6 +2471,48 @@ export class VersionService<P = unknown> {
          // needed) that ran out of time answers as a load does: 504, now
          // that everything it changed is put back.
          throw loadTimeoutOf(error) ?? error;
+      }
+   }
+
+   /**
+    * Load `bound`'s version again, off the cache, and serve the new copy in
+    * its place: a manifest bind's copy that still serves the contract this
+    * server captured, which the new copy's load sets aside. Never throws: a
+    * load that fails (admission refused it, a model no longer compiles, a
+    * delete or an unload overtook it) leaves `bound` serving, bound in
+    * place, as a bind did before, until its next load. Called holding the
+    * version's lock.
+    */
+   private async loadSettingCaptureAside(
+      packageName: string,
+      versionId: string,
+      bound: P,
+      expected: Version,
+   ): Promise<P> {
+      const host = this.requireHost();
+      const generation = this.cache.generationOf(packageName, versionId);
+      let fresh: P | undefined;
+      try {
+         fresh = await this.loadOffCache(packageName, versionId);
+         await this.replaceCopy(
+            packageName,
+            versionId,
+            fresh,
+            generation,
+            expected,
+            { afterUnload: "refuse" },
+         );
+         return fresh;
+      } catch (error) {
+         if (fresh !== undefined) {
+            host.discardUnservedCopy?.(packageName, versionId, fresh);
+            host.releaseVersion(packageName, versionId, fresh);
+         }
+         logger.warn(
+            "A version bound to a host's manifest could not load again without the contract this server captured; the copy bound in place serves until its next load",
+            { packageName, versionId, code: errorCodeOf(error) },
+         );
+         return bound;
       }
    }
 
@@ -2280,6 +2616,7 @@ export class VersionService<P = unknown> {
       // does, so this move never lands while the PATCH runs. (A publish that
       // promotes its version to `latest` holds only that version's lock.)
       return this.requireHost().withPackageLock(packageName, async () => {
+         await this.refusePromotionScopeChange(target);
          let moved: boolean;
          try {
             moved = await this.registry.setLatestVersion(
@@ -2293,6 +2630,7 @@ export class VersionService<P = unknown> {
          if (moved) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
+            await this.notePackageScope(target);
             // The copy that serves now: one a re-check swapped in while this
             // waited for the lock, not the one loaded before it; none when it
             // was unloaded meanwhile (its next load reports it).

@@ -245,12 +245,14 @@ async function withUnreadable<T>(fn: () => Promise<T>): Promise<T> {
 
 describe("a manifest bound to a version holding empty and markdown-only notebooks", () => {
    it("binds, and its contract-bearing entry serves materialized", async () => {
-      const { pkg, id } = await publishLive();
-      await makeTable(pkg, "summary_host", 42);
+      const { pkg: published, id } = await publishLive();
+      await makeTable(published, "summary_host", 42);
       const host = writeManifest("host.json", id, "summary_host");
 
-      const bound = await versions().setManifest(PKG, "1.0.0", host);
-      expect(bound).toBe(pkg);
+      // A bind naming no contract location loads the version again, setting
+      // the contract its publish captured aside, and serves that copy.
+      const pkg = await versions().setManifest(PKG, "1.0.0", host);
+      expect(pkg).not.toBe(published);
       expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
@@ -264,11 +266,12 @@ describe("a manifest bound to a version holding empty and markdown-only notebook
 
 describe("a manifest whose bind fails", () => {
    it("answers 500 MANIFEST_UNAVAILABLE, and the version serves the manifest it had bound", async () => {
-      const { pkg, id } = await publishLive();
-      await makeTable(pkg, "summary_host", 42);
-      await makeTable(pkg, "summary_next", 9);
+      const { pkg: published, id } = await publishLive();
+      await makeTable(published, "summary_host", 42);
+      await makeTable(published, "summary_next", 9);
       const host = writeManifest("host.json", id, "summary_host");
-      await versions().setManifest(PKG, "1.0.0", host);
+      // The copy the bind serves: it loaded again, without the captured contract.
+      const pkg = await versions().setManifest(PKG, "1.0.0", host);
       expect((await total(pkg)).n).toBe(42);
 
       // The new manifest fetches, the models recompile over it, and then its

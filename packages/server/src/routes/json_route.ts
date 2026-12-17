@@ -95,7 +95,8 @@ export function logRefusal(
 ): (status: number) => void {
    return (status) =>
       logger.warn("Request refused", {
-         path: req.path,
+         // `baseUrl` is empty on a route; a handler mounted on a path sees only what follows it.
+         path: req.baseUrl + (req.path === "/" ? "" : req.path),
          packageName: req.params.packageName,
          status,
          error: error.message,
@@ -147,22 +148,6 @@ export function unhandledErrorMiddleware(
    _next: express.NextFunction,
 ): void {
    sendRouteError(res, err, logRefusal(req, err));
-}
-
-/**
- * A route-level handler for a query route: records what its concurrency gate
- * refused before any controller ran, then hands the error on to be answered.
- */
-export function recordGateRefusal(
-   record: (req: express.Request, error: Error) => Promise<void>,
-): express.ErrorRequestHandler {
-   return (error, req, _res, next) => {
-      // Answered whether or not the record was written, so a refusal never hangs.
-      void record(req, error).then(
-         () => next(error),
-         () => next(error),
-      );
-   };
 }
 
 /** Express's wildcard match, the rest of the path after the route's prefix. */

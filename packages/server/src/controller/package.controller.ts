@@ -33,7 +33,7 @@ import {
    noteDeprecated,
    setDeprecationHeaders,
    type HeaderSetter,
-} from "../deprecations/notes";
+} from "../deprecation_notes";
 import {
    InputsRefusedError,
    BadRequestError,
@@ -45,6 +45,7 @@ import {
    VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
+import { assertSafePackageName } from "../path_safety";
 import type { RetrievalService } from "../retrieval/service";
 import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
@@ -55,6 +56,7 @@ import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
 } from "../package_load_metrics";
+import type { PackageFetched } from "../service/package_sources";
 import type { VersionService } from "../service/versions/version_service";
 import { versionManifestLocation } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
@@ -767,6 +769,9 @@ export class PackageController {
          throw new BadRequestError("Package name is required");
       }
       const packageName = body.name;
+      // Before the case check, which folds the name: a name that is not a
+      // string answers 400, not a TypeError.
+      assertSafePackageName(packageName);
       // A manifest the request names would be bound (an install applies it
       // under its lock, past the guard updatePackage applies), so it is
       // refused before anything is downloaded. A reload re-applies the
@@ -779,6 +784,10 @@ export class PackageController {
          parseEnvironmentName(environmentName),
          false,
       );
+      // A name that differs only in case from a package the environment
+      // holds is refused before anything is downloaded (SD-A6). A first
+      // versioned publish checks again under the package's lock.
+      await environment.assertNoPackageCaseConflict(packageName);
       const versions = environment.getVersionService();
       // Published versions are immutable, so a package that has them is not
       // replaced by registering a directory under its name.
@@ -875,7 +884,7 @@ export class PackageController {
    private async publishVersion(
       versions: VersionService<Package>,
       packageName: string,
-      download: (stagingPath: string) => Promise<void>,
+      download: (stagingPath: string) => Promise<PackageFetched | void>,
       location: string,
       body: ApiPackage,
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
@@ -942,6 +951,14 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
+      // A PATCH never renames: the manifest keeps the package's name, and
+      // the copy is found by the name it was registered under (SD-A6).
+      if (body.name && body.name !== packageName) {
+         throw new BadRequestError(
+            `A PATCH cannot rename package ${packageName}: \`name\` must be ${packageName} or absent. ` +
+               `To rename a package, publish it under the new name and delete the old one.`,
+         );
+      }
       await assertEnvironmentWritable(
          this.environmentStore,
          environmentName,
@@ -1117,7 +1134,7 @@ export class PackageController {
       packageLocation: string,
       targetPath: string,
    ) {
-      await this.environmentStore.downloadPackageInto(
+      return this.environmentStore.downloadPackageInto(
          environmentName,
          packageName,
          packageLocation,

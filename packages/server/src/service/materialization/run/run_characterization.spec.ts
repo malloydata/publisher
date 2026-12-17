@@ -47,7 +47,7 @@ import {
 } from "../../../test_helpers/temp_storage";
 import { Environment } from "../../environment";
 import { VersionRef } from "../../identity";
-import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./run_history";
 import { VersionService } from "../../versions/version_service";
 import { BindingLifecycle } from "../binding_lifecycle";
 import { BuildCancelledError } from "../domain/build_cancelled";

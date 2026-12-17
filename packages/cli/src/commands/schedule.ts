@@ -58,7 +58,9 @@ async function patchSchedule(
       throw new Error(
         `${error.message} A version's schedule is declared in its publisher.json as ` +
           `\`"materialization": { "scope": "version", "schedule": "<cron>" }\`: ` +
-          `set it there, bump \`version\`, and publish the new version.`,
+          `set it there, bump \`version\`, and publish the new version. ` +
+          `A version whose scope differs from the package's latest is refused ` +
+          `(409 PACKAGE_SCOPE_CONFLICT): to change the scope, delete the package and publish it again.`,
       );
     }
     throw error;

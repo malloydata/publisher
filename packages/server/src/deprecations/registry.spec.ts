@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { entryProblems } from "./expiry";
-import { guardRefusal } from "./notes";
+import { guardRefusal } from "../deprecation_notes";
 import { DEPRECATIONS } from "./registry";
 import type { Deprecation } from "./types";
 

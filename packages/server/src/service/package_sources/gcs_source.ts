@@ -4,7 +4,7 @@
 import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as path from "path";
-import { EnvironmentNotFoundError } from "../../errors";
+import { PackageNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
@@ -32,7 +32,7 @@ export class GcsPackageSource implements PackageSource {
    async fetch(
       gcsPath: string,
       absoluteDirPath: string,
-      { environmentName, signal }: PackageFetchOptions,
+      { packageName, signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       const isCompressedFile = gcsPath.endsWith(".zip");
@@ -47,8 +47,8 @@ export class GcsPackageSource implements PackageSource {
          signal,
       );
       if (files.length === 0) {
-         throw new EnvironmentNotFoundError(
-            `Environment ${environmentName} not found in ${gcsPath}`,
+         throw new PackageNotFoundError(
+            `Package ${packageName} not found in ${gcsPath}`,
          );
       }
       if (isCompressedFile) {

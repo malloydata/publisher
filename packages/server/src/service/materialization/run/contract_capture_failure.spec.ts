@@ -76,7 +76,12 @@ describe("a database build whose column contract does not read back", () => {
          "The column contract of the table orders_v1 could not be read back (its columns did not read",
       );
       expect(classifyBuildError(err)).toBe(true);
-      const sql = runSQL.getCalls().map((c) => c.args[0] as string);
+      // Less the read of the session's catalogs that asks whether the
+      // staging table is in a DuckLake one (it is not: no rows).
+      const sql = runSQL
+         .getCalls()
+         .map((c) => c.args[0] as string)
+         .filter((s) => !s.includes("duckdb_databases()"));
       expect(sql[0]).toBe('DROP TABLE IF EXISTS "orders_v1_abcdef123456"');
       expect(sql[1]).toBe(
          'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',

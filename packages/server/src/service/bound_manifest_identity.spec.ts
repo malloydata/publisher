@@ -353,7 +353,12 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          build1 = manifestText(idOf(pkg), "summary_a", "2026-01-01T00:00:00Z");
          build2 = manifestText(idOf(pkg), "summary_b", "2026-01-02T00:00:00Z");
          await fs.writeFile(manifest, build1);
-         await env.getVersionService()!.setManifest("pkg", "1.0.0", manifest);
+         // A bind naming no contract location loads the version again,
+         // setting the contract its publish captured aside: the copy it
+         // returns is the one that serves from here.
+         pkg = await env
+            .getVersionService()!
+            .setManifest("pkg", "1.0.0", manifest);
       });
 
       afterEach(async () => {
