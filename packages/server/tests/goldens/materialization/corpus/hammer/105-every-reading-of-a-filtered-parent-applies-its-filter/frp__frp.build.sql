@@ -45,6 +45,7 @@ AND (base."is_open")
 -- ==== source y
 -- sourceID: y@<hammer>/frp/frp.malloy
 -- connection: orders_pg
+-- reads: deals@<hammer>/frp/frp.malloy
 -- sourceEntityId: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71
 -- compiler key: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71 (the sourceEntityId)
 -- build SQL:

@@ -50,7 +50,9 @@
           "x@<hammer>/frp/frp.malloy": [
             "deals@<hammer>/frp/frp.malloy"
           ],
-          "y@<hammer>/frp/frp.malloy": [],
+          "y@<hammer>/frp/frp.malloy": [
+            "deals@<hammer>/frp/frp.malloy"
+          ],
           "z@<hammer>/frp/frp.malloy": [
             "deals@<hammer>/frp/frp.malloy"
           ]
@@ -300,7 +302,9 @@
               "sourceID": "x@<hammer>/frp/frp.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "deals@<hammer>/frp/frp.malloy"
+              ],
               "sourceID": "y@<hammer>/frp/frp.malloy"
             },
             {
