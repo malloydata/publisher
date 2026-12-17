@@ -354,5 +354,23 @@ class Copies(unittest.TestCase):
         self.assertIsNone(k.copy_query("run: top_brands", "order_items", "overview"))
 
 
+class TheWordsOfARouteThatRuns(unittest.TestCase):
+    def test_they_are_true_of_both_routes_with_that_state(self):
+        """Two routes have the state `runs`: one of a golden that holds no value because the data does not
+        cover all that was asked, and one taken from a right answer that rests on the judges, whose golden
+        does hold a value. The change page of paid run 10 said of the second "The golden holds no value to
+        compare with: the data does not cover all that was asked". The state's words say what is true of
+        both, and each route's own note says which it is."""
+        words = k.ROUTE_STATES["runs"]
+        self.assertEqual(words, "It runs on this model version, and no script compared what it gives with the "
+                                "golden's value")
+        for wrong in ("holds no value", "does not cover"):
+            self.assertNotIn(wrong, words)
+        state, why = k.route_state(None, [{"n": 1}], None, "seasons 2020 to 2023 only")
+        self.assertEqual((state, why), ("runs", "the golden holds no value to compare with; the data holds: "
+                                                "seasons 2020 to 2023 only"))
+        self.assertIn("a script could not find the golden's value", k.ATTESTED_NOTE)
+
+
 if __name__ == "__main__":
     unittest.main()

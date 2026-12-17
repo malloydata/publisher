@@ -84,7 +84,7 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 | A route's state | Means |
 |---|---|
 | `reproduces` | It runs on this model version and gives the reading's value |
-| `runs` | It runs on this model version. The golden holds no value to compare with: the data does not cover all that was asked |
+| `runs` | It runs on this model version, and no script compared what it gives with the golden's value |
 | `differs` | It runs on this model version and gives another value |
 | `fails` | It does not compile or run on this model version |
 <!-- end table -->
@@ -320,8 +320,10 @@ A wrong answer carries one tag for how it was wrong:
 
 Search is scored apart from the answer. `get_context` returns a ranked list of sources, each with the
 fields that matched, and a query reads one source. So a try has what it needs when one source holds every
-field of one route. The measure reads the `get_context` calls the try made, each under the scope it was
-sent with, and says how the try got its fields (`score_rules.search_outcome`):
+field of one route. A field read through a join is also held when the source the join reads has it on
+its own card and the route's source's card lists the join (`boxes.md`). The measure reads the
+`get_context` calls the try made, each under the scope it was sent with, and says how the try got its
+fields (`score_rules.search_outcome`):
 
 <!-- table: search_outcome -->
 | How the try got its fields | When |

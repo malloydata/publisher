@@ -2208,6 +2208,31 @@ export function modelFinding(f, heldOut = () => false) {
 }
 /** After a finding's named questions: "and 2 held-out questions, not shown". Empty with none. */
 export const heldOutFindingWords = (n) => (n ? `and ${n} held-out question${n === 1 ? '' : 's'}, not shown` : '')
+/**
+ * Under the table of each question at a search check: the held-out questions, counted by status and never listed.
+ * `rows` is [{ label, questions }], the status in words. "3 held-out questions are not listed: 2 found by the first
+ * search, 1 never returned." Empty with none.
+ */
+export function heldOutSearchWords(rows) {
+  const list = (rows || []).filter((r) => r.questions > 0)
+  const n = list.reduce((k, r) => k + r.questions, 0)
+  if (!n) return ''
+  return `${n} held-out question${n === 1 ? ' is' : 's are'} not listed: ${list.map((r) => `${r.questions} ${lower1(r.label)}`).join(', ')}.`
+}
+/**
+ * The search index a measurement ran on, in one line, from the stored measurement's rows (`settings_json`, whose
+ * `index` is what the harness kept: pin_rules.index_record). Null when the measurement kept none.
+ */
+export function searchIndexLine(rows) {
+  for (const r of rows || []) {
+    const index = parse(r?.settings_json)?.index
+    if (index?.line) return `${cap1(String(index.line))}.${index.as_is ? ` Measured as it is: ${index.as_is}.` : ''}`
+  }
+  return null
+}
+/** Under the routes that rest on the judges: how many held-out questions have one. Empty with none. `listed` is
+ *  how many working questions' routes the page lists above it: with none, the count is not said as "too". */
+export const heldOutRoutesRestWords = (n, listed = 1) => (n ? `${n} held-out question${n === 1 ? ' has' : 's have'} such a route${listed ? ' too' : ''}. ${n === 1 ? 'It is' : 'They are'} not shown.` : '')
 /** Under a change's written routes: how many held-out questions had theirs written again. Empty with none. */
 export const heldOutRoutesWords = (n) => (n ? `The routes of ${n} held-out question${n === 1 ? ' were' : 's were'} written again too. They are not shown.` : '')
 /** Who signs a repair off, in words (golden_rules.SIGNERS, by name): the signer its repair note names, else a person. */
