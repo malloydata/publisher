@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
 import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
 import type {
@@ -82,14 +83,15 @@ describe("an upstream table whose catalog read fails", () => {
       }).restore;
       await __setPackageLoadPoolForTests(null);
       const runSQL = MalloyDuckDB.prototype.runSQL;
-      describeSpy = spyOn(MalloyDuckDB.prototype, "runSQL").mockImplementation(
-         function (this: MalloyDuckDB, ...args: Parameters<typeof runSQL>) {
-            if (failing.on && args[0] === "DESCRIBE SELECT * FROM ev") {
-               return Promise.reject(new Error("catalog unavailable"));
-            }
-            return runSQL.apply(this, args);
-         },
-      );
+      describeSpy = spyOnDuckDB("runSQL").mockImplementation(function (
+         this: MalloyDuckDB,
+         ...args: Parameters<typeof runSQL>
+      ) {
+         if (failing.on && args[0] === "DESCRIBE SELECT * FROM ev") {
+            return Promise.reject(new Error("catalog unavailable"));
+         }
+         return runSQL.apply(this, args);
+      });
       ({ root, envPath, db, repo } = await openTempStorage("upstream-unread-", {
          id: ENV_ID,
          name: ENV,
