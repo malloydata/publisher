@@ -806,7 +806,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         said, took = helper(wait=2)
         self.assertEqual(said, '"sourceContentSha":"old"')
         self.assertGreaterEqual(took, 2)
-        self.assertLess(took, 5)
+        self.assertLess(took, 3)
         # The server takes the edit up while the helper waits: it returns then, with the new content.
         served["delay"] = 0.0
         threading.Timer(0.6, lambda: served.update(sha="new")).start()
@@ -815,6 +815,45 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertLess(took, 10)
         self.assertEqual(kept.read_text(), "new")
         self.assertEqual(improve.WATCH_WAIT_S, 60)
+
+    def test_a_reply_streamed_slowly_does_not_stretch_the_helper_s_wait(self):
+        """A socket timeout bounds the gap between two reads, not the whole reply. Before: a server that sent
+        its reply a byte at a time held the helper for as long as the reply took, far past its bound."""
+        import http.server
+        import threading
+
+        class Trickle(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"sourceContentSha": "new"}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                try:
+                    for b in body:
+                        self.wfile.write(bytes([b]))
+                        self.wfile.flush()
+                        time.sleep(0.5)
+                except OSError:
+                    pass
+
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        kept = self.root / "served_sha.txt"
+        kept.write_text("old")
+        script = self.root / "wait.sh"
+        script.write_text("set -euo pipefail\n" + improve.WATCH_WAIT.format(
+            rest_url=f"http://127.0.0.1:{server.server_address[1]}", environment="e", package="p",
+            seen=str(kept), wait=2))
+        began = time.monotonic()
+        out = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60)
+        took = time.monotonic() - began
+        # No whole reply came back within the bound, so nothing is printed and what was kept stands.
+        self.assertEqual(out.stdout.strip(), "")
+        self.assertLess(took, 3)
+        self.assertEqual(kept.read_text(), "old")
 
     def test_with_nothing_tried_the_prompt_says_so(self):
         self.improve("  #(doc) Net sales.")
