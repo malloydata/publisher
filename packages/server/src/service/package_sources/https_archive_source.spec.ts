@@ -236,7 +236,8 @@ describe("an https .zip location", () => {
       const error = await failure(
          s.fetchForPublish("env", "p", userinfo, path.join(root, "gh")),
       );
-      expect(error.message).toContain("not found");
+      expect(error).toBeInstanceOf(PackageFetchFailedError);
+      expect(error.message).toContain("the location did not serve it");
       expect(error.message).not.toContain(SECRET);
       expect(String(error.stack)).not.toContain(SECRET);
       expect(logs()).not.toContain(SECRET);

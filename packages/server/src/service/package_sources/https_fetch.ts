@@ -7,8 +7,11 @@ import * as net from "node:net";
 import { pipeline, Readable, Transform } from "node:stream";
 import { redactLocation } from "../../redaction";
 
-/** The platform's `fetch`, as far as a download by location uses it. */
-export type HttpsFetch = (url: string, init?: RequestInit) => Promise<Response>;
+/** The platform's `fetch`, as far as a download by location uses it. `startedAt` is when the whole download began, which a redirect's hop counts its deadline from. */
+export type HttpsFetch = (
+   url: string,
+   init?: RequestInit & { startedAt?: number },
+) => Promise<Response>;
 
 const MAX_REDIRECTS = 5;
 /** The host names a download never reaches, beside the addresses {@link isForbiddenAddress} refuses. */
@@ -381,9 +384,16 @@ export function createGuardedFetch(
          );
          arm();
          // Never re-armed: the idle timer alone lets a trickle hold the request to the size cap.
+         // One deadline for the download, redirects included: a hop spends what the hops before it left.
          const total = setTimeout(
             () => timeout("deadline"),
-            options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS,
+            Math.max(
+               0,
+               (options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS) -
+                  (init?.startedAt === undefined
+                     ? 0
+                     : Date.now() - init.startedAt),
+            ),
          );
          // Unhandled, Node closes the socket of a 101 and settles nothing.
          request.on("upgrade", (res, socket) => {
@@ -446,10 +456,12 @@ export async function httpsGet(
       return new HttpFetchError(message, status, code);
    };
    let target = location;
+   const startedAt = Date.now();
    for (let redirects = 0; ; redirects++) {
       const response = await fetchImpl(target, {
          redirect: "manual",
          signal,
+         startedAt,
       }).catch((error: unknown) => {
          throw error instanceof UnrepresentableStatusError
             ? failed(`HTTP ${error.status}`, error.status)
