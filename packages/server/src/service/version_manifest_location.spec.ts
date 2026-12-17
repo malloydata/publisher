@@ -1447,6 +1447,44 @@ describe("the registry row's host mark", () => {
       expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
    });
 
+   it("keeps a version a host adopted in memory only, its row write failed, off this server's run store until the row says so", async () => {
+      const id = await publishLive("1.0.0");
+      localStore = { [id]: entryFor(id, "summary_local") };
+      const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+         async () => {
+            throw new Error("store write failed (injected)");
+         },
+      );
+      try {
+         await versions().setManifest(
+            PKG,
+            "1.0.0",
+            writeManifest("host.json", id, "summary_host"),
+         );
+         await versions().setManifest(PKG, "1.0.0", null);
+      } finally {
+         failing.mockRestore();
+      }
+      // Row and memory disagree: the row never took the mark.
+      const row = await versions().getVersion(PKG, "1.0.0");
+      expect(row.hostOwned).toBe(false);
+      expect(env.isVersionHostOwned(row)).toBe(true);
+      // Not loaded: a run of it is not counted as served.
+      versions().cache.evict(PKG, "1.0.0");
+      const outcome = await env.loadRunManifest({
+         packageName: PKG,
+         versionId: "1.0.0",
+         database: {},
+         extracts: {},
+         commit: async () => undefined,
+      });
+      expect(outcome).toMatchObject({ loaded: false, hostOwned: true });
+      // Its next load serves live, never the run store's table.
+      const loaded = await loadedVersion("1.0.0");
+      expect(tableOf(loaded, id)).toBeUndefined();
+      expect(env.isHostOwned(loaded)).toBe(true);
+   });
+
    it("writes a host mark a bind could not record again at the next bind", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };

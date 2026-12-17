@@ -6558,7 +6558,9 @@ export class Environment {
          // that cannot be described (a standalone restart).
          let stored =
             manifest ||
-            !ownerPolicy(rowOwner(version)).bindingSources.has("run_store")
+            !ownerPolicy(
+               this.versionOwner(packageName, version),
+            ).bindingSources.has("run_store")
                ? undefined
                : declaredPackageScope(versionPath).then((scope) =>
                     this.storeExtractEntries(packageName, {
@@ -6728,7 +6730,7 @@ export class Environment {
          });
          // Marked by its row; one whose manifest binds below is marked by
          // that bind (markHostOwned).
-         if (isHostOwner(rowOwner(version))) {
+         if (isHostOwner(this.versionOwner(packageName, version))) {
             loaded.materialization().markHostOwned();
          }
          try {
@@ -7426,6 +7428,29 @@ export class Environment {
     * serves live until the host binds it again. A version a host never bound
     * or built (standalone, or orchestrated by this server) is not.
     */
+   public isVersionHostOwned(version: {
+      packageName: string;
+      versionId: string;
+      hostOwned: boolean;
+      owner?: string | null;
+   }): boolean {
+      return isHostOwner(this.versionOwner(version.packageName, version));
+   }
+
+   /**
+    * Who controls a version, for a site that reads its row (SD-H1): the row's
+    * owner, unless this server holds a host's in memory, which wins: a host
+    * mark whose row write failed still stops this server binding its run
+    * store and building the version, until the next bind writes it.
+    */
+   private versionOwner(
+      packageName: string,
+      row: { versionId: string; hostOwned: boolean; owner?: string | null },
+   ): VersionOwner {
+      const held = this.peekSlot(packageName, row.versionId)?.owner;
+      return held !== undefined && isHostOwner(held) ? held : rowOwner(row);
+   }
+
    public isHostOwned(pkg: Package): boolean {
       // Bound to a host's manifest now: a question of the binding, asked
       // beside the owner's, as every site that used it as a proxy does.
@@ -8998,9 +9023,9 @@ export class Environment {
                if (
                   row?.manifestPath ||
                   (row &&
-                     !ownerPolicy(rowOwner(row)).bindingSources.has(
-                        "run_store",
-                     ))
+                     !ownerPolicy(
+                        this.versionOwner(packageName, row),
+                     ).bindingSources.has("run_store"))
                ) {
                   return {
                      loaded: false,
