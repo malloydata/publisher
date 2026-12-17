@@ -371,6 +371,7 @@ The model owns each but one:
 | `asked_other_kind` | The search asked for it as another kind of field | structure |
 | `never_asked` | No search asked for it | structure, describe |
 | `no_trace` | It was searched for and did not come back; the check holds no trace of why | describe, index |
+| `unsteady` | The same search got it on some repeats and not on others | curate, describe |
 | `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | curate, describe |
 <!-- end table -->
 
