@@ -25,7 +25,7 @@ import {
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { declaredNotes } from "../../governance/ir/declared_notes";
-import { refusalKey } from "./refusal_key";
+import { refusalKey } from "./refusal";
 import {
    materializeNotes,
    readNotes,

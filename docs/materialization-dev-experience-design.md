@@ -80,8 +80,8 @@ It feeds four surfaces:
 
 ## The connection stats API
 
-Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS` and
-`bigquery_build.ts` in `mat/serve/collation/`), the contract capture
+Only the build reads warehouse metadata today: the collation readers (`COLLATION_READERS`, keyed by a dialect's `stringCollation`
+scope rather than by dialect, and `bigquery_build.ts` in `mat/serve/collation/`), the contract capture
 (`mat/run/column_contract_capture.ts`) and `nativeTypeCatalogRead` (`mat/run/warehouse_sql.ts`). That
 code moves behind the connection resource, for the build, simulation and estimating alike.
 
@@ -95,7 +95,8 @@ code moves behind the connection resource, for the build, simulation and estimat
 **Envelope:** `method` (`catalog`, `counted`, `sampled`, `history`, `host`), `asOf`, and a band where
 the number is approximate (Postgres `reltuples`, not BigQuery's exact count). An operation a connection
 cannot answer returns `unsupported` with a reason, so there is no capabilities call. Collation is read
-only for DuckDB, Postgres and BigQuery (`COLLATION_READERS`), so Snowflake, MySQL, Trino and the rest
+only for a dialect whose `stringCollation` scope has a reader in `COLLATION_READERS` (DuckDB's
+`instance`, Postgres's `column`, BigQuery's `dataset`), so Snowflake, MySQL, Trino and the rest
 answer `unsupported` for it. Neither response can hold a row, unlike `run-sql`, which is recorded as
 `ungated`.
 

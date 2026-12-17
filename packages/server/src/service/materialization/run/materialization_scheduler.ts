@@ -39,8 +39,6 @@ interface ScheduleState {
    schedule: string;
    /** Epoch ms of the next due fire (`cron.nextAfter`, strictly future when armed). */
    nextFireAtMs: number;
-   /** Epoch ms of the last fire attempt, or null if never fired. */
-   lastFiredAtMs: number | null;
 }
 
 /**
@@ -57,7 +55,7 @@ const MAX_FIRES_PER_TICK = 10;
  * **Orchestration safety (two independent guards):**
  *   1. Disabled by default: only constructed when
  *      {@link getMaterializationSchedulerConfig} returns non-null
- *      (`PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER`), which an orchestrated
+ *      (`PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED`), which an orchestrated
  *      deployment never sets.
  *   2. A package with a `manifestLocation` (control-plane-driven) is skipped;
  *      the control plane already fires it.
@@ -144,10 +142,6 @@ export class MaterializationScheduler {
     * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
-      await this.sweep(nowMs);
-   }
-
-   private async sweep(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
@@ -307,7 +301,6 @@ export class MaterializationScheduler {
          armed.nextFireAtMs = this.cron
             .nextAfter(schedule, new Date(nowMs))
             .getTime();
-         armed.lastFiredAtMs = nowMs;
       } catch (err) {
          logger.warn("materialization.schedule.sweep_failed", {
             stage: "package",
@@ -467,7 +460,6 @@ export class MaterializationScheduler {
       const armed: ScheduleState = {
          schedule,
          nextFireAtMs: this.cron.nextAfter(schedule, anchor).getTime(),
-         lastFiredAtMs: existing?.lastFiredAtMs ?? null,
       };
       this.state.set(key, armed);
       return armed;
@@ -505,8 +497,9 @@ export class MaterializationScheduler {
    }
 
    /**
-    * Fire a whole-package rebuild via the `createMaterialization` auto-run path
-    * (identical to an on-demand run but for the `trigger` label). An
+    * Fire a whole-package rebuild via the `createMaterialization` auto-run path:
+    * an on-demand run with the `scheduler` trigger and `forceRefresh` set, so
+    * no table is skipped as unchanged. An
     * already-active materialization coalesces (the in-flight build covers this
     * occurrence); any other error is logged and metered but never propagated.
     * Standalone fires build tables only; the indexed-dimension pass is a hosted

@@ -349,10 +349,28 @@ jobs:
           "TEMP=$TEMP_DIR" >> $env:GITHUB_ENV
           "TMP=$TEMP_DIR"  >> $env:GITHUB_ENV
 
+      # Defender's service can still be starting when the job does: the call
+      # then fails 0x800106ba ("the service has not been started"), which
+      # failed a release gate's Windows shard 14 seconds in. So retry while it
+      # starts, and if it never answers, go on with a warning: turning
+      # monitoring off only makes the job faster, it changes no result, and
+      # the Defender report before the server tests shows what state it was in.
       - name: Disable Windows Defender (Windows)
         if: runner.os == 'Windows'
         shell: powershell
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        run: |
+          for ($attempt = 1; $attempt -le 12; $attempt++) {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ($attempt -gt 1) { "Defender real-time monitoring off on attempt $attempt." }
+              exit 0
+            } catch {
+              "Attempt ${attempt}: $($_.Exception.Message)"
+              Start-Sleep -Seconds 10
+            }
+          }
+          "::warning::Could not turn off Defender real-time monitoring; the Windows steps run slower with it on."
+          exit 0
 
       - uses: actions/checkout@v4
         with:

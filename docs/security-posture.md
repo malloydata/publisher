@@ -641,7 +641,8 @@ What it does not cover, so a multi-tenant deployment still has to:
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` and `PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN` restrict
+  which connections may use the S3 and Azure chains at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read

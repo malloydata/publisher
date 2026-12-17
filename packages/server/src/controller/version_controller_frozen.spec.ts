@@ -41,6 +41,10 @@ function row(versionId: string): Version {
       createdAt: at,
       updatedAt: at,
       revision: 1,
+      seq: 1,
+      origin: "publish",
+      parentVersion: null,
+      pinned: false,
    };
 }
 

@@ -301,9 +301,9 @@ export class ReportController {
          false,
       );
       // A package installed from a location is fetched again from it on
-      // reload, which replaces its files: a report written here would be lost.
-      // Interim, until package storage keeps API writes apart from the fetched
-      // copy (#1560).
+      // reload, which replaces its files: a report written here would be lost,
+      // since package storage does not keep API writes apart from the fetched
+      // copy.
       const installedFrom = target.getPackageMetadata().location;
       if (installedFrom) {
          throw new InstalledFromLocationError(

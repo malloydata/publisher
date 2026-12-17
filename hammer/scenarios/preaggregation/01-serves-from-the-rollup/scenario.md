@@ -81,11 +81,13 @@ neighbour's.
 
 Which grain landed where, not merely which schemas were used: the set alone passes
 whichever rollup went to which, so it would read as green if the two were swapped. The
-rollup's name carries its grain — `<pkg>__<file>__<base>_by_<grain>__p<hash>` — so the
-catalog can be asked for the pairing with only the hash masked.
+rollup's name carries its grain, so the catalog can be asked for the pairing with only
+the hash masked. A derived name is `<pkg>__<file>__<base>_by_<grain>__p<hash>`; since
+#2381 (f7b38548f7) the leaf of `name=` starts the table's name instead, so `region`'s
+rollup is `rollups.by_region__p<hash>`.
 
 ```sql
-SELECT table_schema, regexp_replace(table_name, '__p[0-9a-f]{8}$', '__p<hash>') AS table_name FROM information_schema.tables WHERE table_name LIKE '%\_by\_%' ESCAPE '\' ORDER BY table_schema
+SELECT table_schema, regexp_replace(table_name, '__p[0-9a-f]{8}$', '__p<hash>') AS table_name FROM information_schema.tables WHERE table_schema IN ('analytics', 'rollups') AND table_name ~ 'by_[a-z]+__p[0-9a-f]{8}$' ORDER BY table_schema
 ```
 
 Expect:
@@ -93,7 +95,7 @@ Expect:
 | table_schema | table_name                          |
 | ------------ | ----------------------------------- |
 | analytics    | pa__pa__orders_by_category__p<hash> |
-| rollups      | pa__pa__orders_by_region__p<hash>   |
+| rollups      | by_region__p<hash>                  |
 
 ## Query by category
 

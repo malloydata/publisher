@@ -183,7 +183,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Hold the tables a standalone run may carry to their contracts as they
     * are now, handing each that moved since the bind to the drift handler,
     * so {@link incompatibleTables} names it (see
-    * PackageMaterialization.holdCarriedToContracts).
+    * BindingLifecycle.holdCarriedToContracts).
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,
@@ -359,6 +359,8 @@ export interface MaterializationEnvironment {
    getLoadedVersionIds(packageName: string): string[];
    /** Hold a version's build open until the returned release is called. */
    registerVersionBuild(packageName: string, versionId: string): () => void;
+   /** As registerVersionBuild, for an unversioned package's build. */
+   registerUnversionedBuild?(packageName: string): () => void;
    versionBuildsSettled(packageName: string, versionId: string): Promise<void>;
 
    /**

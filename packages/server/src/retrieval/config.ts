@@ -67,6 +67,8 @@ export type RetrievalEmbeddingConfig = {
    documentPrefix: string;
    /** A JSON file whose key, base URL and headers win, read again when it changes (llm/credential_file.ts). */
    credentialFile?: string;
+   /** Deadline of one index-build embedding request, in ms. Default 30000. */
+   timeoutMs?: number;
 };
 
 /**
@@ -357,6 +359,7 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "location",
       "queryPrefix",
       "documentPrefix",
+      "timeoutMs",
       "credentialFile",
       // Read by the settings registry (retrieval.embedding.*), not here.
       "apiKey",
@@ -423,6 +426,11 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
       "retrieval.embedding.dimensions",
       "set it to e.g. 512",
    );
+   const timeoutMs = positiveInt(
+      obj.timeoutMs,
+      "retrieval.embedding.timeoutMs",
+      "set it to milliseconds, e.g. 120000",
+   );
    const credentialFile = filePath(
       obj.credentialFile,
       "retrieval.embedding.credentialFile",
@@ -447,6 +455,7 @@ function parseEmbedding(raw: unknown): RetrievalEmbeddingConfig | undefined {
             "retrieval.embedding.documentPrefix",
             `"documentPrefix": "search_document: "`,
          ) ?? "",
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
    };
 }
 

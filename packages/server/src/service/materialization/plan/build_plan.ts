@@ -26,7 +26,7 @@ import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
-import { refusalKey } from "./refusal_key";
+import { refusalKey } from "./refusal";
 import { isFailedRead, type RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
@@ -51,7 +51,11 @@ import { Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { readsTable } from "../domain/table_name";
+import {
+   queryNameOfBuildName,
+   readsTable,
+   resultOfBuildName,
+} from "../domain/table_name";
 import { neverLiveOf } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
@@ -64,14 +68,6 @@ import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
-   PERSIST_NOT_BUILT_CODE,
-   PERSIST_VIEW_INVALID_CODE,
-   MATERIALIZE_VIEW_INVALID_CODE,
-   PERSIST_QUERY_INVALID_CODE,
-   MATERIALIZE_QUERY_INVALID_CODE,
-   MATERIALIZE_QUERY_NOT_BUILT_CODE,
-   MATERIALIZE_VIEW_NOT_BUILT_CODE,
-   ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
    routeDeletesKey,
    routeGroup,
@@ -117,9 +113,10 @@ import {
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
    type TablePlan,
+   viewSubject,
 } from "../domain/table_plans";
 import {
-   materializeRefusalFinding,
+   materializeRefusal,
    inlineColumnLiveFinding,
    pairFullRefreshFinding,
    extensionRefusal,
@@ -143,26 +140,21 @@ import {
    underDotDirectory,
    type CrossFileCompanions,
 } from "./materialize_compile";
+import { queryRefusal, READS_A_GIVEN, viewRefusal } from "./persisted_view";
 import {
-   PERSIST_VIEW_NOT_BUILT,
-   persistedQueryReadsGivenRefusal,
-   persistedQueryRefusalFinding,
-   persistedQueryRefusalSourceID,
-   persistedResultNotBuiltCode,
-   type PersistedQueryRefusal,
-   type PersistedViewRefusal,
-   persistedViewReadsGivenRefusal,
-   persistedViewRefusalFinding,
-   persistedViewRefusalSourceID,
-} from "./persisted_view";
-import {
-   PERSIST_QUERY_NOT_BUILT,
    declaredPersistQueries,
    persistQueryInvalidFindings,
    persistQueryKeyFindings,
-   persistQueryNotBuiltFinding,
    type DeclaredPersistQuery,
 } from "./persisted_query";
+import {
+   originOfNotBuiltCode,
+   refusalCodesOf,
+   refusalFinding,
+   type PlanRefusal,
+   type QueryRefusal,
+   type ViewRefusal,
+} from "./refusal";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
 import {
@@ -191,7 +183,6 @@ import {
 import {
    rollupGateEnforcedAtRead,
    rollupReadsGivenRefusal,
-   rollupRefusalFinding,
 } from "./rollup_plan";
 import {
    resolveConnectionTypes,
@@ -662,28 +653,61 @@ function addCompanionOutcome(
 }
 
 /**
- * `all` less every target whose build reads a given, each of whose sources
- * is handed to `refuse`: a table would hold one given value's rows, served
- * to every caller.
+ * A companion leg as the plan reads its builds back: its plans by their
+ * generated build source's name, unique within the companion (a persisted
+ * query's by its build source's sourceID), and, where one table would hold
+ * one given value's rows, the refusal of a build that reads a given
+ * (`#(materialize)` judges those while planning).
  */
-function withoutGivenReadingTargets<
-   T extends {
-      connections: {
-         targets: { readsGivens?: boolean; sources: PersistSource[] }[];
-      }[];
-   },
->(all: T, refuse: (source: PersistSource) => void): T {
-   for (const target of all.connections.flatMap((c) => c.targets)) {
-      if (!target.readsGivens) continue;
-      for (const source of target.sources) refuse(source);
-   }
-   return {
-      ...all,
-      connections: all.connections.map((c) => ({
-         ...c,
-         targets: c.targets.filter((t) => !t.readsGivens),
-      })),
+interface CompanionLeg<P> {
+   planByName: ReadonlyMap<string, P>;
+   planByID?: ReadonlyMap<string, P>;
+   readsGiven?(plan: P, source: PersistSource): PlanRefusal;
+}
+
+/**
+ * A compiled companion's build targets less each that reads a given (refused
+ * under `modelPath`), and the leg's planned sources with their plans.
+ */
+async function companionBuilds<P>(
+   parts: BuildPlanParts,
+   generated: { runtime: Runtime; model: MalloyModel },
+   leg: CompanionLeg<P>,
+   modelPath: string,
+) {
+   const { planByName, planByID, readsGiven } = leg;
+   const planOf = (source: PersistSource): P | undefined => {
+      if (planByID?.has(source.sourceID)) return planByID.get(source.sourceID);
+      const plan = planByName.get(source.name);
+      return plan;
    };
+   let targets = await buildTargetsOf(generated.runtime, generated.model);
+   if (readsGiven) {
+      // A table would hold one given value's rows, served to every caller.
+      for (const target of targets.connections.flatMap((c) => c.targets)) {
+         if (!target.readsGivens) continue;
+         for (const source of target.sources) {
+            const plan = planOf(source);
+            if (plan === undefined) continue;
+            addAnnotationFinding(
+               parts,
+               refusalFinding(readsGiven(plan, source), modelPath),
+            );
+         }
+      }
+      targets = {
+         ...targets,
+         connections: targets.connections.map((c) => ({
+            ...c,
+            targets: c.targets.filter((t) => !t.readsGivens),
+         })),
+      };
+   }
+   const kept = plannedSources(targets).flatMap((source) => {
+      const plan = planOf(source);
+      return plan === undefined ? [] : [{ source, plan }];
+   });
+   return { targets, kept };
 }
 
 /** The gate classification's deps over `model`'s givens, for `modelPath`. */
@@ -749,11 +773,10 @@ async function collectGeneratedMaterialize(
                !(
                   "malformed" in r.outcome &&
                   r.outcome.malformed === QUERY_METADATA_INVALID_CODE &&
-                  r.sourceID !== undefined &&
                   typedMetadata.has(r.sourceID)
                ),
          )
-         .map((r) => materializeRefusalFinding(r, args.modelPath)),
+         .map((r) => refusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -787,9 +810,14 @@ async function collectGeneratedMaterialize(
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
    }
-   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
+   );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      { planByName },
+      args.modelPath,
    );
    // Each generated source is presented as the author's source it builds: its
    // name and sourceID are the author's everywhere past this point, and
@@ -805,10 +833,8 @@ async function collectGeneratedMaterialize(
    for (const [from, to] of generated.renames) {
       if (!ownIDs.has(to)) rename.set(from, to);
    }
-   for (const source of plannedSources(targets)) {
+   for (const { source, plan } of kept) {
       if (rename.has(source.sourceID)) continue;
-      const plan = planByName.get(source.name);
-      if (!plan) continue;
       generatedPlans.set(source, plan);
       rename.set(source.sourceID, plan.sourceID);
    }
@@ -944,7 +970,7 @@ async function collectGeneratedRollups(
       await tryCompileRollupCompanion(args);
    addCompanionOutcome(
       parts,
-      refused.map((r) => rollupRefusalFinding(r, args.modelPath)),
+      refused.map((r) => refusalFinding(r, args.modelPath)),
       omitted,
       { failure, modelPath: args.modelPath },
    );
@@ -952,25 +978,15 @@ async function collectGeneratedRollups(
    const planByName = new Map(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
-   const targets = withoutGivenReadingTargets(
-      await buildTargetsOf(generated.runtime, generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         if (!plan) return;
-         addAnnotationFinding(
-            parts,
-            rollupRefusalFinding(
-               rollupReadsGivenRefusal(plan, source),
-               args.modelPath,
-            ),
-         );
+   const { targets, kept } = await companionBuilds(
+      parts,
+      generated,
+      {
+         planByName,
+         readsGiven: (plan, source) => rollupReadsGivenRefusal(plan, source),
       },
+      args.modelPath,
    );
-   const kept: { source: PersistSource; plan: RollupPlan }[] = [];
-   for (const source of plannedSources(targets)) {
-      const plan = planByName.get(source.name);
-      if (plan) kept.push({ source, plan });
-   }
    parts.builds.push(...sourceBuildsOf(targets));
    if (kept.length === 0) return;
    const deps = gateDepsFor(generated.model, `${args.modelPath}#preaggregate`);
@@ -1134,8 +1150,8 @@ function rollupOverDefinition(
  */
 function recordPersistedResultNames(
    parts: BuildPlanParts,
-   refused: readonly PersistedViewRefusal[],
-   refusedQueries: readonly PersistedQueryRefusal[],
+   refused: readonly ViewRefusal[],
+   refusedQueries: readonly QueryRefusal[],
    generated:
       | {
            plans: readonly PersistedViewPlan[];
@@ -1163,7 +1179,7 @@ function recordPersistedResultNames(
    };
    for (const r of refused) {
       if (!("refused" in r.outcome)) continue;
-      name(persistedViewRefusalSourceID(r), {
+      name(r.outcome.refused.sourceID, {
          sourceName: r.sourceName,
          viewName: r.viewName,
          ...(r.spelling ? { spelling: r.spelling } : {}),
@@ -1184,7 +1200,7 @@ function recordPersistedResultNames(
    // included, so its warning carries the code of the spelling it was
    // declared with.
    for (const r of refusedQueries) {
-      parts.persistedQueries[persistedQueryRefusalSourceID(r)] = {
+      parts.persistedQueries[r.outcome.refused.sourceID] = {
          queryName: r.queryName,
          ...(r.spelling ? { spelling: r.spelling } : {}),
       };
@@ -1234,7 +1250,7 @@ async function collectGeneratedPersistedViews(
    // A typed `query_metadata` value on a view's note is the near-miss
    // scan's line (typedQueryMetadataFindings), never a second one here.
    const typedAt = locationsOf(typedQueryMetadataFindings(authorDef));
-   const viewNotes = (r: PersistedViewRefusal) => {
+   const viewNotes = (r: ViewRefusal) => {
       const def = Object.values(authorDef.contents ?? {}).find(
          (d) => (d as { sourceID?: unknown }).sourceID === r.sourceID,
       ) as { fields?: { name?: unknown; as?: unknown }[] } | undefined;
@@ -1253,45 +1269,31 @@ async function collectGeneratedPersistedViews(
                      notesHold(viewNotes(r), typedAt)
                   ),
             )
-            .map((r) => persistedViewRefusalFinding(r, args.modelPath)),
-         ...refusedQueries.map((r) =>
-            persistedQueryRefusalFinding(r, args.modelPath),
-         ),
+            .map((r) => refusalFinding(r, args.modelPath)),
+         ...refusedQueries.map((r) => refusalFinding(r, args.modelPath)),
       ],
       omitted,
       { failure, modelPath: args.modelPath },
    );
    recordPersistedResultNames(parts, refused, refusedQueries, generated);
    if (!generated) return;
-   const planByName = new Map(
-      generated.plans.map((p) => [p.buildSourceName, p]),
-   );
-   const queryByID = new Map(
-      generated.queries.map((p) => [p.buildSourceID, p]),
-   );
-   const targets = withoutGivenReadingTargets(
-      await buildTargetsOf(generated.runtime, generated.model),
-      (source) => {
-         const plan = planByName.get(source.name);
-         const query = queryByID.get(source.sourceID);
-         if (plan) {
-            addAnnotationFinding(
-               parts,
-               persistedViewRefusalFinding(
-                  persistedViewReadsGivenRefusal(plan),
-                  args.modelPath,
-               ),
-            );
-         } else if (query) {
-            addAnnotationFinding(
-               parts,
-               persistedQueryRefusalFinding(
-                  persistedQueryReadsGivenRefusal(query),
-                  args.modelPath,
-               ),
-            );
-         }
+   type Planned = { plan?: PersistedViewPlan; query?: PersistedQueryPlan };
+   const { targets, kept: planned } = await companionBuilds<Planned>(
+      parts,
+      generated,
+      {
+         planByName: new Map(
+            generated.plans.map((plan) => [plan.buildSourceName, { plan }]),
+         ),
+         planByID: new Map(
+            generated.queries.map((query) => [query.buildSourceID, { query }]),
+         ),
+         readsGiven: ({ query, plan }) =>
+            plan
+               ? viewRefusal(plan, READS_A_GIVEN, { refused: "reads_given" })
+               : queryRefusal(query!, READS_A_GIVEN, "reads_given"),
       },
+      args.modelPath,
    );
    const ctx = {
       authorDef,
@@ -1300,10 +1302,10 @@ async function collectGeneratedPersistedViews(
       modelPath: args.modelPath,
    };
    let kept = 0;
-   for (const source of plannedSources(targets)) {
-      const query = queryByID.get(source.sourceID);
-      const plan = planByName.get(source.name);
-      if (!query && !plan) continue;
+   for (const {
+      source,
+      plan: { query, plan },
+   } of planned) {
       // Offered a build over its upstreams' tables: decided here, once,
       // and recorded. A compile that is not the planned table refuses it:
       // a downstream is never built by recomputing its upstreams from raw.
@@ -1332,27 +1334,14 @@ async function collectGeneratedPersistedViews(
                "from raw";
             addAnnotationFinding(
                parts,
-               query
-                  ? persistedQueryRefusalFinding(
-                       {
-                          queryName: query.queryName,
-                          reason,
-                          refusal: "generated_build_failed",
-                          declaringURL: query.declaringURL,
-                          ...(query.spelling
-                             ? { spelling: query.spelling }
-                             : {}),
-                       },
-                       args.modelPath,
-                    )
-                  : persistedViewRefusalFinding(
-                       {
-                          ...plan!,
-                          reason,
-                          outcome: { refused: "generated_build_failed" },
-                       },
-                       args.modelPath,
-                    ),
+               refusalFinding(
+                  query
+                     ? queryRefusal(query, reason, "generated_build_failed")
+                     : viewRefusal(plan!, reason, {
+                          refused: "generated_build_failed",
+                       }),
+                  args.modelPath,
+               ),
             );
             continue;
          }
@@ -1650,19 +1639,13 @@ function invalidIncrementalFindings(
    const declarations = collectIncrementalDeclarations(tables);
    return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
       const table = tables[sourceID];
-      const query = isPersistedQuerySourceID(sourceID);
-      const code =
+      const { invalid: code } =
          table.kind === "view"
-            ? table.spelling === "materialize"
-               ? query
-                  ? MATERIALIZE_QUERY_INVALID_CODE
-                  : MATERIALIZE_VIEW_INVALID_CODE
-               : query
-                 ? PERSIST_QUERY_INVALID_CODE
-                 : PERSIST_VIEW_INVALID_CODE
-            : table.materialize
-              ? MATERIALIZE_INVALID_CODE
-              : PERSIST_INVALID_CODE;
+            ? refusalCodesOf(
+                 isPersistedQuerySourceID(sourceID) ? "query" : "view",
+                 table.spelling,
+              )
+            : refusalCodesOf(table.materialize ? "materialize" : "persist");
       return incrementalPolicyRejections([
          {
             sourceName: table.source.name,
@@ -2163,13 +2146,10 @@ async function dotDirectoryFindings(
       );
       const malformed = new Set<string>();
       for (const r of declared.refused) {
-         if (r.sourceID === undefined || !reached.has(r.sourceID)) continue;
+         if (!reached.has(r.sourceID)) continue;
          if (!("malformed" in r.outcome)) continue;
          malformed.add(r.sourceID);
-         addAnnotationFinding(
-            parts,
-            materializeRefusalFinding(r, file.modelPath),
-         );
+         addAnnotationFinding(parts, refusalFinding(r, file.modelPath));
       }
       for (const id of file.ids) {
          const at = parseSourceID(id);
@@ -2183,13 +2163,12 @@ async function dotDirectoryFindings(
          if (incoherent !== undefined) {
             addAnnotationFinding(
                parts,
-               materializeRefusalFinding(
-                  {
-                     sourceName: at.name,
-                     sourceID: id,
-                     outcome: { malformed: MATERIALIZE_INVALID_CODE },
-                     reason: incoherent,
-                  },
+               refusalFinding(
+                  materializeRefusal(
+                     { sourceName: at.name, sourceID: id },
+                     incoherent,
+                     { malformed: MATERIALIZE_INVALID_CODE },
+                  ),
                   file.modelPath,
                ),
             );
@@ -2691,7 +2670,7 @@ function authorNameOfPlanned(
    sourceID: string,
 ): string | undefined {
    const view = compiled.persistedViews?.[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return compiled.persistedQueries?.[sourceID]?.queryName;
 }
 
@@ -3827,9 +3806,10 @@ function extractReaderStored(
       // its rollup's base's, its persisted view's source's, or its
       // persisted query's.
       // A persisted query's build source is `<query>__query`.
-      const query = isPersistedResultSourceID(source.sourceID)
-         ? /^(.+)__query$/.exec(source.name)?.[1]
+      const result = isPersistedResultSourceID(source.sourceID)
+         ? resultOfBuildName(source.name)
          : undefined;
+      const query = result?.leg === "query" ? result.queryName : undefined;
       const entry =
          [
             source.name,
@@ -3884,11 +3864,8 @@ function extractReaderStored(
 
 /**
  * A stored table's own refusal warning code and the route it was declared
- * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
- * `rollup`, for a persisted view or query the code of the spelling it was
- * declared with (`materialize-view-not-built` or
- * `materialize-query-not-built` on `materialize`, `persist-view-not-built`
- * or `persist-query-not-built` on `@`), else `persist-not-built` on `@`.
+ * on, read off the one code table ({@link refusalCodesOf}): a persisted
+ * view's or query's in the spelling it was declared with.
  */
 export function notBuiltOfMechanism(
    table: Pick<TablePlan, "kind" | "materialize" | "source"> & {
@@ -3896,23 +3873,19 @@ export function notBuiltOfMechanism(
    },
    persistedQuery: boolean,
 ): { route: string; code: string } {
-   if (table.materialize) {
-      return { route: "materialize", code: MATERIALIZE_NOT_BUILT_CODE };
-   }
-   if (table.kind === "rollup") {
-      return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
-   }
-   const view = !persistedQuery && isPersistedViewSource(table.source);
-   if (!persistedQuery && !view) {
-      return { route: "@", code: PERSIST_NOT_BUILT_CODE };
-   }
-   return {
-      route: table.spelling ?? "@",
-      code: persistedResultNotBuiltCode(
-         persistedQuery ? "query" : "view",
-         table.spelling,
-      ),
-   };
+   const { route, notBuilt } = refusalCodesOf(
+      table.materialize
+         ? "materialize"
+         : table.kind === "rollup"
+           ? "rollup"
+           : persistedQuery
+             ? "query"
+             : isPersistedViewSource(table.source)
+               ? "view"
+               : "persist",
+      table.spelling,
+   );
+   return { route, code: notBuilt };
 }
 
 /** What answers a source over an extract's reader, in place of "live". */
@@ -4128,69 +4101,72 @@ function notBuiltFinding(
    const table = compiled.tables[sourceID];
    const source = table.source;
    const model = table.modelPath ?? "";
-   const tier = "database";
-   const refused = refusalKey(sourceID, source.name, reason, tier);
+   const refused = refusalKey(sourceID, source.name, reason, "database");
+   const spelling = table.kind === "view" ? table.spelling : undefined;
    if (table.materialize) {
-      return materializeRefusalFinding(
+      return refusalFinding(
+         materializeRefusal(
+            { sourceName: table.materialize.sourceName, sourceID },
+            why,
+            { refused: reason },
+         ),
+         model,
+         answered,
+      );
+   }
+   if (isPersistedQuerySourceID(sourceID)) {
+      const query = compiled.persistedQueries?.[sourceID];
+      return refusalFinding(
          {
-            sourceName: table.materialize.sourceName,
-            sourceID,
+            kind: "query",
+            queryName: query?.queryName ?? queryNameOfBuildName(source.name),
             reason: why,
-            outcome: { refused: { reason, tier } },
+            outcome: { refused },
+            ...((query?.spelling ?? spelling)
+               ? { spelling: query?.spelling ?? spelling }
+               : {}),
          },
          model,
          answered,
       );
    }
-   const spelling = table.kind === "view" ? table.spelling : undefined;
-   if (isPersistedQuerySourceID(sourceID)) {
-      const query = compiled.persistedQueries?.[sourceID];
-      return persistQueryNotBuiltFinding(
-         query?.queryName ?? source.name.replace(/__query$/, ""),
+   const view = persistedViewOf(compiled, source);
+   if (view) {
+      // Keyed by the source the plan holds.
+      return refusalFinding(
+         {
+            kind: "view",
+            ...view,
+            sourceID,
+            reason: why,
+            outcome: { refused },
+         },
          model,
-         refused,
-         why,
-         query?.spelling ?? spelling,
          answered,
       );
    }
-   const view = persistedViewOf(compiled, source);
-   if (!view && isPersistedViewSource(source)) {
+   if (isPersistedViewSource(source)) {
       // A persisted view the plan holds no names for: its own code, named
       // by its build source.
+      const codes = refusalCodesOf("view", spelling);
       return {
-         route: spelling ?? "@",
+         route: codes.route,
          outcome: "unservable",
-         code: persistedResultNotBuiltCode("view", spelling),
+         code: codes.notBuilt,
          message: `The persisted view built as "${source.name}" is not built, ${answered ?? "so it is served live"}: ${why}.`,
          subject: source.name,
          model,
          refused,
       };
    }
-   if (view) {
-      return {
-         ...persistedViewRefusalFinding(
-            { ...view, sourceID, reason: why, outcome: { refused: reason } },
-            model,
-            answered,
-         ),
-         // Keyed by the source the plan holds.
-         refused,
-      };
-   }
+   const rollup = table.kind === "rollup";
    return {
       route: "@",
       outcome: "unservable",
-      ...(table.kind === "rollup"
-         ? {
-              code: ROLLUP_NOT_BUILT_CODE,
-              message: `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`,
-           }
-         : {
-              code: PERSIST_NOT_BUILT_CODE,
-              message: `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
-           }),
+      code: refusalCodesOf(rollup ? "rollup" : "persist").notBuilt,
+      message: rollup
+         ? `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`
+         : `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
       subject: source.name,
       model,
       refused,
@@ -4222,17 +4198,6 @@ function persistedViewOf(
    return compiled.persistedViews?.[source.sourceID];
 }
 
-/** The mechanism a refusal's `*-not-built` warning code names. */
-const ORIGIN_OF_NOT_BUILT_CODE: Readonly<Record<string, TableOrigin>> = {
-   [PERSIST_NOT_BUILT_CODE]: "persist",
-   [MATERIALIZE_NOT_BUILT_CODE]: "materialize",
-   [PERSIST_VIEW_NOT_BUILT]: "view",
-   [PERSIST_QUERY_NOT_BUILT]: "query",
-   [MATERIALIZE_VIEW_NOT_BUILT_CODE]: "view",
-   [MATERIALIZE_QUERY_NOT_BUILT_CODE]: "query",
-   [ROLLUP_NOT_BUILT_CODE]: "rollup",
-};
-
 /**
  * The plan with each refusal record's `origin`, the mechanism that declared
  * it, read off the plan and never off a name: a persisted view's or query's
@@ -4254,9 +4219,7 @@ function withRefusalOrigins(
       if (table) return originOfTable(table.kind, sourceID);
       const declared = notices[sourceID]?.origin;
       if (declared) return declared;
-      return (
-         ORIGIN_OF_NOT_BUILT_CODE[notices[sourceID]?.code ?? ""] ?? "persist"
-      );
+      return originOfNotBuiltCode(notices[sourceID]?.code ?? "") ?? "persist";
    };
    return {
       ...plan,

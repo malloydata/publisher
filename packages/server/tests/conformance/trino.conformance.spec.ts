@@ -28,9 +28,12 @@ import {
 import { CAPABILITIES } from "../../src/service/materialization/domain/dialect";
 import {
    ownedTableProbeSql,
-   relationProbeSql,
    tableCommentSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+import { sqlOf } from "../../src/service/dialects/sql";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const url = process.env.PUBLISHER_TEST_TRINO_URL;
 setDefaultTimeout(120_000);

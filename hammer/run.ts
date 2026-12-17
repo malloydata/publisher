@@ -43,7 +43,7 @@ import {
 import { PortAllocator, PortInUseError } from "./lib/ports";
 import { Rest } from "./lib/rest";
 import { log, setQuiet } from "./lib/util";
-import { buildReport } from "./lib/report";
+import { buildReport, failsRun, statusOf } from "./lib/report";
 import {
    Assert,
    ATTENTION_TAG,
@@ -981,18 +981,17 @@ function summarize(
       }
       const bad = r.assert.checks.filter((c) => !c.ok).length;
       const total = r.assert.checks.length;
-      const knownRed = r.scenario.tags.includes(KNOWN_RED_TAG);
-      // A known-red is expected to fail, so failing is not a run failure. Passing
-      // IS: the rule now holds and the tag has become a lie — which is exactly how
-      // a fix lands without anyone remembering to retire the scenario's tag.
-      const mark =
-         bad === 0
-            ? knownRed
-               ? "\x1b[31mFIXED\x1b[0m"
-               : "\x1b[32mPASS\x1b[0m"
-            : knownRed
-              ? "\x1b[33mKRED\x1b[0m"
-              : "\x1b[31mFAIL\x1b[0m";
+      // One verdict, shared with the report (lib/report.ts statusOf): a
+      // known-red's marked checks may fail; any other failure, a throw, or a
+      // known-red whose marked checks all pass (FIXED) fails the run.
+      const status = statusOf(r, KNOWN_RED_TAG);
+      const mark = {
+         pass: "\x1b[32mPASS\x1b[0m",
+         fail: "\x1b[31mFAIL\x1b[0m",
+         "known-red": "\x1b[33mKRED\x1b[0m",
+         fixed: "\x1b[31mFIXED\x1b[0m",
+         skip: "\x1b[33mSKIP\x1b[0m",
+      }[status];
       const tags = r.scenario.tags.join(",");
       const timing =
          r.ms === undefined
@@ -1001,7 +1000,7 @@ function summarize(
       console.log(
          `  ${mark}  ${r.scenario.id.padEnd(28)} ${String(total - bad).padStart(2)}/${total}${timing}  ${r.scenario.title}${tags ? `  \x1b[2m[${tags}]\x1b[0m` : ""}`,
       );
-      if (knownRed ? bad === 0 : bad > 0) anyFail = true;
+      if (failsRun(status)) anyFail = true;
    }
    console.log("─────────────────────────────────────────");
 

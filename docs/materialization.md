@@ -737,8 +737,8 @@ unread. A rebind of the manifest already bound, holding the same entries, with n
 changed since (no other bind, reload or re-derived plan, no table unread or found incompatible, and no source kept serving over
 an upstream a refresh could not read),
 reads nothing and commits nothing. A table whose column has changed since
-the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
-nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
+the build (an `ALTER TABLE` outside Publisher: a column retyped other than by a lossless widening,
+recollated, or gone) no longer matches its column contract, so it is left out whole as
 `incompatible` and every query on it answers live until it is rebuilt; it is never cast or narrowed
 into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)). The package warns
 `materialization-table-incompatible` and the serve verdict names the columns. One exception is a fact of
@@ -827,11 +827,14 @@ mechanism. A column the table holds as a naive timestamp declared `date`, or as 
 truncation and a `boolean` flag, recorded in its contract. A table
 whose columns cannot be read at the bind (missing, unreadable, or slower than the bound) is answered
 live, with a `database-table-unreadable` package warning that names the table, a fixed reason (an
-`UnreadReason`; the
-driver's own text, secrets redacted, is in the log alone) and whether a retry is pending, and read
+`UnreadReason`), the
+first line of the read's own error, secrets redacted (the log carries it whole, with whether this
+server's session broker turned the read away) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
-warning clears. A change made after a bind is read at the next bind that reads (a changed
+warning clears. A read that failed for a reason of its own (the catalog query or the connection
+failed, not on a transient database error, a timeout or this server's session broker) is read again
+once, then left to the next poll or bind, since reading it again only repeats the failure. A change made after a bind is read at the next bind that reads (a changed
 manifest, a reload, a restart), or found when a query's read of the table fails.
 
 **A column the served copy cannot carry sends a `#(materialize)` source live as a whole.** A
@@ -1852,7 +1855,7 @@ The `schedule` commands share the server's publish-gate validation: an invalid c
 
 1. Read the run's manifest (`get materialization <id>`) for each entry's `physicalTableName` and `connectionName`.
 2. Check every remaining run, of every version. The runs list (`GET …/materializations`, and `malloy-pub list materialization`) answers for the latest version only, so list the package's versions (`GET …/packages/{pkg}/versions`) and the runs of each with `?versionId=<version>`. If any remaining `MANIFEST_FILE_READY` run names a table with that name (its last segment), in any place, leave the table: it may be the one served. Two places can reach one table (two storage destination names for one DuckLake, a connection that reaches a destination), so a run that names it elsewhere does not prove it is another table.
-3. Drop it. A table in the source's own warehouse goes through `DELETE /api/v0/environments/{env}/packages/{pkg}/connections/{connectionName}/materializedTables/{physicalTableName}` (URL-encode the name), which makes the check in step 2 itself (below). A table an earlier release built in a storage destination, whose entry names `storageDestinationName`, goes through `DELETE /api/v0/environments/{env}/packages/{pkg}/storageDestinations/{destinationName}/materializedTables/{physicalTableName}` (`drop-storage-materialized-table`), which also makes the check in step 2 itself and needs the run record, so drop the table before deleting the run. That run still names the table, so pass `?materializationId=<the run>` (as for the drop route below), or the drop answers 409 `TABLE_IN_USE`. The admin API's table `DELETE` refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`, from 0.26.0) while an environment on that server holds the destination; one no run record names any more is dropped with it on an admin-only listener (`servingApiEnabled: false`).
+3. Drop it. A table in the source's own warehouse goes through `DELETE /api/v0/environments/{env}/packages/{pkg}/connections/{connectionName}/materializedTables/{physicalTableName}` (URL-encode the name), which makes the check in step 2 itself (below). A table an earlier release built in a storage destination, whose entry names `storageDestinationName`, goes through `DELETE /api/v0/environments/{env}/packages/{pkg}/storageDestinations/{destinationName}/materializedTables/{physicalTableName}` (`drop-storage-materialized-table`), which also makes the check in step 2 itself and needs the run record, so drop the table before deleting the run. That run still names the table, so pass `?materializationId=<the run>` (as for the drop route below), or the drop may answer 409 `TABLE_IN_USE`: it does, unless the run's version is archived or deleted and no registered version serves its runs, since a destination drop does not count such a run as holding the table. The admin API's table `DELETE` refuses a table in a destination's build schema (`409 SCHEMA_IS_DESTINATION`, from 0.26.0) while an environment on that server holds the destination; one no run record names any more is dropped with it on an admin-only listener (`servingApiEnabled: false`).
 
 <a id="the-drop-route"></a>
 
@@ -2181,15 +2184,29 @@ the rows the check finds, never a row it finds, so each check keeps its own rule
 verdicts are recorded on the predicted contract, so the bind reads them (the primary key and its
 column) as it reads a build's.
 
-**A table a run would refuse is not predicted.** A build over a pair table (a persisted view, named
-query or `#@ persist` source, an extension table) relies on the pair table's leaf key check; when the predicted check fails or records no
-result, the table is left out (`pair_leaf`). A table whose build would not render is left out
-(`render`). And, in build order, every table whose stored upstream was left out is left out too
-(`upstream_not_built`), as a run refuses a build whose upstream it did not build, so a chain
-loses every table past the first refusal. An upstream counts only when the table's build reads its
-table: a join declared on a `#@ persist` source for its readers, which its build never reads, refuses
-nothing. A table left out is answered live, and the server logs it at `info` with its step and its
-source, and the upstream it was left out for when there is one (a `render` note has none).
+**A table a run would refuse is not predicted.** Simulation walks the tables in the run's build
+order and makes the run's own decisions, with the run's functions, for each:
+
+- a build over a pair table (a persisted view, named query or `#@ persist` source, an extension
+  table) relies on the pair table's leaf key check; when the predicted check fails or records no
+  result, the table is left out (`pair_leaf`);
+- a `#(materialize)` table's inlined `join_one` must match at most one row, its key types must
+  compare exactly and its string keys under one collation; the run's own check is made, with each
+  check's rows counted rather than read, and a table it fails is left out (`inline_join`). It checks
+  the joined source as compiled, even where a run whose build reads the joined source's stored table
+  checks that table. A failed key-type read or collation read refuses the table, as it fails a run.
+  A row count that fails or runs out of time leaves the table predicted, its verdict not knowable
+  locally; that includes a count that fails on an error the run would fail on too, such as one in
+  the check's SQL;
+- the build SQL is rendered strictly over the tables predicted before it, as a run renders over the
+  tables it built, so a table whose build reads an upstream that was left out is left out too
+  (`upstream_not_built`), and a chain loses every table past the first refusal. An upstream counts
+  only when the table's build reads its table: a join declared on a `#@ persist` source for its
+  readers, which its build never reads, refuses nothing;
+- a table whose build would not render for any other reason is left out (`render`).
+
+A table left out is answered live, and the server logs it at `info` with its step and its source,
+and the upstream it was left out for when there is one (`pair_leaf` and `upstream_not_built`).
 
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a

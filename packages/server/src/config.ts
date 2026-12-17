@@ -1193,6 +1193,14 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
+ * The Azure counterpart of {@link getS3CredentialChainPolicy}, from
+ * `allow.azureCredentialChain`: where a DuckLake catalog's Azure storage may
+ * sign as the host's own identity (an AKS pod's workload identity).
+ */
+export const getAzureCredentialChainPolicy = (): S3CredentialChainPolicy =>
+   settings.get("allow.azureCredentialChain");
+
+/**
  * Which origins may read a cross-origin response from the MCP endpoint, from
  * `MCP_CORS_ORIGINS` (comma-separated; `*` allows any).
  *

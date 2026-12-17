@@ -7,6 +7,7 @@
  * models): one wording per code, read by `Package` through the facade.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
@@ -44,11 +45,12 @@ import {
    type IncrementalCheck,
    type IncrementalCheckFinding,
 } from "./domain/incremental";
-import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { UnprovenGeneration } from "./domain/incremental";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    type MaterializePlan,
+   viewSubject,
 } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -68,10 +70,7 @@ import {
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
-import {
-   VERDICT_WARNING_CODES,
-   type ServeVerdict,
-} from "./serve/serve_verdict";
+import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
@@ -706,9 +705,9 @@ function authoredSubject(
    >,
 ): string {
    const view = persistedViews[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return isPersistedQuerySourceID(sourceID)
-      ? name.replace(/__query$/, "")
+      ? queryNameOfBuildName(name)
       : name;
 }
 
@@ -750,7 +749,7 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? queryNameOfBuildName(table.name)
             : undefined;
       const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view
@@ -905,7 +904,9 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason ? VERDICT_WARNING_CODES[v.reason] : undefined;
+      const code = v.reason
+         ? verdictReasonFacts(v.reason)?.warningCode
+         : undefined;
       if (!code) return [];
       return [
          {
@@ -1113,6 +1114,16 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 /** The code of the warning for a bound database table the bind could not read. */
 const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
+/** The longest read error a `database-table-unreadable` warning quotes. */
+const UNREAD_DETAIL_MAX = 300;
+
+/** `detail`'s first line, bounded, as a warning quotes it after its reason. */
+function unreadDetailText(detail: string | undefined): string {
+   const line = detail?.split("\n")[0]?.trim();
+   if (!line) return "";
+   return `: ${line.length > UNREAD_DETAIL_MAX ? `${line.slice(0, UNREAD_DETAIL_MAX - 3)}...` : line}`;
+}
+
 /** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
@@ -1127,23 +1138,30 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 /**
  * One warning per bound table whose columns the bind could not read
  * (`database-table-unreadable`): its sources answer live until a read succeeds.
- * The reason is a fixed class, never the driver's text (the log has that).
- * Named by the table, and by the source a query names (a rollup's base), in
- * the model that declares it; `sourceEntityId` and `sourceName` name the
- * unread table's own source (a rollup's, not its base).
+ * The reason is a fixed class; the message also quotes the read's own
+ * error (`detail`), its connection's secrets already redacted, first line
+ * only and bounded. Named by the table, and by the source a query names (a
+ * rollup's base), in the model that declares it; `sourceEntityId` and
+ * `sourceName` name the unread table's own source (a rollup's, not its
+ * base).
  */
 export function databaseTableUnreadWarnings(
    unread: readonly {
       sourceEntityId: string;
       reason: UnreadReason;
       tableName?: string;
+      /** The read's own error, its connection's secrets redacted. */
+      detail?: string;
    }[],
    plan: BuildPlan | null,
-   retryPending: boolean,
+   /** Whether a retry is pending: for every table, or for the table a source entity names. */
+   retryPending: boolean | ((sourceEntityId: string) => boolean),
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
+   const pending = (id: string) =>
+      typeof retryPending === "boolean" ? retryPending : retryPending(id);
    const sources = Object.values(plan?.sources ?? {});
-   for (const { sourceEntityId, reason, tableName } of unread) {
+   for (const { sourceEntityId, reason, tableName, detail } of unread) {
       const source = sources.find((s) => s.sourceEntityId === sourceEntityId);
       const name = source?.preaggregate?.baseSourceName ?? source?.name;
       const table = source?.preaggregate
@@ -1163,8 +1181,8 @@ export function databaseTableUnreadWarnings(
          ...(source ? { sourceName: source.name } : {}),
          severity: "warn",
          message:
-            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}), so its queries are answered live. ` +
-            (retryPending
+            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
+            (pending(sourceEntityId)
                ? "A retry is pending."
                : "It is read again at the next bind or manifest poll."),
       });

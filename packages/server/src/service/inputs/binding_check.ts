@@ -38,13 +38,18 @@ import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { currentRelease, releaseText } from "./release";
 import { redactSecrets } from "../../redaction";
-import { byColumnName, contractColumnOf, nativeTypeOf } from "./contract";
+import {
+   columnNamed,
+   diffColumns,
+   namesOf,
+} from "../materialization/domain/column_diff";
+import { contractColumnOf, nativeTypeOf } from "./contract";
 import { isPostgresSchemaUnread, isTableAbsent } from "../../relation_errors";
 import { assertTestSeam } from "../../test_seam";
 
 /**
  * Whether a failed binding check refuses what it breaks (`enforce`) or is
- * only reported (`observe`, 0.25's behaviour): the `refuseOnDrift` setting,
+ * only reported (`observe`, report only): the `refuseOnDrift` setting,
  * on by default (docs/inputs.md, §8).
  */
 export function inputCheckModeSetting(): "observe" | "enforce" {
@@ -293,11 +298,6 @@ function wording(
             message: "Every source of the version is refused.",
             why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
          };
-      case "load-connection-unavailable":
-         return {
-            message: `The input of source ${source} could not be read: its connection is unavailable.`,
-            why: "The connection the input is read through could not be opened. Nothing about the table is known until it can.",
-         };
       default:
          if (code.startsWith("extract-")) {
             return {
@@ -319,14 +319,14 @@ function fieldsOf(schema: unknown): { name?: unknown }[] {
 
 /** The captured schema field named `name` of `input`. */
 function capturedField(input: InputContract, name: string): unknown {
-   return byColumnName(fieldsOf(input.schema), name, (f) =>
+   return columnNamed(fieldsOf(input.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
 }
 
 /** The live schema field named `name`. */
 function liveField(live: LiveRelation, name: string): unknown {
-   return byColumnName(fieldsOf(live.schema), name, (f) =>
+   return columnNamed(fieldsOf(live.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
 }
@@ -528,7 +528,7 @@ function postgresUnreadNote(error: string | undefined): string {
  * denied or "not authorized" at any level, a schema, dataset, database or
  * catalog missing, a credential, extension or download failure, or a
  * message this does not know. Such a read says nothing of the table, so it
- * is incomplete and refuses nothing (decided item 24).
+ * is incomplete and refuses nothing.
  */
 export function affirmativeUnreadCode(
    error: string | undefined,
@@ -633,122 +633,96 @@ export function checkInferred(
             : undefined);
       if (raw !== undefined) liveNative.set(column.name, raw);
    }
-   const contractNames = new Set(input.columns.map((c) => c.name));
-   const liveNames = new Set(liveColumns.map((c) => c.name));
-   // Contract columns that have no exact live match, by folded name: a fold
-   // is taken only when one of them folds to that name.
-   const unmatchedFolds = new Map<string, number>();
-   for (const c of input.columns) {
-      if (liveNames.has(c.name)) continue;
-      const k = c.name.toLowerCase();
-      unmatchedFolds.set(k, (unmatchedFolds.get(k) ?? 0) + 1);
-   }
-   const missing: string[] = [];
-   const mismatched: string[] = [];
-   const widened: string[] = [];
-   // Columns that differ only as a release reads them: checked as this
-   // release reads both sides, and reported, never refused.
-   const remapped: string[] = [];
    const dialect = sharedDialect(input.schema, live.schema);
    const exact = dialect !== undefined && EXACT_NATIVE_DIALECTS.has(dialect);
-   for (const captured of input.columns) {
-      const want = withNullColumnAsInteger(captured);
-      // A live column another contract column names exactly is that
-      // column's, never a case-folded stand-in for this one.
-      const got =
-         liveColumns.find((c) => c.name === want.name) ??
-         ((unmatchedFolds.get(want.name.toLowerCase()) ?? 0) === 1
-            ? byColumnName(
-                 liveColumns.filter((c) => !contractNames.has(c.name)),
-                 want.name,
-                 (c) => c.name,
-              )
-            : undefined);
-      if (!got) {
-         missing.push(want.name);
-         continue;
-      }
-      const gotNative = liveNative.get(got.name) ?? got.nativeType;
-      // The native type on both sides, and how they relate: the evidence
-      // that a difference in Malloy's reading is the release's, not the
-      // table's.
-      const native =
-         want.nativeType && gotNative
-            ? nativeRelation(want.nativeType, gotNative, dialect)
-            : undefined;
-      const oneNativeType = native === "same" || native === "remapped";
-      // One native type on both sides that shows everything Malloy reads of
-      // it: on a dialect whose read is exact, and, for a nested type, one
-      // that spells its members.
-      const nested = (t: string) => t === "record" || t === "array";
-      const wholeNative =
-         oneNativeType &&
-         exact &&
-         (!(nested(want.type) || nested(got.type)) ||
-            (spellsMembers(want.nativeType!) && spellsMembers(gotNative!)));
-      let release = native === "remapped";
-      if (got.type !== want.type) {
-         // Another Malloy type over one native type: within its family, or
-         // `sql native` on one side and a type of its own on the other (a
-         // Malloy release that came to understand the native type, or a
-         // rollback across one), where the native type shows it all.
-         const sqlNative =
-            want.type === "sql native" || got.type === "sql native";
-         if (
+   // A live column another contract column names exactly is that column's,
+   // never a case-folded stand-in for this one ("unmatched").
+   const diff = diffColumns(
+      input.columns.map(withNullColumnAsInteger),
+      liveColumns,
+      (want, got): "changed" | "widened" | "remapped" | undefined => {
+         const gotNative = liveNative.get(got.name) ?? got.nativeType;
+         // The native type on both sides, and how they relate: the evidence
+         // that a difference in Malloy's reading is the release's, not the
+         // table's.
+         const native =
+            want.nativeType && gotNative
+               ? nativeRelation(want.nativeType, gotNative, dialect)
+               : undefined;
+         const oneNativeType = native === "same" || native === "remapped";
+         // One native type on both sides that shows everything Malloy reads
+         // of it: on a dialect whose read is exact, and, for a nested type,
+         // one that spells its members.
+         const nested = (t: string) => t === "record" || t === "array";
+         const wholeNative =
             oneNativeType &&
-            (sqlNative
-               ? wholeNative
-               : typeFamily(got.type) === typeFamily(want.type))
-         ) {
-            remapped.push(want.name);
-         } else {
-            mismatched.push(want.name);
+            exact &&
+            (!(nested(want.type) || nested(got.type)) ||
+               (spellsMembers(want.nativeType!) && spellsMembers(gotNative!)));
+         // Columns that differ only as a release reads them: checked as this
+         // release reads both sides, and reported, never refused.
+         let release = native === "remapped";
+         if (got.type !== want.type) {
+            // Another Malloy type over one native type: within its family, or
+            // `sql native` on one side and a type of its own on the other (a
+            // Malloy release that came to understand the native type, or a
+            // rollback across one), where the native type shows it all.
+            const sqlNative =
+               want.type === "sql native" || got.type === "sql native";
+            return oneNativeType &&
+               (sqlNative
+                  ? wholeNative
+                  : typeFamily(got.type) === typeFamily(want.type))
+               ? "remapped"
+               : "changed";
          }
-         continue;
-      }
-      // A record's or an array's own fields, compared by name and type.
-      if (want.type === "record" || want.type === "array") {
-         const before = capturedField(input, want.name);
-         const now = liveField(live, want.name);
-         if (nestedShape(before) !== nestedShape(now)) {
-            // The column's own native type, one type on both sides that
-            // spells its members, holds their native types: any other
-            // reading of them is the release's. Without it, each member's
-            // raw type must show it.
-            // Only a reading of the same members: one gone, added or
-            // renamed is the table's change, whatever the native type says.
-            if (
-               memberNames(before) !== memberNames(now) ||
-               (!wholeNative &&
-                  nestedShape(before, { dialect, exact }) !==
-                     nestedShape(now, { dialect, exact }))
-            ) {
-               mismatched.push(want.name);
-               continue;
+         // A record's or an array's own fields, compared by name and type.
+         if (want.type === "record" || want.type === "array") {
+            const before = capturedField(input, want.name);
+            const now = liveField(live, want.name);
+            if (nestedShape(before) !== nestedShape(now)) {
+               // The column's own native type, one type on both sides that
+               // spells its members, holds their native types: any other
+               // reading of them is the release's. Without it, each member's
+               // raw type must show it.
+               // Only a reading of the same members: one gone, added or
+               // renamed is the table's change, whatever the native type says.
+               if (
+                  memberNames(before) !== memberNames(now) ||
+                  (!wholeNative &&
+                     nestedShape(before, { dialect, exact }) !==
+                        nestedShape(now, { dialect, exact }))
+               ) {
+                  return "changed";
+               }
+               release = true;
             }
-            release = true;
          }
-      }
-      let change: "same" | "widened" | "changed" = "same";
-      if (want.numberKind !== got.numberKind) {
-         if (wholeNative) {
-            // One native type read as another number kind: the release's.
-            release = true;
-         } else {
-            change =
-               want.numberKind === "integer" && got.numberKind === "bigint"
-                  ? "widened"
-                  : "changed";
+         let change: "same" | "widened" | "changed" = "same";
+         if (want.numberKind !== got.numberKind) {
+            if (wholeNative) {
+               // One native type read as another number kind: the release's.
+               release = true;
+            } else {
+               change =
+                  want.numberKind === "integer" && got.numberKind === "bigint"
+                     ? "widened"
+                     : "changed";
+            }
          }
-      }
-      if (change !== "changed" && native !== undefined) {
-         if (native === "changed") change = "changed";
-         else if (native === "widened") change = "widened";
-      }
-      if (change === "changed") mismatched.push(want.name);
-      else if (change === "widened") widened.push(want.name);
-      else if (release) remapped.push(want.name);
-   }
+         if (change !== "changed" && native !== undefined) {
+            if (native === "changed") change = "changed";
+            else if (native === "widened") change = "widened";
+         }
+         if (change !== "same") return change;
+         return release ? "remapped" : undefined;
+      },
+      "unmatched",
+   );
+   const missing = namesOf(diff, "gone");
+   const mismatched = namesOf(diff, "changed");
+   const widened = namesOf(diff, "widened");
+   const remapped = namesOf(diff, "remapped");
    const added = columnsAdded(input, liveColumns);
    return [
       ...(missing.length
@@ -951,8 +925,8 @@ export function nothingServable(): FindingDraft {
 
 /**
  * The finding that refuses one model file of a published version whose load
- * had no previous model to keep serving (docs/inputs.md, §5, decided item
- * 27): `load-model-refused` when the file itself did not compile,
+ * had no previous model to keep serving (docs/inputs.md, §5):
+ * `load-model-refused` when the file itself did not compile,
  * `load-import-refused` when what failed is a file it imports (`imported`,
  * package-relative), and `load-curation-refused` when the file is the
  * version's curation file, which refuses the whole version. Malloy's message
@@ -1007,7 +981,7 @@ export function checkIncomplete(
 /**
  * How many inputs `findings` report incomplete: each input once, however
  * many of its sources a `load-check-incomplete` names. A `table('t')` and a
- * `virtual('t')::T` of one handle are two inputs (decided item 25).
+ * `virtual('t')::T` of one handle are two inputs.
  */
 export function incompleteInputCount(findings: readonly LoadFinding[]): number {
    return new Set(
@@ -1025,7 +999,7 @@ export function incompleteInputCount(findings: readonly LoadFinding[]): number {
 
 /**
  * One input held to what the check read of its bound relation. What the
- * check could not read is not compared (decided item 24): an input whose
+ * check could not read is not compared: an input whose
  * columns were not read reports only `load-check-incomplete`, and so does an
  * inferred one whose native types were not read, since its comparison reads
  * them, so either keeps the verdict it had. A declared input is checked by

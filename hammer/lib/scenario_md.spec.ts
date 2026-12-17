@@ -646,6 +646,51 @@ describe("scenario grammar: package versions", () => {
       });
    });
 
+   it("reads a Rows step: a SELECT on the stopped store, compared to its Expect table", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Stop\n\n## Rows versions\n\n` +
+            "```sql\nSELECT version_id AS version, seq FROM versions ORDER BY seq\n```\n\n" +
+            "Expect:\n\n| version | seq |\n| ------- | --- |\n| 1.0.0 | 1 |\n",
+         "t",
+      );
+      expect(parsed.steps[1]).toMatchObject({
+         kind: "rows",
+         label: "versions",
+         sql: "SELECT version_id AS version, seq FROM versions ORDER BY seq",
+      });
+      expect(
+         (
+            parsed.steps[1] as { expect: { cols: { name: string }[] } }
+         ).expect.cols.map((c) => c.name),
+      ).toEqual(["version", "seq"]);
+   });
+
+   it("refuses an attribute a Rows step does not take", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions (refused)\n\n` +
+               "```sql\nSELECT 1 AS n\n```\n\nExpect:\n\n| n |\n| - |\n| 1 |\n",
+            "t",
+         ),
+      ).toThrow(/refused/);
+   });
+
+   it("refuses a Rows step that writes, or that has no Expect table", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows edit\n\n` +
+               "```sql\nDELETE FROM versions\n```\n\nExpect:\n\n| n |\n| - |\n| 0 |\n",
+            "t",
+         ),
+      ).toThrow(/must be a read/);
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions\n\n` + "```sql\nSELECT 1 AS n\n```\n",
+            "t",
+         ),
+      ).toThrow(/requires an "Expect:" line/);
+   });
+
    it("rejects a malformed store step", () => {
       expect(() =>
          parseMarkdownForTest(`${FRONT}\n## Restart (refused)\n`, "t"),
@@ -683,5 +728,43 @@ describe("scenario grammar: package versions", () => {
             "t",
          ),
       ).toThrow(/unknown: lateset/);
+   });
+});
+
+describe("scenario grammar: known-red marks", () => {
+   const KR_FRONT = FRONT.replace("package: p", "tags: known-red\npackage: p");
+   const query = (header: string) =>
+      `## ${header}\n\n\`\`\`malloy\nrun: daily -> { select: x }\n\`\`\`\n\nExpect:\n\n| x |\n| - |\n| 1 |\n`;
+
+   it("records the step a (known-red) section adds, with its filter", () => {
+      const parsed = parseMarkdownForTest(
+         `${KR_FRONT}\n## Publisher\n\n${query("Query a")}\n${query("Query a (again, known-red=row)")}`,
+         "t",
+      );
+      const marked = parsed.steps.filter((s) => parsed.knownRedSteps.has(s));
+      expect(marked.map((s) => [s.kind, parsed.knownRedSteps.get(s)])).toEqual([
+         ["query", "row"],
+      ]);
+   });
+
+   it("refuses a known-red scenario that marks no step", () => {
+      expect(() =>
+         parseMarkdownForTest(`${KR_FRONT}\n${query("Query a")}`, "t"),
+      ).toThrow(/tagged known-red but marks no step/);
+   });
+
+   it("refuses a (known-red) step in a scenario not tagged known-red", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n${query("Query a (known-red)")}`, "t"),
+      ).toThrow(/not tagged known-red/);
+   });
+
+   it("refuses (known-red) on a section that runs no step", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${KR_FRONT}\n## Note (known-red)\n\n> x\n\n${query("Query a")}`,
+            "t",
+         ),
+      ).toThrow(/runs no step/);
    });
 });
