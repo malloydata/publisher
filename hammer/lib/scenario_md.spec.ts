@@ -646,6 +646,51 @@ describe("scenario grammar: package versions", () => {
       });
    });
 
+   it("reads a Rows step: a SELECT on the stopped store, compared to its Expect table", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Stop\n\n## Rows versions\n\n` +
+            "```sql\nSELECT version_id AS version, seq FROM versions ORDER BY seq\n```\n\n" +
+            "Expect:\n\n| version | seq |\n| ------- | --- |\n| 1.0.0 | 1 |\n",
+         "t",
+      );
+      expect(parsed.steps[1]).toMatchObject({
+         kind: "rows",
+         label: "versions",
+         sql: "SELECT version_id AS version, seq FROM versions ORDER BY seq",
+      });
+      expect(
+         (
+            parsed.steps[1] as { expect: { cols: { name: string }[] } }
+         ).expect.cols.map((c) => c.name),
+      ).toEqual(["version", "seq"]);
+   });
+
+   it("refuses an attribute a Rows step does not take", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions (refused)\n\n` +
+               "```sql\nSELECT 1 AS n\n```\n\nExpect:\n\n| n |\n| - |\n| 1 |\n",
+            "t",
+         ),
+      ).toThrow(/refused/);
+   });
+
+   it("refuses a Rows step that writes, or that has no Expect table", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows edit\n\n` +
+               "```sql\nDELETE FROM versions\n```\n\nExpect:\n\n| n |\n| - |\n| 0 |\n",
+            "t",
+         ),
+      ).toThrow(/must be a read/);
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions\n\n` + "```sql\nSELECT 1 AS n\n```\n",
+            "t",
+         ),
+      ).toThrow(/requires an "Expect:" line/);
+   });
+
    it("rejects a malformed store step", () => {
       expect(() =>
          parseMarkdownForTest(`${FRONT}\n## Restart (refused)\n`, "t"),

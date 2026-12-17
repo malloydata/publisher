@@ -121,23 +121,33 @@ A run's locks are taken in one order, so no two callers wait on each other:
 
 Who takes which:
 
-| Taker                                                                        | Locks                                                                                   |
-| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| A run's start, for its active-run check                                      | 1 (unversioned), or 2 then 3 (a version)                                                |
-| The rename reclaim (`Reclaimer.reclaimRenamedTables`)                        | as a run's start (`withRunLock`)                                                        |
-| The superseded-generation reclaim (`Reclaimer.reclaimSupersededGenerations`) | as a run's start (`withRunLock`)                                                        |
-| The swept-run reclaim (`Reclaimer.reclaimSweptRunTables`)                    | 1 then 3                                                                                |
-| A caller's drop of a connection or destination table                         | 1, then 3, then 4 when free, even for a version                                         |
-| The version reclaim (`Reclaimer.reclaimVersionTables`)                       | 1, then 2, then 3 to decide only; its DROPs hold no lock (`TableClaims.withDropClaims`) |
-| An unarchived version's re-check (`Reclaimer.recheckUnarchivedVersion`)      | 3 only                                                                                  |
+| Taker                                                                        | Locks                                                                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| A run's start, for its active-run check                                      | 1 (unversioned), or 2 then 3 (a version)                                                   |
+| The rename reclaim (`Reclaimer.reclaimRenamedTables`)                        | as a run's start (`withRunLock`)                                                           |
+| The superseded-generation reclaim (`Reclaimer.reclaimSupersededGenerations`) | as a run's start (`withRunLock`)                                                           |
+| The swept-run reclaim (`Reclaimer.reclaimSweptRunTables`)                    | 1 then 3                                                                                   |
+| A caller's drop of a connection or destination table                         | 1, then 3, then 4 when free, even for a version                                            |
+| The version reclaim (`Reclaimer.reclaimVersionTables`)                       | 2, then 3 to decide only; its DROPs hold 2, with 3 released (`TableClaims.withDropClaims`) |
+| Its retry (`Reclaimer.retryVetoedReclaims`)                                  | 1, then 2, then 3 to decide only; its DROPs hold 1 and 2, with 3 released                  |
+| The owed reclaim before a publish (`Reclaimer.reclaimOwedNow`)               | called holding 2; 3 to decide only; its DROPs hold 2                                       |
+| An unarchived version's re-check (`Reclaimer.recheckUnarchivedVersion`)      | 3 only                                                                                     |
 
 The rename reclaim takes its locks only after its rebind, which needs 1: so
 no run starts while it decides, and it never waits on a lock while holding
 one a start needs.
 
-`TableClaims.withTableLock` refuses, under test, to be taken while an
-owned-name lock is held (logged otherwise); the package and version locks
-live outside `run/` and are not checked.
+`TableClaims.withTableLock`, `withOwnedNameLock` and
+`withOwnedNameLockOrRefuse` refuse, under test, to be taken while an
+owned-name lock is held, and log an error otherwise
+(`assertNoOwnedNameHeld`); the package and version locks live outside
+`run/` and are not checked.
+
+The rename, superseded-generation and swept-run reclaims and a caller's
+drop drop under every lock they hold, the table lock (3) included, or the
+package lock (1) alone for an unversioned package's run lock. The version
+reclaim, its retry and the owed reclaim release 3 before their DROPs but
+keep 2 (and 1 on the retry).
 
 ## Dependency rule
 

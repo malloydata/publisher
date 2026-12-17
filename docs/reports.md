@@ -802,7 +802,10 @@ query has one `timezone:`.
 Malloy's result metadata is wrong in three of those places as of Malloy 0.0.438: a pipeline's root reads
 as drillable, a dimension declared in a joined source carries code that reads the root source's fields, and
 an unnamed truncation in a view loses its truncation. Publisher's server corrects all three before it sends
-a result, so a client reading the metadata gets the right rows or none. It then adds a
+a result, so a client reading the metadata gets the right rows or none. A computed dimension of the
+query's own source is written by its back-quoted name, never its definition, so no reader is sent how
+it is computed (a `private:` column included); a view's own field that reads a `private:` or `internal:`
+field carries no code and offers no rows. It then adds a
 `#(malloy) drill_metadata_corrected` tag to the result's root, and the SDK offers rows only on a result
 that carries it. Against a Publisher older than the correction, the SDK offers no rows rather than wrong
 ones.

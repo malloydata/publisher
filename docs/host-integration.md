@@ -145,6 +145,16 @@ body is retried once on another replica, which may hold a newer generation
   Rebuild the table instead.
 - **Do not answer `bind_failed` by re-placing the version elsewhere.** The other worker reads the
   same bucket. Re-send the manifest instead (below).
+- **Do not let two workers write one stored table at once.** Each worker excludes its own runs (one
+  active run per version or package, a 409 `MATERIALIZATION_CONFLICT` otherwise), but no worker sees
+  another's. When you move a package to another worker, a run create you sent to the old one can time
+  out at your end yet have been accepted there, and then two workers build the same physical name.
+  - For work that is not a delta, give each placement a fresh generation, so the new worker writes
+    names the old one does not.
+  - After a create whose outcome you do not know, adopt or stop the run the 409 names
+    (`details.activeMaterializationId`, from 0.26.1) rather than starting another.
+  - When you give up on a worker you cannot reach, defer dropping the tables it was building until
+    you know its runs have stopped.
 - **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
   `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
 

@@ -10328,6 +10328,14 @@ export class Environment {
    }
 
    /**
+    * Whether a copy of the package has loaded and serves: not merely
+    * registered (`configured`), mid-load (`loading`) or being retired.
+    */
+   public isPackageServing(packageName: string): boolean {
+      return this.lifecycle.phaseOf(packageName) === "serving";
+   }
+
+   /**
     * Register a package configured for this environment (from the config file
     * or the database) before it is loaded: it is listed, not serving, and its
     * first request loads it (listing never loads).

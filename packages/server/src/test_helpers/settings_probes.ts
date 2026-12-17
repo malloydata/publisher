@@ -39,6 +39,7 @@ import {
    getQueryMetadataMode,
    getQueryTimeoutMs,
    getRetrievalConfig,
+   getAzureCredentialChainPolicy,
    getS3CredentialChainPolicy,
    getServerApiSettings,
    getUnresolvedPublisherConfigPath,
@@ -154,6 +155,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "admin.storage.secret": adminStorage,
    "admin.storage.region": adminStorage,
    "admin.storage.endpoint": adminStorage,
+   "admin.storage.accountName": adminStorage,
 
    "query.maxRows": () => getMaxQueryRows(),
    "query.maxResponseBytes": () => getMaxResponseBytes(),
@@ -253,6 +255,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       ),
    }),
    "allow.s3CredentialChain": () => getS3CredentialChainPolicy(),
+   "allow.azureCredentialChain": () => getAzureCredentialChainPolicy(),
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },

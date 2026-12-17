@@ -20,6 +20,7 @@ describe("isManifestLocation", () => {
       for (const location of [
          "gs://bucket/pkg/manifest.json",
          "s3://bucket/pkg/manifest.json",
+         "https://acct.blob.core.windows.net/packages/pkg/manifest.json",
          fileUrl("/srv/manifests/pkg.json"),
          "/srv/manifests/pkg.json",
          "/tmp/gcs_mock/bucket/pkg___1.0.0.manifest.json",
@@ -42,6 +43,13 @@ describe("isManifestLocation", () => {
          "gs://",
          "gs://bucket",
          "s3://bucket/",
+         // An Azure container or folder, a SAS token, an account it cannot name.
+         "https://acct.blob.core.windows.net/packages",
+         "https://acct.blob.core.windows.net/packages/pkg/",
+         "https://acct.blob.core.windows.net/packages/m.json?sv=1&sig=x",
+         "abfss://packages@ACCT.dfs.core.windows.net/m.json",
+         // The ADLS Gen2 form is DuckLake storage's, not a manifest's.
+         "abfss://packages@acct.dfs.core.windows.net/pkg/manifest.json",
          // A file URL without `//` resolves to an absolute path, but the
          // manifest loader reads only `file://` and would take this as a
          // relative path, binding nothing.

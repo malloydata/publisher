@@ -51,6 +51,22 @@ export function markDuckDBKiller(error: Error): void {
    if (error.stack) error.stack = error.stack.replace(original, () => fixed);
 }
 
+/**
+ * The fixed words to record for `error` when it, or an error in its `cause`
+ * chain, is a DuckDB INTERNAL or FATAL error, or undefined for any other. For
+ * a reader that records an error's text without the hard close having marked
+ * it ({@link markDuckDBKiller}): a materialization build session runs with
+ * invalidation off, so its instance survives the error, is never marked, and
+ * DuckDB's text, which can quote a value or a server path, would be kept as
+ * written (#2379). The invalidation answer is DuckDB's fixed text and stays.
+ */
+export function withheldFatalMessage(error: unknown): string | undefined {
+   for (const at of causeChain(error))
+      if (isKillerMessage(at.message))
+         return `${fatalErrorType(at)} Error: ${KILLER_WORDS}`;
+   return undefined;
+}
+
 /** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */
 export function watchDuckDBKillers<T>(
    step: () => Promise<T>,

@@ -48,3 +48,30 @@ describe("an extract build governance refused", () => {
       expect(failure.reason).toContain("carries a gate");
    });
 });
+
+describe("an extract build that hits a DuckDB INTERNAL or FATAL error", () => {
+   it("records fixed words, not DuckDB's text, which can quote a value or a path", () => {
+      const raw =
+         "INTERNAL Error: Attempted to access index 9 near 'patient=Jane Roe' in /srv/data/acme/claims.parquet";
+      for (const error of [
+         new Error(raw),
+         new Error("copy failed", { cause: new Error(raw) }),
+      ]) {
+         const failure = extractFailureOf(order, error);
+         expect(failure.reason).toStartWith(
+            "extract credible.e generation 3: INTERNAL Error: ",
+         );
+         expect(failure.reason).toContain("its text is withheld");
+         expect(JSON.stringify(failure)).not.toMatch(/Jane Roe|acme|claims/);
+      }
+   });
+
+   it("keeps any other error's text", () => {
+      expect(
+         extractFailureOf(order, new Error("Binder Error: column x not found"))
+            .reason,
+      ).toBe(
+         "extract credible.e generation 3: Binder Error: column x not found",
+      );
+   });
+});
