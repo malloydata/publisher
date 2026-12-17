@@ -2349,12 +2349,15 @@ paths:
         versioned package is written before the bind and stays; on an unversioned one its
         metadata and publisher.json stay as they were.
 
-        An `https://` manifest (any but an Azure Blob URL with no query, which is read as the
+        An `https://` manifest (any but an Azure identity URL in its plain form,
+        `https://<account>.blob.core.windows.net/<container>/<blob>`, which is read as the
         server's own Azure identity) binds to a version only. On a package with no versions a
         PATCH that names one answers 400, "an https manifestLocation binds only to a published
-        version: drop manifestLocation from this request, or publish a version and bind it
-        there", before anything is read or written. On a versioned package, naming the
-        `https://` location `latest` is already bound to, with no query, fragment or userinfo,
+        version: publish a version and bind it there, or leave manifestLocation out of this
+        request to change the other fields (a read of the package returns the one its
+        publisher.json names, so a whole-object echo carries it)", before the package is
+        loaded or anything is read or written. On a versioned package, naming the
+        `https://` location `latest` has recorded, with no query, fragment or userinfo,
         asks for no change: nothing is read, the PATCH's other fields apply, and the binding
         stays as it is; PUT it to re-read it. A fresh signed link, and any other location (a `gs://`, `s3://`,
         `file://`, path or Azure identity one included even when it equals the recorded one),
@@ -6039,7 +6042,7 @@ components:
             Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
             Blob Storage URL naming a blob
             (`https://<account>.blob.core.windows.net/<container>/<path>`,
-            read as the server's Azure identity when it has no query; with a SAS
+            read as the server's Azure identity in that plain form; with a SAS
             query it is a signed link, as any other https:// URL), another
             https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once, by the
@@ -8760,8 +8763,8 @@ components:
             Where the externally-computed manifest for this package is: a gs://
             or s3:// URI, an https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once by the
-            request that names it. An https:// manifest, an Azure Blob URL with
-            no query apart, binds to a published version only, named by a
+            request that names it. An https:// manifest, an Azure identity URL in
+            its plain form apart, binds to a published version only, named by a
             request; a package with no versions does not bind one. An unload
             or a reload binds the copy the server kept, without reading the
             URL, while it is kept; after a restart the host must bind it again
@@ -9384,8 +9387,9 @@ components:
             `manifestLocation` simulated materialization left unbound,
             its manifest never fetched, so it serves live (`warn`).
             `content-manifest-not-bound`: a package with no versions
-            whose own publisher.json names an `https://` `manifestLocation`,
-            which it never binds from its content, so it serves live and
+            whose own publisher.json names a guarded `https://`
+            `manifestLocation` (any but an Azure identity URL in its plain
+            form), which it never binds from its content, so it serves live and
             reports `bind_failed` (`warn`).
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a

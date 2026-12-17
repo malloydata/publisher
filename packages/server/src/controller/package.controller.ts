@@ -1076,6 +1076,18 @@ export class PackageController {
             body,
          );
       }
+      // An https manifest the server reads through its guarded fetch binds to a
+      // version, never to a package with none: that read is made for a request
+      // naming the location, and a package's own content may not name one.
+      // Refused before the package is loaded, so a refused request loads nothing.
+      if (
+         typeof body.manifestLocation === "string" &&
+         isGuardedHttpsManifest(body.manifestLocation)
+      ) {
+         throw new BadRequestError(
+            "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)",
+         );
+      }
       // A `location` equal to the installed one is a metadata update (e.g. an
       // orchestrator's rebind after a materialization build), not a
       // reinstall: content does not change under one URI. To re-fetch, reload.
@@ -1099,17 +1111,6 @@ export class PackageController {
          !sameLocation(body.location, target.getPackageMetadata().location)
       ) {
          throw reinstallInPlaceRefused(packageName);
-      }
-      // An https manifest the server reads through its guarded fetch binds to a
-      // version, never to a package with none: that read is made for a request
-      // naming the location, and a package's own content may not name one.
-      if (
-         typeof body.manifestLocation === "string" &&
-         isGuardedHttpsManifest(body.manifestLocation)
-      ) {
-         throw new BadRequestError(
-            "an https manifestLocation binds only to a published version: drop manifestLocation from this request, or publish a version and bind it there",
-         );
       }
       // The manifest goes through the same edge as a version's: validated, and
       // stored, logged and answered in its redacted form.

@@ -9,6 +9,7 @@ import {
    describe,
    expect,
    it,
+   spyOn,
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -355,7 +356,7 @@ describe("a package published from a signed https .zip", () => {
       expect(server.requested).toEqual([]);
    });
 
-   it("binds the kept copy, reading nothing, at a PUT that names the recorded bare location of a signed manifest again, and reads a fresh signed link", async () => {
+   it("reads the location at a PUT that names the recorded bare location of a signed manifest again, and the host's refusal is the answer, the binding as it was", async () => {
       await publish(SIGNED, SIGNED_MANIFEST);
       const digestOf = async () =>
          env.boundManifestSnapshot(
@@ -365,21 +366,24 @@ describe("a package published from a signed https .zip", () => {
       expect(kept).toBeDefined();
       server.requested.length = 0;
 
-      const echoed = await versionController.setManifest(
-         ENV_NAME,
-         PKG,
-         "1.0.0",
-         { manifestLocation: NAMED_MANIFEST },
-      );
-
-      expect(echoed.manifestLocation).toBe(NAMED_MANIFEST);
-      expect(server.requested).toEqual([]);
+      expect(
+         await refusal(() =>
+            versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: NAMED_MANIFEST,
+            }),
+         ),
+      ).toMatchObject({
+         status: 400,
+         json: { reason: "MANIFEST_UNAVAILABLE" },
+      });
+      expect(server.requested).toEqual(["/manifest.json"]);
       expect(await digestOf()).toBe(kept);
 
       await versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
          manifestLocation: SIGNED_MANIFEST,
       });
       expect(server.requested).toEqual([
+         "/manifest.json",
          `/manifest.json?sig=${SIGNATURE}&exp=999`,
       ]);
    });
@@ -478,7 +482,7 @@ describe("a package published from a signed https .zip", () => {
       }
    });
 
-   it("still answers 400 to an echo of a file:// manifest that has gone, since only a signed https link loses its signature", async () => {
+   it("answers 400 to a versioned PATCH that names a file:// manifest again once it has gone, since only a guarded https location is taken as no change", async () => {
       const file = path.join(root, "manifest.json");
       fs.writeFileSync(file, JSON.stringify({ entries: {} }));
       const manifestLocation = pathToFileURL(file).href;
@@ -535,7 +539,7 @@ describe("a package published from a signed https .zip", () => {
 
    describe("an unversioned package", () => {
       const BIND_TO_VERSIONS =
-         "an https manifestLocation binds only to a published version: drop manifestLocation from this request, or publish a version and bind it there";
+         "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)";
       /** A package with no versions, whose publisher.json names `manifestLocation` when given. */
       const installUnversioned = (manifestLocation?: string) =>
          env.installPackage(
@@ -582,6 +586,22 @@ describe("a package published from a signed https .zip", () => {
             expect(logText()).not.toContain(SIGNATURE);
          });
       }
+
+      it("refuses before it loads anything: a package that does not exist answers the 400, not a 404", async () => {
+         const loads = spyOn(env, "getPackage");
+         try {
+            const answer = await refusal(() =>
+               controller.updatePackage(ENV_NAME, "no-such-package", {
+                  name: "no-such-package",
+                  manifestLocation: SIGNED_MANIFEST,
+               }),
+            );
+            expect(answer.json.message).toBe(BIND_TO_VERSIONS);
+            expect(loads).not.toHaveBeenCalled();
+         } finally {
+            loads.mockRestore();
+         }
+      });
 
       it("refuses a PATCH that echoes back the https manifest its own publisher.json names", async () => {
          await installUnversioned(`${SIGNED_ORIGIN}/plain-manifest.json`);

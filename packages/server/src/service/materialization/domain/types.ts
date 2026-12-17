@@ -504,11 +504,12 @@ export interface FetchedManifest {
 }
 
 /**
- * A manifest a request names by a location that carries a credential, read
- * once for that request: `location` is what is stored and logged, and `read`
- * holds the credential, so nothing else does.
+ * A manifest a request names by `location`, read once for that request, and
+ * never by a kept record of an earlier read. When the location carries a
+ * credential, `read` holds it, so nothing else does, and `location` is what is
+ * stored and logged; with no `read`, the request reads the bare location.
  */
 export interface ManifestPreread {
    location: string;
-   read(options?: { timeoutMs?: number }): Promise<FetchedManifest>;
+   read?(options?: { timeoutMs?: number }): Promise<FetchedManifest>;
 }

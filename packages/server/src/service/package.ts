@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { rawTableFacts } from "./raw_table_facts";
+import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
@@ -3160,6 +3161,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public getManifestLocation(): string | null | undefined {
       return this.packageMetadata.manifestLocation;
+   }
+
+   /** {@link getManifestLocation}, where this server may read it ({@link readableManifestLocation}). */
+   public getReadableManifestLocation(): string | null {
+      return readableManifestLocation(
+         this.getVersionId(),
+         this.packageMetadata.manifestLocation,
+      );
    }
 
    public getPackageName(): string {

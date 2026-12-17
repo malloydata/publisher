@@ -309,12 +309,12 @@ export function unprovenGenerationWarnings(
 /** The warning on a package whose manifest simulated materialization left unbound. */
 const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
 
-/** The warning on a package with no versions whose own publisher.json names an https manifest. */
+/** The warning on a package with no versions whose own publisher.json names a guarded https manifest. */
 const CONTENT_MANIFEST_NOT_BOUND_CODE = "content-manifest-not-bound";
 
 /**
- * The one warning on a package with no versions whose publisher.json names an
- * https manifest (`refused`): it is never bound from the package's own
+ * The one warning on a package with no versions whose publisher.json names a
+ * guarded https manifest (`refused`): it is never bound from the package's own
  * content, so the package serves live. The location is not quoted: it can
  * carry a signed URL's secrets.
  */
@@ -325,7 +325,8 @@ export function contentManifestWarnings(refused: boolean): ApiPackageWarning[] {
          code: CONTENT_MANIFEST_NOT_BOUND_CODE,
          severity: "warn",
          message:
-            `This package's own publisher.json names an https manifestLocation, ` +
+            `This package's own publisher.json names a guarded https ` +
+            `manifestLocation (any but an Azure identity URL in its plain form), ` +
             `which a package with no versions never binds from its content, so ` +
             `the package serves live. Publish a version and bind its manifest ` +
             `with a request that names the location.`,

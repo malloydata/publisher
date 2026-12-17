@@ -6,7 +6,10 @@ import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../errors";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
-import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
+import {
+   isGuardedHttpsManifest,
+   readableManifestLocation,
+} from "../service/package_sources/https_fetch";
 import {
    isManifestLocation,
    versionManifestRequest,
@@ -127,7 +130,7 @@ describe("a signed https manifest location", () => {
          expect(location).toBe(stored);
          expect(preread?.location).toBe(stored);
          expect(JSON.stringify({ location, preread })).not.toContain("s3cr3t");
-         await preread!.read();
+         await preread!.read!();
          expect(requests).toEqual([signed]);
       } finally {
          MANIFEST_HTTPS_FOR_TESTS.fetch = original;
@@ -150,7 +153,7 @@ describe("a signed https manifest location", () => {
          expect(location).toBe(bare);
          expect(preread?.location).toBe(bare);
          expect(JSON.stringify({ location, preread })).not.toContain("s3cr3t");
-         await preread!.read();
+         await preread!.read!();
          expect(requests).toEqual([sas]);
          // With no query it is the Azure identity's: nothing to strip, no read held.
          expect(versionManifestRequest(bare)).toEqual({ location: bare });
@@ -230,6 +233,31 @@ describe("isGuardedHttpsManifest", () => {
          "/srv/m.json",
       ]) {
          expect(isGuardedHttpsManifest(location)).toBe(false);
+      }
+   });
+});
+
+describe("readableManifestLocation", () => {
+   const guarded = "https://content.example.test/m.json";
+   const identity = "https://acct.blob.core.windows.net/cont/m.json";
+
+   it("is null for a package with no versions that names a guarded https manifest, and for no location", () => {
+      expect(readableManifestLocation(undefined, guarded)).toBeNull();
+      expect(
+         readableManifestLocation(
+            undefined,
+            "https://acct.blob.core.windows.net/cont/m.json?sig=x",
+         ),
+      ).toBeNull();
+      expect(readableManifestLocation(undefined, null)).toBeNull();
+      expect(readableManifestLocation("1.0.0", "")).toBeNull();
+   });
+
+   it("is the location otherwise: a version's own, an Azure identity URL, and the other schemes", () => {
+      expect(readableManifestLocation("1.0.0", guarded)).toBe(guarded);
+      expect(readableManifestLocation(undefined, identity)).toBe(identity);
+      for (const location of ["gs://b/m.json", "s3://b/m.json", "/m.json"]) {
+         expect(readableManifestLocation(undefined, location)).toBe(location);
       }
    });
 });

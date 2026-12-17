@@ -11,6 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../logger";
+import {
+   runToSettled,
+   serviceOverEnvironment,
+} from "../test_helpers/materialization_service_harness";
+import { ManifestCommitter } from "./materialization/run/manifest_committer";
 import { MANIFEST_HTTPS_FOR_TESTS } from "./materialization/run/manifest_loader";
 import { restoredSpies } from "../test_helpers/restored_spies";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -30,6 +35,15 @@ const PKG = "sales";
 const V = "1.0.0";
 const CONTENT_MANIFEST = "https://content.example.test/m.json";
 const MODEL = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+const PERSISTED_MODEL = `##! experimental.persistence
+source: base is duckdb.sql("SELECT 1 AS a")
+
+#(materialize) name="summary"
+source: summary is base -> {
+  group_by: a
+  aggregate: n is count()
+}
+`;
 
 const originalFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
 let requested: string[];
@@ -198,6 +212,115 @@ describe("an unversioned package whose publisher.json names an https manifest", 
       expect(await env.registeredManifests()).toEqual([]);
       expect(requested).toEqual([]);
    });
+
+   describe("none of the four readers of the name fetch it", () => {
+      let env: Environment;
+      let pkg: Package;
+
+      beforeEach(async () => {
+         source = tree("unversioned-readers", CONTENT_MANIFEST);
+         env = await Environment.create("testEnv", storage.envPath, []);
+         opened.push(env);
+         pkg = await install(env);
+         expect(requested).toEqual([]);
+      });
+
+      it("the bind", async () => {
+         await (
+            env as unknown as {
+               bindManifestUncounted(
+                  p: Package,
+                  location: string,
+               ): Promise<void>;
+            }
+         ).bindManifestUncounted(pkg, CONTENT_MANIFEST);
+         expect(requested).toEqual([]);
+         expect(pkg.getOperationalFields().boundManifestUri).toBeNull();
+      });
+
+      it("the extract entries a restart's load seeds from", async () => {
+         const entries = await (
+            env as unknown as {
+               extractEntriesAtLoad(
+                  name: string,
+                  path: string,
+                  existing: Package | undefined,
+               ): Promise<unknown[]>;
+            }
+         ).extractEntriesAtLoad(PKG, pkg.getPackagePath(), undefined);
+         expect(entries).toEqual([]);
+         expect(requested).toEqual([]);
+      });
+
+      it("the registered manifests a drop reads", async () => {
+         expect(await env.registeredManifests()).toEqual([]);
+         expect(requested).toEqual([]);
+      });
+
+      it("the upstream reuse a build seeds from what is bound", async () => {
+         const carried = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            pkg,
+            env.boundManifestSnapshot(pkg),
+            [],
+         );
+         expect(carried).toEqual({});
+         expect(requested).toEqual([]);
+      });
+   });
+
+   it("an orchestrated build of it reads no https manifest", async () => {
+      source = tree("unversioned-build", CONTENT_MANIFEST, {});
+      fs.writeFileSync(path.join(source, "model.malloy"), PERSISTED_MODEL);
+      const env = await Environment.create("testEnv", storage.envPath, []);
+      opened.push(env);
+      const pkg = await install(env);
+      const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!
+         .sourceEntityId!;
+      const service = serviceOverEnvironment(
+         () => storage.repo,
+         () => env,
+      );
+      const run = await runToSettled(
+         service,
+         storage.repo,
+         "testEnv",
+         PKG,
+         60_000,
+         {
+            buildInstructions: [
+               {
+                  sourceEntityId: id,
+                  physicalTableName: "content_summary",
+                  materializedTableId: "mt-1",
+               },
+            ],
+         } as never,
+      );
+      expect(run.status).not.toBe("CANCELLED");
+      expect(requested).toEqual([]);
+   }, 120_000);
+
+   it("stops warning once a PATCH binds a file, and once a clear drops what the content named", async () => {
+      source = tree("unversioned-warning", CONTENT_MANIFEST);
+      const env = await Environment.create("testEnv", storage.envPath, []);
+      opened.push(env);
+      const pkg = await install(env);
+      const codes = () =>
+         (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code);
+      expect(codes()).toContain("content-manifest-not-bound");
+
+      const file = path.join(storage.root, "bound.json");
+      fs.writeFileSync(file, JSON.stringify({ entries: {} }));
+      await env.updatePackage(PKG, { manifestLocation: file }, {});
+      expect(pkg.getManifestLocation()).toBe(file);
+      expect(codes()).not.toContain("content-manifest-not-bound");
+
+      await env.updatePackage(PKG, { manifestLocation: null }, {});
+      expect(pkg.getManifestLocation() ?? null).toBeNull();
+      expect(codes()).not.toContain("content-manifest-not-bound");
+   }, 60_000);
 
    it("still binds a manifest file it names, as before", async () => {
       const file = path.join(storage.root, "manifest.json");

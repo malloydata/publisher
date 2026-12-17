@@ -32,6 +32,23 @@ export function isGuardedHttpsManifest(location: string): boolean {
    );
 }
 
+/**
+ * The build manifest `location`, named by a package with version `versionId`,
+ * that this server may read: null when there is none, or when a package with
+ * no versions names a guarded https one in its own content, which a request
+ * alone may name (to a version). The one place a package's manifest location
+ * becomes something to bind or fetch.
+ */
+export function readableManifestLocation(
+   versionId: string | undefined,
+   location: string | null | undefined,
+): string | null {
+   if (!location) return null;
+   return versionId === undefined && isGuardedHttpsManifest(location)
+      ? null
+      : location;
+}
+
 const MAX_REDIRECTS = 5;
 /** The host names a download never reaches, beside the addresses {@link isForbiddenAddress} refuses. */
 const METADATA_HOSTS = new Set(["metadata.google.internal"]);

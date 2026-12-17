@@ -144,9 +144,8 @@ describe("a reference's ledger over this worker's own entry", () => {
 
 /** A package bound to a manifest read from a signed link, recorded without its signature. */
 const signedHttps = {
-   getPackageMetadata: () => ({
-      manifestLocation: "https://signed.example.test/manifest.json",
-   }),
+   getReadableManifestLocation: () =>
+      "https://signed.example.test/manifest.json",
 };
 
 describe("a bound manifest's repeated merge key on an entry a run carries", () => {
@@ -299,7 +298,7 @@ describe("seedFromBoundManifest", () => {
       connectionName: "warehouse",
    };
    const packageAt = (manifestLocation: string | null) => ({
-      getPackageMetadata: () => ({ manifestLocation }),
+      getReadableManifestLocation: () => manifestLocation,
    });
 
    it("seeds a signed https manifest from the snapshot the bind fetched, reading no location", async () => {
@@ -561,7 +560,7 @@ describe("a reference built at another address than its own", () => {
       ).mostRecentEntries = async () => ({});
       const carried = await committer.seedFromReferences(
          refs,
-         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         { getReadableManifestLocation: () => file },
          undefined,
          [],
          { environmentId: "e", packageName: "p", excludeId: "r" },
@@ -588,9 +587,7 @@ describe("seedFromBoundManifest's fetch", () => {
          await new ManifestCommitter({} as never).seedFromBoundManifest(
             carried,
             {
-               getPackageMetadata: () => ({
-                  manifestLocation: "gs://bucket/m.json",
-               }),
+               getReadableManifestLocation: () => "gs://bucket/m.json",
             },
             undefined,
             [],
@@ -675,9 +672,7 @@ describe("an orchestrated run's seed from the bound manifest", () => {
             environment: { boundManifestSnapshot: () => snapshot },
             pkg: {
                getExtractPlan: () => [extract],
-               getPackageMetadata: () => ({
-                  manifestLocation: "https://h.test/m.json",
-               }),
+               getReadableManifestLocation: () => "https://h.test/m.json",
             },
             reader: undefined,
          },
@@ -718,7 +713,7 @@ describe("builtAddress over a reference that names another table or build", () =
       );
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
-         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         { getReadableManifestLocation: () => file },
          undefined,
          [],
       );

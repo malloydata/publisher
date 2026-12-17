@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // A PUT reads the manifest it is sent, every time: naming the recorded https
-// location again is no exception, so a failed read of it is the bind's error,
-// and one that also names a `contractLocation` or a `bindingRecord` puts the
-// contract back, with no part of the request answered as applied.
+// location again is no exception (nor is naming the bare location of a manifest
+// bound from a signed link, whose kept copy serves loads only), so a failed read
+// of it is the bind's error, and one that also names a `contractLocation` or a
+// `bindingRecord` puts the contract back, with no part of the request answered
+// as applied.
 import {
    afterAll,
    afterEach,
@@ -41,17 +43,22 @@ const PKG = "sales";
 const V = "1.0.0";
 const MANIFEST = "https://host.example.test/m.json";
 
-/** How the host answers a read of the manifest. */
+/** How the host answers a read of the manifest, and what it holds. */
 let mode: "ok" | "timeout" | "refuse" = "ok";
+let manifestBody: Record<string, unknown> = { entries: {} };
+/** What the host was asked for, as path and query. */
+const requested: string[] = [];
 const originalFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
 
 beforeAll(() => {
-   MANIFEST_HTTPS_FOR_TESTS.fetch = (async () => {
+   MANIFEST_HTTPS_FOR_TESTS.fetch = (async (input: string | URL) => {
+      const url = new URL(String(input));
+      requested.push(`${url.pathname}${url.search}`);
       if (mode === "timeout") {
          throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
       }
       if (mode === "refuse") return new Response("denied", { status: 403 });
-      return Response.json({ entries: {} });
+      return Response.json(manifestBody);
    }) as never;
 });
 afterAll(() => {
@@ -66,12 +73,14 @@ let store: VersionContractStore;
 const opened: Environment[] = [];
 
 beforeEach(async () => {
-   ({ root, envPath, db, repo } = await openTempStorage("echo-contract-", {
+   ({ root, envPath, db, repo } = await openTempStorage("put-manifest-", {
       id: ENV_ID,
       name: "testEnv",
    }));
    store = repo as VersionContractStore;
    mode = "ok";
+   manifestBody = { entries: {} };
+   requested.length = 0;
 });
 afterEach(async () => {
    for (const env of opened.splice(0)) await env.closeAllConnections();
@@ -223,6 +232,31 @@ describe("a PUT that names the recorded https manifest again", () => {
             }),
          ),
       ).toEqual({ status: 400 });
+   });
+});
+
+describe("a PUT that names the bare location of a manifest bound from a signed link", () => {
+   it("reads the location and binds what it holds now, not the copy kept from the signed read", async () => {
+      const { env, controller } = await bound(false);
+      const boundDigest = async () =>
+         env().boundManifestSnapshot(
+            (await env().getVersionService()!.getLoaded(PKG, V))!.loaded,
+         )?.digest;
+      await controller().setManifest("testEnv", PKG, V, {
+         manifestLocation: `${MANIFEST}?sig=one`,
+      });
+      const signed = await boundDigest();
+      // The host rewrites the object in place.
+      manifestBody = { entries: {}, build: "B" };
+      requested.length = 0;
+
+      await controller().setManifest("testEnv", PKG, V, {
+         manifestLocation: MANIFEST,
+      });
+
+      expect(requested).toEqual(["/m.json"]);
+      expect(await boundDigest()).toBeDefined();
+      expect(await boundDigest()).not.toBe(signed);
    });
 });
 

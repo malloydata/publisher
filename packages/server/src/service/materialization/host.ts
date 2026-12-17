@@ -103,6 +103,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
+   /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */
+   getReadableManifestLocation(): string | null;
    /**
     * The package's one build plan, extracts included; with `{ mechanism:
     * "stored" }`, its stored entries alone (null when it declares none).

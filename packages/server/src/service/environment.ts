@@ -161,7 +161,7 @@ import {
 } from "./materialization/run/manifest_loader";
 import {
    classifyFetchFailure,
-   isGuardedHttpsManifest,
+   readableManifestLocation,
 } from "./package_sources/https_fetch";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
@@ -7346,23 +7346,20 @@ export class Environment {
          if (versioned.has(packageName)) continue;
          const resident = this.packages.get(packageKeyOf(packageName));
          const locations = new Set<string>();
-         // An https manifest a package's own content names is never bound, so it holds no table.
-         const bound = resident?.getManifestLocation();
-         if (bound && !isGuardedHttpsManifest(bound)) locations.add(bound);
+         const bound = resident?.getReadableManifestLocation();
+         if (bound) locations.add(bound);
          let unreadable: string | undefined;
          try {
             const read = await readPackageManifest(
                safeJoinUnderRoot(this.environmentPath, packageName),
             );
-            const location =
+            const named =
                "manifest" in read ? read.manifest.manifestLocation : undefined;
-            if (
-               typeof location === "string" &&
-               location !== "" &&
-               !isGuardedHttpsManifest(location)
-            ) {
-               locations.add(location);
-            }
+            const location = readableManifestLocation(
+               undefined,
+               typeof named === "string" ? named : null,
+            );
+            if (location) locations.add(location);
          } catch (error) {
             // A package with no folder (an unload under way) binds nothing.
             if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
@@ -9188,9 +9185,9 @@ export class Environment {
    /**
     * What a version binds for `location`: the manifest it last bound from a
     * read with a credential, whose stored location has lost it, else `fetch`
-    * of the location. Never the record for a read the request makes: one with
-    * a credential (its own), or one it fetches, since that read is what the
-    * request binds.
+    * of the location. Never the record for a read the request makes (a
+    * credential's own, or a bare location it names), or one it fetches, since
+    * that read is what the request binds: records serve loads only.
     */
    private credentialedOrFetched(
       packageName: string,
@@ -9261,15 +9258,11 @@ export class Environment {
       options: { restoring?: boolean; fromRetry?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
-      // A package with no versions never binds a guarded https manifest its own
-      // content names, so package content cannot aim a fetch at a host; only a
-      // request names one, to a version. Every bind passes here, whichever
-      // route or load drives it.
+      // Every bind passes here, whichever route or load drives it.
       if (
-         pkg.getVersionId() === undefined &&
-         isGuardedHttpsManifest(manifestLocation)
+         readableManifestLocation(pkg.getVersionId(), manifestLocation) === null
       ) {
-         pkg.materialization().markManifestNamedByContent();
+         pkg.materialization().binding.markManifestBindFailed();
          logger.warn(
             "An unversioned package never binds an https manifestLocation its own publisher.json names; serving live",
             {
@@ -9810,7 +9803,7 @@ export class Environment {
     */
    private readonly sharedManifestFetches = new AsyncLocalStorage<{
       fetches: Map<string, Promise<FetchedManifest>>;
-      /** Reads a request holds a credential for, by location; each starts when first needed. */
+      /** The locations a request reads itself, by location, with its credential's read when it holds one; each starts when first needed. */
       prereads: Map<string, ManifestPreread["read"]>;
       open: boolean;
    }>();
@@ -10055,7 +10048,7 @@ export class Environment {
       manifestLocation: string,
       credentialed?: ManifestPreread["read"],
    ): Promise<FetchedManifest> {
-      const read: ManifestPreread["read"] =
+      const read: NonNullable<ManifestPreread["read"]> =
          credentialed ??
          ((options) => fetchManifestEntries(manifestLocation, options));
       const fetched = await read({
@@ -10117,11 +10110,11 @@ export class Environment {
             ? this.storeExtractEntries(packageName, {})
             : [];
       }
-      // Never bound from the package's own content (bindManifestUncounted), so never read for it.
-      if (isGuardedHttpsManifest(location)) return [];
+      const readable = readableManifestLocation(undefined, location);
+      if (readable === null) return [];
       try {
          return extractEntriesOf(
-            (await this.fetchManifestEntriesWithTimeout(location))
+            (await this.fetchManifestEntriesWithTimeout(readable))
                .extractEntries,
          );
       } catch {

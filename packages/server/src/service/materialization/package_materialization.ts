@@ -104,6 +104,7 @@ import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./domain/incremental";
 import { splitManifestEntries } from "./run/manifest_loader";
+import { readableManifestLocation } from "../package_sources/https_fetch";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -281,12 +282,6 @@ export class PackageMaterialization {
     * ({@link markManifestSkippedUnderSimulation}).
     */
    private manifestSkippedUnderSimulation = false;
-   /**
-    * This package's own publisher.json names an https manifest, which a
-    * package with no versions never binds from its content, so it serves live
-    * ({@link markManifestNamedByContent}).
-    */
-   private manifestNamedByContent = false;
    /**
     * The sources this server's builds last failed, by sourceEntityId, with
     * why: each run adds its failures and clears the addresses it built.
@@ -656,16 +651,6 @@ export class PackageMaterialization {
    markManifestSkippedUnderSimulation(): void {
       this.manifestSkippedUnderSimulation = true;
       this.binding.markServingLive();
-   }
-
-   /**
-    * Record that this package's own publisher.json names an https manifest it
-    * never binds: it serves live, reported `bind_failed`, and says why in a
-    * `content-manifest-not-bound` warning.
-    */
-   markManifestNamedByContent(): void {
-      this.manifestNamedByContent = true;
-      this.binding.markManifestBindFailed();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -1406,8 +1391,12 @@ export class PackageMaterialization {
    }
 
    /** See package_warnings.ts, `contentManifestWarnings`. */
-   contentManifestWarnings(): ApiPackageWarning[] {
-      return warnings.contentManifestWarnings(this.manifestNamedByContent);
+   private contentManifestWarnings(): ApiPackageWarning[] {
+      const named = this.owner.metadata().manifestLocation;
+      return warnings.contentManifestWarnings(
+         Boolean(named) &&
+            readableManifestLocation(this.owner.versionId(), named) === null,
+      );
    }
 
    /** See package_warnings.ts, `lateRowWarnings`. */

@@ -559,7 +559,7 @@ export class ManifestCommitter {
     */
    async seedFromReferences(
       referenceManifest: ManifestReference[] | undefined,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      pkg: { getReadableManifestLocation(): string | null },
       snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       store: {
@@ -596,7 +596,9 @@ export class ManifestCommitter {
     * so it seeds from `snapshot`, the manifest the bind fetched; any other
     * location, an ordinary https one included, is read again (and so is a
     * signed one with no snapshot), and the snapshot stands in for a read that
-    * fails or holds an entry the bind refuses. Adds bound upstreams not already carried and fills gaps in thin
+    * fails or holds an entry the bind refuses. A package whose content names a
+    * manifest this server may not read has none to seed from
+    * ((Package.getReadableManifestLocation)). Adds bound upstreams not already carried and fills gaps in thin
     * references; an explicit `referenceManifest` field always wins. Sources
     * this build produces are skipped, and so are the addresses in `declined`
     * (a reference the run declined, which the bound entry never stands in
@@ -605,12 +607,12 @@ export class ManifestCommitter {
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
-      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      pkg: { getReadableManifestLocation(): string | null },
       snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       declined: ReadonlySet<string> = new Set(),
    ): Promise<void> {
-      const manifestLocation = pkg.getPackageMetadata().manifestLocation;
+      const manifestLocation = pkg.getReadableManifestLocation();
       if (!manifestLocation) return;
       let fetched = snapshot?.credentialed ? snapshot : undefined;
       fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
