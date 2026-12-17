@@ -25,7 +25,7 @@ the full note for each change.
 
 | Migration | What it does | Compatibility | PR |
 | --- | --- | --- | --- |
-| `0029_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref` as a connection's are. It applies on the first boot of 0.27.0 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.26.x never reads the table. | #2687 |
+| `0029_syncs` | Adds a `syncs` table: an environment's dlt sources, keyed by environment id and name, with their settings. A sync's secrets are rows of `secrets` (under `syncs/<environment id>/<name>`), named by `secret_ref`. It applies on the first boot of 0.27.0 with no action; nothing is dropped, renamed or retyped. | `compatibleWithPrior: true`: 0.26.x never reads the table. | #2687 |
 
 Rolling back to 0.26.x opens the store as is and serves; its environments' syncs are simply not
 read there. An environment deleted on 0.26.x leaves its syncs and their secrets behind (the table has
@@ -33,9 +33,11 @@ no foreign key to `environments`, so 0.26.x can delete the row); the next open o
 them.
 
 Rolling back to 0.27.x from a later release that encrypts stored secrets would leave a sync's secret
-under a key 0.27.x cannot read. Boot reads sync names only and still works, but an environment `GET`
-and the response of a push read each sync's secret values to name its `withheldFields`: the `GET`
-answers 500, and a push commits and then answers 500, until the key is readable. 0.27.0 writes no
+under a key 0.27.x cannot read. Boot reads sync names only and still works. An environment `GET` and
+every push's response read each sync's secret values to name its `withheldFields`, and a push that
+carries `syncs` (or a reload of a file that declares them) reads them to merge. So until the key is
+readable, the `GET` answers 500, a push without `syncs` commits and then answers 500, and a push with
+`syncs`, even one sending `secrets: null`, answers 500 having written nothing. 0.27.0 writes no
 encrypted secret.
 
 ## 4. Check before you upgrade

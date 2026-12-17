@@ -263,7 +263,7 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 
 | Surface | Does |
 |---|---|
-| `syncs` | an environment field, in config and the environment push: `name`, `package`, `source`, `settings`, write-only `secrets`, held as a connection's credentials are (in the `secrets` table through the sync's `secret_ref`), `withheldFields` included ([connections](connections.md#credentials-in-api-responses)); since write access to a sync is as good as read access to its secrets, a deployment gates both alike. No routes of its own; its write refusals are in Appendix D. Removing a sync is accepted, and a declaration of it then fails the next install, reload or publish, `pipeline-sync-invalid`, as a missing connection's does; a package already loaded keeps serving, and its plan re-derivation refuses that source alone, `pipeline-sync-missing`. Its secrets are deleted; its schema, tables and their snapshots stay, and the tables are the operator's to drop: a cutoff spares a pipeline snapshot while its table exists, and dropping the table ends that |
+| `syncs` | an environment field, in config and the environment push: `name`, `package`, `source`, `settings`, write-only `secrets`, held in the `secrets` table through the sync's `secret_ref` (connections and destinations also write a copy there but still read `config`), `withheldFields` included ([connections](connections.md#credentials-in-api-responses)); since write access to a sync is as good as read access to its secrets, a deployment gates both alike. No routes of its own; its write refusals are in Appendix D. Removing a sync is accepted, and a declaration of it then fails the next install, reload or publish, `pipeline-sync-invalid`, as a missing connection's does; a package already loaded keeps serving, and its plan re-derivation refuses that source alone, `pipeline-sync-missing`. Its secrets are deleted; its schema, tables and their snapshots stay, and the tables are the operator's to drop: a cutoff spares a pipeline snapshot while its table exists, and dropping the table ends that |
 | `POST …/packages/{p}/materializations` | the run route's `reseed`, which a pipeline takes only when `sourceNames` or its instruction names it, since a full re-pull could quietly drop history; and a new `sources` field, `{<key>: {maxDroppedRows}}`, which never selects |
 | `GET /api/v0/status` | the ingest's `extracts[]` row (Appendix D) |
 | `GET …/packages/{p}/status` | its `serveVerdicts` row |
@@ -424,7 +424,7 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
 An environment read names a sync's set secrets in `withheldFields` by reading their values, so a secret under a key
 this release cannot read fails the read ([upgrading-to-0.27.md](upgrading-to-0.27.md)). The target, with the encryption
 release: the `secrets` table keeps key names readable apart from values, so a read that only names withheld fields
-never decrypts. Connections take the same path when their credentials move into `secrets`.
+never decrypts. Connections take the same path when they read their credentials from `secrets` rather than `config`.
 
 **The commit's load record** gains `pipeline {generation, run}`; the table's name gives its handle. **The run's status entry** for a stream carries `dlt.previousOwner: "<env>/<pkg>"` only on the build that took the mark.
 
