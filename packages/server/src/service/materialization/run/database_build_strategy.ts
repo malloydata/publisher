@@ -34,12 +34,12 @@ import type {
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
-   advanceLedgerAfterSeed,
+   boundaryAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
    refreshFields,
-   resetLedger,
+   type IncrementalRunContext,
 } from "./incremental_build";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
@@ -180,10 +180,9 @@ export class DatabaseTier {
          dialect,
       );
 
-      // Before any statement, and before the boundary is dropped: a
-      // container the warehouse does not hold fails every attempt the same
-      // way, and a precheck that fails writes nothing, so the next refresh
-      // keeps its delta.
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and a precheck that fails writes
+      // nothing, so the next refresh keeps its delta.
       await assertContainerExists({
          connection,
          physicalTableName,
@@ -192,17 +191,17 @@ export class DatabaseTier {
          runOptions,
       });
 
-      // Before the boundary is dropped: a run stopped here keeps its delta.
       if (signal?.aborted) throw new BuildCancelledError();
 
-      // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
-      // a boundary for data that no longer exists for the next delta to trust.
-      if (incrementalRefresh) {
-         await resetLedger(
-            incrementalRefresh.context,
-            incrementalRefresh.lineage,
-         );
-      }
+      // An incremental source's old boundary stays on the manifest entry
+      // in force through the rebuild; only the manifest this run commits
+      // replaces it. A rebuild never writes the served name until the swap
+      // below, so a crash before it leaves the old table, which the old
+      // boundary describes. Every full rebuild must stay staging + swap.
+      // Past the swap the table holds the new rows, which the old boundary
+      // does not describe (a merge seed may hold a key twice), so the run
+      // records the rebuild first (noteReseed): no delta starts from a
+      // boundary built before it.
 
       // A build that stops before the swap drops its staging table and
       // leaves the previous table serving.
@@ -254,6 +253,11 @@ export class DatabaseTier {
          await dropStaging();
          throw new BuildCancelledError();
       }
+      await noteReseedOrDrop(
+         incrementalRefresh?.context,
+         physicalTableName,
+         dropStaging,
+      );
       await swapIntoPlace({
          connection,
          runOptions,
@@ -303,7 +307,7 @@ export class DatabaseTier {
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
       const seededThrough = incrementalRefresh
-         ? await advanceLedgerAfterSeed({
+         ? await boundaryAfterSeed({
               context: incrementalRefresh.context,
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
@@ -426,6 +430,25 @@ interface SwapArgs {
  * holding the previous table or the new one, never neither for good, and gives
  * back the staging table once the served one is intact.
  */
+/**
+ * Record a full rebuild of an incremental table on its run's record before
+ * its swap (`noteReseed`): a record that fails drops the staging table and
+ * fails the build, with the previous table still serving.
+ */
+async function noteReseedOrDrop(
+   context: IncrementalRunContext | undefined,
+   physicalTableName: string,
+   dropStaging: () => Promise<void>,
+): Promise<void> {
+   if (!context?.noteReseed) return;
+   try {
+      await context.noteReseed(physicalTableName);
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
 export async function swapIntoPlace(args: SwapArgs): Promise<void> {
    if (capabilitiesOf(args.dialect).transactionalSwap) {
       await swapInTransaction(args);

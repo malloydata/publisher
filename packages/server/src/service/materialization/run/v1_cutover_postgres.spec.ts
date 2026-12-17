@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,

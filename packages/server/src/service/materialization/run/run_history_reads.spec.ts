@@ -9,11 +9,11 @@ import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-const SRC = path.resolve(import.meta.dir, "../..");
+const SRC = path.resolve(import.meta.dir, "../../..");
 
 /** Files that may call it with no limit, and why. */
 const ALLOWED = new Map<string, string>([
-   ["service/versions/run_history.ts", "the one fold"],
+   ["service/materialization/run/run_history.ts", "the one fold"],
    [
       "controller/materialization.controller.ts",
       "passes the list route's options through",

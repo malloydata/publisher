@@ -4,7 +4,7 @@
 /**
  * Makes the compile / sqlSource admission claim behavioural instead of textual.
  *
- * `/query`, `/sqlQuery` and `/sqlTemporaryTable` pass through
+ * `/sqlQuery` and `/sqlTemporaryTable` pass through
  * `QuerySlots.middleware`, which caps concurrent work at
  * PUBLISHER_MAX_CONCURRENT_QUERIES so a flood cannot saturate the pod. `/compile`
  * and both `/sqlSource` routes reach the same controllers -- compile resolves
@@ -15,7 +15,9 @@
  * This mounts the real route table with only the controllers stubbed and
  * asserts the behaviour: with the cap at 1, a second request that arrives while
  * the first is still in flight is refused with 503. It then pins exactly which
- * routes carry the gate, read from the registered route table.
+ * routes carry the gate, read from the registered route table. The model
+ * query routes take their slot in the query use case, once the model
+ * resolves (routes/query_slot_admission.spec.ts).
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -250,10 +252,10 @@ describe("the stats routes take a slot from the shared pool", () => {
  * Which routes carry the gate, read from the route table itself: every route
  * that compiles, runs SQL, or runs a query, on both the current and the legacy
  * prefix, and nothing else. The stats routes take theirs in the controller
- * (above).
+ * (above), the model query routes theirs in the query use case.
  */
 describe("the concurrency gate guards exactly the routes that do database work", () => {
-   it("gates every query, compile, and SQL route and no other", () => {
+   it("gates every compile and SQL route and no other", () => {
       const gated = registeredRoutes(buildRouteApp())
          .filter((route) => route.gated)
          .map((route) => `${route.method} ${route.path}`)
@@ -278,11 +280,9 @@ describe("the concurrency gate guards exactly the routes that do database work",
             // The report save compiles, then writes under the package lock
             // across a full reload. Its GET twin reads and is ungated.
             `PUT ${pkg}/models/*?`,
-            `POST ${pkg}/models/*?/query`,
             `POST ${pkg}/models/*?/compile`,
             `GET ${project}/connections/:connectionName/queryData`,
             `GET ${projectPkg}/connections/:connectionName/queryData`,
-            `POST ${projectPkg}/models/*?/query`,
             `POST ${projectPkg}/models/:modelName/compile`,
          ].sort(),
       );

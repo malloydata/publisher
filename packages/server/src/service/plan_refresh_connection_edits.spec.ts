@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 import { PackageLoadTracker } from "./package_lifecycle";
+import { packageKeyOf, type PackageKey } from "./registry_keys";
 
 /** A loaded copy whose plan builds on `connections`. */
 function fakePackage(connections: string[]) {
@@ -70,7 +71,7 @@ describe("a build plan after two quick connection edits", () => {
       // The load derived its plan before these edits: a, then b.
       env.refreshBuildPlans(new Set(["a"]));
       env.refreshBuildPlans(new Set(["b"]));
-      (env.packages as Map<string, unknown>).set("pkg", pkg);
+      (env.packages as Map<PackageKey, unknown>).set(packageKeyOf("pkg"), pkg);
       // Hold the refresh it queues, so the queue can be read.
       env.planRefreshesRunning = Number.MAX_SAFE_INTEGER;
       finish();
@@ -85,7 +86,7 @@ describe("a build plan after two quick connection edits", () => {
    it("a refresh an earlier edit queued and a later one pumps names the earlier edit's connection", async () => {
       const env = environment();
       const { pkg } = fakePackage(["a", "b"]);
-      (env.packages as Map<string, unknown>).set("pkg", pkg);
+      (env.packages as Map<PackageKey, unknown>).set(packageKeyOf("pkg"), pkg);
       const warn = spyOn(logger, "warn");
       // Queued by the edit of a, still waiting when b is edited.
       env.planRefreshesRunning = Number.MAX_SAFE_INTEGER;

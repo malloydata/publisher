@@ -98,6 +98,7 @@ import {
    simulationWatchRefusal,
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
+import { environmentKeyOf, type EnvironmentKey } from "./service/registry_keys";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import {
    flushDuckDBAllocator,
@@ -167,7 +168,7 @@ export interface RunningServers {
  */
 async function startSimulationWatch(
    watched: readonly string[],
-   environments: ReadonlyMap<string, Environment>,
+   environments: ReadonlyMap<EnvironmentKey, Environment>,
    watchModeController: WatchModeController,
 ): Promise<void> {
    let failure = simulationWatchRefusal(watched, [...environments.keys()]);
@@ -176,7 +177,7 @@ async function startSimulationWatch(
       try {
          await watchModeController.ensureWatching(
             first,
-            environments.get(first),
+            environments.get(environmentKeyOf(first)),
          );
       } catch (error) {
          failure = simulationWatchFailure(first, error);

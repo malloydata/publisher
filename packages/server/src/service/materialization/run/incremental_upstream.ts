@@ -404,8 +404,8 @@ export function incrementalEntriesOf(
 /**
  * For a standalone run: which build of each parent's table each bound entry
  * was reached over, from its ledger's `parent`, else its `builtFrom`, by the
- * entry's address. What an extension last read when the local ledger store
- * (which holds no parent) cannot say.
+ * entry's address. What an extension last read when its recorded boundary
+ * (an older entry, with no `parent`) cannot say.
  */
 export function boundParentReads(
    entries: Iterable<[string, Pick<ManifestEntry, "ledger" | "builtFrom">]>,

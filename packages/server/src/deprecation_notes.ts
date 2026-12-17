@@ -2,26 +2,31 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * How a deprecated use is signalled, from the register (registry.ts): the
- * counter (`publisher_deprecated_usage_total{feature}`), the warning a use
- * logs, and the `Deprecation` and `Link` headers of a deprecated response.
- * Every deprecation warning and header goes through here (the server's
- * ESLint config refuses a hand-set `Deprecation` header or a hand-written
+ * How a deprecated use is signalled, from the register
+ * (deprecations/registry.ts): the counter
+ * (`publisher_deprecated_usage_total{feature}`), the warning a use logs, and
+ * the `Deprecation` and `Link` headers of a deprecated response. Every
+ * deprecation warning and header goes through here (the server's ESLint
+ * config refuses a hand-set `Deprecation` header or a hand-written
  * "deprecated" warning), so its text and code live in one place.
+ *
+ * It sits beside the register, not in deprecations/, because it logs and
+ * counts: deprecations/ imports nothing from the rest of the server, so it
+ * stays a leaf of the directory graph (import_cycles.spec.ts).
  */
 
 import type express from "express";
 import {
    firstDeprecationLog,
    recordDeprecatedUsage,
-} from "../deprecated_usage_metrics";
-import { logger } from "../logger";
+} from "./deprecated_usage_metrics";
+import { logger } from "./logger";
 import {
    DEPRECATIONS,
    type DeprecatedFeature,
    type DeprecationId,
-} from "./registry";
-import type { Deprecation, Use } from "./types";
+} from "./deprecations/registry";
+import type { Deprecation, Use } from "./deprecations/types";
 
 /** The response header that marks a deprecated route (RFC 9745). */
 const DEPRECATION_HEADER = "Deprecation";
