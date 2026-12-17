@@ -155,7 +155,7 @@ export function reseedsIn(
  * that may be one table are taken as one: the safe direction, a seed.
  */
 export function reseededAfter(
-   runs: readonly Materialization[],
+   runs: readonly RunRecord[],
    excludeId?: string,
 ): (physicalTableName: string, builtAt: string | undefined) => boolean {
    const newest = new Map<string, number>();
