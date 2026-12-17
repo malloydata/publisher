@@ -261,7 +261,7 @@ describe("isUnreadableEcho", () => {
       ],
       [
          "a file:// location that has gone",
-         "file:///m.json",
+         fileUrl("/m.json"),
          failed(null, "not_found"),
       ],
       ["a failure that is no bind's", BARE, new Error("boom")],

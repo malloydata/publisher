@@ -339,7 +339,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
          await describeExtractColumns(proxy(), extract, {
             target: { queryName: "q" },
          });
-         const failure = warn.args.find(
+         const failure = (warn.args as unknown[][]).find(
             ([message]) =>
                message === "extract describe through a publisher proxy failed",
          );
