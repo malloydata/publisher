@@ -16,7 +16,7 @@ import type {
 } from "../../storage/DatabaseInterface";
 import type { EnvironmentName, PackageName, VersionRef } from "../identity";
 import type { ApiConnection } from "../model";
-import type { ServingReader } from "../versions/materialization_scope";
+import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
@@ -447,17 +447,15 @@ export interface RegisteredManifest {
 
 /**
  * The part of the server's repository a run, a reclaim, the run lifecycle
- * and the table claims read and write: materialization records, the
- * incremental ledger, versions, and the environment lookup by name.
+ * and the table claims read and write: materialization records,
+ * versions, and the environment lookup by name.
  */
 export type RunStore = Pick<
    ResourceRepository,
    | "createMaterialization"
-   | "deleteIncrementalLedgerEntry"
    | "deleteMaterialization"
    | "getActiveMaterialization"
    | "getEnvironmentByName"
-   | "getIncrementalLedgerEntry"
    | "getLatestScheduledFireAt"
    | "getMaterializationById"
    | "getVersion"
@@ -468,7 +466,6 @@ export type RunStore = Pick<
    | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
-   | "upsertIncrementalLedgerEntry"
 >;
 
 /**

@@ -59,34 +59,4 @@ test.describe("package-served-notebook", () => {
       await expect(table).toContainText("Denim", { timeout: 30_000 });
       await expect(table).not.toContainText("Jacket");
    });
-
-   test("an old notebooks/ link redirects to the report's path, keeping its query", async ({
-      page,
-   }) => {
-      // The deprecated by-name alias: nothing is at notebooks/category-review.malloy any more.
-      await page.goto(
-         `/${DEFAULT_ENV}/${PACKAGES.storefront}/notebooks/category-review?CATEGORY=Jeans`,
-      );
-      await expect(page).toHaveURL(
-         new RegExp(
-            `/${DEFAULT_ENV}/${PACKAGES.storefront}/latest/category-review\\?CATEGORY=Jeans$`,
-         ),
-         { timeout: 30_000 },
-      );
-      await expect(
-         page.getByRole("heading", { name: "Category review", level: 1 }),
-      ).toBeVisible({ timeout: 30_000 });
-   });
-
-   test("an old dashboards/ link opens the grid report of that name, not the linear one", async ({
-      page,
-   }) => {
-      await page.goto(
-         `/${DEFAULT_ENV}/${PACKAGES.storefront}/dashboards/overview`,
-      );
-      await expect(page).toHaveURL(
-         new RegExp(`/${DEFAULT_ENV}/${PACKAGES.storefront}/latest/overview$`),
-         { timeout: 30_000 },
-      );
-   });
 });

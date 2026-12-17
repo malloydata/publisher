@@ -15,7 +15,7 @@ import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
 import { isS3URL, S3PackageSource } from "./s3_source";
-import type { PackageSource } from "./types";
+import type { PackageFetched, PackageSource } from "./types";
 
 export {
    CloneProgressReporter,
@@ -33,7 +33,11 @@ export {
    resolvePackageLocation,
 } from "./local_source";
 export { isS3URL } from "./s3_source";
-export type { PackageFetchOptions, PackageSource } from "./types";
+export type {
+   PackageFetched,
+   PackageFetchOptions,
+   PackageSource,
+} from "./types";
 export { extractZipInto, unzipEnvironment } from "./zip";
 
 /** The clients the remote sources use; each defaults to the real one, built on first use. */
@@ -164,6 +168,8 @@ export class PackageSources {
     * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip, or an
     * absolute local directory or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
+    * Answers what a GitHub clone learned of the ref it cloned; nothing for
+    * any other location.
     */
    async fetchForPublish(
       environmentName: string,
@@ -171,8 +177,9 @@ export class PackageSources {
       packageLocation: string,
       targetPath: string,
       signal?: AbortSignal,
-   ): Promise<void> {
+   ): Promise<PackageFetched> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
+      let fetched: PackageFetched = {};
       if (isAzureBlobURL(packageLocation)) {
          // Before the Git branch, which takes any other https:// location.
          await this.azure.fetch(packageLocation, targetPath, opts);
@@ -181,7 +188,9 @@ export class PackageSources {
          packageLocation.startsWith("git@")
       ) {
          // No progress context: a publish's clone is labeled by repo alone.
-         await this.git.fetch(packageLocation, targetPath, { signal });
+         fetched = await this.git.fetch(packageLocation, targetPath, {
+            signal,
+         });
       } else if (packageLocation.startsWith("gs://")) {
          await this.gcs.fetch(packageLocation, targetPath, opts);
       } else if (packageLocation.startsWith("s3://")) {
@@ -197,5 +206,6 @@ export class PackageSources {
          // Same pairing as isLocalPath.
          await this.local.fetch(packageLocation, targetPath, opts);
       }
+      return fetched;
    }
 }

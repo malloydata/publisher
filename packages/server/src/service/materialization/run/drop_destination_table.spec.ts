@@ -20,7 +20,7 @@ import {
 } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
-import { WRITES_TARGETS_KEY } from "../../versions/materialization_scope";
+import { WRITES_TARGETS_KEY } from "../domain/serving_line";
 import { stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 

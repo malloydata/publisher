@@ -3,10 +3,8 @@
 
 import type {
    BuildManifestResult,
-   IncrementalStrategy,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
-import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
@@ -101,11 +99,12 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
    getEnvironmentByName(name: string): Promise<EnvironmentRecord | null>;
+   /** `id`, when given, is the new row's: a create records it before its row (#2345). */
    createEnvironment(
       environment: Omit<
          EnvironmentRecord,
          "id" | "createdAt" | "updatedAt" | "revision"
-      >,
+      > & { id?: string },
    ): Promise<EnvironmentRecord>;
    /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
@@ -177,7 +176,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<boolean>;
    /**
     * Whether a package holds run state a deletePackage would remove: a run
-    * record or an incremental-ledger boundary tagged with its name.
+    * record tagged with its name.
     */
    hasPackageRunState(
       environmentId: string,
@@ -441,19 +440,6 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
-
-   // Incremental ledger
-   getIncrementalLedgerEntry(
-      environmentId: string,
-      table: LedgerTableIdentity,
-   ): Promise<IncrementalLedgerEntry | null>;
-   upsertIncrementalLedgerEntry(
-      entry: Omit<IncrementalLedgerEntry, "createdAt" | "advancedAt">,
-   ): Promise<IncrementalLedgerEntry>;
-   deleteIncrementalLedgerEntry(
-      environmentId: string,
-      table: LedgerTableIdentity,
-   ): Promise<void>;
 }
 
 /** A named entry of a connection or destination list, as its row stores it. */
@@ -545,75 +531,6 @@ export interface MaterializationListOptions {
    version?: string;
    /** With `version`: also the runs from before any version existed. */
    includeUnversioned?: boolean;
-}
-
-/**
- * The durable boundary of one incrementally-refreshed source lineage: the
- * EXCLUSIVE upper end of the watermark range its serving table is known to
- * contain. A delta run starts exactly here and advances it only after its DML
- * commits, so a crash in between costs a repeated (idempotent) range rather than
- * a gap.
- *
- * The declarations are recorded, not merely described. A change to `watermark=`
- * or `merge_key=` changes the DML the publisher would issue WITHOUT moving the
- * source's content address, so the address cannot detect it; comparing these
- * against the plan's current declaration is what forces a re-seed instead of a
- * delta computed under one set of rules being applied under another.
- */
-export interface IncrementalLedgerEntry {
-   environmentId: string;
-   /** Whoever last advanced this boundary. Recorded, not part of the key. */
-   packageName: string;
-   /**
-    * The source's content address, as of the build that last advanced this
-    * boundary. Recorded, not part of the key — and therefore COMPARED on read
-    * (see ledgerLineageMismatch), because a table whose definition changed keeps
-    * its name in a standalone publisher and a delta must not be applied across
-    * that change.
-    */
-   sourceEntityId: string;
-   /**
-    * Canonical scalar text of the boundary (ISO-8601 for temporal types,
-    * decimal for numbers, the value itself for strings) — NOT a pre-rendered
-    * literal, because a boundary outlives any one statement's spelling of it and
-    * has to be COMPARED to the next run's frontier, not just pasted into SQL.
-    */
-   coveredThroughValue: string;
-   /** The watermark's Malloy type, which decides how the value is rendered. */
-   coveredThroughType: string;
-   /**
-    * Which rule placed the boundary (domain/watermark.ts, `markRule`);
-    * absent, reported as `unknown`, for one an earlier release recorded.
-    */
-   markRule?: MarkRule;
-   /** The `watermark=` dimension the boundary was computed over. */
-   watermarkDimension: string;
-   /** The `merge_key=` dimensions, in declared order; empty for range replace. */
-   mergeKeyDimensions: string[];
-   derivedStrategy: IncrementalStrategy;
-   /**
-    * The table the boundary is a fact about. With `environmentId` and
-    * `connectionName` this is the row's KEY, which is what makes a boundary
-    * survive a package being presented under a different (version-qualified)
-    * name between refreshes.
-    */
-   physicalTableName: string;
-   connectionName: string;
-   /** Audit: which run last advanced this boundary, and when. */
-   advancedByMaterializationId: string | null;
-   advancedAt: Date;
-   createdAt: Date;
-}
-
-/**
- * Which physical table a boundary belongs to: a stored table lives only in
- * the warehouse of the connection that computes it.
- */
-export interface LedgerTableIdentity {
-   /** The connection whose SQL computes the table's rows. */
-   connectionName: string;
-   /** The table's logical (unquoted) name, as the manifest reports it. */
-   physicalTableName: string;
 }
 
 export interface MaterializationUpdate {

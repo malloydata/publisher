@@ -29,10 +29,8 @@ import {
    type RunCollaborators,
 } from "./materialization_service";
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
-import {
-   runStoreBindingResolverFor,
-   writeTargetsIn,
-} from "../../versions/materialization_scope";
+import { writeTargetsIn } from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {
@@ -617,30 +615,42 @@ describe("reclaiming an archived version's tables", () => {
    it("reclaims nothing of a `scope: package` version, even when the package's later version is `scope: version`", async () => {
       // Whose a run's tables are is the run's own scope, not the package's
       // current one: 1.0.0 built the shared `summary`, 2.0.0 its own table.
-      await publish("1.0.0", 1, "package");
-      const shared = await build({});
-      expect(shared.metadata).toMatchObject({
-         versionId: "1.0.0",
-         scope: "package",
-      });
-      await publish("2.0.0", 2, "version");
-      const owned = await build({});
-      expect(owned.metadata).toMatchObject({
-         versionId: "2.0.0",
-         scope: "version",
-      });
+      // A store from before 0.27.0, which did not hold a package to one
+      // scope (SD-K-D5), so the change of scope is not refused here.
+      const refusal = spyOn(
+         env.getVersionService()! as unknown as {
+            refuseScopeChange: () => Promise<void>;
+         },
+         "refuseScopeChange",
+      ).mockResolvedValue(undefined);
+      try {
+         await publish("1.0.0", 1, "package");
+         const shared = await build({});
+         expect(shared.metadata).toMatchObject({
+            versionId: "1.0.0",
+            scope: "package",
+         });
+         await publish("2.0.0", 2, "version");
+         const owned = await build({});
+         expect(owned.metadata).toMatchObject({
+            versionId: "2.0.0",
+            scope: "version",
+         });
 
-      await archive("1.0.0");
-      // Nor does the startup sweep.
-      await service.reclaimer.reclaimArchivedVersions();
+         await archive("1.0.0");
+         // Nor does the startup sweep.
+         await service.reclaimer.reclaimArchivedVersions();
 
-      expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
-      expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
-      expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
-      // Back in service, 1.0.0 still reads the shared table its run built.
-      await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
-      await tamper("summary", 101);
-      expect(await answerOf("1.0.0")).toBe(101);
+         expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
+         expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
+         expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
+         // Back in service, 1.0.0 still reads the shared table its run built.
+         await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
+         await tamper("summary", 101);
+         expect(await answerOf("1.0.0")).toBe(101);
+      } finally {
+         refusal.mockRestore();
+      }
    });
 
    it("a retired run's drop keeps a table a sibling version's committed run serves, and drops one only it wrote", async () => {

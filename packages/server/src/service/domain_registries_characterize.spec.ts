@@ -11,7 +11,7 @@
  * behaviour" pins what a named phase or point fix changes on purpose.
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { EnvironmentNotFoundError } from "../errors";
 import {
    bootDomainServer,
@@ -24,7 +24,7 @@ import { EnvironmentRegistry } from "./environment_node";
 import { KeyedLock } from "./locks";
 import { TableClaims } from "./materialization/run/table_claims";
 import { withOwnedNameLock } from "./materialization/run/table_ownership";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 
 let server: DomainServer | undefined;
 afterEach(async () => {
@@ -299,6 +299,78 @@ describe("the version rules' object", () => {
       expect(state.records.size).toBe(0);
       expect(state.latestSeen.size).toBe(0);
       expect(before.cache.loadedVersionsOf("anchor")).toEqual([]);
+   });
+});
+
+describe("a rebind's release of a copy a build holds", () => {
+   type Retiring = {
+      retireConnectionGeneration: (
+         label: string,
+         close: () => Promise<void>,
+      ) => void;
+   };
+
+   // SD-P2a review: the rebind releases the old row's copies, and a copy a
+   // registered build still runs on is held until the build settles, as
+   // takeOutOfService holds one, rather than drained under the build.
+   it("keeps the copy's connections until the build settles, then releases them", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      const versions = org.getVersionService()!;
+      const copy = await versions.cache.get("anchor", "1.0.0");
+      const closed = spyOn(copy, "releaseConnections").mockImplementation(
+         async () => {},
+      );
+      const retire = spyOn(
+         org as unknown as Retiring,
+         "retireConnectionGeneration",
+      ).mockImplementation((_label, close) => void close());
+      const settle = org.registerVersionBuild("anchor", "1.0.0");
+      try {
+         const registry = (
+            versions as unknown as {
+               registry: Parameters<typeof org.bindVersions>[0];
+            }
+         ).registry;
+         org.bindVersions(registry, "another-row-id", {
+            downloaderFor: () => async () => {},
+         });
+         expect(versions.cache.loadedVersionsOf("anchor")).toEqual([]);
+         expect(retire).not.toHaveBeenCalled();
+         expect(closed).not.toHaveBeenCalled();
+      } finally {
+         settle();
+      }
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledTimes(1);
+      retire.mockRestore();
+      closed.mockRestore();
+   });
+
+   it("closes a held copy at once when the environment closes, and not again when the build settles", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      const versions = org.getVersionService()!;
+      const copy = await versions.cache.get("anchor", "1.0.0");
+      const closed = spyOn(copy, "releaseConnections").mockImplementation(
+         async () => {},
+      );
+      const settle = org.registerVersionBuild("anchor", "1.0.0");
+      const registry = (
+         versions as unknown as {
+            registry: Parameters<typeof org.bindVersions>[0];
+         }
+      ).registry;
+      org.bindVersions(registry, "another-row-id", {
+         downloaderFor: () => async () => {},
+      });
+      expect(closed).not.toHaveBeenCalled();
+      await org.closeAllConnections();
+      expect(closed).toHaveBeenCalledTimes(1);
+      settle();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(closed).toHaveBeenCalledTimes(1);
+      closed.mockRestore();
    });
 });
 

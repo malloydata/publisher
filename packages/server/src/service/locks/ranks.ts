@@ -26,6 +26,12 @@ export const LOCK_RANKS = {
    versionSlot: 40,
    /** SD-L3′: one version's folder. */
    versionSlotFiles: 45,
+   /**
+    * A package's placement (#2345): a new version's folder placement, and a
+    * package delete from its move aside through its rows' delete. Taken
+    * inside a version's locks; only the store's connection is taken under it.
+    */
+   packagePlacement: 47,
    /** SD-L4: a package's table claims and run metadata. */
    tableSet: 50,
    /** SD-L5: builds at one author-chosen table name, by `leafKey`. */

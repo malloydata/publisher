@@ -220,7 +220,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             promotedAt: null,
             demotedAt: null,
             gitCommitSha: null,
-            gitRef: null,
+            gitRef: version.gitRef ?? null,
             createdAt: now,
             updatedAt: now,
             revision: 1,

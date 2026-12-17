@@ -75,7 +75,6 @@ function controllers(stubs: Stubs): AppServices {
       "queryController",
       "compileController",
       "materializationController",
-      "storageDestinationController",
       "versionController",
       "querySlots",
    ];
