@@ -86,6 +86,8 @@ When a source defines a row-level ratio as a dimension (often with a docstring l
 - **Fix:** add the remaining `group_by:` columns, or the key and those array columns, at the end of `order_by:`.
 - **See:** `skill:malloy-queries` § Order By
 
+---
+
 ## Detection guidance for the queries reviewer
 
 1. **Consume diagnostics first.** Trailing commas, `having:` at source level, unaliased dotted paths in `order_by:`, window functions outside `calculate:`, missing fields in `nest:` group-bys, `where:` on aggregate names, all parse/compile errors handled by the IDE pre-pass. Do not re-derive.

@@ -113,7 +113,7 @@ After per-file findings, scan for systemic patterns. **This is the highest-value
 - M files use raw `conn.sql()` where Malloy-native patterns exist
 - Canonical naming violations across N files (`total_revenue` vs `net_revenue`, etc.)
 - "Junk-drawer" files with multiple unrelated sources
-- Sources stacked more than four deep, counting query stages and joins to sources that are not table sources. Ask which fact in the chain should be a column on a lower source or a stored column
+- Sources stacked more than four deep, counting each `->` stage and each join to a query-based source (one built with `->`). Ask which fact in the chain should be a column on a lower source or a stored column
 
 Promote these to a **Cross-Cutting Themes** section in the output. They are usually more actionable than per-line findings, collapse 3+ findings of the same rule into one theme with the file list, and emit individual findings only for the top 2–3 worst offenders.
 
