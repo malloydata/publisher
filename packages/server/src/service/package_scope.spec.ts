@@ -13,7 +13,11 @@
 import fs from "fs";
 import path from "path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { errorDetailFields, PackageScopeConflictError } from "../errors";
+import {
+   errorDetailFields,
+   PackageScopeConflictError,
+   PackageVersionError,
+} from "../errors";
 import {
    bootDomainServer,
    GOOD_MODEL,
@@ -141,6 +145,18 @@ describe("a publish whose scope differs from the package's latest", () => {
          packageScope: "version",
          requestedScope: "package",
       });
+   });
+
+   it("answers a twin of a published version as the twin, not as a scope change", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      const error = await refusal(
+         server.packages.addPackage("org", {
+            name: "sales",
+            location: scoped(server, "sales", "01.0.0", "version"),
+         }),
+      );
+      expect(error).toBeInstanceOf(PackageVersionError);
+      expect((error as PackageVersionError).reason).toBe("VERSION_CONFLICT");
    });
 
    it("is accepted again for the same version, which is the latest", async () => {

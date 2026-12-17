@@ -915,14 +915,6 @@ export class VersionService<P = unknown> {
          const twin = versions.find(
             (v) => versionSpellingKey(v.versionId) === spelling,
          );
-         // `scope` is a package attribute (SD-K-D5): a version that declares
-         // another scope than the package's `latest` is refused.
-         await this.refuseScopeChange(
-            packageName,
-            versionId,
-            await declaredPackageScope(staged.stagingPath),
-            "published",
-         );
          if (twin) {
             throw new PackageVersionError(
                "VERSION_CONFLICT",
@@ -931,6 +923,14 @@ export class VersionService<P = unknown> {
                   : `Version ${versionId} is the published version ${twin.versionId} written with leading zeros, and the two would compare equal. Publish under another version.`,
             );
          }
+         // `scope` is a package attribute (SD-K-D5): a version that declares
+         // another scope than the package's `latest` is refused.
+         await this.refuseScopeChange(
+            packageName,
+            versionId,
+            await declaredPackageScope(staged.stagingPath),
+            "published",
+         );
          // An id a delete freed: what that version still owes is reclaimed
          // before this one loads and its row clears the old records.
          // Simulation skips that reclaim, so the commit would delete records
