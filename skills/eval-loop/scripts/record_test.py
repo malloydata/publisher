@@ -7112,6 +7112,23 @@ class IncompleteBaselineReplayTest(Base):
         return [pathlib.Path(c[c.index("--baseline") + 1]).name if "--baseline" in c else None
                 for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]]
 
+    def test_a_voided_baseline_replay_is_not_the_base_and_the_next_compares_with_nothing(self):
+        """Local run 2: replay 1 failed a quarter of its queries (503s) and was voided. Replay 2 still compared
+        with it and became the second base replay, so the base was the first replay on a restarted server."""
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.R("void", "--run", f"l-{wf}-1", "--why", "8 of 32 queries 503")[0], 0)
+        st = self.state()
+        self.assertIsNone(st.get("baseline_replay"))
+        self.assertEqual(st.get("base_replays") or [], [])
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.baselines(), [None, None])
+        self.assertEqual(self.state()["base_replays"], [f"l-{wf}-2"])
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.baselines()[-1], f"l-{wf}-2")
+        self.assertEqual(self.state()["base_replays"], [f"l-{wf}-2", f"l-{wf}-3"])
+
     def test_an_incomplete_baseline_replay_is_not_the_base_and_a_retry_works(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]

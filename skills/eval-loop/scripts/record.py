@@ -13609,6 +13609,10 @@ def cmd_void(a) -> int:
              + (st.get("base_labels") or [])}
     if oc and oc[1].get("check"):
         reads[f"the open candidate's check {oc[1]['check']}"] = runs_of(oc[1]["check"])
+    if oc and (oc[1].get("baseline") or oc[1].get("noise_runs")):
+        # A latency candidate's confirm compares with the base and noise it was opened on.
+        reads[f"the base of the open candidate {oc[1].get('id') or oc[0]}"] = (
+            [oc[1].get("baseline") or ""] + (oc[1].get("noise_runs") or []))
     cf = st.get("confirm") or {}
     if cf and not cf.get("decided"):
         # decide_confirm reads the confirm check's runs and the origin check's.
@@ -13623,10 +13627,21 @@ def cmd_void(a) -> int:
     write(a.out, "measurement_void", f"{a.run}_v", [{
         **base_row(st), "run_id": a.run, "at": now(), "by": holder_name(),
         "why": clip("measurement_void", "why", why, one_line=True)}])
-    if leave_reruns(a, st, a.run):
+    if leave_reruns(a, st, a.run) | leave_base_replays(st, a.run):
         st.save()
     print(f"# measurement {a.run} voided: {why}", file=sys.stderr)
     return 0
+
+
+def leave_base_replays(st: State, run: str) -> bool:
+    """Take a voided replay out of the base, as a resume does (rebuild_replays): the next replay compares with the
+    base replay before it, or with nothing, and a base is never a voided replay. True when it was there."""
+    base = st.get("base_replays") or []
+    if run not in base and st.get("baseline_replay") != run:
+        return False
+    st["base_replays"] = [r for r in base if r != run]
+    st["baseline_replay"] = (st["base_replays"] or [None])[-1]
+    return True
 
 
 def leave_reruns(a, st: State, run: str) -> bool:
