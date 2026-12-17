@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -60,6 +61,49 @@ describe("GitPackageSource on the real simple-git", () => {
       for (const [key, value] of Object.entries(saved)) {
          if (value === undefined) delete process.env[key];
          else process.env[key] = value;
+      }
+   });
+
+   it("clones a local bare repository on a host that sets the variables simple-git guards", async () => {
+      saved = Object.fromEntries(
+         Object.keys(GUARDED).map((key) => [key, process.env[key]]),
+      );
+      Object.assign(process.env, GUARDED);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-source-real-"));
+      try {
+         const work = path.join(dir, "work");
+         const bare = path.join(dir, "bare.git");
+         const git = (cwd: string, ...args: string[]) =>
+            execFileSync(
+               "git",
+               [
+                  "-c",
+                  "user.name=t",
+                  "-c",
+                  "user.email=t@example.test",
+                  "-c",
+                  "commit.gpgsign=false",
+                  ...args,
+               ],
+               { cwd, stdio: "ignore", env: { PATH: process.env.PATH } },
+            );
+         fs.mkdirSync(work);
+         fs.writeFileSync(path.join(work, "publisher.json"), "{}");
+         git(work, "init", "-q");
+         git(work, "add", ".");
+         git(work, "commit", "-q", "-m", "package");
+         git(dir, "clone", "-q", "--bare", work, bare);
+
+         await new GitPackageSource(realGitCloning(bare)).fetch(
+            "https://github.com/owner/repo",
+            path.join(dir, "pkg"),
+         );
+
+         expect(fs.existsSync(path.join(dir, "pkg", "publisher.json"))).toBe(
+            true,
+         );
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
       }
    });
 
