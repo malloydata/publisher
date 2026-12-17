@@ -2339,6 +2339,23 @@ class ServedRefusalsTest(unittest.TestCase):
         self.assertEqual(tables[0]["served_refusals"], ["dash-richness-state-2023"])
         self.assertNotIn("served_refusals", tables[1])
 
+    def test_a_replay_that_refused_built_tables_keeps_them_out_of_the_next_simulation(self):
+        """Run 2: after c1's stored views were refused 403, simulate proposed the same four views again, and
+        --blocked-by covers only the string comparison gate. --refused-by names the confirm replay: no
+        rollup or stored result on a source it refused is proposed again. A stored copy of that source is
+        not refused for an inherited where:, so it stays."""
+        tables = [{"kind": "rollup", "source": "observations", "grain": ["season"]},
+                  {"kind": "answer", "source": "observations", "qid": "dash-richness-state-2023"},
+                  {"kind": "materialized", "source": "observations"},
+                  {"kind": "answer", "source": "checklists", "qid": "other"}]
+        refused = sim.refused_sources([self.ROW, {"qid": "ok", "error": None}])
+        self.assertEqual(refused, {"observations": {"qids": ["dash-richness-state-2023"],
+                                                    "reason": "INHERITED_FILTER_UNVERIFIED"}})
+        kept = sim.keep_out_refused(tables, refused)
+        self.assertEqual([(t["kind"], t["source"]) for t in kept],
+                         [("materialized", "observations"), ("answer", "checklists")])
+        self.assertEqual(refused["observations"]["tables"], [sim.table_name(tables[0]), sim.table_name(tables[1])])
+
     def test_a_server_error_is_not_a_refusal(self):
         row = {"qid": "q", "error": "HTTP 503: {\"reason\":\"QUERY_RESOURCES_EXHAUSTED\"}"}
         self.assertEqual(sim.served_refusals([], [row]), [])

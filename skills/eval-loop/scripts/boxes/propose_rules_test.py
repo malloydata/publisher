@@ -122,6 +122,29 @@ class LatencyAims(unittest.TestCase):
         self.assertEqual(aims(["w9"], [], None), (["w9"], None))
 
 
+class LatencyRepeat(unittest.TestCase):
+    """Run 2: every simulation names its lead option `fastest`, so a second simulation's `fastest`, which
+    builds other tables, was refused as a repeat of the first. A repeat is an option that builds the same."""
+    ROLLUP = {"option": "fastest", "kind": "rollup", "source": "checklists", "grain": "season", "measures": "n"}
+    COPY = {"option": "fastest", "kind": "materialized", "source": "checklists", "grain": "", "measures": ""}
+
+    def test_the_same_name_building_other_tables_is_no_repeat(self):
+        earlier = [{"id": "c1", "option": "fastest", "last": "dropped", "reason": "query_failed",
+                    "option_builds": pr.option_builds(self.ROLLUP)}]
+        self.assertIsNone(pr.latency_repeat("fastest", earlier, pr.option_builds(self.COPY)))
+
+    def test_the_same_tables_under_another_name_is_a_repeat(self):
+        earlier = [{"id": "c1", "option": "fastest", "last": "dropped", "option_builds": pr.option_builds(self.ROLLUP)}]
+        said = pr.latency_repeat("cheapest", earlier, pr.option_builds({**self.ROLLUP, "option": "cheapest"}))
+        self.assertIn("as c1", said)
+        self.assertIn("builds the same tables", said)
+
+    def test_a_candidate_stored_before_its_builds_is_read_by_name(self):
+        earlier = [{"id": "c1", "option": "fastest", "last": "dropped"}]
+        self.assertIn("as c1", pr.latency_repeat("fastest", earlier, pr.option_builds(self.COPY)))
+        self.assertIsNone(pr.latency_repeat("other", earlier, pr.option_builds(self.COPY)))
+
+
 class OptionMatch(unittest.TestCase):
     """A latency candidate's edit declares the tables the option it names was
     costed on (simulate.declared_tables before and after the edit)."""

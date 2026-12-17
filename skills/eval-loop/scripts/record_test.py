@@ -1622,6 +1622,20 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.said_next(nxt)
         return wf, base
 
+    def test_a_set_with_no_workload_jsonl_is_told_the_workload_to_pass(self):
+        """Run 2: the set's workload was workloads/team.jsonl, and Next said a plain R measure, whose
+        default is the set's workload.jsonl, which it did not have."""
+        team = self.set / "workloads" / "team.jsonl"
+        team.parent.mkdir(exist_ok=True)
+        (self.set / "workload.jsonl").rename(team)
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.assertEqual(self.first_next(), "the baseline, two replays of the unchanged model (improve-latency.md, "
+                                            "step 1): R measure --workload <file>, then R measure --workload <file> "
+                                            "again; the second is the base")
+        self.R("measure", "--workload", str(team))
+        self.assertEqual(self.first_next(), f"the second replay of the unchanged model (improve-latency.md, step 1): "
+                                            f"R measure --workload {team}; it is the base")
+
     def test_a_kept_run_walks_the_workflow_from_begin_to_after_end(self):
         wf, base = self.to_options()
         sim = self.simulation(f"sim-l-{wf}-2")
@@ -1707,6 +1721,22 @@ class LatencyNextStepsTest(ModelRepoBase):
         self.assertTrue(self.first_next().startswith(f"the options (improve-latency.md, steps 2 and 3.1): the goal and "
                                                      f"limits in eval.toml [performance], then R exec -- EVAL simulate "
                                                      f"--set {self.set} --from {self.work / 'runs' / f'l-{wf}-4'} "))
+
+    def test_a_table_publisher_refused_is_kept_out_of_the_next_simulation(self):
+        """Run 2: after c1's stored views were refused 403, the next simulation, run as Next said, proposed
+        the same views again. Next now passes the confirm replay with --refused-by."""
+        wf, _ = self.to_options()
+        self.R("options", "--simulation", str(self.simulation(f"sim-l-{wf}-2")))
+        self.R("candidate", "--option", "fastest", "--title", "t", "--targets", "w0")
+        self.R("predict", "--metric", "p95_ms", "--before", "7250", "--after", "1140", "--basis", "predicted")
+        self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
+        self.fake.replay_extra = {0: {"median_ms": None, "error": RefusalMessageTest.DENIED}}
+        self.R("measure", "--confirm", f"{wf}_c1")
+        self.assertIn(self.state()["candidates"]["1"]["last"], ("dropped", "undecided"))
+        self.fake.replay_extra = {}
+        self.git("restore", "--staged", "--worktree", "--", ".")
+        self.R("measure")
+        self.assertIn(f" --count-rows --refused-by l-{wf}-3, then R options", self.first_next())
 
     def test_measure_latency_names_its_replay_then_r_end(self):
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
@@ -11985,6 +12015,24 @@ class RefusalMessageTest(unittest.TestCase):
         self.assertNotIn("declaringFile", msg)
         self.assertNotIn("--option", msg)
         self.assertNotIn("wrong answer", msg)
+
+    def test_an_unresolved_declaration_403_with_the_imports_already_there_says_what_to_check(self):
+        """Run 2: the model the workload queries already imported the file that declares the where:, and
+        R's fix line still told the conductor to add that import. It now names the imports the model has
+        and says what to check instead."""
+        model = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, model)
+        (model / "index.malloy").write_text('import "observations_base.malloy"\nimport "sites.malloy"\n'
+                                            "source: observations is observations_base extend {}\n")
+        run = self.run_dir([{"qid": "tile", "model_path": "index.malloy", "error": self.DENIED}])
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["tile"], "compared": 3}, model_dir=model)
+        self.assertIn("index.malloy already imports observations_base.malloy, sites.malloy", msg)
+        self.assertNotIn("add a bare import", msg)
+        self.assertIn("server log", msg)
+        # A model with no import still gets the import advice.
+        (model / "index.malloy").write_text("source: observations is duckdb.table('x.parquet')\n")
+        msg = record.refusal_message("c1", run, {"blocked": True, "broke": ["tile"], "compared": 3}, model_dir=model)
+        self.assertIn("bare import", msg)
 
     def test_a_redefined_field_403_gets_no_import_advice(self):
         run = self.run_dir([{"qid": "tile", "error": self.REDEFINED}])

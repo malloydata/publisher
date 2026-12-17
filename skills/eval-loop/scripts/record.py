@@ -7443,8 +7443,8 @@ def latency_steps(a, st: State) -> list[str]:
     # The newest replay did not finish: it is no base and no number to report.
     undone = (st.get("incomplete_replays") or [None])[-1]
     undone = undone if undone and undone == latency_label(st.wf, int(st.get("replay_n") or 0)) else None
-    retry = (f"{undone} is incomplete and is not the base: fix what its first error names, then R measure again"
-             if undone else "")
+    retry = (f"{undone} is incomplete and is not the base: fix what its first error names, then "
+             f"{measure_words(a, st)} again" if undone else "")
     if st.task() == "measure-latency":
         if not st.get("replay_n"):
             return ["the workload, then its replay (measure-latency.md, steps 2 and 3): R measure --workload <file>, "
@@ -7453,6 +7453,7 @@ def latency_steps(a, st: State) -> list[str]:
     cands = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])) if c.get("kind") == "latency"]
     last = cands[-1] if cands else None
     end = f"R end, with no --reason ({IL}, step 5)"
+    measure = measure_words(a, st)
     kept = next((c for c in reversed(cands) if c.get("last") in KEPT_STATES), None)
     if kept:
         if kept.get("pr_url"):
@@ -7469,10 +7470,10 @@ def latency_steps(a, st: State) -> list[str]:
     if retry:
         return [retry]
     if len(base) < 2 and not st.get("baseline_replay"):
-        return [f"the baseline, two replays of the unchanged model ({IL}, step 1): R measure, then R measure again; "
+        return [f"the baseline, two replays of the unchanged model ({IL}, step 1): {measure}, then {measure} again; "
                 f"the second is the base"]
     if len(base) < 2:
-        return [f"the second replay of the unchanged model ({IL}, step 1): R measure; it is the base"]
+        return [f"the second replay of the unchanged model ({IL}, step 1): {measure}; it is the base"]
     base_dir = run_dir(a, st["baseline_replay"])
     if last and last.get("last") == "open":
         copy = model_repo(a) or "<copy dir>"
@@ -7493,11 +7494,13 @@ def latency_steps(a, st: State) -> list[str]:
                  f"{last['id']}" + (f" --workload {last['workload']}" if last.get("workload") else "")] \
             if last.get("last") == "undecided" else []
         return [f"put the model back (R measure prints the command while the edit of {last['id']} is in the watched "
-                f"package), then R measure: the unchanged model again, so the next candidate's base is beside it "
+                f"package), then {measure}: the unchanged model again, so the next candidate's base is beside it "
                 f"({IL}, steps 3.7 and 3.3)", *again]
     if int(st.get("options_at") or -1) < int(st.get("base_n") or 0):
+        refused = refused_replays(a, cands)
         return [f"the options ({IL}, steps 2 and 3.1): the goal and limits in eval.toml [performance], then R exec -- "
-                f"EVAL simulate --set {a.set_dir} --from {base_dir} --count-rows, then R options --simulation "
+                f"EVAL simulate --set {a.set_dir} --from {base_dir} --count-rows"
+                + "".join(f" --refused-by {r}" for r in refused) + ", then R options --simulation "
                 f"{workdir(a) / 'simulations' / ('sim-' + st['baseline_replay'])}"]
     if fastest_unchanged(a, st):
         return [f"fastest is the model as it is ({IL}, step 3.2): say why for each table (the simulate report does) "
@@ -7511,6 +7514,35 @@ def latency_steps(a, st: State) -> list[str]:
 
 
 LATENCY_NEXT_VERBS = ("begin", "measure", "candidate", "predict", "reject", "options", "exec", "pr")
+
+
+def refused_replays(a, cands: list[dict]) -> list[str]:
+    """The confirm replays of this run's dropped or undecided latency candidates in which Publisher refused
+    a built table (simulate.refused_sources): the next simulation keeps those tables out (--refused-by)."""
+    import ledger
+    import simulate
+    out = []
+    for c in cands:
+        lab = c.get("confirm_replay")
+        if c.get("last") not in ("dropped", "undecided") or not lab:
+            continue
+        try:
+            rows = ledger.read_jsonl(run_dir(a, lab) / "results.jsonl")
+        except OSError:
+            continue
+        if simulate.refused_sources(rows) and lab not in out:
+            out.append(lab)
+    return out
+
+
+def measure_words(a, st: State) -> str:
+    """`R measure` as the next step says it: with `--workload` when the set has no workload.jsonl, which a
+    plain R measure reads (run 2: the set's workload was workloads/team.jsonl). The workload is the one the
+    run's replays used, newest last, or `<file>` before any."""
+    if (a.set_dir / "workload.jsonl").is_file():
+        return "R measure"
+    used = [w for w in (st.get("replay_workloads") or {}).values() if w]
+    return f"R measure --workload {used[-1] if used else '<file>'}"
 
 
 def print_latency_next(a) -> None:
@@ -9217,7 +9249,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"({_qids(cmp_['query_changed'])}): replay the baseline's workload, or, for callers the "
                   f"candidate rewrote on purpose, name them with --rewritten", file=sys.stderr)
         if reason in ("rows_changed", "query_failed", "answers_unchecked"):
-            print(refusal_message(cid, run, cmp_), file=sys.stderr)
+            print(refusal_message(cid, run, cmp_, model_dir=model_repo(a)), file=sys.stderr)
         if cmp_.get("set_aside"):
             print(f"# {len(cmp_['set_aside'])} queries were set aside because their source's data moved since the "
                   f"baseline ({_qids(cmp_['set_aside'])}): not compared and not timed"
@@ -9263,7 +9295,19 @@ def _qids(xs: list[str]) -> str:
     return ", ".join(xs[:8]) + (f" and {len(xs) - 8} more" if len(xs) > 8 else "")
 
 
-def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
+def model_imports(model_dir: pathlib.Path | None, model_path: str) -> list[str] | None:
+    """The files the model file `model_path` imports (its `import "..."` lines, in order), read from the
+    model's folder; None when the file cannot be read."""
+    if not model_dir or not model_path:
+        return None
+    try:
+        text = (pathlib.Path(model_dir) / model_path).read_text()
+    except OSError:
+        return None
+    return re.findall(r'^\s*import\s+"([^"]+)"', text, re.M)
+
+
+def refusal_message(cid: str, run: pathlib.Path, cmp_: dict, model_dir: pathlib.Path | None = None) -> str:
     """Why a confirm replay refused the candidate, one line per cause
     (decide.replay_lists sets `blocked` for each): rows that changed (a wrong
     answer), queries that failed (each Publisher refusal named by its class),
@@ -9276,11 +9320,13 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     capped = set(cmp_.get("rows_capped") or [])
     unverifiable = list(cmp_.get("rows_unverifiable") or [])
     errors: dict[str, str] = {}
+    paths: dict[str, str] = {}
     try:
         for line in (run / "results.jsonl").read_text().splitlines():
             r = json.loads(line)
             if r.get("qid") in broke:
                 errors[r["qid"]] = r.get("error") or ""
+                paths[r["qid"]] = r.get("model_path") or r.get("modelPath") or ""
     except (OSError, ValueError):
         pass
     by_reason: dict[str, list[str]] = {}
@@ -9297,7 +9343,21 @@ def refusal_message(cid: str, run: pathlib.Path, cmp_: dict) -> str:
     for reason, qs in by_reason.items():
         head = (f"# {len(qs)} failed with 403 INHERITED_FILTER_UNVERIFIED, reason {reason} ({_qids(qs)}): "
                 f"Publisher refused the table, which is not shown wrong. ")
-        if reason == "unresolved_declaration":
+        # What the model the queries read already imports: when it imports anything, the import R would
+        # name may be there already (run 2), so it says what to check instead of prescribing it.
+        path = next((paths[q] for q in qs if paths.get(q)), "")
+        imported = model_imports(model_dir, path) if reason == "unresolved_declaration" else None
+        if imported:
+            parts.append(head + f"The source inherits a filter (a where:) Publisher could not find the "
+                         f"declaration of, and {path} already imports {', '.join(imported)}. Check that the "
+                         f"file whose source declares that where: is among them: follow the source's `extend` "
+                         f"chain, and any source it is a query of, to it. If it is imported, an import is not "
+                         f"the missing piece: read the server log for the filter (Publisher 0.26.x refuses "
+                         f"some such tables, #2558), and leave this source's queries off the table, or confirm "
+                         f"on a server without that fault. If it is not, import it in {path}, then open a new "
+                         f"candidate with the same tables and the same option, build, and confirm again "
+                         f"(improve-latency.md, step 4).")
+        elif reason == "unresolved_declaration":
             parts.append(head + "The source inherits a filter (a where:) declared on a source that the "
                          "queried model cannot reach. Follow the source's `extend` chain, and any source "
                          "it is a query of, to the file whose source declares that where:, and add a bare "
@@ -10582,6 +10642,7 @@ def cmd_candidate(a) -> int:
                       "R begin --task improve-quality (or improve-latency)")
     kind = "quality" if task == "improve-quality" else "latency"
     gates: list[str] = []
+    builds = None  # what a latency candidate's option builds (propose_rules.option_builds)
     if kind == "quality":
         if not a.targets:
             raise Refused("a quality candidate names the questions it targets.", "--targets q1,q2")
@@ -10619,8 +10680,13 @@ def cmd_candidate(a) -> int:
         repo = model_repo(a)
         option_checks(a, st, a.option, getattr(a, "base_tree", None) or (repo_point(repo)["commit"] if repo else None),
                       finished=False)
+        # What the option builds, so a repeat is told by its tables and not by its name (every simulation
+        # names its lead option `fastest`).
+        row = next((o for o in stored_rows(a, "option") if o.get("simulation_id") == st.get("simulation_id")
+                    and o.get("option") == a.option), None)
+        builds = propose_rules.option_builds(row) if row else None
         again = propose_rules.latency_repeat(a.option, [c for _, c in sorted(st.cands().items(),
-                                                                             key=lambda x: int(x[0]))])
+                                                                             key=lambda x: int(x[0]))], builds)
         if again:
             past_gate(a, "repeated_edit", again, "write another option, or put the model back and change what "
                                                  "dropped it")
@@ -10751,6 +10817,7 @@ def cmd_candidate(a) -> int:
                                                 "role": "baseline"} for r in base_runs])
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
+                          **({"option_builds": builds} if kind == "latency" and builds else {}),
                           "baseline_check": st.get("baseline_check"), "base_candidate": base_cand or "",
                           **({"skip_search": skip} if skip else {}),
                           **({"edit_kind": edit_kind, "attested_source": attested} if edit_kind else {}),

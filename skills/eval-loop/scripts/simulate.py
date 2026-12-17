@@ -1790,6 +1790,36 @@ def served_refusals(tables: list[dict[str, Any]],
     return out
 
 
+# The kinds of table Publisher refuses for a where: the source inherits (inherited_filter): a rollup and a
+# stored result. A stored copy of the source is not refused that way.
+REFUSABLE_KINDS = ("rollup", "answer")
+
+
+def refused_sources(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per source, the queries a replay of built tables saw refused (served_refusals: a 4xx that names its
+    source), with the first reason: what `--refused-by` keeps out of the next simulation."""
+    out: dict[str, dict[str, Any]] = {}
+    for x in served_refusals([], rows):
+        if x["source"]:
+            b = out.setdefault(x["source"], {"qids": [], "reason": x["reason"] or x["reason_class"] or ""})
+            b["qids"].append(x["qid"])
+    return out
+
+
+def keep_out_refused(tables: list[dict[str, Any]], refused: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tables an option may use: every one except a rollup or stored result (REFUSABLE_KINDS) on a source
+    a `--refused-by` replay refused. Each one left out is named under its source's `tables`, so the report
+    says what was not proposed and why (run 2: simulate proposed the four refused views again)."""
+    kept = []
+    for t in tables:
+        b = refused.get(str(t.get("source")))
+        if b and t.get("kind") in REFUSABLE_KINDS:
+            b.setdefault("tables", []).append(table_name(t))
+            continue
+        kept.append(t)
+    return kept
+
+
 def simulated_replay(rows: list[dict[str, Any]], meta: dict[str, Any]) -> bool:
     """Whether a replay ran on a server simulating materialization: Measure's one test
     (boxes/measure_replay.simulated), over the run's own pin and its rows."""
@@ -3960,6 +3990,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="a replay whose path reports passed over a table for a string comparison it "
                          "cannot prove (ROW_LEVEL_GATE): no table is proposed on that source again "
                          "(repeatable; the --from and --served replays are always read)")
+    ap.add_argument("--refused-by", action="append", default=[],
+                    help="a replay of built tables in which Publisher refused queries (a 4xx naming the "
+                         "source, such as 403 INHERITED_FILTER_UNVERIFIED): no rollup or stored result is "
+                         "proposed on that source again (repeatable)")
     ap.add_argument("--server-log", action="append", default=[], type=pathlib.Path,
                     help="the log of the Publisher the replay ran on: a source whose collation probe it "
                          "logs as failed has each query comparing its strings forecast live (repeatable)")
@@ -4227,6 +4261,13 @@ def main(argv: list[str] | None = None) -> int:
         gate_rows += read_replay(runs / m)
     blocked = rules.string_gate_blocks(gate_rows)
     tables = block_tables(tables, blocked)
+    # The sources a replay of built tables saw refused: no rollup or stored result on them again.
+    refused: dict[str, dict[str, Any]] = {}
+    for m in a.refused_by:
+        for src, b in refused_sources(ledger.read_jsonl(runs / m / "results.jsonl")).items():
+            have = refused.setdefault(src, {"qids": [], "reason": b["reason"]})
+            have["qids"] += [q for q in b["qids"] if q not in have["qids"]]
+    tables = keep_out_refused(tables, refused)
     predicted_refusals(tables, obj)
     for t in tables:
         if obj.get("refused_fields"):
@@ -4267,6 +4308,11 @@ def main(argv: list[str] | None = None) -> int:
     # A stored result is refused like a rollup when its source inherits a
     # where: the target model cannot resolve; it is added after the first pass.
     predicted_refusals(added, obj)
+    added = keep_out_refused(added, refused)
+    for src, b in refused.items():
+        print(f"  not proposed on {src}: {', '.join(b.get('tables') or []) or 'no table'} (refused in "
+              f"{', '.join(a.refused_by)}: {b['reason'] or 'a 4xx'}, {len(b['qids'])} queries)", file=sys.stderr)
+    obj["refused_by"] = refused
     tables += added
     uncounted = sorted({t["source"] for t in tables if t["kind"] == "materialized" and t.get("rows") is None})
     if uncounted and not a.candidate:

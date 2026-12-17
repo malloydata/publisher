@@ -767,17 +767,36 @@ def latency_aims(named: list[str], covered: Iterable[str], workload: set[str] | 
     return aims, None
 
 
-def latency_repeat(option: str, earlier: list[dict[str, Any]]) -> str | None:
+def option_builds(option: dict[str, Any]) -> str:
+    """What a simulated option builds, as one string to compare (the stored option row's kind, source,
+    grain and measures): two options that build the same tables have the same. "" when the row names no
+    source: then nothing says what it builds, and a repeat is read by the option's name."""
+    if not option.get("source"):
+        return ""
+    return "|".join(str(option.get(k) or "") for k in ("kind", "source", "grain", "measures"))
+
+
+def latency_repeat(option: str, earlier: list[dict[str, Any]], builds: str | None = None) -> str | None:
     """Why a latency candidate repeats one already dropped (`repeated_edit`),
     or None: `earlier` are this workflow run's candidates (`id`, `option`,
-    `last`, `reason`), and one that wrote the same option and was dropped or
-    left undecided is a repeat. A repeat goes on only with a reason: what is
+    `option_builds`, `last`, `reason`), and one that built the same tables
+    (option_builds: `builds` is the new option's) and was dropped or left
+    undecided is a repeat. The name alone is not: every simulation names its
+    lead option `fastest` (run 2 refused a second simulation's `fastest`,
+    which built other tables). A candidate stored before its builds were
+    kept is read by name. A repeat goes on only with a reason: what is
     different this time (concepts.md, "Candidate states")."""
-    again = [c for c in earlier if c.get("option") == option and c.get("last") in ("dropped", "undecided")]
+    def same(c: dict[str, Any]) -> bool:
+        if builds and c.get("option_builds"):
+            return c["option_builds"] == builds
+        return c.get("option") == option
+    again = [c for c in earlier if same(c) and c.get("last") in ("dropped", "undecided")]
     if not again:
         return None
     c = again[-1]
-    return (f"option {option} was tried in this workflow run and {c['last']}"
+    how = f"option {option}" + (f" builds the same tables as option {c.get('option')}, which"
+                                if builds and c.get("option_builds") and c.get("option") != option else "")
+    return (f"{how} was tried in this workflow run and {c['last']}"
             + (f" ({c['reason']})" if c.get("reason") else "") + f" as {c['id']}: say what is different this time.")
 
 

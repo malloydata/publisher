@@ -162,8 +162,13 @@ simulated time as a table's.
         error or rows, and who owns it. A 403 `INHERITED_FILTER_UNVERIFIED`
         with `unresolved_declaration` is Publisher refusing the table: add
         the import from step 4, open a new candidate with the same option,
-        build and confirm again. Its other reasons (`redefined_field`,
-        `unrecorded_join`) are Publisher's (`malloy-source-unreachable`).
+        build and confirm again. When the model already imports that file,
+        R says so: read the server log and keep the table out. Its other
+        reasons (`redefined_field`, `unrecorded_join`) are Publisher's
+        (`malloy-source-unreachable`). To keep a refused table out of the
+        next simulation, pass this confirm replay to `simulate` with
+        `--refused-by <replay>`: no rollup or stored result on the refused
+        source is proposed again.
       - Kept: write the measured numbers beside the forecast, then calibrate:
         `R exec -- EVAL simulate --set <set> --check <the simulation>
         --against <this confirm replay>` writes `check-<replay>.json`; pass
