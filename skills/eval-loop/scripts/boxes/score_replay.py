@@ -315,7 +315,7 @@ def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values
             # Measure's run status over these rows (too many errors: incomplete),
             # and whether a table answered in simulated mode (none exists): the
             # keep rule's first two tests, as R reads them off the run.
-            "status": measure_rules.run_status(stopped=False, moved=False, items=len(rows), void=summary["errors"]),
+            "status": measure_rules.replay_status(rows, summary["errors"]),
             "simulated": measure_replay.simulated(settings, rows),
             # How the Measurement was made (cold or warm, how many timed calls, the cut-off): what Compare
             # holds two sides to before it pairs them (compare_rules.SETTING_RULES).

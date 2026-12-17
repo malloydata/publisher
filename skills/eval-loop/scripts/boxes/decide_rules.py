@@ -717,6 +717,7 @@ def _other_numbers(cfg: Any = None) -> dict[str, Any]:
     """Numbers other boxes own that the app shows, read from their homes."""
     from boxes import measure_rules, score_rules
     return {"timed_repeats": measure_rules.repeats(cfg), "void_share_limit": measure_rules.VOID_SHARE_LIMIT,
+            "replay_void_share_limit": measure_rules.REPLAY_VOID_SHARE_LIMIT,
             "judge_mixed_max": score_rules.JUDGE_MIXED_MAX}
 
 

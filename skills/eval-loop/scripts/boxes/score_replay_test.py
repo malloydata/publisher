@@ -322,6 +322,18 @@ class MeasuredTheSameWay(unittest.TestCase):
             bsc = __import__("dataclasses").replace(bsc, totals={**bsc.totals, "status": base_status})
         return bsc, csc
 
+    def test_a_replay_with_8_of_32_queries_failed_is_incomplete_and_no_baseline(self):
+        """Run 2: a replay with a quarter of its queries failed (503) counted as complete."""
+        old = [row(f"q{n}", 100 + n) for n in range(32)]
+        bad = [row(f"q{n}", None, error="HTTP 503") if n < 8 else row(f"q{n}", 100 + n) for n in range(32)]
+        w = values.Workload(set_name="t", version="v1", items=items_of(old))
+        m = measure_replay.measurement_of(w.items, bad, {}, "sb-base", w.id, "t0", "t1", {"cold": True, "repeats": 3})
+        sc = score_replay.score(m, score_replay.goldens(m, w.id), w)
+        self.assertEqual((sc.totals["errors"], sc.totals["status"]), (8, "incomplete"))
+        cand = measure_replay.measurement_of(w.items, old, {}, "sb-cand", w.id, "t2", "t3", {"cold": True, "repeats": 3})
+        with self.assertRaisesRegex(compare.CompareRefused, "the baseline replay is incomplete"):
+            compare.compare(sc, score_replay.score(cand, score_replay.goldens(m, w.id), w))
+
     def test_a_cold_baseline_and_a_warm_candidate_are_not_compared(self):
         bsc, csc = self.scored({"cold": True, "repeats": 3}, {"cold": False, "repeats": 3})
         with self.assertRaises(compare.CompareRefused) as e:

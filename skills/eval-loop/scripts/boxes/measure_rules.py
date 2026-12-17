@@ -634,6 +634,31 @@ def voided_in_run(meta: dict[str, Any]) -> dict[str, str]:
 # is left is a smaller sample than what was lost. Chosen by judgement, not
 # measured.
 VOID_SHARE_LIMIT = 0.5
+# A latency replay is held to a tenth of its queries UNANSWERED: the server
+# could not answer them (UNANSWERED_ERROR: 502, 503, 504, a timeout, a refused
+# connection). Its number is the typical query's time over the queries that
+# ran, and a few lost queries already move it: run 2 (2026-12-17) counted a
+# replay with 8 of its 32 queries failed (503, DuckDB out of memory) as
+# complete. The tenth is the owner's, 2026-12-17. A query the change broke
+# (a 4xx, a 500 from the query itself) is a measured result, not a lost one:
+# the keep rule drops the change for it (`query_failed`), so it is not counted.
+REPLAY_VOID_SHARE_LIMIT = 0.1
+UNANSWERED_ERROR = re.compile(r"\bHTTP 50[234]\b|timed out|timeout|Connection refused|ConnectionRefused|"
+                              r"RemoteDisconnected|URLError", re.I)
+
+
+def unanswered(error: Any) -> bool:
+    """Is a replayed query's error one where the server did not answer it (UNANSWERED_ERROR)?"""
+    return bool(error) and bool(UNANSWERED_ERROR.search(str(error)))
+
+
+def replay_status(rows: Iterable[dict[str, Any]], errors: int) -> str:
+    """A replay's run status (run_status): incomplete when more than half its queries errored, or more than
+    REPLAY_VOID_SHARE_LIMIT went unanswered."""
+    rows = list(rows)
+    lost = sum(1 for r in rows if unanswered(r.get("error")))
+    status = run_status(stopped=False, moved=False, items=len(rows), void=errors)
+    return "incomplete" if status == "complete" and too_void(lost, len(rows), REPLAY_VOID_SHARE_LIMIT) else status
 
 # What a run's `status` can be. `aborted`: the runner stopped before it tried
 # every item (four in a row failed, the cost cap, a refused sign-in).
@@ -643,9 +668,9 @@ VOID_SHARE_LIMIT = 0.5
 STATUSES = ("complete", "incomplete", "aborted")
 
 
-def too_void(void: int, items: int) -> bool:
-    """Are more than VOID_SHARE_LIMIT of a measurement's items void?"""
-    return items > 0 and void > VOID_SHARE_LIMIT * items
+def too_void(void: int, items: int, limit: float = VOID_SHARE_LIMIT) -> bool:
+    """Are more than `limit` (VOID_SHARE_LIMIT, or a replay's REPLAY_VOID_SHARE_LIMIT) of a measurement's items void?"""
+    return items > 0 and void > limit * items
 
 
 def run_status(*, stopped: bool, moved: Any, items: int, void: int,
@@ -656,7 +681,8 @@ def run_status(*, stopped: bool, moved: Any, items: int, void: int,
     package version changed during the run. `items`: how many were tried.
     `void`: how many of those have no usable result (an answer run counts the
     answers the judge could not judge here too). `unretried`: void answers that
-    have not had their second attempt (only an answer run retries).
+    have not had their second attempt (only an answer run retries). A replay
+    is read by replay_status, which adds its own tenth.
 
     There is no minimum item count on purpose: a one-question rerun whose one
     answer failed has nothing to report, and calling it complete would pass a

@@ -299,6 +299,7 @@
   "min_tries_one_target": 5,
   "regression_fails": 2,
   "regression_tries": 6,
+  "replay_void_share_limit": 0.1,
   "reruns": 3,
   "stable_base_tries": 3,
   "timed_repeats": 3,

@@ -43,6 +43,19 @@ class RunStatus(unittest.TestCase):
         self.assertEqual(st(stopped=False, moved=None, items=4, void=0), "complete")
         self.assertEqual(st(stopped=False, moved=None, items=0, void=0), "complete")
 
+    def test_a_replay_with_more_than_a_tenth_of_its_queries_unanswered_is_incomplete(self):
+        # Run 2: replay 1 had 8 of its 32 queries fail with 503 and still counted, under the half that
+        # an answer run is held to. A replay's number is the typical query's time, which a few lost
+        # queries already move. A query the change broke is a result, not a lost query.
+        self.assertEqual(M.REPLAY_VOID_SHARE_LIMIT, 0.1)
+        rows = lambda n, k, err: [{"error": err if i < k else None} for i in range(n)]  # noqa: E731
+        self.assertEqual(M.replay_status(rows(32, 8, "HTTP 503: out of memory"), 8), "incomplete")
+        self.assertEqual(M.replay_status(rows(32, 4, "HTTP 503"), 4), "incomplete")
+        self.assertEqual(M.replay_status(rows(30, 3, "HTTP 503"), 3), "complete")  # a tenth is not more
+        self.assertEqual(M.replay_status(rows(32, 4, "<urlopen error timed out>"), 4), "incomplete")
+        self.assertEqual(M.replay_status(rows(3, 1, "HTTP 500: no such field"), 1), "complete")
+        self.assertEqual(M.replay_status(rows(4, 3, "HTTP 403"), 3), "incomplete")  # past the half, as before
+
 
 class Timing(unittest.TestCase):
     def test_the_share_of_runs_over_a_second_counts_each_run(self):

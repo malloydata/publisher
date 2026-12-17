@@ -989,8 +989,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     # Measure's one rule (measure_rules.run_status): a replay in which too many
     # queries errored measured the harness, not the model, and is incomplete.
     # Marked complete, it became the record the next replay compared with.
-    status = measure_rules.run_status(stopped=False, moved=False, items=summary["queries"],
-                                      void=summary["errors"])
+    status = measure_rules.replay_status(rows, summary["errors"])
     summary["build"] = build_summary(mat.get("builds"))
     # What each source held when this replay read it: a later replay compares
     # answers only where both read the same data.
@@ -1123,7 +1122,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     print(f"\nrun directory: {a.out}")
     if status != "complete":
         print(f"! {s['errors']} of {s['queries']} queries errored, more than "
-              f"{measure_rules.VOID_SHARE_LIMIT:.0%} of them, so the replay timed the harness, not the "
+              f"{measure_rules.VOID_SHARE_LIMIT:.0%} of them or more than {measure_rules.REPLAY_VOID_SHARE_LIMIT:.0%} "
+              f"unanswered by the server, so the replay timed the harness, not the "
               f"model. The run is marked {status}: it is not a record and is not shared. Fix the first "
               f"error above and replay again.")
         return 1
