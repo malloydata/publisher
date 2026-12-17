@@ -3456,6 +3456,9 @@ export class EnvironmentStore
       }
 
       const environmentPath = environment.metadata?.location;
+      // Before anything is removed: a folder another environment also
+      // serves from is refused, never shared in a delete.
+      await this.assertFolderNotShared(environment, environmentPath);
       // Lookups answer 404 from here (composite 1, SD-F7). Then every
       // package is deleted as `DELETE …/packages/{pkg}` deletes it: its
       // runs aborted and settled, and its warehouse tables dropped before
@@ -3500,6 +3503,53 @@ export class EnvironmentStore
       }
 
       return environment;
+   }
+
+   /**
+    * Refuse the delete of an environment whose folder is also another
+    * registered environment's, or holds it, or lies inside it: 409
+    * `ENVIRONMENT_FOLDER_SHARED`. Environments are registered as spelled
+    * until 0.28 (SD-Q1), and config may load `Prod` and `prod`, which a
+    * case-insensitive file system (macOS's and Windows's defaults) gives one
+    * folder; a config `location` may also put one environment's folder
+    * inside another's. Deleting one would remove the other's files, its
+    * packages' folders included, and leave it registered with its folder
+    * gone, so the delete fails closed with nothing removed. Two folders are
+    * one when they are one directory on disk (device and inode, read as
+    * bigints, which Windows needs), which catches a case-insensitive file
+    * system and a symbolic link alike.
+    */
+   private async assertFolderNotShared(
+      environment: Environment,
+      environmentPath: string | undefined,
+   ): Promise<void> {
+      if (!environmentPath) return;
+      const own = await folderChain(environmentPath);
+      if (own.length === 0) return;
+      for (const other of this.environments.values()) {
+         if (other === environment) continue;
+         const otherPath = other.metadata?.location;
+         if (!otherPath) continue;
+         const theirs = await folderChain(otherPath);
+         if (theirs.length === 0) continue;
+         const how =
+            own[0] === theirs[0]
+               ? "is also"
+               : theirs.includes(own[0])
+                 ? "holds"
+                 : own.includes(theirs[0])
+                   ? "lies inside"
+                   : undefined;
+         if (!how) continue;
+         const otherName = other.getEnvironmentName();
+         throw new PackageVersionError(
+            "ENVIRONMENT_FOLDER_SHARED",
+            `Environment ${environment.getEnvironmentName()} was not deleted: its folder ${how} environment ` +
+               `${otherName}'s folder${how === "is also" ? " (their names differ only in letter case, and the file system does not tell them apart)" : ""}, ` +
+               `so deleting it would delete ${otherName}'s files. Nothing was removed. Remove one of the two from ` +
+               `publisher.config.json and restart, or give them folders apart.`,
+         );
+      }
    }
 
    /**
@@ -4109,5 +4159,33 @@ function refuseCaseVariantPackageList(packages: { name?: string }[]): void {
          "PACKAGE_NAME_CASE_CONFLICT",
          `Packages ${pair[0]} and ${pair[1]} differ only in letter case, and the two would share a folder on a case-insensitive file system. Keep one of them, or rename one so the names differ in more than case.`,
       );
+   }
+}
+
+/**
+ * The on-disk identity (device and inode) of `folder` and of each folder
+ * above it, nearest first, so one folder lying inside another is found
+ * whatever the case or the links in its path. Empty when `folder` is not
+ * there.
+ */
+async function folderChain(folder: string): Promise<string[]> {
+   const chain: string[] = [];
+   let at: string;
+   try {
+      // Its real path, so the folders above it are the real ones.
+      at = await fs.promises.realpath(folder);
+   } catch {
+      return [];
+   }
+   for (;;) {
+      try {
+         const stat = await fs.promises.stat(at, { bigint: true });
+         chain.push(`${stat.dev}:${stat.ino}`);
+      } catch {
+         if (chain.length === 0) return [];
+      }
+      const parent = path.dirname(at);
+      if (parent === at) return chain;
+      at = parent;
    }
 }
