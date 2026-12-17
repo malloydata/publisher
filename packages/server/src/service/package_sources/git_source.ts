@@ -32,13 +32,13 @@ export function isGitHubURL(location: string): boolean {
 
 /**
  * What git says of the remote, never of this disk: the clone is always https, so a `Permission denied` or an
- * `SSL`/`TLS` in a path is the server's own failure and stays a 500. A host that does not resolve is refused
- * as an https one is (a wrong host, which a retry does not mend).
+ * `SSL`/`TLS` in a path is the server's own failure and stays a 500. A host that does not resolve is
+ * unreachable: the clone host is always github.com, so the lookup that failed is this server's own.
  */
 const CLONE_REFUSED =
-   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)|Could not resolve host/i;
+   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)/i;
 const CLONE_UNREACHABLE =
-   /Failed to connect|Connection (?:reset|timed out|refused)|Operation timed out|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL certificate problem|SSL_(?:connect|read|write)|GnuTLS|TLS connect error/i;
+   /Failed to connect|Connection (?:reset|timed out|refused)|Operation timed out|Could not resolve host|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL certificate problem|SSL_(?:connect|read|write)|GnuTLS|TLS connect error/i;
 
 /** A failed clone as the contract answers it (424 refused, 502 unreachable); git text it cannot place is rethrown as it was. */
 function asCloneFailure(

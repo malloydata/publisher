@@ -134,11 +134,11 @@ describe("GitPackageSource", () => {
          424,
       ],
       [
-         // The class an https host that does not resolve (ENOTFOUND) has: a wrong host, which a retry does not mend.
+         // The clone host is always github.com, so a failed lookup is this server's own DNS (EAI_AGAIN included): a retry mends it.
          "a host that does not resolve",
          "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
-         "refused",
-         424,
+         "unreachable",
+         502,
       ],
       [
          "a certificate git does not trust",
