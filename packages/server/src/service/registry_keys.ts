@@ -7,12 +7,15 @@
  * a branded string made only by its codec, so a registry cannot be read or
  * written with a name that skipped it.
  *
- * Both codecs keep the name as spelled in 0.27.0. Environments are not folded
- * because config deliberately loads case-variant environments (config.ts,
+ * Environments keep the name as spelled in 0.27.0, because config
+ * deliberately loads case-variant environments (config.ts,
  * warnOnCaseVariantEnvironments); that is revisited with the 0.28.0 breaking
- * set. Packages are not folded until SD-A6 adds the case-variant refusal, which
- * switches {@link packageKeyOf} alone. Hashed names never read a key: they
- * keep the spelled name (rule 7).
+ * set. Packages are keyed by the folded name (SD-A6): a package's folder is
+ * named after it and folds on macOS and Windows, so two names that differ
+ * only in case are one package, and a publish of the second is refused.
+ * Display keeps the case, on the copy and the node; a registry read checks
+ * the spelling, so a request in another case does not find the package.
+ * Hashed names never read a key: they keep the spelled name (rule 7).
  */
 
 declare const brand: unique symbol;
@@ -28,7 +31,11 @@ export function environmentKeyOf(name: string): EnvironmentKey {
    return name as EnvironmentKey;
 }
 
-/** The registry key of a package named `name`: the name as spelled (SD-A6 folds it). */
+/**
+ * The registry key of a package named `name`: the name folded to lower case
+ * (SD-A6). Names are ASCII (SAFE_NAME_RE), so lower case is the whole fold,
+ * as for the package locks (lockKeyOf).
+ */
 export function packageKeyOf(name: string): PackageKey {
-   return name as PackageKey;
+   return name.toLowerCase() as PackageKey;
 }

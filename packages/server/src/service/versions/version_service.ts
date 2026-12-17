@@ -146,6 +146,14 @@ export interface VersionHost<P> {
    /** Whether the package is a watch-mounted source directory. */
    isWatchMounted(packageName: string): Promise<boolean>;
    /**
+    * Refuse a package new to the environment whose name differs only in
+    * letter case from one it holds (SD-A6, 409
+    * `PACKAGE_NAME_CASE_CONFLICT`). Called under the package's lock, which
+    * is keyed by the folded name, so two first publishes of `Sales` and
+    * `sales` cannot both pass.
+    */
+   assertNoPackageCaseConflict(packageName: string): Promise<void>;
+   /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
     */
@@ -825,11 +833,12 @@ export class VersionService<P = unknown> {
          if (await this.isVersioned(packageName)) {
             return await this.publishStaged(staged, options, false);
          }
-         return await host.withPackageLock(packageName, () =>
-            host.holdingUnversionedReads(packageName, () =>
+         return await host.withPackageLock(packageName, async () => {
+            await host.assertNoPackageCaseConflict(packageName);
+            return host.holdingUnversionedReads(packageName, () =>
                this.publishStaged(staged, options, true),
-            ),
-         );
+            );
+         });
       } finally {
          // Committed or rolled back: a committed version is listed from its
          // row from here on.
