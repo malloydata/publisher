@@ -533,7 +533,7 @@ class PublicAddressTests(unittest.TestCase):
         self.assertEqual(hits, ["/"])  # the first hop was made, the second never was
 
 
-# The targets https_fetch_floor_parity.spec.ts also runs through the package fetch's check.
+# The floor's targets: one of each range and host.
 FLOOR_TARGETS = (
     "169.254.169.254", "169.254.0.0", "169.254.255.255", "100.100.100.200", "fe80::1", "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254",
     "::ffff:169.254.169.254", "::ffff:100.100.100.200", "::ffff:0:169.254.169.254", "::169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "2002:6464:64c8::1", "fe80::1%eth0",

@@ -3,11 +3,14 @@ info:
   title: Publisher's dlt child protocol
   version: "2"
   description: |
+    Status: the contract between Publisher and the hosted dlt child, which a later release adds; the `dlt-sync` skill's
+    `run` already speaks it.
+
     Internal. The contract between Publisher (the host) and the dlt child that pulls a sync's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `2`: a protocol 1 child took `secrets` as values, so it fails the handshake instead of
     reading a variable's name as a credential.
 
-    **Transport.** `sync.command` starts the child as a process. The host writes one `RunInput` as one JSON line to
+    **Transport.** `sync.command` (planned) will start the child as a process. The host writes one `RunInput` as one JSON line to
     its stdin and closes it; the child writes `RunEvent`s to stdout as NDJSON (one JSON object per line, each at most
     1 MiB). Nothing else is a channel. Every line ends with `\n`; a final line without one is dropped. A child's stderr
     is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the
@@ -18,10 +21,10 @@ info:
     **Framing.** Every line is one JSON object with a `type`. `started`, `progress`, `node` and `finished` are the
     lifecycle every pipeline child shares (docs/external-pipelines.md §2); `planned`, `range_complete` and
     `stream_failed` are this child's own. This child sends no `progress` or `node`, and the host reads nothing from
-    them. A line that is not one JSON object with a known `type` fails the run `pipeline-protocol-error`, or, before
+    them. A line that is not one JSON object with a known `type` will fail the run `pipeline-protocol-error` (planned), or, before
     the first `started`, `ingest-child-unavailable`. The version check on `started` is the dlt child's own: a shared
-    child has none. A `started` that names another version than the host's fails the run
-    `ingest-child-protocol-mismatch`, retryable (the two images come from different releases; fixing that is no event a stop rule sees).
+    child has none. A `started` that names another version than the host's will fail the run
+    `ingest-child-protocol-mismatch` (planned), retryable (the two images come from different releases; fixing that is no event a stop rule sees).
 
     **Order.** The child's first line is `started`; the host ends a child whose first line is anything else, or
     another version. A stream's ranges run in index order and its first failure ends the stream. The last line is
@@ -151,7 +154,7 @@ components:
             `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`stripe`, `github` or `url`), one of the
             child's own sources, which `sources.dir` never shadows. An unknown or path-like name fails the run
             `source-error` before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
-            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir`.
+            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir` (planned).
           type: string
         settings:
           description: The source's parameters.

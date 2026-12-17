@@ -10,7 +10,7 @@
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout; the -dlt image keeps it in builtins.json)
+    dlt_sync.py manifest                   (the built-in sources' manifest as JSON on stdout; the planned -dlt image keeps it in builtins.json)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
 `run` pulls the source in this process the same way and commits each range through Publisher's admin API; its progress is
@@ -284,7 +284,7 @@ PUBLIC_REFUSAL = (
     "A self-hosted Publisher runs the child with `network: any`"
 )
 FLOOR_REFUSAL = "{host} is a link-local or cloud metadata address, which the child never reaches"
-# The floor under every network: the package fetch's list (https_fetch.ts), which https_fetch_floor_parity.spec.ts holds this one to.
+# The floor under every network: the address floor of Publisher's package fetch (planned).
 METADATA_RANGES = ("169.254.0.0/16", "100.100.100.200/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128")
 METADATA_HOSTS = ("metadata.google.internal",)
 CREDENTIAL_ERROR_NAMES = re.compile(r"unauthori[sz]ed|authenticationerror|invalidcredential", re.IGNORECASE)
@@ -748,8 +748,11 @@ def tree_on_disk(root: str | os.PathLike[str]) -> int:
 
 
 class StagingFull(Refusal):
-    def __init__(self) -> None:
-        super().__init__("the run's staging reached staging.maxBytes", "raise sync.stagingMaxBytes, or narrow the stream", "staging-full")
+    def __init__(self, local: bool = False, limit: int = 0) -> None:
+        if local:
+            super().__init__(f"the run's staging reached its {limit >> 30} GiB limit", "narrow the stream with --streams, or the window with --start and --end", "staging-full")
+        else:
+            super().__init__("the run's staging reached staging.maxBytes", "raise sync.stagingMaxBytes, or narrow the stream", "staging-full")
 
 
 @dataclass
@@ -760,6 +763,7 @@ class Budget:
     used: int = 0  # the staged objects
     scratch: Path | None = None
     size_of: Callable[[str | os.PathLike[str]], int] = on_disk
+    local: bool = False  # `check` and `run` have no host to raise a limit on
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def _total(self, staged: int) -> int:
@@ -769,12 +773,12 @@ class Budget:
         """Refuses when staging, scratch included, is already past the limit; the producers call it between batches."""
         with self._lock:
             if self._total(self.used) > self.limit:
-                raise StagingFull()
+                raise StagingFull(self.local, self.limit)
 
     def reserve(self, size: int) -> None:
         with self._lock:
             if self._total(self.used + size) > self.limit:
-                raise StagingFull()
+                raise StagingFull(self.local, self.limit)
             self.used += size
 
     def settle(self, reserved: int, actual: int) -> None:
@@ -782,7 +786,7 @@ class Budget:
         with self._lock:
             if self._total(self.used - reserved + actual) > self.limit:
                 self.used -= reserved
-                raise StagingFull()
+                raise StagingFull(self.local, self.limit)
             self.used += actual - reserved
 
     def release(self, size: int) -> None:
@@ -921,7 +925,7 @@ class Wire:
 
 
 def die_with_parent() -> None:
-    """On Linux, has the kernel SIGKILL this process when its direct parent dies (so `sync.command` should exec Python, not run it under `uv run`)."""
+    """On Linux, has the kernel SIGKILL this process when its direct parent dies (so the planned `sync.command` should exec Python, not run it under `uv run`)."""
     if sys.platform != "linux":
         return
     import ctypes
@@ -1928,7 +1932,7 @@ def check_command(args: argparse.Namespace) -> int:
                     )
             streams.append(ChildStream(name, columns, None, None, start.interval))
         run = replace(run, streams=tuple(streams))
-        budget = Budget(run.max_bytes, scratch=workdir / "scratch")
+        budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
         STAGING_BUDGET = budget
         report = Report()
         run_sync(run, report, opened, make_pull(run, workdir / "scratch", budget), budget)
@@ -2573,7 +2577,7 @@ def run_command(args: argparse.Namespace) -> int:
             states[name] = state
             streams.append(ChildStream(name, columns, kind, state.boundary, start.interval, partial=bool(columns)))  # `--type` types the columns it names and leaves the rest as they come
         run = ChildRun(now, args.network, False, source, {}, secrets, sources_dir, str(staging_base), RUN_MAX_BYTES, tuple(streams))
-        budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch")
+        budget = Budget(RUN_MAX_BYTES, scratch=start.workdir / "scratch", local=True)
         STAGING_BUDGET = budget
         events = RunEvents(admin, api, args, sync, run_id, stage_root, states, budget)
         run_sync(run, events, opened, make_pull(run, start.workdir / "scratch", budget), budget)
