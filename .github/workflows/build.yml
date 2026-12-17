@@ -82,6 +82,8 @@ jobs:
           checks: |
             Typecheck
             Lint and check formatting
+            dlt child contract
+            dlt run against Publisher
             Docker smoke test
             npx test
             bun-direct test
@@ -196,6 +198,70 @@ jobs:
       # up without editing this file.
       - name: Run skills Python tests
         run: bun run test:skills-python
+  # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
+  # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, the built-in sources
+  # (skills/dlt-sync/scripts/sources) against mocks of their upstreams, and `check` end to end.
+  # All need dlt, pyarrow and the built-ins' own pins, which `uv run` installs; the same
+  # tests skip in `test:skills-python`, which has none.
+  skills_dlt:
+    name: dlt child contract
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Check the script's lock holds its header's pins
+        working-directory: skills/dlt-sync/scripts
+        run: uv lock --check --script dlt_sync.py
+      - name: Run the dlt child contract, run, built-in source, check and behaviour tests
+        working-directory: skills/dlt-sync/scripts
+        # A skipped test must not pass here: this job is the only place the child runs against its contract.
+        env:
+          DLT_CONTRACT_REQUIRED: "1"
+        # The lock is what the -dlt image installs. pydantic and pandas are what a source may yield items of; the tests need them, the child never does.
+        run: >-
+          uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
+          python -m unittest dlt_child_contract_test dlt_run_test dlt_builtin_sources_test dlt_check_test dlt_behavior_test
+  # `dlt_sync.py run` against a released Publisher over a Postgres catalog: the setup SKILL.md gives,
+  # then a first run, a model over the tables, a rerun, new rows, a snapshot expiry, a refused range and a reset.
+  # The version is pinned: raise it when `run` needs a newer route.
+  skills_dlt_live:
+    name: dlt run against Publisher
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Setup uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Run the lifecycle against the released Publisher
+        working-directory: skills/dlt-sync/scripts
+        env:
+          DLT_LIVE_PUBLISHER: "0.25.2"
+        run: uv run --with-requirements ../requirements.lock.txt python -m unittest dlt_publisher_live_test
   # Smoke-tests the built server under two invocation scenarios.
   #
   # Note on scope: the published `bin` entry uses `#!/usr/bin/env node`, so the

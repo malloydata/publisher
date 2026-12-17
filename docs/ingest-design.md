@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Nothing here ships yet.** Routes, fields and codes are sketches until they are built, and a
+> **Status: proposed. Only the `dlt-sync` skill ships: its `run` driver, the dlt child and the built-in sources.** Routes, fields and codes are sketches until they are built, and a
 > name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
 > a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
 > the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
@@ -241,7 +241,9 @@ the child's core, and its `run` driver becomes a writer of the builder's table t
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
 `Idempotency-Key`, with no server change on 0.25.2. The skill writes only while the
 environment has no sync of that name: configuring the sync hands the table to the builder, and admin writes are then
-refused. A package reads the skill's table as `lake.table('<sync>.<stream>')::T`; adopting it is a one-word edit,
+refused. `run` is the permanent external-run path for a source you own; a configured sync takes over only a built-in
+or an operator-installed source. A sync's `settings`, through the RunInput, are the one non-secret configuration of a configured sync: a source's own `.dlt/` is never read in child mode, though `check` and `run` read it. So the guard, the row cap and the progress rules live in two places by design, the
+builder's and the skill's, and the parity case in `dlt_publisher_live_test.py` is the drift check between them. A package reads the skill's table as `lake.table('<sync>.<stream>')::T` (the skill's `run` builds the table before the model is published, which that read needs); adopting it is a one-word edit,
 `table` to `virtual`, plus the note.
 
 ## 7. Execution and security
