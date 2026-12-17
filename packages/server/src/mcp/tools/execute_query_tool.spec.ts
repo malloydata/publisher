@@ -143,6 +143,7 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async () => {
                      throw error;
@@ -195,6 +196,7 @@ function storeCapturingMetadata(
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async (
                      _audit: unknown,
@@ -729,6 +731,7 @@ describe("execute_query on a package with published versions", () => {
                         getCompilationError: () => undefined,
                         isFileOnSurface: () => true,
                         carriesReportTag: () => false,
+                        assertFileOnSurface: () => {},
                         getModel: async () => ({}),
                         runQuery: async () => {
                            if (options.queryError) throw options.queryError;

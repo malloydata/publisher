@@ -37,6 +37,8 @@ function serverRecordingBinds() {
       },
    };
    const environment = {
+      assertPackageSpelling: async () => {},
+      assertNoPackageCaseConflict: async () => {},
       getVersionService: () => versions,
       describePackage: async () => ({ name: "pkg", versionId: "1.0.0" }),
    };

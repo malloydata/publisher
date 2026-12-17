@@ -27,6 +27,21 @@
     ],
     "warnings": [
       {
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> by_region\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "subject": "orders -> by_region"
+      },
+      {
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> two_stage\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "subject": "orders -> two_stage"
+      },
+      {
+        "code": "deprecated-persist",
+        "message": "#@ persist view \"orders -> recent\": `#@ persist` on a view is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid)",
+        "subject": "orders -> recent"
+      },
+      {
         "code": "persist-reads-current-time",
         "message": "#@ persist on view \"recent\" of source \"orders\" stores a relation that reads the current time (`where: created_at > now - 30 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window into the persisted source's own extend block (a `where:`, dimension or measure there is applied at every read), read a given there, or persist a finer source that keeps the time column and filter it at query time.",
         "subject": "orders -> recent"

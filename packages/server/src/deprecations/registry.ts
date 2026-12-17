@@ -31,92 +31,6 @@ const SLIP_TO_0_28 = {
 
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
-   {
-      id: "environment-reload",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm: "`GET /api/v0/environments/{env}?reload=true`",
-      replacement:
-         "none: v1 has no environment reload; reload a package with `GET …/packages/{pkg}?reload=true`",
-      stage: "accepted",
-      deprecatedIn: "0.12.6",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "environment_reload",
-            countedAt:
-               "each request (routes/api.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/api-overview.md",
-   },
-   {
-      id: "storage-destination-routes",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm:
-         "`GET …/environments/{env}/storageDestinations/{d}/schemas/{s}/tables` and `POST …/storageDestinations/{d}/fileCleanups`",
-      replacement:
-         "the admin API's catalog resources (`/catalogs/{c}/schemas/{s}/tables[/{t}]`, `DELETE /catalogs/{c}/snapshots`)",
-      stage: "accepted",
-      deprecatedIn: "0.10.1",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "storage_destination_routes",
-            countedAt:
-               "each request (routes/storage_destinations.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
-      id: "console-alias",
-      kind: "deprecation",
-      surface: "console",
-      oldForm: "Console `…/dashboards/<name>` and `…/notebooks/<name>` routes",
-      replacement: "the report's own path",
-      stage: "accepted",
-      deprecatedIn: "0.9.8",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "console_alias",
-            countedAt:
-               "each Console page load on an alias of a report (service/legacy_report_views.ts)",
-         },
-      ],
-      docs: "docs/reports.md",
-   },
-   {
-      id: "preaggregate-annotation",
-      kind: "tombstone",
-      surface: "annotation",
-      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
-      replacement:
-         "`#(rollup)`; 0.27.0 deletes the exact-rewrite generator, and a generic refusal read from this register stays",
-      stage: "refused",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "refused: the package fails to load, which is its own signal",
-      docs: "docs/preaggregation.md",
-   },
-   {
-      id: "model-path-field",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`modelPath` on the model response",
-      replacement: "`path`",
-      stage: "accepted",
-      deprecatedIn: "0.9.15",
-      removeIn: "0.27.0",
-      uses: [],
-      uncountedBecause:
-         "a response field: the server cannot see whether a client reads it",
-      docs: "docs/api-overview.md",
-   },
 
    // ── Gated on Credible's service, targeting 0.27.0 ─────────────────────────
    {
@@ -687,6 +601,21 @@ export const DEPRECATIONS = [
       docs: "docs/publisher-v1.md",
    },
    {
+      id: "preaggregate-annotation",
+      kind: "guard",
+      surface: "annotation",
+      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
+      replacement:
+         '`#(rollup)` with the same keys, its grain a list (`grain=["a", "b"]`), or remove a `#@ -preaggregate` line',
+      stage: "refused",
+      deprecatedIn: "0.15.0",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "refused permanently: the package fails to load (`preaggregate-retired`), which is its own signal; 0.27.0 removed the exact `#(rollup)` rewrite",
+      docs: "docs/preaggregation.md",
+   },
+   {
       id: "permanent-guards",
       kind: "guard",
       surface: "annotation",
@@ -708,16 +637,25 @@ export const DEPRECATIONS = [
       oldForm:
          "a positive `#@ persist` an author writes: on a source, a view or a named query",
       replacement: "`#(materialize)` (`#@ -persist` stays valid)",
-      stage: "accepted",
+      stage: "warns",
       deprecatedIn: "0.27.0",
       removeIn: "0.28.0",
       waitsOn: {
          party: SERVICE,
          note: "customer packages, and the app's detectors (docAnnotations.ts, sourceMaterializationState.ts)",
       },
-      uses: [],
-      uncountedBecause:
-         "its warning and its `persist_directive` count ship together, in a later patch",
+      uses: [
+         {
+            feature: "persist_directive",
+            countedAt:
+               "each `deprecated-persist` or `deprecated-persist-keys` package warning, per package load accepted for serving",
+            findingCodes: ["deprecated-persist", "deprecated-persist-keys"],
+            warning: {
+               code: "deprecated-persist",
+               text: "`#@ persist` on {{position}} is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+            },
+         },
+      ],
       docs: "docs/materialization-migration.md",
    },
    {

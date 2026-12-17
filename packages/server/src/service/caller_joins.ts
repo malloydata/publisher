@@ -456,30 +456,41 @@ export function derivationTerminals(
    isModelSource: (name: string) => boolean,
    maxNames: number = DERIVATION_CHAIN_MAX_NAMES,
    modelQuerySource?: (name: string) => string | undefined,
+   /** Whether a name a model named query runs against is a model source.
+    *  That name is the model's, never the caller's text, and may be off the
+    *  caller's surface (an exported query over a hidden source). Defaults to
+    *  `isModelSource`. */
+   isQueryBase: (name: string) => boolean = isModelSource,
 ): { proven: true; terminals: string[] } | { proven: false; at: string } {
    const seen = new Set<string>();
    const terminals: string[] = [];
-   const worklist = [start];
+   // `viaQuery`: reached through a model named query, so resolved against the
+   // model rather than the caller's declarations.
+   const worklist: { name: string; viaQuery: boolean }[] = [
+      { name: start, viaQuery: false },
+   ];
    for (let i = 0; i < worklist.length; i++) {
-      const name = worklist[i];
-      if (seen.has(name)) continue;
-      seen.add(name);
+      const { name, viaQuery } = worklist[i];
+      const key = `${viaQuery ? "q" : "t"}:${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (seen.size > maxNames) return { proven: false, at: name };
       // A model-declared source ends the branch; the author's own derivations
       // are not followed, which is the author rule.
-      if (isModelSource(name)) {
+      if (viaQuery ? isQueryBase(name) : isModelSource(name)) {
          terminals.push(name);
          continue;
       }
-      const bases = basesOf.get(name);
+      // The caller's text never redefines a name the model's query reads.
+      const bases = viaQuery ? undefined : basesOf.get(name);
       if (!bases || bases.size === 0) {
          // A model named query is no source key, so its gate lives on the source it runs against.
          const querySource = modelQuerySource?.(name);
          if (!querySource) return { proven: false, at: name };
-         worklist.push(querySource);
+         worklist.push({ name: querySource, viaQuery: true });
          continue;
       }
-      for (const base of bases) worklist.push(base);
+      for (const base of bases) worklist.push({ name: base, viaQuery: false });
    }
    return { proven: true, terminals };
 }

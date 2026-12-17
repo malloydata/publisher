@@ -37,12 +37,7 @@ import { QueryController } from "./controller/query.controller";
 import { BadRequestError } from "./errors";
 import { logger, redactSensitive } from "./logger";
 import { accessIdentityOf } from "./service/access_record";
-import {
-   apiRoute,
-   disconnectSignal,
-   recordGateRefusal,
-   wildcardParam,
-} from "./routes/json_route";
+import { apiRoute, disconnectSignal, wildcardParam } from "./routes/json_route";
 import type { QuerySlots } from "./query_concurrency";
 import { normalizeQueryArray } from "./query_param_utils";
 import {
@@ -51,6 +46,7 @@ import {
    booleanParam,
    queryVersionRefOf,
    assertNoCollectionReload,
+   assertNoEnvironmentReload,
    assertNoDropTables,
    limitParam,
    offsetParam,
@@ -125,7 +121,7 @@ export function registerLegacyRoutes(
       apiRoute(async (req) => {
          assertNoCollectionReload(
             req,
-            `${LEGACY_API_PREFIX}/projects/{projectName}`,
+            `${LEGACY_API_PREFIX}/projects/{projectName}/packages/{packageName}`,
          );
          return environmentStore.listEnvironments();
       }),
@@ -148,10 +144,11 @@ export function registerLegacyRoutes(
    app.get(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         const reload = booleanParam(req, "reload");
+         // As its twin, /environments/{environmentName}: the reload was
+         // removed in 0.27.0, and is refused rather than read as a plain read.
+         assertNoEnvironmentReload(req);
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.projectName),
-            reload,
          );
          return environment.serialize();
       }),
@@ -519,31 +516,31 @@ export function registerLegacyRoutes(
 
    // Accepts no authorize bypass, deliberately: it passes no `givens` either,
    // and every route that can disable a gate is one more to audit. Pinned by
-   // authorize_bypass_wiring.
+   // authorize_bypass_wiring. Its query slot is taken once the model
+   // resolves, as on the environments route.
    app.post(
       `${LEGACY_API_PREFIX}/projects/:projectName/packages/:packageName/models/*?/query`,
-      querySlots.middleware,
-      querySlots.guard(
-         apiRoute(async (req) => {
-            // The query's own timeout, read and capped as the environments
-            // route does (a 400 over query.maxTimeoutMs).
-            let timeoutMs: number | undefined;
-            try {
-               timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
-            } catch (error) {
-               // Refused before the query starts: it still writes its access
-               // record (docs/access-record.md), as the environments route does.
-               await queryController.recordRefusal(
-                  req.params.projectName,
-                  req.params.packageName,
-                  wildcardParam(req),
-                  req.body ?? {},
-                  accessIdentityOf(req.headers),
-                  error as Error,
-               );
-               throw error;
-            }
-            return queryController.getQuery({
+      apiRoute(async (req) => {
+         // The query's own timeout, read and capped as the environments
+         // route does (a 400 over query.maxTimeoutMs).
+         let timeoutMs: number | undefined;
+         try {
+            timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
+         } catch (error) {
+            // Refused before the query starts: it still writes its access
+            // record (docs/access-record.md), as the environments route does.
+            await queryController.recordRefusal(
+               req.params.projectName,
+               req.params.packageName,
+               wildcardParam(req),
+               req.body ?? {},
+               accessIdentityOf(req.headers),
+               error as Error,
+            );
+            throw error;
+         }
+         return queryController.getQuery(
+            {
                environmentName: req.params.projectName,
                packageName: req.params.packageName,
                modelPath: wildcardParam(req),
@@ -557,19 +554,10 @@ export function registerLegacyRoutes(
                versionId: queryVersionRefOf(req),
                identity: accessIdentityOf(req.headers),
                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-            });
-         }),
-      ),
-      recordGateRefusal((req, error) =>
-         queryController.recordRefusal(
-            req.params.projectName,
-            req.params.packageName,
-            wildcardParam(req),
-            req.body ?? {},
-            accessIdentityOf(req.headers),
-            error,
-         ),
-      ),
+            },
+            { querySlotLabel: req.route?.path ?? req.path },
+         );
+      }),
    );
 
    app.post(

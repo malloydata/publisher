@@ -36,6 +36,8 @@ import {
    errorKind,
    internalErrorToHttpError,
    type ErrorKind,
+   isStatementDataRejection,
+   STATEMENT_DATA_RECORDED_TEXT,
 } from "../errors";
 import { errorCodeOf } from "../error_code";
 import { logger, traceIdOf } from "../logger";
@@ -679,6 +681,8 @@ const ANSWERED_TEXT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
 
 /** A connection error's text is what the HTTP path answers, since a driver quotes the statement back and given values are literals in it. */
 function recordedErrorText(error: unknown, answered: string): string {
+   // Its message can quote a value the statement read, a given's included.
+   if (isStatementDataRejection(error)) return STATEMENT_DATA_RECORDED_TEXT;
    const text = ANSWERED_TEXT_KINDS.has(errorKind(error))
       ? answered
       : // Driver errors quote connection config back; the record is a log line.

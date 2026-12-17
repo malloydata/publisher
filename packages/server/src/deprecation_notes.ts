@@ -21,7 +21,11 @@ import {
    recordDeprecatedUsage,
 } from "./deprecated_usage_metrics";
 import { logger } from "./logger";
-import { DEPRECATIONS, type DeprecatedFeature } from "./deprecations/registry";
+import {
+   DEPRECATIONS,
+   type DeprecatedFeature,
+   type DeprecationId,
+} from "./deprecations/registry";
 import type { Deprecation, Use } from "./deprecations/types";
 
 /** The response header that marks a deprecated route (RFC 9745). */
@@ -92,6 +96,38 @@ export function noteDeprecated(
    const text = filled(warning.text, options.vars ?? {});
    if (fields === undefined) logger.warn(text);
    else logger.warn(text, fields);
+}
+
+/**
+ * The register's warning for `feature`, its placeholders filled, for a
+ * deprecation that surfaces as a coded package warning rather than a log
+ * line: the caller attaches it to the package, and {@link
+ * recordDeprecatedFindings} counts it by its code.
+ */
+export function deprecationWarning(
+   feature: DeprecatedFeature,
+   vars: Readonly<Record<string, string>> = {},
+): { code: string; text: string } {
+   const { warning } = registeredUse(feature).use;
+   if (warning?.code === undefined) {
+      throw new Error(`The register gives ${feature} no coded warning`);
+   }
+   return { code: warning.code, text: filled(warning.text, vars) };
+}
+
+/**
+ * The generic refusal of a guard: what to write instead, from its register
+ * row's `replacement`. A tombstone's exact rewrite goes at its `removeIn`;
+ * this is what the refusal says after.
+ */
+export function guardRefusal(id: DeprecationId): string {
+   const entry = (DEPRECATIONS as readonly Deprecation[]).find(
+      (e) => e.id === id,
+   );
+   if (entry?.kind !== "guard") {
+      throw new Error(`The register has no guard ${id}`);
+   }
+   return `write ${entry.replacement}`;
 }
 
 /** Narrower than `express.Response` so tests can pass a stub. */

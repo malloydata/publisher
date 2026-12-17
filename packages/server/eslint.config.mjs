@@ -542,40 +542,10 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    "controller/compile.controller.ts -> service/environment": "SD-P7",
    "controller/connection.controller.ts -> service/environment": "SD-P7",
    "controller/package.controller.ts -> service/environment": "SD-P7",
-   "controller/storage_destination.controller.ts -> service/environment":
-      "SD-P7",
    "controller/watch-mode.controller.ts -> service/environment": "SD-P7",
    "main_server.ts -> service/environment": "SD-P7",
    "mcp/handler_utils.ts -> service/environment": "SD-P7",
    "usecases/query.ts -> service/environment": "SD-P7",
-   // R17 (SD-R15): the run reads the serving-line rules and the run history
-   // from versions/; the split of materialization_scope.ts moves the rules to
-   // domain/serving_line.ts and the history to run/run_history.ts.
-   "service/materialization/host.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/manifest_committer.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/manifest_committer.ts -> service/versions/run_history":
-      "SD-P1b",
-   "service/materialization/run/materialization_service.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/materialization_service.ts -> service/versions/run_history":
-      "SD-P1b",
-   "service/materialization/run/reclaimer.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/reclaimer.ts -> service/versions/run_history":
-      "SD-P1b",
-   "service/materialization/run/run_instructions.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/table_claims.ts -> service/versions/materialization_scope":
-      "SD-P1b",
-   "service/materialization/run/table_claims.ts -> service/versions/run_history":
-      "SD-P1b",
-   // R17 (SD-R15): a schedule compares versions with the semver leaf. SD-P1b
-   // lands SD-R15, so it takes this edge too: the leaf moves out of
-   // versions/ or the comparison is passed in.
-   "service/materialization/run/schedule_eligibility.ts -> service/versions/semver":
-      "SD-P1b",
    // R19 (SD-R17): today's locks (section 2.1), each a mutex of its own.
    // SD-P2a makes every lock a field taken through service/locks/, with the
    // mutex-import lint. SD-L0 on the store; SD-L2 and SD-L1 on the

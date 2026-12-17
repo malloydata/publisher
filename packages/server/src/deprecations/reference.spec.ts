@@ -57,7 +57,7 @@ describe("the generated deprecations reference", () => {
       const stale = `# Deprecations\n\n${REFERENCE_START}\n\n| old |\n\n${REFERENCE_END}\n`;
       expect(withDeprecationsReference(stale)).not.toBe(stale);
       expect(withDeprecationsReference(stale)).toContain(
-         '<a id="environment-reload"></a>',
+         '<a id="projects-routes"></a>',
       );
    });
 });
