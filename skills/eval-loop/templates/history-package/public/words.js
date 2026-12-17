@@ -3389,11 +3389,14 @@ export const SEARCH_NOT_A_LIMIT = 'It says how much work search saved the agent.
 /** What an answer run's own search sentence is, said wherever it is shown: the same measure as the search check's. */
 export const ANSWER_SEARCH_COUNTS = 'This is the same measure the search check reads, in questions: how each answer’s own calls got it every field of one right way to answer, on one source. The search check sends those calls again on a changed model, so its sentence says what an answer run on that model would read if the agent searched the same way.'
 /**
- * The headline of "Questions search found", from search_checks rows, oldest first: { title, lines }. It compares like
- * with like: the first and latest check the search rule compares (is_first_compared, is_latest_compared: a base, or a
- * change kept at the search check, and never one a later check replaced). A check made before a change's answer check
- * decides nothing, so it is never "the latest": when it is the newest check of the model in use, a line says what it
- * found and why it is not compared. `name(candidate_id)` gives a change's short name. Null for no rows.
+ * The headline of "Questions search found", from search_checks rows, oldest first: { title, table, ranked, lines }.
+ * It compares like with like: the first and latest check the search rule compares (is_first_compared,
+ * is_latest_compared: a base, or a change kept at the search check, and never one a later check replaced). A check
+ * made before a change's answer check decides nothing, so it is never "the latest": when it is the newest check of
+ * the model in use, its row is in the table and a line says it is not compared. `name(candidate_id)` gives a
+ * change's short name. Short on purpose: the title is one number, the counts per check and try are one table
+ * (searchTableRows), how the searches were ranked is one line, and what a search check counts is the block's own
+ * explanation (SEARCH_CHECK_COUNTS, behind its info button). Null for no rows.
  */
 export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   const all = Array.isArray(rows) ? rows : []
@@ -3402,27 +3405,42 @@ export function searchHeadline(rows, name = () => 'a change', sentences = []) {
   const latest = all.find((r) => isTrueish(r.is_latest_compared)) || null
   const now = all.filter((r) => isTrueish(r.is_current)).at(-1) || null
   const one = latest || first || now || all.at(-1)
-  // The one sentence, per stored try of a check (search_tries -> sentence rows, by the check's run).
-  const rowsOf = (r) => (Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id)
-  const of = (r) => searchSentences(rowsOf(r))
+  // The counts per stored try of a check (search_tries -> sentence rows, by the check's run).
+  const rowsOf = (r) => (Array.isArray(sentences) ? sentences : []).filter((x) => x.check_run === r?.run_id).sort((a, b) => Number(a.try_n) - Number(b.try_n))
   const converted = (r) => rowsOf(r).some(searchConverted)
-  const lower = (x) => `${x.charAt(0).toLowerCase()}${x.slice(1)}`
   const two = first && latest && first !== latest
-  const said = of(one)
-  const title = said.length ? `At the ${two ? 'latest ' : ''}search check, ${lower(said[0].replace(/^Try 1: /, 'on the first stored try: '))}` : 'The search check read no try.'
-  const lines = [...said.slice(1).map((x) => `At the same check, ${lower(x)}`)]
-  if (two) {
-    // Two numbers ranked differently are never compared: a page shows them apart, and says so.
-    const same = rankedWords(first.ranked_by) === rankedWords(latest.ranked_by)
-    lines.push(...of(first).map((x) => `At the first search check, ${lower(x)}`))
-    // A check converted from an older record sent one merged request a question: it is never on the comparing line.
-    if (converted(first) || converted(latest)) lines.push(converted(first) && converted(latest) ? 'Both checks were converted from an older record, so their numbers are not compared.' : 'One of the two checks was converted from an older record, so their numbers are not compared.')
-    else lines.push(same ? `The two checks were made the same way: ${isTrueish(first.is_base) ? 'the model before any change of its run' : name(first.candidate_id)}, then ${isTrueish(latest.is_base) ? 'the base of a later run' : `${name(latest.candidate_id)}, the newest change kept at the search check`}.`
-      : `The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
-  }
-  lines.push(`${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)
-  if (now && now !== one && now.state === 'before_answers') lines.push(...of(now).map((x) => `A later check, made before the answer run of ${name(now.candidate_id)}: ${x} It decides nothing and is not compared with the others: the routes of the questions that change aimed at were written again for it.`))
-  return { title, lines, first, latest: one, now }
+  if (!rowsOf(one).length) return { title: 'The search check read no try.', table: [], ranked: '', lines: [], first, latest: one, now }
+  const found = (r) => Number(r?.working_found ?? 0)
+  // Two numbers ranked differently, or from a converted record, are never compared: the title says the latest alone.
+  const same = two && rankedWords(first.ranked_by) === rankedWords(latest.ranked_by) && !converted(first) && !converted(latest)
+  const since = same ? (found(one) > found(first) ? `, up from ${found(first)} at the first check` : found(one) < found(first) ? `, down from ${found(first)} at the first check` : ', as at the first check') : ''
+  const title = `Search found ${found(one)} of ${Number(one.working_items ?? 0)} on the first search${since}`
+  const checks = [two ? [first, 'First check'] : null, [one, two ? 'Latest check' : 'Search check'],
+    now && now !== one && now.state === 'before_answers' ? [now, `Before ${name(now.candidate_id)}’s answer run`] : null].filter(Boolean)
+  const table = checks.flatMap(([r, label]) => searchTableRows(rowsOf(r), label))
+  const lines = []
+  if (two && (converted(first) || converted(latest))) lines.push(converted(first) && converted(latest) ? 'Both checks were converted from an older record, so their numbers are not compared.' : 'One of the two checks was converted from an older record, so their numbers are not compared.')
+  else if (two && !same) lines.push(`The two checks ranked their searches differently (${rankedWords(first.ranked_by)}, then ${rankedWords(latest.ranked_by)}), so their numbers are not compared.`)
+  if (checks.length === 3 || (checks.length === 2 && !two)) lines.push(`The check before ${name(now.candidate_id)}’s answer run decides nothing and is not compared.`)
+  return { title, table, ranked: searchRankedLine(checks.flatMap(([r]) => rowsOf(r))), lines, first, latest: one, now }
+}
+/**
+ * One row per stored try of one check, the counts of searchSentence as columns (search_tries -> sentence rows):
+ * { check, try, first_search, rank1, later_search, listing, never, no_route, undecided, unsteady }. `check` labels
+ * the check's first row only.
+ */
+export function searchTableRows(rows, check) {
+  const n = (c, k) => Number(c?.[k] ?? 0)
+  return (Array.isArray(rows) ? rows : []).map((c, i) => ({ check: i ? '' : check, try: Number(c.try_n), of: n(c, 'questions'),
+    first_search: n(c, 'by_first_search'), rank1: n(c, 'on_first_source'), later_search: n(c, 'by_later_search'), listing: n(c, 'by_listing_only'),
+    never: n(c, 'never_returned'), no_route: n(c, 'no_route'), undecided: n(c, 'not_judged'), unsteady: n(c, 'unsteady_questions') }))
+}
+/** How the searches of these try rows were ranked, as one line under their table: said once, not per try. Empty with none. */
+export function searchRankedLine(rows) {
+  const all = Array.isArray(rows) ? rows : []
+  const said = [...new Set(all.map((c) => { const who = pickedWords(c?.picked ?? c?.picked_by); return `${rankedWords(c?.ranked ?? c?.ranked_by)}${who ? `, ${who}` : ''}` }).filter(Boolean))]
+  if (!said.length) return ''
+  return said.length === 1 ? `Searches were ranked by: ${said[0]}.` : `Searches were ranked in different ways: ${said.join('; ')}.`
 }
 /** Why a search check that a later one replaced is listed: a base measured again, or a change checked again after an edit. Null for one that stands. */
 export function replacedWords(r) {
@@ -3474,7 +3492,8 @@ export const searchOnLine = (r) => !isTrueish(r?.replaced) && (isTrueish(r?.is_b
 export function searchStateWords(r) {
   const why = reasonWords(r?.reason_code) || ''
   if (r?.state === 'before_answers') return beforeAnswers(r).words
-  if (r?.state === 'dropped') return `Dropped at the search check, with no answer run paid for${why ? `: ${why}` : ''}. No answer run was paid for it.`
+  // Said once: the row's other columns already say where it was settled.
+  if (r?.state === 'dropped') return `Dropped at the search check, with no answer run paid for${why ? `: ${why}` : ''}.`
   if (r?.state === 'waiting') return 'Passed the search check. Waiting for its answer check: it is not kept for good until the answer check keeps it.'
   if (r?.state === 'answer_checked') return 'Passed the search check, so it went on to its answer check, which decides whether it is kept.'
   if (r?.state === 'answer_dropped') {

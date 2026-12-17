@@ -1893,7 +1893,7 @@ test('the search check is said from rules.json and the stored rows, and a record
   assert.equal(avoidedLine(0), 'No change was dropped at the search check.')
   assert.equal(avoidedLine(null), null)
   assert.match(searchStateWords({ state: 'dropped', reason_code: 'aimed_items_improve' }),
-    /^Dropped at the search check, with no answer run paid for: search did not get better for the questions it was aimed at\. No answer run was paid for it\.$/)
+    /^Dropped at the search check, with no answer run paid for: search did not get better for the questions it was aimed at\.$/)
   assert.equal(searchStateWords({ state: 'answer_dropped', answer_reason_code: 'lost_at_confirm' }),
     'Passed the search check, then its answer check dropped it: kept at search but its answer check lost a question that passed before. It is not kept.')
   const waiting = searchStateWords({ state: 'waiting' })
@@ -2384,7 +2384,7 @@ test('a quality change says where it was settled: at the search check, or at its
   // A change dropped at search never reads like one dropped by its answers.
   const dropped = { kind: 'quality', status: 'dropped', reason: 'aimed_items_improve', reason_words: 'x' }
   assert.equal(droppedWhy(dropped, {}), searchStateWords({ state: 'dropped', reason_code: 'aimed_items_improve' }))
-  assert.match(droppedWhy(dropped, {}), /^Dropped at the search check, with no answer run paid for: .* No answer run was paid for it\.$/)
+  assert.match(droppedWhy(dropped, {}), /^Dropped at the search check, with no answer run paid for: [^.]*\.$/)
   assert.match(droppedWhy({ kind: 'quality', status: 'dropped', reason: 'no_held_out_question_broke', reason_words: 'a held-out question that passed every try before failed with it' }, {}), /^Not kept: a held-out question/)
 })
 test('a quality run’s line on the Runs page says how its search phase went', async () => {
@@ -2522,32 +2522,38 @@ test('the search headline compares the first and latest check made the same way,
   const head = searchHeadline(rows, (id) => `change ${id}`, sentences)
   // The study's base, as the new measure reads it on the real record (FeederWatch, lexical).
   assert.equal(searchSentence(sentences[0]), 'The first search put everything a right answer reads on one source for 36 of 53 questions (34 on the first source returned). 6 more needed a second search, 6 a listing, 5 never got it. 10 questions have no field to search for. Searches were ranked by: lexical.')
-  assert.equal(head.title, 'At the latest search check, on the first stored try: The first search put everything a right answer reads on one source for 41 of 53 questions (38 on the first source returned). 4 more needed a second search, 5 a listing, 3 never got it. 10 questions have no field to search for. Searches were ranked by: lexical.')
-  assert.match(head.lines[0], /^At the same check, try 2: The first search put everything a right answer reads on one source for 41 of 53 questions \(36 on the first source returned\)/)
-  assert.match(head.lines[1], /^At the first search check, try 1: .* for 36 of 53 questions/)
-  assert.match(head.lines[3], /^The two checks were made the same way: the model before any change of its run, then change c2/)
-  assert.equal(head.lines[4], `${SEARCH_CHECK_COUNTS} ${SEARCH_NOT_A_LIMIT}`)
-  assert.match(head.lines[4], /A listing is the sign of a search failure worth fixing/)
-  assert.match(head.lines[5], /^A later check, made before the answer run of change c4: The first search put everything a right answer reads on one source for 44 of 53 questions .* It decides nothing and is not compared with the others/)
-  // No line counts fields or "things", and none sets two units side by side.
-  for (const t of [head.title, ...head.lines]) assert.doesNotMatch(t, /things|whole route/)
+  // A short headline: one number, the latest compared check's, beside the first's.
+  assert.equal(head.title, 'Search found 34 of 53 on the first search, up from 31 at the first check')
+  // The counts per check and stored try are one table, the check named on its first row only.
+  assert.deepEqual(head.table.map((r) => [r.check, r.try, r.first_search, r.later_search, r.listing, r.never, r.no_route]), [
+    ['First check', 1, 36, 6, 6, 5, 10], ['', 2, 37, 8, 3, 5, 10], ['Latest check', 1, 41, 4, 5, 3, 10], ['', 2, 41, 6, 3, 3, 10],
+    ['Before change c4’s answer run', 1, 44, 5, 5, 3, 10]])
+  // How the searches were ranked is one line under the table, not one per try.
+  assert.equal(head.ranked, 'Searches were ranked by: lexical.')
+  assert.deepEqual(head.lines, ['The check before change c4’s answer run decides nothing and is not compared.'])
+  // The long words are the block's own explanation, not the headline's.
+  for (const t of [head.title, head.ranked, ...head.lines]) {
+    assert.ok(t.length < 120, t)
+    assert.doesNotMatch(t, /things|whole route|The first search put everything/)
+  }
   // A try that never got a field may have read its name in a description that came back: said, when any did.
   assert.match(searchSentence({ ...sentences[0], named_in_description: 2 }), /6 a listing, 5 never got it from a search or a listing \(2 of them read the field’?'?s name in a description or a package guide that came back\)\. 10 questions/)
   // Who picked the fields is said after how the searches were ranked, from what the answers reported.
   assert.match(searchSentence({ ...sentences[0], picked: 'none' }), /Searches were ranked by: lexical, top hits only \(no model picked the fields\)\.$/)
   assert.match(searchSentence({ ...sentences[0], ranked: 'semantic', picked: 'model' }), /Searches were ranked by: embeddings, fields picked by the server’?'?s model\.$/)
   assert.match(searchSentence({ ...sentences[0], picked: 'model,none' }), /the server’?'?s model picked the fields of some answers and not of others\.$/)
-  // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
+  // A check converted from an older record says so, and its number is not set beside another.
   const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
   assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)
   const oldHead = searchHeadline(rows, (id) => `change ${id}`, old)
   assert.ok(oldHead.lines.includes('Both checks were converted from an older record, so their numbers are not compared.'))
-  assert.ok(!oldHead.lines.some((t) => /made the same way/.test(t)))
+  assert.equal(oldHead.title, 'Search found 34 of 53 on the first search')
   const half = searchHeadline(rows, (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'b2' ? { ...x, converted_tries: 53 } : x)))
   assert.ok(half.lines.includes('One of the two checks was converted from an older record, so their numbers are not compared.'))
   // Two checks ranked differently are never compared: the page says so, and shows both.
   const mixed = searchHeadline(rows.map((r) => (r.run_id === 'c2' ? { ...r, ranked_by: 'semantic' } : r)), (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'c2' ? { ...x, ranked: 'semantic' } : x)))
-  assert.match(mixed.title, /Searches were ranked by: embeddings\.$/)
+  assert.equal(mixed.title, 'Search found 34 of 53 on the first search')
+  assert.equal(mixed.ranked, 'Searches were ranked in different ways: lexical; embeddings.')
   assert.ok(mixed.lines.includes('The two checks ranked their searches differently (lexical, then embeddings), so their numbers are not compared.'))
   assert.equal(head.latest.run_id, 'c2')
   // A replaced check is off the line and says why; one that stands says nothing.
@@ -2558,7 +2564,9 @@ test('the search headline compares the first and latest check made the same way,
   assert.match(replacedWords(rows[5]), /^An earlier check of this change/)
   assert.equal(replacedWords(rows[1]), null)
   // One check only: no comparison is claimed.
-  assert.match(searchHeadline([rows[1]], undefined, sentences).title, /^At the search check, on the first stored try: The first search put everything a right answer reads on one source for 36 of 53 questions/)
+  const lone = searchHeadline([rows[1]], undefined, sentences)
+  assert.equal(lone.title, 'Search found 31 of 53 on the first search')
+  assert.deepEqual(lone.table.map((r) => r.check), ['Search check', ''])
   // A record with no try rows says so, and never falls back to another count.
   assert.equal(searchHeadline([rows[1]]).title, 'The search check read no try.')
   assert.equal(searchHeadline([]), null)
