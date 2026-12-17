@@ -162,6 +162,11 @@ export async function extractZipInto(
             (error, opened) => (error ? reject(error) : resolve(opened)),
          ),
       );
+      // Refused before anything is written: the entry count is known at open, and a pass over the central directory sums the declared sizes.
+      if (zipfile.entryCount > limits.maxEntries) {
+         throw tooManyEntries(label, limits);
+      }
+      await assertDeclaredWithin(archivePath, label, limits, signal);
       await extractEntries(
          zipfile,
          path.resolve(targetDir),
@@ -224,6 +229,49 @@ function archiveFailure(
       `Refusing to unzip ${label}: it is not a readable zip archive`,
       { cause: error },
    );
+}
+
+const tooManyEntries = (label: string, limits: ExtractLimits) =>
+   new PayloadTooLargeError(
+      `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries (a fixed limit).`,
+   );
+
+const expandsTooFar = (label: string, limits: ExtractLimits) =>
+   new PayloadTooLargeError(
+      `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
+   );
+
+/** Sums the sizes the central directory declares, refusing the archive that declares more than `limits` allow before any entry is written. */
+async function assertDeclaredWithin(
+   archivePath: string,
+   label: string,
+   limits: ExtractLimits,
+   signal?: AbortSignal,
+): Promise<void> {
+   const scan = await new Promise<yauzl.ZipFile>((resolve, reject) =>
+      yauzl.open(
+         archivePath,
+         { lazyEntries: true, autoClose: false, validateEntrySizes: false },
+         (error, opened) => (error ? reject(error) : resolve(opened)),
+      ),
+   );
+   try {
+      await new Promise<void>((resolve, reject) => {
+         let declared = 0;
+         scan.on("error", reject);
+         scan.on("end", () => resolve());
+         scan.on("entry", (entry: yauzl.Entry) => {
+            declared += entry.uncompressedSize ?? 0;
+            if (declared > limits.maxBytes)
+               reject(expandsTooFar(label, limits));
+            else if (signal?.aborted) reject(signal.reason);
+            else scan.readEntry();
+         });
+         scan.readEntry();
+      });
+   } finally {
+      scan.close();
+   }
 }
 
 /** Each entry of `zipfile` under `root`, one at a time, settling when the last is written or the first fails. */
@@ -295,15 +343,11 @@ async function extractEntry(
    written.entries += 1;
    written.declared += entry.uncompressedSize ?? 0;
    if (written.entries > limits.maxEntries) {
-      throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries (a fixed limit).`,
-      );
+      throw tooManyEntries(label, limits);
    }
    // The declared sizes are the bound: an entry may not write more than it declares, below, so what is written never passes their sum.
    if (written.declared > limits.maxBytes) {
-      throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
-      );
+      throw expandsTooFar(label, limits);
    }
    // A directory is marked by its name, its unix mode, or (made by DOS) its attribute, as extract-zip read it.
    if (

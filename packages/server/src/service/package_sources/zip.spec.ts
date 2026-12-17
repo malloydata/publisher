@@ -139,6 +139,32 @@ describe("extractZipInto bounds what an archive may write", () => {
       expect((error as Error).message).toContain("2 entries");
    });
 
+   it("refuses before writing any entry, from what the archive declares at open", async () => {
+      const create = fs.createWriteStream;
+      let created = 0;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         return create(...args);
+      }) as never);
+      try {
+         const tooMany = await extractWith(
+            [1, 2, 3].map((n) => ({ name: `f${n}`, content: "a" })),
+            { maxBytes: 1000, maxEntries: 2 },
+         );
+         const tooBig = await extractWith([big, { ...big, name: "b2.bin" }], {
+            maxBytes: 150,
+            maxEntries: 10,
+         });
+         expect(tooMany).toBeInstanceOf(PayloadTooLargeError);
+         expect(tooBig).toBeInstanceOf(PayloadTooLargeError);
+         expect(created).toBe(0);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("extracts an archive within both caps", async () => {
       const error = await extractWith([big], { maxBytes: 100, maxEntries: 1 });
       expect(error).toBeUndefined();
