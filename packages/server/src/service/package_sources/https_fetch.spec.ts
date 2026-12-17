@@ -113,6 +113,8 @@ describe("isForbiddenAddress", () => {
       "::ffff:10.0.0.1",
       "::ffff:127.0.0.1",
       "2001:db8::1",
+      // 6to4 carrying an ordinary IPv4 address: only the forbidden ones are refused, not the prefix.
+      "2002:a00:1::",
       "93.184.216.34",
       "not an address",
    ])("allows %s", (address) => {

@@ -9303,8 +9303,9 @@ components:
             `content-manifest-not-bound`: a package with no versions
             whose own publisher.json names a guarded `https://`
             `manifestLocation` (any but an Azure identity URL in its plain
-            form), which it never binds from its content, so it serves live
-            (`warn`); a package added by `POST` with no bind carries it too.
+            form), which it never binds from its content, so it serves live,
+            reporting `bind_failed` after a load (`unbound` where no bind
+            ran) (`warn`); a package added by `POST` with no bind carries it too.
             `rollup-join-one-key-repeated`: a bound rollup whose last
             build found the key of a `join_one` it reads repeated, so a
             query reading that join beside other aggregates is answered

@@ -23,7 +23,7 @@ import {
    storedZip,
 } from "../../test_helpers/stored_zip";
 import { logger } from "../../logger";
-import { downloadAndUnzip, extractZipInto } from "./zip";
+import { downloadAndUnzip, escapesRoot, extractZipInto } from "./zip";
 
 const FIXTURE_ZIP = path.join(
    __dirname,
@@ -250,6 +250,17 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
          expect(fs.existsSync("/abs/evil.txt")).toBe(false);
       },
    );
+
+   it.each([
+      ["../evil.txt", true],
+      ["a/../../evil.txt", true],
+      ["/abs/evil.txt", true],
+      ["a\u0000b", true],
+      ["a/../b.txt", false],
+      ["a/b.txt", false],
+   ])("escapesRoot names %j as outside the target: %p", (name, outside) => {
+      expect(escapesRoot("/work/target", name)).toBe(outside);
+   });
 
    it("an archive holding a symbolic link", async () => {
       invalid(

@@ -311,6 +311,21 @@ function extractEntries(
    });
 }
 
+/**
+ * Whether an entry name would be written outside `root`, or cannot be written
+ * at all. The server never writes outside `root`; yauzl refuses most such names
+ * before an entry is emitted, so this is the guard behind it.
+ */
+export function escapesRoot(root: string, fileName: string): boolean {
+   const target = path.resolve(root, fileName);
+   return (
+      path.isAbsolute(fileName) ||
+      // fs refuses a NUL with a TypeError, which would answer 500.
+      fileName.includes("\0") ||
+      (target !== root && !target.startsWith(root + path.sep))
+   );
+}
+
 async function extractEntry(
    zipfile: yauzl.ZipFile,
    entry: yauzl.Entry,
@@ -321,18 +336,12 @@ async function extractEntry(
    signal?: AbortSignal,
 ): Promise<void> {
    signal?.throwIfAborted();
-   // The server never writes outside `root`: a name that resolves out of it, or is absolute, is refused.
-   const target = path.resolve(root, entry.fileName);
-   if (
-      path.isAbsolute(entry.fileName) ||
-      // fs refuses a NUL with a TypeError, which would answer 500.
-      entry.fileName.includes("\0") ||
-      (target !== root && !target.startsWith(root + path.sep))
-   ) {
+   if (escapesRoot(root, entry.fileName)) {
       throw new PackageArchiveInvalidError(
          `Refusing to unzip ${label}: entry "${entry.fileName}" is outside the package`,
       );
    }
+   const target = path.resolve(root, entry.fileName);
    // A symlink entry is never written: its target would be followed by a later entry
    // (CVE-2026-19693, CVE-2026-56876, which extract-zip never fixed).
    const mode = (entry.externalFileAttributes >>> 16) & 0o177777;
