@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
+import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 
@@ -23,7 +24,7 @@ let root: string;
 let store: EnvironmentStore | undefined;
 
 type StoreInternals = {
-   environments: Map<string, Environment>;
+   environments: Map<EnvironmentKey, Environment>;
    storageManager: {
       getRepository(): { getEnvironmentByName(name: string): Promise<unknown> };
       close(): Promise<void>;
@@ -100,7 +101,9 @@ describe("adding an environment", () => {
          close.mockRestore();
       }
       expect(closed).toEqual(["unwritten"]);
-      expect(internals.environments.has("unwritten")).toBe(false);
+      expect(internals.environments.has(environmentKeyOf("unwritten"))).toBe(
+         false,
+      );
       expect(
          store!
             .getLoadedEnvironments()

@@ -730,10 +730,10 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          await expect(
             service.createMaterialization("e", "pkg", {}),
          ).rejects.toBeInstanceOf(SimulationActiveError);
-         for (const table of ["materializations", "incremental_ledger"]) {
-            const rows = await store.all(`SELECT count(*) AS n FROM ${table}`);
-            expect(Number((rows[0] as { n: unknown }).n)).toBe(0);
-         }
+         const rows = await store.all(
+            `SELECT count(*) AS n FROM materializations`,
+         );
+         expect(Number((rows[0] as { n: unknown }).n)).toBe(0);
       });
 
       it("re-simulates on a save that compiles", async () => {

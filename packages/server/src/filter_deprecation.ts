@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { recordDeprecatedUsage } from "./deprecated_usage_metrics";
-import { setDeprecationHeaders, type HeaderSetter } from "./deprecations/notes";
+import { setDeprecationHeaders, type HeaderSetter } from "./deprecation_notes";
 
 export type { HeaderSetter };
 

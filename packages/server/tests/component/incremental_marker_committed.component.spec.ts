@@ -2,20 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A delta advances an incremental table only when the run's pre-run read held
- * that very table to its contract. The ledger alone never licenses one: it
- * outlives a run that seeded the table and then failed before it committed,
- * and a table the source left for another table, and in neither case
- * did any read look at the table. Both reseed (`ledger_unheld`), so a column
- * retyped out of band (`numeric(10,1)` to `numeric(10,0)`, still a number)
- * never takes the delta's rows rounded. The served answer equals live's.
+ * A delta advances an incremental table only from a boundary a committed
+ * manifest records (no per-process ledger, from 0.27.0): a run that seeded
+ * the table and then failed before it committed leaves no boundary, and a
+ * table the source left for another is no longer the one its newest entry
+ * names. Either way the table reseeds, and a table retyped out of band
+ * (`numeric(10,1)` to `numeric(10,0)`, still a number) is held to its
+ * contract before any delta, so the delta's rows are never taken rounded.
+ * The served answer equals live's.
  *
  * - A seed whose run never committed: run 1 seeds `a` and fails at commit, so
  *   no committed entry names `a`; `a` is retyped and a row lands; run 2
  *   reseeds it.
- * - A `name=` switch, A to B and back to A: A's ledger survives the move to
- *   B; back at A, the table there is retyped and a row lands, and the run
- *   reseeds it.
+ * - A `name=` switch, A to B and back to A: back at A, the table there is
+ *   retyped and a row lands, and the run reseeds it.
  * - A forced run (`forceRefresh`, as every scheduled fire sends) is held
  *   too: it carries nothing, but its incremental sources still take a delta,
  *   so it reads the tables those advance. The uncommitted seed above, and a
@@ -35,7 +35,6 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { logger } from "../../src/logger";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
@@ -108,8 +107,6 @@ describe.skipIf(!POSTGRES_URL)(
       let service: MaterializationService;
       let envPath = "";
       let restore = () => {};
-      let unheld: string[] = [];
-      let unpatchLogger = () => {};
 
       async function build(
          opts: { forceRefresh?: boolean } = {},
@@ -170,7 +167,6 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       beforeEach(async () => {
-         unheld = [];
          token = Math.random().toString(36).slice(2, 8);
          warehouse = `unheld_wh_${token}`;
          restore = installSettings({
@@ -223,23 +219,9 @@ describe.skipIf(!POSTGRES_URL)(
             () => repo,
             () => env!,
          );
-         const warn = logger.warn.bind(logger);
-         (logger as { warn: unknown }).warn = (
-            message: string,
-            meta?: Record<string, unknown>,
-         ) => {
-            if (meta?.reasonCode === "ledger_unheld") {
-               unheld.push(String(meta.sourceName));
-            }
-            return warn(message, meta as never);
-         };
-         unpatchLogger = () => {
-            (logger as { warn: unknown }).warn = warn;
-         };
       });
 
       afterEach(async () => {
-         unpatchLogger();
          await env?.closeAllConnections().catch(() => undefined);
          await wh?.close().catch(() => undefined);
          if (db) await disposeTempStorage({ db, root });
@@ -264,7 +246,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       it("reseeds a table whose seeding run never committed", async () => {
-         // Run 1 seeds `a`, writing its ledger, and then fails at commit.
+         // Run 1 seeds `a` and then fails at commit: no manifest records it.
          const committer = (
             service as unknown as {
                committer: { commit: (...args: unknown[]) => Promise<unknown> };
@@ -289,7 +271,6 @@ describe.skipIf(!POSTGRES_URL)(
          const a = entryOfA(second)!;
          expect(a.refresh).toBe("full");
          expect(a.ledger?.seededBy).toBe(second.id);
-         expect(unheld.length).toBe(1);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");
@@ -316,7 +297,6 @@ describe.skipIf(!POSTGRES_URL)(
          const a = entryOfA(second)!;
          expect(a.refresh).toBe("full");
          expect(a.ledger?.seededBy).toBe(second.id);
-         expect(unheld.length).toBe(1);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");
@@ -351,7 +331,7 @@ describe.skipIf(!POSTGRES_URL)(
 
          await placeAt("a");
          // The warehouse table A left behind, if the move reclaimed it, is
-         // put back as it stood: the ledger at A still describes it.
+         // put back as it stood.
          const exists = await wh.runSQL(
             `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'a'`,
          );
@@ -367,7 +347,6 @@ describe.skipIf(!POSTGRES_URL)(
          expect(a.physicalTableName).toBe("a");
          expect(a.refresh).toBe("full");
          expect(a.ledger?.seededBy).toBe(third.id);
-         expect(unheld.length).toBe(1);
 
          const { served, live, servedFrom } = await servedAndLive();
          expect(servedFrom).toBe("database");

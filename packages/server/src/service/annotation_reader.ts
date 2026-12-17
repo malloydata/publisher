@@ -37,7 +37,7 @@ import { oldKeyForms } from "./old_key_forms";
 import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
 import type { Statement } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import type { components } from "../api";
-import { deprecationWarning } from "../deprecations/notes";
+import { deprecationWarning } from "../deprecation_notes";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
 
