@@ -32,24 +32,6 @@ const SLIP_TO_0_28 = {
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
    {
-      id: "console-alias",
-      kind: "deprecation",
-      surface: "console",
-      oldForm: "Console `…/dashboards/<name>` and `…/notebooks/<name>` routes",
-      replacement: "the report's own path",
-      stage: "accepted",
-      deprecatedIn: "0.9.8",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "console_alias",
-            countedAt:
-               "each Console page load on an alias of a report (service/legacy_report_views.ts)",
-         },
-      ],
-      docs: "docs/reports.md",
-   },
-   {
       id: "preaggregate-annotation",
       kind: "tombstone",
       surface: "annotation",

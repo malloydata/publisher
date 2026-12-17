@@ -519,7 +519,6 @@
     "src/service/introspection_sql.spec.ts": 9,
     "src/service/join_bypass.spec.ts": 3955,
     "src/service/legacy_format_warnings.spec.ts": 1021,
-    "src/service/legacy_report_views.spec.ts": 1,
     "src/service/load_error_codes.spec.ts": 2,
     "src/service/load_error_paths.spec.ts": 7818,
     "src/service/logs/log_store.spec.ts": 2071,

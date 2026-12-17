@@ -42,7 +42,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.27.0 | [`console-alias`](#console-alias), [`preaggregate-annotation`](#preaggregate-annotation), [`model-path-field`](#model-path-field), [`preaggregate-origin`](#preaggregate-origin), [`stale-ok`](#stale-ok), [`strict-upstreams`](#strict-upstreams), [`entry-freshness-fields`](#entry-freshness-fields), [`drop-tables-false`](#drop-tables-false), [`package-inline-fields`](#package-inline-fields), [`watch-mode-routes`](#watch-mode-routes), [`agent-hidden-field`](#agent-hidden-field) |
+| 0.27.0 | [`preaggregate-annotation`](#preaggregate-annotation), [`model-path-field`](#model-path-field), [`preaggregate-origin`](#preaggregate-origin), [`stale-ok`](#stale-ok), [`strict-upstreams`](#strict-upstreams), [`entry-freshness-fields`](#entry-freshness-fields), [`drop-tables-false`](#drop-tables-false), [`package-inline-fields`](#package-inline-fields), [`watch-mode-routes`](#watch-mode-routes), [`agent-hidden-field`](#agent-hidden-field) |
 | 0.28.0 | [`storage-rewrite`](#storage-rewrite), [`persist-origin`](#persist-origin), [`extract-generation`](#extract-generation), [`build-instruction-destination`](#build-instruction-destination), [`persist-directive`](#persist-directive), [`freshness-check-warnings`](#freshness-check-warnings) |
 | 1.0.0 | [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`agent-hidden-and-filters-annotations`](#agent-hidden-and-filters-annotations), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`permanent-guards`](#permanent-guards) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
@@ -51,7 +51,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Status | Entries | Meaning |
 |---|---|---|
-| due | 4 | due: removed in the release named |
+| due | 3 | due: removed in the release named |
 | waits-on-service | 9 | waits on a host: removed in the release named once the host has moved, or slipped |
 | slipped | 4 | slipped: moved to a later release by a dated slip |
 | kept | 13 | kept until 1.0.0 or the v0 retirement |
@@ -62,7 +62,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
 | <a id="agent-hidden-field"></a>`agent-hidden-field` | `SourceEntities.agentHidden`, always false | `index.malloy` curation ([discovery-and-access.md](discovery-and-access.md)) | deprecation | accepted | 0.23.0 | 0.27.0 | service: the service spec copy and PublisherEntitiesTranslator.java:155 | not counted: a response field: the server cannot see whether a client reads it |
-| <a id="console-alias"></a>`console-alias` | Console `…/dashboards/<name>` and `…/notebooks/<name>` routes | the report's own path ([reports.md](reports.md)) | deprecation | accepted | 0.9.8 | 0.27.0 | none | `console_alias`: each Console page load on an alias of a report (service/legacy_report_views.ts) |
 | <a id="drop-tables-false"></a>`drop-tables-false` | `dropTables=false` on a materialization delete, accepted | omit it: a delete is record-only ([materialization.md](materialization.md)) | deprecation | ignored | 0.15.0 | 0.27.0 | service: 18 e2e tests send it | `drop_tables_false`: each delete that sends it (route_params.ts) |
 | <a id="entry-freshness-fields"></a>`entry-freshness-fields` | `ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored | the declaration's own freshness ([freshness.md](freshness.md)) | deprecation | ignored | 0.25.1 | 0.27.0 | service: BindingDetail.tsx and RefreshPolicyChip.tsx read them | `entry_freshness_fields`: each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts) |
 | <a id="model-path-field"></a>`model-path-field` | `modelPath` on the model response | `path` ([api-overview.md](api-overview.md)) | deprecation | accepted | 0.9.15 | 0.27.0 | none | not counted: a response field: the server cannot see whether a client reads it |
