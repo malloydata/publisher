@@ -5976,8 +5976,10 @@ components:
           description: >-
             Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
             Blob Storage URL naming a blob
-            (`https://<account>.blob.core.windows.net/<container>/<path>`, no
-            query), another https:// URL (a signed one is answered and recorded
+            (`https://<account>.blob.core.windows.net/<container>/<path>`,
+            read as the server's Azure identity when it has no query; with a SAS
+            query it is a signed link, as any other https:// URL), another
+            https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once, by the
             request that binds it; a restart, an archive, an eviction from the
             in-memory cap or a first signed bind that failed transiently leaves

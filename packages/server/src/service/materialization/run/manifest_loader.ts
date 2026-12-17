@@ -20,6 +20,7 @@ import { Storage } from "@google-cloud/storage";
 import {
    azureBlobObjectStream,
    isAzureBlobURL,
+   isAzureIdentityURL,
    isAzureNotFound,
 } from "../../azure_blob";
 import { createHash } from "crypto";
@@ -245,7 +246,8 @@ export async function readManifestBytes(
       }
       return res.Body.transformToByteArray();
    }
-   if (isAzureBlobURL(uri)) {
+   // A SAS link has a query: it reads as the signed https URL it is, below.
+   if (isAzureIdentityURL(uri)) {
       const chunks: Uint8Array[] = [];
       for await (const chunk of (await azureBlobObjectStream(
          uri,

@@ -186,8 +186,9 @@ export class PackageSources {
 
    /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
-    * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip, a signed https
-    * .zip, or an absolute local directory or .zip.
+    * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip (a SAS link is
+    * a signed https .zip), a signed https .zip, or an absolute local directory
+    * or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
     */
    async fetchForPublish(
@@ -198,13 +199,13 @@ export class PackageSources {
       signal?: AbortSignal,
    ): Promise<void> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
-      if (isAzureBlobURL(packageLocation)) {
-         // Before the Git branch, which takes any other https:// location.
-         await this.azure.fetch(packageLocation, targetPath, opts);
-      } else if (isHttpsArchiveURL(packageLocation)) {
+      // Both before the Git branch, which takes any other https:// location.
+      if (isHttpsArchiveURL(packageLocation)) {
          await this.httpsArchive.fetch(packageLocation, targetPath, {
             signal,
          });
+      } else if (isAzureBlobURL(packageLocation)) {
+         await this.azure.fetch(packageLocation, targetPath, opts);
       } else if (
          packageLocation.startsWith("https://") ||
          packageLocation.startsWith("git@")

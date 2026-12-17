@@ -23,6 +23,11 @@ describe("isManifestLocation", () => {
          "s3://bucket/pkg/manifest.json",
          "https://storage.example.com/pkg/manifest.json?sig=abc",
          "https://acct.blob.core.windows.net/packages/pkg/manifest.json",
+         "https://acct.blob.core.windows.net:443/packages/pkg/manifest.json",
+         "https://acct.blob.core.windows.net./packages/pkg/manifest.json",
+         // An Azure SAS link is a signed https URL.
+         "https://acct.blob.core.windows.net/packages/pkg/manifest.json?sv=sas&sig=x",
+         "https://acct.blob.core.windows.net:443/packages/pkg/manifest.json?sig=x",
          fileUrl("/srv/manifests/pkg.json"),
          "/srv/manifests/pkg.json",
          "/tmp/gcs_mock/bucket/pkg___1.0.0.manifest.json",
@@ -45,17 +50,16 @@ describe("isManifestLocation", () => {
          "https://",
          "https:///manifest.json",
          "https://?x=1",
-         // An Azure Blob URL takes no query (a SAS token would be stored), and must name a blob.
-         "https://acct.blob.core.windows.net/packages/pkg/manifest.json?sv=sas",
+         // An Azure Blob URL with no query is the server's Azure identity's, and must name a blob.
          "https://acct.blob.core.windows.net/packages",
+         "https://acct.blob.core.windows.net:443/packages/pkg/",
          "ftp://example.com/manifest.json",
          "gs://",
          "gs://bucket",
          "s3://bucket/",
-         // An Azure container or folder, a SAS token, an account it cannot name.
+         // An Azure container or folder, an account it cannot name.
          "https://acct.blob.core.windows.net/packages",
          "https://acct.blob.core.windows.net/packages/pkg/",
-         "https://acct.blob.core.windows.net/packages/m.json?sv=1&sig=x",
          "abfss://packages@ACCT.dfs.core.windows.net/m.json",
          // The ADLS Gen2 form is DuckLake storage's, not a manifest's.
          "abfss://packages@acct.dfs.core.windows.net/pkg/manifest.json",
@@ -124,6 +128,31 @@ describe("a signed https manifest location", () => {
          expect(JSON.stringify({ location, preread })).not.toContain("s3cr3t");
          await preread!.read();
          expect(requests).toEqual([signed]);
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = original;
+      }
+   });
+
+   it("takes an Azure SAS link as a signed https URL: stored as the bare blob URL, the SAS query held by its read alone", async () => {
+      const sas =
+         "https://acct.blob.core.windows.net/packages/pkg/manifest.json?sv=2024&sig=s3cr3t";
+      const bare =
+         "https://acct.blob.core.windows.net/packages/pkg/manifest.json";
+      const requests: string[] = [];
+      const original = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async (url) => {
+         requests.push(url);
+         return Response.json({ entries: {} });
+      };
+      try {
+         const { location, preread } = versionManifestRequest(sas);
+         expect(location).toBe(bare);
+         expect(preread?.location).toBe(bare);
+         expect(JSON.stringify({ location, preread })).not.toContain("s3cr3t");
+         await preread!.read();
+         expect(requests).toEqual([sas]);
+         // With no query it is the Azure identity's: nothing to strip, no read held.
+         expect(versionManifestRequest(bare)).toEqual({ location: bare });
       } finally {
          MANIFEST_HTTPS_FOR_TESTS.fetch = original;
       }

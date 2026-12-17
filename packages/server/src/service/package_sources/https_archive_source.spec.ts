@@ -715,14 +715,20 @@ describe("an https .zip location", () => {
          "https://github.com/o/r/archive/main.zip",
          "https://GITHUB.com/o/r/archive/main.zip",
          "https://github.com:443/o/r.zip",
-         // Azure Blob Storage has its own source, which refuses a query.
+         // Azure Blob Storage with no query is the server's Azure identity's, and has its own source.
          "https://acct.blob.core.windows.net/packages/pkg.zip",
+         "https://acct.blob.core.windows.net:443/packages/pkg.zip",
+         "https://acct.blob.core.windows.net./packages/pkg.zip",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(false);
       }
       for (const location of [
          "https://tok@github.com/o/r/archive/main.zip",
          "https://h.example.test/p.zip",
+         // A SAS link is a signed https archive, whatever the host's spelling.
+         "https://acct.blob.core.windows.net/packages/pkg.zip?sv=2024&sig=x",
+         "https://acct.blob.core.windows.net:443/packages/pkg.zip?sig=x",
+         "https://acct.blob.core.windows.net./packages/pkg.zip?sig=x",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(true);
       }
@@ -768,5 +774,81 @@ describe("an https .zip location", () => {
       expect(text).toContain(NAMED);
       expect(text).not.toContain(SECRET);
       expect(text).not.toContain("sig=");
+   });
+});
+
+describe("a signed Azure blob link (SAS)", () => {
+   const SAS = `https://acct.blob.core.windows.net/packages/sales.zip?sv=2024-11-04&sig=${SECRET}`;
+   const NAMED_AZURE = "https://acct.blob.core.windows.net/packages/sales.zip";
+   const identityUsed: string[] = [];
+   const azureSources = (git?: typeof simpleGit) =>
+      new PackageSources(
+         {
+            // The local server serves /sales.zip: the account's container is dropped on the way.
+            fetch: (url, init) =>
+               server.fetch(url.replace("/packages/", "/"), init),
+            azureBlobService: ((accountUrl: string) => {
+               identityUsed.push(accountUrl);
+               throw new Error("the Azure identity route was used");
+            }) as never,
+            simpleGit: git,
+         },
+         (location) => location,
+      );
+
+   beforeEach(() => {
+      identityUsed.length = 0;
+   });
+
+   it("installs through the signed https route for a publish and for a configured package, never the Azure identity or a clone", async () => {
+      const s = azureSources((() => {
+         throw new Error("a clone was started");
+      }) as never);
+      const published = path.join(root, "published", "pkg");
+      await s.fetchForPublish("env", "sales", SAS, published);
+      expect(Object.keys(tree(published)).sort()).toEqual([
+         "model.malloy",
+         "models/more.malloy",
+         "publisher.json",
+      ]);
+      expect(requested).toEqual([`/sales.zip?sv=2024-11-04&sig=${SECRET}`]);
+      expect(identityUsed).toEqual([]);
+
+      const selected = s.forConfiguredLocation(SAS, "/target");
+      expect(selected?.source).toBe(s.httpsArchive);
+      expect(selected?.subject).toBe(NAMED_AZURE);
+      expect(`${selected?.subject} ${selected?.starting}`).not.toContain(
+         SECRET,
+      );
+      const configured = path.join(root, "configured", "pkg");
+      await s.httpsArchive.fetch(selected!.location, configured);
+      expect(tree(configured)).toEqual(tree(published));
+   });
+
+   it("leaves the SAS query out of every log line and error, and the recorded location carries none", async () => {
+      const logs = capturedLogs();
+      const s = azureSources();
+      await s.fetchForPublish(
+         "env",
+         "sales",
+         SAS,
+         path.join(root, "ok", "pkg"),
+      );
+      const denied = await failure(
+         s.fetchForPublish(
+            "env",
+            "sales",
+            SAS.replace(SECRET, "wrong"),
+            path.join(root, "denied", "pkg"),
+         ),
+      );
+      expect(denied).toBeInstanceOf(PackageFetchFailedError);
+      expect(denied.message).toContain(NAMED_AZURE);
+      expect(JSON.stringify([denied.message, denied.cause])).not.toContain(
+         "sig=",
+      );
+      expect(logs()).not.toContain(SECRET);
+      expect(logs()).not.toContain("sv=");
+      expect(redactLocation(SAS)).toBe(NAMED_AZURE);
    });
 });

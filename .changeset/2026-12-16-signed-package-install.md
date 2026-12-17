@@ -2,16 +2,16 @@
 "@malloy-publisher/server": minor
 ---
 
-A package installs from a signed https link, and a failed fetch says why
+A package installs from a signed https link, and a failed fetch says why, Azure Blob Storage included
 
 An existing deployment may notice three changes. [docs/upgrading-to-0.27.md](docs/upgrading-to-0.27.md) has each in full, and a checklist to run before upgrading.
 
-- **A package `location` may be an `https://` link to a `.zip`, and a `manifestLocation` an `https://` link,** for a worker with no cloud credentials. A signed link's query is a credential, so Publisher stores, logs, traces and answers the link without its userinfo, query and fragment. A package installed from one can't be fetched again: publish it again. The download refuses link-local and cloud-metadata addresses, connects only to the address it checked, and ignores `HTTPS_PROXY`. The manifest a signed link read is kept in memory, so a reload or a memory unload binds from it without reading the link again; a restart, an archive, an eviction from the in-memory cap or a first signed bind that failed transiently leaves none, and the host binds again with a fresh link while a lazy load reads the bare URL: live when the host refuses an unsigned request, bound to what the URL serves when it does not.
+- **A package `location` may be an `https://` link to a `.zip`, and a `manifestLocation` an `https://` link,** for a worker with no cloud credentials. A signed link's query is a credential, so Publisher stores, logs, traces and answers the link without its userinfo, query and fragment. A package installed from one can't be fetched again: publish it again. An Azure Blob URL with a SAS query is such a link; one with no query is still read as the server's Azure identity, so after a restart, or a reload or restore that fetches again, a package installed from a SAS link is read through that identity (it installs when the server has one with access, and answers `424` when it does not). The download refuses link-local and cloud-metadata addresses, connects only to the address it checked, and ignores `HTTPS_PROXY`. The manifest a signed link read is kept in memory, so a reload or a memory unload binds from it without reading the link again; a restart, an archive, an eviction from the in-memory cap or a first signed bind that failed transiently leaves none, and the host binds again with a fresh link while a lazy load reads the bare URL: live when the host refuses an unsigned request, bound to what the URL serves when it does not.
 - **A failed download says what to do next:**
 
 | Case                                                                          | Status | Reason                    |
 | ----------------------------------------------------------------------------- | ------ | ------------------------- |
-| The location refused: an expired link, a missing object, an unresolvable host | `424`  | `PACKAGE_FETCH_FAILED`    |
+| The location refused: an expired link, a missing object or Azure blob, an unresolvable host | `424`  | `PACKAGE_FETCH_FAILED`    |
 | The location couldn't be reached: a 5xx, a 429, a timeout, a reset            | `502`  | `PACKAGE_FETCH_FAILED`    |
 | What was served isn't a package: not a zip, corrupt                           | `400`  | `PACKAGE_ARCHIVE_INVALID` |
 | Too large: past 2 GiB to download, or 8 GiB or 100,000 files to extract       | `413`  |                           |

@@ -161,6 +161,7 @@ export function asFetchFailure(
       const detail = error as {
          name?: string;
          status?: number;
+         statusCode?: number;
          $metadata?: { httpStatusCode?: number };
       };
       logger.warn(`Failed to download the package from ${named}`, {
@@ -168,6 +169,7 @@ export function asFetchFailure(
          status:
             detail.status ??
             detail.$metadata?.httpStatusCode ??
+            detail.statusCode ??
             (typeof (error as { code?: unknown }).code === "number"
                ? (error as { code: number }).code
                : undefined),

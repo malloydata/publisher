@@ -329,6 +329,14 @@ There is no directory scan: a package on disk serves only once it is registered.
   bind that failed transiently leaves none: bind again with a fresh link. A lazy load meanwhile reads the bare
   recorded URL as it would any location, so it serves live when the host refuses an unsigned request, and binds
   what that URL serves when it does not. A `PATCH` or `PUT` that names the location again with a signed link reads it afresh; naming the bare recorded URL binds the kept copy.
+  An Azure Blob URL (`https://<account>.blob.core.windows.net/<container>/<blob>.zip`) with a SAS query is
+  such a signed link, and installs and binds the same way, with the same recording without the query. One with no
+  query is read as the server's own Azure identity (see [configuration.md](configuration.md#bring-your-own-config)).
+  Because the recorded location has no query, it is that identity route that a package installed from a SAS link
+  is fetched through after a restart, or by a reload or a restore that fetches it again, and an echo of a SAS
+  manifest's bare location reads the same way: it succeeds when the server has an Azure identity with access to
+  the blob, and otherwise answers 424 (an install) or 400 (a manifest echo), where a non-Azure signed link says to
+  publish again. A host with no Azure identity binds again with a fresh link.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.

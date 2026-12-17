@@ -84,6 +84,27 @@ describe("fetchManifestEntries over https", () => {
       expect(logs()).not.toContain(SIGNATURE);
    });
 
+   it("reads an Azure SAS link as a signed https URL, through the guarded fetch and never the Azure identity, naming and logging it without the SAS", async () => {
+      const logs = capturedLogs();
+      const sas = `https://acct.blob.core.windows.net/manifest.json?sv=2024&sig=${SIGNATURE}`;
+
+      const fetched = await fetchManifestEntries(sas);
+
+      expect(fetched.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(server.requested).toEqual([
+         `/manifest.json?sv=2024&sig=${SIGNATURE}`,
+      ]);
+      const denied = await failure(
+         fetchManifestEntries(sas.replace(SIGNATURE, "wrong")),
+      );
+      expect(denied.message).toContain(
+         "https://acct.blob.core.windows.net/manifest.json",
+      );
+      expect(
+         JSON.stringify([denied.message, denied.cause, logs()]),
+      ).not.toMatch(/sig=|sv=/);
+   });
+
    it("keeps a refusal's status for the bind to classify, a 404 alone being nothing there", async () => {
       // An expired signature answers 403: the bind's classifier answers it 400, as it does a 404.
       const refused = await failure(

@@ -11,6 +11,7 @@
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
 import { BlobServiceClient, RestError } from "@azure/storage-blob";
 import { BadRequestError } from "../errors";
+import { redactLocation } from "../redaction";
 
 /** Builds the Blob service client for one storage account's endpoint. */
 export type AzureBlobServiceFactory = (accountUrl: string) => BlobServiceClient;
@@ -41,7 +42,24 @@ export function defaultAzureBlobService(accountUrl: string): BlobServiceClient {
 export function isAzureBlobURL(location: string): boolean {
    return (
       location.startsWith("abfss://") ||
-      /^https:\/\/[^/?#]+\.blob\.core\.windows\.net(?:[/?#]|$)/i.test(location)
+      // `:443` and a trailing dot name the same host as the plain form.
+      /^https:\/\/[^/?#]+\.blob\.core\.windows\.net\.?(?::443)?(?:[/?#]|$)/i.test(
+         location,
+      )
+   );
+}
+
+/**
+ * Whether the server reads `location` as its own Azure identity: an Azure
+ * location ({@link isAzureBlobURL}) bar a Blob URL that carries a query, which
+ * is a SAS link, a signed https location read as any other is (the `?` is
+ * looked for as the URL parser sees the text, which drops tabs and newlines).
+ */
+export function isAzureIdentityURL(location: string): boolean {
+   return (
+      isAzureBlobURL(location) &&
+      (location.startsWith("abfss://") ||
+         !location.replace(/[\t\n\r]/g, "").includes("?"))
    );
 }
 
@@ -58,7 +76,7 @@ export interface AzureBlobLocation {
 const ACCOUNT = "[a-z0-9]{3,24}";
 const CONTAINER = "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]";
 const HTTPS_FORM = new RegExp(
-   `^https://(${ACCOUNT})\\.blob\\.core\\.windows\\.net/(${CONTAINER})(?:/(.*))?$`,
+   `^https://(${ACCOUNT})\\.blob\\.core\\.windows\\.net\\.?(?::443)?/(${CONTAINER})(?:/(.*))?$`,
 );
 
 /** The form an Azure location takes, for an error that names it. */
@@ -85,7 +103,7 @@ export function parseAzureBlobLocation(location: string): AzureBlobLocation {
    const https = HTTPS_FORM.exec(location);
    if (!https) {
       throw new BadRequestError(
-         `Invalid Azure location "${location}": use ${AZURE_LOCATION_FORMS}.`,
+         `Invalid Azure location "${redactLocation(location)}": use ${AZURE_LOCATION_FORMS}.`,
       );
    }
    const [, account, container, rest] = https;

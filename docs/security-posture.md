@@ -401,7 +401,7 @@ guards and is as exposed as git is to the network it runs in.
   the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
   cannot trust the callers of the admin routes does not expose them.
 - **The answer names no upstream status.** A refused or unreachable package archive is answered with its
-  class (`PACKAGE_FETCH_FAILED`, 424 or 502), and a refused or unreachable build manifest with
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
   `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
   response body the host gave, so the route is no probe of what an internal host answers; the server log
   keeps the detail.

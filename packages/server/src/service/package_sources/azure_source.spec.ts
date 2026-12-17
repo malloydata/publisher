@@ -7,8 +7,16 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Readable } from "stream";
-import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
-import { isAzureBlobURL, parseAzureBlobLocation } from "../azure_blob";
+import {
+   BadRequestError,
+   internalErrorToHttpError,
+   PackageFetchFailedError,
+} from "../../errors";
+import {
+   isAzureBlobURL,
+   isAzureIdentityURL,
+   parseAzureBlobLocation,
+} from "../azure_blob";
 import { AzureBlobPackageSource } from "./azure_source";
 import { PackageSources } from "./index";
 
@@ -63,6 +71,33 @@ function fakeService(
    };
 }
 
+/** A Blob service whose every download rejects with `error`. */
+function rejectingService(
+   error: Error,
+): (accountUrl: string) => BlobServiceClient {
+   return (() => ({
+      getContainerClient: () => ({
+         getBlobClient: () => ({ download: async () => Promise.reject(error) }),
+      }),
+   })) as unknown as (accountUrl: string) => BlobServiceClient;
+}
+
+/** The error `promise` rejects with. */
+async function rejection(promise: Promise<unknown>): Promise<Error> {
+   const error = await promise.then(
+      () => undefined,
+      (err: unknown) => err,
+   );
+   expect(error).toBeInstanceOf(Error);
+   return error as Error;
+}
+
+/** What a client is answered for `error`: its status and reason. */
+function answered(error: Error) {
+   const { status, json } = internalErrorToHttpError(error, { log: false });
+   return { status, reason: (json as { reason?: string }).reason };
+}
+
 function withDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "azure-src-"));
    return fn(dir).finally(() =>
@@ -108,6 +143,53 @@ describe("Azure package locations", () => {
          expect([location, isAzureBlobURL(location)]).toEqual([
             location,
             false,
+         ]);
+      }
+   });
+
+   it("claims a host written with :443 or a trailing dot as it claims the plain one, and reads the same account from it", () => {
+      for (const host of [
+         "acct.blob.core.windows.net",
+         "acct.blob.core.windows.net:443",
+         "acct.blob.core.windows.net.",
+         "acct.blob.core.windows.net.:443",
+      ]) {
+         const location = `https://${host}/packages/sales.zip`;
+         expect([location, isAzureBlobURL(location)]).toEqual([location, true]);
+         expect([location, isAzureIdentityURL(location)]).toEqual([
+            location,
+            true,
+         ]);
+         expect(parseAzureBlobLocation(location)).toMatchObject({
+            accountUrl: "https://acct.blob.core.windows.net",
+            container: "packages",
+            path: "sales.zip",
+         });
+      }
+      expect(
+         isAzureBlobURL("https://acct.blob.core.windows.net:8443/p/x"),
+      ).toBe(false);
+   });
+
+   it("reads a blob URL that carries a query as a signed https link, and one with none, or an abfss:// one, as the server's Azure identity", () => {
+      for (const location of [
+         "https://acct.blob.core.windows.net/packages/sales.zip?sv=2024&sig=SECRET",
+         "https://acct.blob.core.windows.net:443/packages/sales.zip?sig=SECRET",
+         "https://acct.blob.core.windows.net./packages/sales.zip?sig=SECRET",
+         "https://acct.blob.core.windows.net/packages/sales.zip\t?sig=SECRET",
+      ]) {
+         expect([location, isAzureIdentityURL(location)]).toEqual([
+            location,
+            false,
+         ]);
+      }
+      for (const location of [
+         "https://acct.blob.core.windows.net/packages/sales.zip",
+         "abfss://packages@acct.dfs.core.windows.net/sales.zip",
+      ]) {
+         expect([location, isAzureIdentityURL(location)]).toEqual([
+            location,
+            true,
          ]);
       }
    });
@@ -226,6 +308,40 @@ describe("Azure package locations", () => {
       });
       expect(accounts).toEqual(["https://acct.blob.core.windows.net"]);
    });
+
+   it("keeps a blob URL with no query on the Azure identity route, with :443 and a trailing dot as with the plain host", async () => {
+      const accounts: string[] = [];
+      const sources = new PackageSources(
+         {
+            azureBlobService: fakeService(
+               { "packages/sales.zip": { content: SALES_ZIP } },
+               accounts,
+            ),
+            fetch: async () => {
+               throw new Error("the signed https route was used");
+            },
+         },
+         (location) => location,
+      );
+      for (const host of [
+         "acct.blob.core.windows.net:443",
+         "acct.blob.core.windows.net.",
+      ]) {
+         const location = `https://${host}/packages/sales.zip`;
+         expect(sources.forConfiguredLocation(location, "/t")?.source).toBe(
+            sources.azure,
+         );
+         await withDir(async (dir) => {
+            const target = path.join(dir, "pkg");
+            await sources.fetchForPublish("env", "pkg", location, target);
+            expect(filesUnder(target)).toEqual(SALES_FILES);
+         });
+      }
+      expect(accounts).toEqual([
+         "https://acct.blob.core.windows.net",
+         "https://acct.blob.core.windows.net",
+      ]);
+   });
 });
 
 describe("AzureBlobPackageSource", () => {
@@ -279,18 +395,72 @@ describe("AzureBlobPackageSource", () => {
       });
    });
 
-   it("answers a missing archive as not found, leaving nothing beside the target", async () => {
+   it("answers a missing archive as 424 PACKAGE_FETCH_FAILED, naming the location and leaving nothing beside the target", async () => {
       const source = new AzureBlobPackageSource(fakeService({}));
       await withDir(async (dir) => {
-         await expect(
+         const error = await rejection(
             source.fetch(
                "https://acct.blob.core.windows.net/packages/sales.zip",
                path.join(dir, "pkg"),
                OPTS,
             ),
-         ).rejects.toBeInstanceOf(EnvironmentNotFoundError);
+         );
+         expect(error).toBeInstanceOf(PackageFetchFailedError);
+         expect(error.message).toContain(
+            "https://acct.blob.core.windows.net/packages/sales.zip",
+         );
+         expect(answered(error)).toEqual({
+            status: 424,
+            reason: "PACKAGE_FETCH_FAILED",
+         });
          expect(fs.readdirSync(dir)).toEqual([]);
       });
+   });
+
+   it("answers what Azure refuses as 424 and what it or the network cannot serve as 502, naming no status or SDK text, and a local failure stays a 500", async () => {
+      const location = "https://acct.blob.core.windows.net/packages/sales.zip";
+      const rest = (statusCode: number) =>
+         new RestError("AuthorizationFailure: secret detail", { statusCode });
+      const cases: [string, Error, number | undefined][] = [
+         ["a 403", rest(403), 424],
+         ["a 401", rest(401), 424],
+         ["a 503", rest(503), 502],
+         ["a 429", rest(429), 502],
+         [
+            "a send failure",
+            new RestError("connect ECONNREFUSED", {
+               code: "REQUEST_SEND_ERROR",
+            }),
+            502,
+         ],
+         ["an unexpected local error", new TypeError("bug"), undefined],
+      ];
+      for (const [label, cause, status] of cases) {
+         await withDir(async (dir) => {
+            const error = await rejection(
+               new AzureBlobPackageSource(rejectingService(cause)).fetch(
+                  location,
+                  path.join(dir, "pkg"),
+                  OPTS,
+               ),
+            );
+            if (status === undefined) {
+               expect(error, label).toBe(cause);
+               expect(answered(error).status, label).toBe(500);
+            } else {
+               expect(error, label).toBeInstanceOf(PackageFetchFailedError);
+               expect(answered(error), label).toEqual({
+                  status,
+                  reason: "PACKAGE_FETCH_FAILED",
+               });
+               expect(error.message, label).toContain(location);
+               expect(error.message, label).not.toMatch(
+                  /secret|\b[45]\d\d\b|ECONNREFUSED|REQUEST_SEND/,
+               );
+            }
+            expect(fs.readdirSync(dir), label).toEqual([]);
+         });
+      }
    });
 
    it("rejects, without an unhandled stream error, when the download's file cannot be opened", async () => {

@@ -5,7 +5,7 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { BadRequestError } from "../errors";
 import { redactLocation } from "../redaction";
-import { isAzureBlobObject, isAzureBlobURL } from "../service/azure_blob";
+import { isAzureBlobObject, isAzureIdentityURL } from "../service/azure_blob";
 import {
    fetchManifestEntries,
    type ManifestPreread,
@@ -13,13 +13,13 @@ import {
 
 /** What a `manifestLocation` that is refused is told it may be. */
 export const MANIFEST_LOCATION_FORMS =
-   "a gs:// or s3:// URI, an https:// URL (an Azure Blob Storage one, https://<account>.blob.core.windows.net/<container>/<path>, takes no query), a file:// URL or an absolute path to a build manifest";
+   "a gs:// or s3:// URI, an https:// URL (an Azure Blob Storage one with no query, https://<account>.blob.core.windows.net/<container>/<path>, is read as the server's Azure identity; with a SAS query it is a signed link), a file:// URL or an absolute path to a build manifest";
 
 /**
  * Whether `value` names a build manifest this server can read: a gs:// or
  * s3:// URI, an https:// URL (a signed one, for a caller with no cloud
- * identity; an Azure Blob Storage URL must name a blob and carry no query: a
- * SAS token would be stored and returned with the version), a file:// URL, or
+ * identity, an Azure SAS link included; an Azure Blob Storage URL with no query
+ * is read as the server's Azure identity and must name a blob), a file:// URL, or
  * an absolute path (a manifest on a mounted
  * volume), which are what the manifest loader reads. A relative path is not:
  * it would resolve against the server's working directory, which the caller
@@ -29,8 +29,8 @@ export const MANIFEST_LOCATION_FORMS =
  */
 export function isManifestLocation(value: string): boolean {
    if (/^(gs|s3):\/\/[^/]+\/./.test(value)) return true;
-   // Before any other https URL: Azure's own rules (no query) apply to its hosts.
-   if (isAzureBlobURL(value)) return isAzureBlobObject(value);
+   // Before any other https URL: a blob URL with no query is the server's Azure identity's, and names a blob.
+   if (isAzureIdentityURL(value)) return isAzureBlobObject(value);
    if (/^https:\/\/[^/?#\s]+/i.test(value)) return URL.canParse(value);
    if (value.startsWith("file://")) {
       try {

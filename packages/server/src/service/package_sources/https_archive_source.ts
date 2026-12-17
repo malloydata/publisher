@@ -7,7 +7,7 @@ import { PackageArchiveInvalidError, PayloadTooLargeError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import { redactLocation } from "../../redaction";
-import { isAzureBlobURL } from "../azure_blob";
+import { isAzureIdentityURL } from "../azure_blob";
 import { isGitHubURL } from "./git_source";
 import { type HttpsFetch, httpsGet } from "./https_fetch";
 import {
@@ -23,12 +23,12 @@ const ZIP_MAGIC = [Buffer.from("PK\x03\x04"), Buffer.from("PK\x05\x06")];
 /** The most an archive download may write: past it the download stops and the install is refused. */
 const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
 
-/** A non-GitHub, non-Azure `https://` location whose path, query ignored, ends in `.zip`; read from the text, so one the parser rejects still fails as a download. */
+/** A non-GitHub `https://` location, bar an Azure Blob URL read as the server's Azure identity (one with a SAS query is a signed archive), whose path, query ignored, ends in `.zip`; read from the text, so one the parser rejects still fails as a download. */
 export function isHttpsArchiveURL(location: string): boolean {
    return (
       location.startsWith("https://") &&
       !isGitHubURL(location) &&
-      !isAzureBlobURL(location) &&
+      !isAzureIdentityURL(location) &&
       location
          .replace(/[\t\n\r]/g, "")
          .split(/[?#]/)[0]
