@@ -6159,12 +6159,13 @@ def same_content_served_by_r(st: State, first: dict, now: dict | None, ident: di
     """Whether a run stopped for the turn (its first turn's mark `first`) may go on from load `now`: the
     server loaded again since that turn ended, and the load it serves now is one R's own serve made, of the
     same content (sourceContentSha) and an index that holds what the run began on (pin_rules.index_identity:
-    a rebuild changes its time and its written/reused split, never what it holds). A load R did not make,
-    other content, or another index is not: the run's end check then sets it aside."""
+    a rebuild changes its time and its written/reused split, never what it holds). A server that reports
+    no index on either turn holds the same (none); one that reports it on one turn only does not. A load R
+    did not make, other content, or another index is not: the run's end check then sets it aside."""
     end, was = first.get("turn_end"), first.get("load") or {}
     return bool(end and now and now != end and now == st.get("r_served_load")
                 and now.get("sourceContentSha") and now.get("sourceContentSha") == was.get("sourceContentSha")
-                and ident and ident == first.get("ident"))
+                and ident == (first.get("ident") or {}))
 
 
 # A rerun set aside this many times (the server moved under it) is refused rather than paid for again.

@@ -8239,12 +8239,13 @@ class ServedGuardTest(Base):
         self.assertIn(f"move {run} to", msg)
         self.assertTrue((run / "events.jsonl").is_file())
 
-    def continued(self, between: dict, r_served: dict | None, rebuilt: dict | None = None):
+    def continued(self, between: dict, r_served: dict | None, rebuilt: dict | None = None,
+                  first_index: dict | None = None):
         """A run that stops for one turn on load r1, then goes on from `between` (what the server serves at
         the next turn; `r_served` the load R's own last serve left; `rebuilt` the index the next turn reads,
         by default the same reply). Returns the refusal, or None."""
         from boxes import pin_rules, pin_rules_test
-        self.index = [pin_rules_test.built()]
+        self.index = [pin_rules_test.built() if first_index is None else first_index]
         first = {"sourceContentSha": "c-base", "servedRevision": "r1"}
         self.loads = [first]
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -8297,6 +8298,18 @@ class ServedGuardTest(Base):
         other = pin_rules_test.built()
         other["totalEntities"] = other["embeddedEntities"] = 76
         self.assertIn("is not recorded:", self.continued(again, again, other))
+
+    def test_a_rerun_continued_on_a_server_that_reports_no_index_is_taken(self):
+        """A server that reports no index (an older one, or retrieval off) reports none on either turn: the
+        same, so a rerun continued after R's own serve is taken. One that reports it on one turn only does
+        not hold the same."""
+        from boxes import pin_rules_test
+        again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
+        self.assertIsNone(self.continued(again, again, rebuilt={}, first_index={}))
+        shutil.rmtree(self.out)
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.assertIn("is not recorded:", self.continued(again, again, rebuilt=pin_rules_test.built(),
+                                                         first_index={}))
 
     def test_a_rerun_continued_after_a_reload_r_did_not_make_is_set_aside(self):
         again = {"sourceContentSha": "c-base", "servedRevision": "r3"}
