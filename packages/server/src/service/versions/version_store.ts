@@ -183,12 +183,11 @@ export class VersionStore {
 
    /**
     * Put a registered version's missing folder back, from `downloader` (its
-    * `source_location`). Kept only when it hashes to the published hash: a
-    * location whose content has changed must not be served under the old
-    * version's name. A folder already present is left alone. Returns `placed`
-    * when the folder is in place afterwards, `mismatch` when the location was
-    * fetched but holds other content (fetching it again would only repeat
-    * that), and `failed` when the fetch itself failed.
+    * `source_location`): {@link fetchForRestore}, then {@link place}. A
+    * folder already present is left alone. Returns `placed` when the folder
+    * is in place afterwards, `mismatch` when the location was fetched but
+    * holds other content (fetching it again would only repeat that), and
+    * `failed` when the fetch itself failed.
     */
    async restore(
       packageName: string,
@@ -196,6 +195,30 @@ export class VersionStore {
       downloader: (stagingPath: string) => Promise<void>,
    ): Promise<"placed" | "mismatch" | "failed"> {
       if (await this.isPlaced(packageName, expected.dirName)) return "placed";
+      const fetched = await this.fetchForRestore(
+         packageName,
+         expected,
+         downloader,
+      );
+      if (typeof fetched === "string") return fetched;
+      await this.place(fetched);
+      return "placed";
+   }
+
+   /**
+    * Fetch a registered version's missing folder again into staging, kept
+    * only when it hashes to the published hash: a location whose content
+    * has changed must not be served under the old version's name. Takes no
+    * lock and places nothing: the caller places the staged tree (or discards
+    * it) once it has checked, under the folder's lock, that the version still
+    * wants it. `mismatch` when the location holds other content, `failed`
+    * when the fetch itself failed.
+    */
+   async fetchForRestore(
+      packageName: string,
+      expected: { versionId: string; dirName: string; contentHash: string },
+      downloader: (stagingPath: string) => Promise<void>,
+   ): Promise<StagedVersion | "mismatch" | "failed"> {
       let staged: StagedVersion;
       try {
          staged = await this.stage(packageName, downloader);
@@ -222,8 +245,7 @@ export class VersionStore {
          await this.discard(staged);
          return "mismatch";
       }
-      await this.place(staged);
-      return "placed";
+      return staged;
    }
 
    /**

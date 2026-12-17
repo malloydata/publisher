@@ -61,16 +61,18 @@
       "L3(sales@1.0.0)"
    ],
    "manifest bind on a cold version": [
-      "L3(sales@1.1.0)",
-      "L3(sales@1.1.0) > L3'(sales@1.1.0)"
+      "L3(sales@1.1.0)"
    ],
    "manifest clear on a version the bind loaded": [
       "L3(sales@1.1.0)"
    ],
+   "manifest bind on a cold version whose folder is missing": [
+      "L3(sales@1.1.0)",
+      "L3(sales@1.1.0) > L3'(sales@1.1.0)"
+   ],
    "re-check a version's inputs": [
       "L2(sales)",
-      "L2(sales) > L3(sales@1.0.0)",
-      "L2(sales) > L3(sales@1.0.0) > L3'(sales@1.0.0)"
+      "L2(sales) > L3(sales@1.0.0)"
    ],
    "reload of a published version": [],
    "version delete": [

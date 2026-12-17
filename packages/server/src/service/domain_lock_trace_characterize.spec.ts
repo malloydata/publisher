@@ -167,6 +167,15 @@ beforeAll(async () => {
          manifestLocation: null,
       }),
    );
+   org.unloadVersionForMemory("sales", "1.1.0");
+   fs.rmSync(path.join(org.getEnvironmentPath(), "sales", "1.1.0"), {
+      recursive: true,
+   });
+   await step("manifest bind on a cold version whose folder is missing", () =>
+      s.versions.setManifest("org", "sales", "1.1.0", {
+         manifestLocation: manifest,
+      }),
+   );
    await step("re-check a version's inputs", () =>
       org.recheckVersion("sales", "1.0.0", "route"),
    );
@@ -262,14 +271,16 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // characterizes current behaviour; SD-P2c changes this (the load, compile
-   // and fetch move out of `versionSlot`, and `versionSlotFiles` folds into
-   // it).
-   it("a manifest PUT on a cold version holds SD-L3 across the load, which takes SD-L3'", () => {
+   // SD-P2c: a load takes a version folder's SD-L3' only to place a folder
+   // it fetched again, and fetches it holding no lock. The bind still loads
+   // under SD-L3, so a restore's placement nests under it.
+   it("a manifest PUT on a cold version holds SD-L3 across the load, which takes SD-L3' only to place a missing folder", () => {
       expect(trace["manifest bind on a cold version"]).toEqual([
          "L3(sales@1.1.0)",
-         "L3(sales@1.1.0) > L3'(sales@1.1.0)",
       ]);
+      expect(
+         trace["manifest bind on a cold version whose folder is missing"],
+      ).toEqual(["L3(sales@1.1.0)", "L3(sales@1.1.0) > L3'(sales@1.1.0)"]);
    });
 
    // Composite 3 (environment -> connections -> package) is a legal nest; the
