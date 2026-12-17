@@ -4,12 +4,11 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { BadRequestError, ManifestBindFailedError } from "../errors";
+import { BadRequestError } from "../errors";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
+import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
 import {
-   echoesRecorded,
    isManifestLocation,
-   isUnreadableEcho,
    versionManifestRequest,
 } from "./manifest_location";
 
@@ -201,98 +200,36 @@ describe("a signed https manifest location", () => {
    });
 });
 
-describe("echoesRecorded", () => {
-   const BARE = "https://h.example.com/m.json";
-   const AZURE =
-      "https://acct.blob.core.windows.net/packages/pkg/manifest.json";
-   const echoes = (value: string | null | undefined, recorded: string | null) =>
-      echoesRecorded(versionManifestRequest(value), recorded);
-
-   it("is true for the recorded https location named again, in any case of scheme and host", () => {
-      expect(echoes(BARE, BARE)).toBe(true);
-      expect(echoes("HTTPS://H.Example.com/m.json", BARE)).toBe(true);
-      expect(echoes(AZURE, AZURE)).toBe(true);
+describe("isGuardedHttpsManifest", () => {
+   it("is true for every https URL but a plain Azure Blob URL the server's own identity reads", () => {
+      for (const location of [
+         "https://h.example.com/m.json",
+         "HTTPS://h.example.com/m.json",
+         "  https://h.example.com/m.json",
+         "https://user:pw@h.example.com/m.json",
+         "https://h.example.com/m.json?sig=abc",
+         // A SAS link, and every other spelling of the Azure host: what cannot be told apart fails closed.
+         "https://acct.blob.core.windows.net/cont/m.json?sig=abc",
+         "https://acct.blob.core.windows.net:443/cont/m.json",
+         "https://acct.blob.core.windows.net./cont/m.json",
+         "https://user@acct.blob.core.windows.net/cont/m.json",
+         "https://acct.blob.core.windows.net/cont/m.json#f",
+         "https://acct.blob.core.windows.net/cont/folder/",
+      ]) {
+         expect(isGuardedHttpsManifest(location)).toBe(true);
+      }
    });
 
-   it.each([
-      ["a signature", `${BARE}?sig=x`],
-      ["a fragment", `${BARE}#f`],
-      ["userinfo", "https://u:p@h.example.com/m.json"],
-   ])(
-      "is false for the recorded location with %s: it is a read, not an echo",
-      (_label, sent) => {
-         expect(echoes(sent, BARE)).toBe(false);
-      },
-   );
-
-   it.each([
-      ["another location", "https://h.example.com/other.json", BARE],
-      ["nothing recorded", BARE, null],
-      ["no location", undefined, BARE],
-      ["a clear", null, BARE],
-      ["a gs:// location", "gs://b/m.json", "gs://b/m.json"],
-      ["a file:// location", fileUrl("/m.json"), fileUrl("/m.json")],
-   ])("is false for %s", (_label, sent, recorded) => {
-      expect(echoes(sent, recorded)).toBe(false);
-   });
-});
-
-describe("isUnreadableEcho", () => {
-   const BARE = "https://h.example.com/m.json";
-   const failed = (
-      cause: unknown,
-      options: {
-         problem?: "not_found" | "invalid";
-         fetchFailure?: "refused" | "unreachable";
-         applied?: boolean;
-      } = {},
-   ) =>
-      new ManifestBindFailedError(
-         BARE,
-         cause,
-         options.applied ?? false,
-         options.problem,
-         false,
-         options.fetchFailure,
-      );
-
-   it.each([
-      ["a host that refuses it", failed(null, { fetchFailure: "refused" })],
-      [
-         "a host that cannot be reached",
-         failed(null, { fetchFailure: "unreachable" }),
-      ],
-      ["a location that holds nothing", failed(null, { problem: "not_found" })],
-      ["a manifest that is not valid", failed(null, { problem: "invalid" })],
-      [
-         "an Azure location whose identity read failed in any way",
-         failed(new Error("the identity chain timed out")),
-      ],
-   ])("is one for an echo whose read hit %s", (_label, error) => {
-      expect(isUnreadableEcho(true, error)).toBe(true);
-   });
-
-   it.each([
-      ["a request that is no echo", false, failed(null)],
-      [
-         "a bind that applied part of the manifest",
-         true,
-         failed(null, { applied: true }),
-      ],
-      ["a failure that is no bind's", true, new Error("boom")],
-   ])("is not one for %s", (_label, echoes, error) => {
-      expect(isUnreadableEcho(echoes, error)).toBe(false);
-   });
-
-   it("is not one for the failed read of a gs:// or file:// location, which echoesRecorded never calls an echo", () => {
-      for (const location of ["gs://b/m.json", fileUrl("/m.json")]) {
-         const echoes = echoesRecorded(
-            versionManifestRequest(location),
-            location,
-         );
-         expect(
-            isUnreadableEcho(echoes, failed(null, { fetchFailure: "refused" })),
-         ).toBe(false);
+   it("is false for an Azure Blob URL the server reads as its own identity, and for every other scheme", () => {
+      for (const location of [
+         "https://acct.blob.core.windows.net/cont/m.json",
+         "HTTPS://acct.blob.core.windows.net/cont/dir/m.json",
+         "gs://bucket/m.json",
+         "s3://bucket/m.json",
+         fileUrl("/srv/m.json"),
+         "/srv/m.json",
+      ]) {
+         expect(isGuardedHttpsManifest(location)).toBe(false);
       }
    });
 });

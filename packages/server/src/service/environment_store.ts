@@ -3727,13 +3727,6 @@ export class EnvironmentStore
                   .then(() => true)
                   .catch(() => false);
 
-               // A package's own publisher.json never names an https manifest (a local directory is the operator's).
-               if (!isLocalPath(_package.location)) {
-                  await this.packageSources.assertNamesNoHttpsManifest(
-                     sourceExists ? sourcePath : tempDownloadPath,
-                  );
-               }
-
                if (sourceExists) {
                   // Watch mode links a local-dir package in place so source
                   // edits live-reload. Not an archive: its extracted copy is

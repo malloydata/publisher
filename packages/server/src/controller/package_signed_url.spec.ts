@@ -16,7 +16,7 @@ import { pathToFileURL } from "url";
 import {
    internalErrorToHttpError,
    PackageFetchFailedError,
-   PackageReloadUnavailableError,
+   VersionFilesMissingError,
 } from "../errors";
 import { logger, redactSensitive } from "../logger";
 import { Environment } from "../service/environment";
@@ -160,12 +160,21 @@ function logText(): string {
    );
 }
 
-/** What was logged at warn for an echo whose read failed and was answered unchanged. */
-function echoWarnings(): unknown[] {
-   return logged
-      .filter(([message]) => String(message).includes("echoed back"))
-      .map(([, fields]) => fields);
-}
+/** The error a request is refused with; a request that is answered fails the spec, naming what it answered. */
+const refusal = async (send: () => Promise<unknown>) => {
+   const outcome = await send().then(
+      (answered) => ({ answered }),
+      (error: unknown) => ({ error }),
+   );
+   if ("answered" in outcome) {
+      throw new Error(
+         `answered 200 (${JSON.stringify(outcome.answered, bigintAsString).slice(0, 120)}), expected a refusal`,
+      );
+   }
+   return internalErrorToHttpError(outcome.error as Error, {
+      log: false,
+   });
+};
 
 /** A publish as the route answers it. */
 async function publish(location = SIGNED, manifestLocation?: string) {
@@ -286,29 +295,24 @@ describe("a package published from a signed https .zip", () => {
             .getLoaded(PKG, "1.0.0");
          expect(server.requested).toEqual(["/manifest.json"]);
          expect(restarted.boundManifestSnapshot(back!.loaded)).toBeUndefined();
-         // The host names the recorded location again and the server cannot
-         // read it unsigned: an echo asks for no change, so it is answered
-         // unchanged (and said so in the log), and a fresh link binds.
+         // The host names the recorded location again, which the server
+         // cannot read unsigned: a PUT reads what it is sent, so it is refused.
          const again = new VersionController(
             fakeOf<PackageAdmin>({
                publisherConfigIsFrozen: false,
                getEnvironment: async () => restarted,
             }),
          );
-         logged.length = 0;
-         const echoed = await again.setManifest(ENV_NAME, PKG, "1.0.0", {
-            manifestLocation: NAMED_MANIFEST,
+         expect(
+            await refusal(() =>
+               again.setManifest(ENV_NAME, PKG, "1.0.0", {
+                  manifestLocation: NAMED_MANIFEST,
+               }),
+            ),
+         ).toMatchObject({
+            status: 400,
+            json: { reason: "MANIFEST_UNAVAILABLE" },
          });
-         expect(echoed.manifestLocation).toBe(NAMED_MANIFEST);
-         expect(echoWarnings()).toEqual([
-            expect.objectContaining({
-               environmentName: ENV_NAME,
-               packageName: PKG,
-               versionId: "1.0.0",
-               manifestLocation: NAMED_MANIFEST,
-               failure: "refused",
-            }),
-         ]);
          await again.setManifest(ENV_NAME, PKG, "1.0.0", {
             manifestLocation: SIGNED_MANIFEST,
          });
@@ -380,7 +384,7 @@ describe("a package published from a signed https .zip", () => {
       ]);
    });
 
-   it("rebinds a versioned PATCH that names an ordinary https manifest again, reading its bytes now", async () => {
+   it("applies a versioned PATCH that names its recorded https manifest again as no change to the binding: nothing is read, the other fields apply", async () => {
       await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
       const before = await controller.getPackage(
          ENV_NAME,
@@ -395,17 +399,47 @@ describe("a package published from a signed https .zip", () => {
       const bound = await digestOf();
       server.requested.length = 0;
 
-      await controller.updatePackage(ENV_NAME, PKG, {
+      const patched = await controller.updatePackage(ENV_NAME, PKG, {
          ...before,
          description: "Sales, renamed",
       } as never);
 
-      expect(server.requested).toEqual(["/plain-manifest.json"]);
-      // Rewritten in place at that URL: the echo bound the new bytes.
+      expect(server.requested).toEqual([]);
+      expect(patched.description).toBe("Sales, renamed");
+      expect(patched.manifestLocation).toBe(
+         `${SIGNED_ORIGIN}/plain-manifest.json`,
+      );
+      expect(await digestOf()).toBe(bound);
+   });
+
+   it("reads a versioned PATCH's file:// manifest named again, as before: only a location a read cannot reproduce is no change", async () => {
+      const file = path.join(root, "manifest.json");
+      fs.writeFileSync(file, JSON.stringify({ entries: {} }));
+      await publish(SIGNED, pathToFileURL(file).href);
+      const before = await controller.getPackage(
+         ENV_NAME,
+         PKG,
+         false,
+         VersionRef.parse("1.0.0"),
+      );
+      const digestOf = async () =>
+         env.boundManifestSnapshot(
+            (await env.getVersionService()!.getLoaded(PKG, "1.0.0"))!.loaded,
+         )?.digest;
+      const bound = await digestOf();
+      // Rewritten in place: a read binds the new bytes.
+      fs.writeFileSync(file, JSON.stringify({ entries: {}, rebuilt: true }));
+
+      const patched = await controller.updatePackage(ENV_NAME, PKG, {
+         ...before,
+         description: "Sales, renamed",
+      } as never);
+
+      expect(patched.description).toBe("Sales, renamed");
       expect(await digestOf()).not.toBe(bound);
    });
 
-   it("answers a whole-object echo of a signed version unchanged after a restart, though the host refuses its bare URL", async () => {
+   it("applies a versioned PATCH that echoes a signed version back after a restart with nothing read, though the host refuses its bare URL", async () => {
       await publish(SIGNED, SIGNED_MANIFEST);
       const before = await controller.getPackage(
          ENV_NAME,
@@ -427,10 +461,14 @@ describe("a package published from a signed https .zip", () => {
             getEnvironment: async () => restarted,
          });
          const again = new PackageController(admin, testRetrieval(admin));
+         // Its load read the bare URL the host refuses; the PATCH reads nothing.
+         await restarted.getVersionService()!.getLoaded(PKG, "1.0.0");
+         server.requested.length = 0;
          const patched = await again.updatePackage(ENV_NAME, PKG, {
             ...before,
             description: "Sales, renamed",
          } as never);
+         expect(server.requested).toEqual([]);
          expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
          expect(patched.description).toBe("Sales, renamed");
          const rows = await repo.listVersions(ENV_ID, PKG);
@@ -484,182 +522,22 @@ describe("a package published from a signed https .zip", () => {
       expect(answer.json).toMatchObject({ reason: "MANIFEST_UNAVAILABLE" });
    });
 
-   it("keeps a signed manifest sent to an unversioned PATCH out of the file, the answer, the logs and its refusal", async () => {
-      await env.installPackage(
-         PKG,
-         async (stagingPath) => {
-            fs.mkdirSync(stagingPath, { recursive: true });
-            fs.writeFileSync(
-               path.join(stagingPath, "publisher.json"),
-               JSON.stringify({ name: PKG }),
-            );
-         },
-         { update: { name: PKG } },
-      );
-
-      const refused = await controller
-         .updatePackage(ENV_NAME, PKG, {
-            name: PKG,
-            manifestLocation: `${SIGNED_ORIGIN}/denied.zip?sig=${SIGNATURE}`,
-         })
-         .catch((err: unknown) => err as Error);
-      expect((refused as Error).message).toContain(
-         `${SIGNED_ORIGIN}/denied.zip`,
-      );
-      expect(
-         JSON.stringify([(refused as Error).message, refused]),
-      ).not.toContain(SIGNATURE);
-
-      server.requested.length = 0;
-      const patched = await controller.updatePackage(ENV_NAME, PKG, {
-         name: PKG,
-         manifestLocation: SIGNED_MANIFEST,
-      });
-      expect(server.requested).toEqual([
-         `/manifest.json?sig=${SIGNATURE}&exp=999`,
-      ]);
-      expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
-      expect(
-         fs.readFileSync(path.join(envPath, PKG, "publisher.json"), "utf-8"),
-      ).not.toContain(SIGNATURE);
-      expect(JSON.stringify(patched)).not.toContain(SIGNATURE);
-      expect(logText()).not.toContain(SIGNATURE);
-   });
-
-   it("answers an unversioned PATCH that echoes back an https manifest the host refuses unsigned (after a restart) unchanged, other fields applied", async () => {
-      await env.installPackage(
-         PKG,
-         async (stagingPath) => {
-            fs.mkdirSync(stagingPath, { recursive: true });
-            fs.writeFileSync(
-               path.join(stagingPath, "publisher.json"),
-               JSON.stringify({ name: PKG, manifestLocation: NAMED_MANIFEST }),
-            );
-         },
-         { update: { name: PKG } },
-      );
-      const patched = await controller.updatePackage(ENV_NAME, PKG, {
-         name: PKG,
-         description: "echoed",
-         manifestLocation: NAMED_MANIFEST,
-      });
-      expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
-      expect(patched.description).toBe("echoed");
-      expect(
-         JSON.parse(
-            fs.readFileSync(path.join(envPath, PKG, "publisher.json"), "utf-8"),
-         ),
-      ).toMatchObject({ manifestLocation: NAMED_MANIFEST });
-   });
-
-   it("answers an unversioned PATCH that echoes back its https manifest unchanged when the read times out, other fields applied, and says so once", async () => {
-      await env.installPackage(
-         PKG,
-         async (stagingPath) => {
-            fs.mkdirSync(stagingPath, { recursive: true });
-            fs.writeFileSync(
-               path.join(stagingPath, "publisher.json"),
-               JSON.stringify({
-                  name: PKG,
-                  manifestLocation: `${SIGNED_ORIGIN}/limited.zip`,
-               }),
-            );
-         },
-         { update: { name: PKG } },
-      );
-      manifestReadsTimeOut = true;
-      logged.length = 0;
-      const patched = await controller.updatePackage(ENV_NAME, PKG, {
-         name: PKG,
-         description: "echoed",
-         manifestLocation: `${SIGNED_ORIGIN}/limited.zip`,
-      });
-      expect(patched.description).toBe("echoed");
-      expect(patched.manifestLocation).toBe(`${SIGNED_ORIGIN}/limited.zip`);
-      expect(echoWarnings()).toEqual([
-         expect.objectContaining({
-            environmentName: ENV_NAME,
-            packageName: PKG,
-            failure: "unreachable",
-         }),
-      ]);
-   });
-
-   it("answers a versioned PATCH that echoes back its ordinary https manifest unchanged when the read times out, and says so once", async () => {
-      await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
-      const before = await controller.getPackage(
-         ENV_NAME,
-         PKG,
-         false,
-         VersionRef.parse("1.0.0"),
-      );
-      manifestReadsTimeOut = true;
-      logged.length = 0;
-      const patched = await controller.updatePackage(ENV_NAME, PKG, {
-         ...before,
-         description: "Sales, renamed",
-      } as never);
-      expect(patched.manifestLocation).toBe(
-         `${SIGNED_ORIGIN}/plain-manifest.json`,
-      );
-      expect(patched.description).toBe("Sales, renamed");
-      expect(echoWarnings()).toEqual([
-         expect.objectContaining({
-            environmentName: ENV_NAME,
-            packageName: PKG,
-            versionId: "1.0.0",
-            failure: "unreachable",
-         }),
-      ]);
-   });
-
-   it("answers a PUT that names the recorded https manifest again unchanged when the read times out, and says so once; another location's timeout is still the caller's", async () => {
+   it("answers a PUT that names the recorded https manifest again from a read of it: a timeout is the bind's 503, as for any other location", async () => {
       await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
       manifestReadsTimeOut = true;
-      logged.length = 0;
-      const echoed = await versionController.setManifest(
-         ENV_NAME,
-         PKG,
-         "1.0.0",
-         { manifestLocation: `${SIGNED_ORIGIN}/plain-manifest.json` },
+      const answer = await refusal(() =>
+         versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+            manifestLocation: `${SIGNED_ORIGIN}/plain-manifest.json`,
+         }),
       );
-      expect(echoed.manifestLocation).toBe(
-         `${SIGNED_ORIGIN}/plain-manifest.json`,
-      );
-      expect(echoWarnings()).toHaveLength(1);
-
-      logged.length = 0;
-      const other = await versionController
-         .setManifest(ENV_NAME, PKG, "1.0.0", {
-            manifestLocation: `${SIGNED_ORIGIN}/other-manifest.json`,
-         })
-         .catch((err: unknown) => err as Error);
-      expect(
-         internalErrorToHttpError(other as Error, { log: false }).status,
-      ).toBe(503);
-      expect(echoWarnings()).toEqual([]);
+      expect(answer.status).toBe(503);
    });
 
-   describe("a fresh signed link to the recorded object", () => {
-      const WRONG = `${NAMED_MANIFEST}?sig=WRONG&exp=1`;
-      /** The error a request is refused with; a request that is answered fails the spec, naming what it answered. */
-      const refusal = async (send: () => Promise<unknown>) => {
-         const outcome = await send().then(
-            (answered) => ({ answered }),
-            (error: unknown) => ({ error }),
-         );
-         if ("answered" in outcome) {
-            throw new Error(
-               `answered 200 (${JSON.stringify(outcome.answered, bigintAsString).slice(0, 120)}), expected a refusal`,
-            );
-         }
-         return internalErrorToHttpError(outcome.error as Error, {
-            log: false,
-         });
-      };
-
-      /** A package with no versions, whose publisher.json records the manifest. */
-      const installBound = () =>
+   describe("an unversioned package", () => {
+      const BIND_TO_VERSIONS =
+         "publish a version; https manifests bind to versions";
+      /** A package with no versions, whose publisher.json names `manifestLocation` when given. */
+      const installUnversioned = (manifestLocation?: string) =>
          env.installPackage(
             PKG,
             async (stagingPath) => {
@@ -668,14 +546,79 @@ describe("a package published from a signed https .zip", () => {
                   path.join(stagingPath, "publisher.json"),
                   JSON.stringify({
                      name: PKG,
-                     manifestLocation: NAMED_MANIFEST,
+                     ...(manifestLocation ? { manifestLocation } : {}),
                   }),
                );
             },
             { update: { name: PKG } },
          );
 
-      /** Each route's request for one location: an echo of the whole object, or the bare body. */
+      for (const [label, location] of [
+         ["a signed link", SIGNED_MANIFEST],
+         ["a plain https URL", `${SIGNED_ORIGIN}/plain-manifest.json`],
+         [
+            "an Azure SAS link",
+            `https://account.blob.core.windows.net/c/m.json?sig=${SIGNATURE}`,
+         ],
+      ]) {
+         it(`refuses a PATCH that names ${label} with 400, reading and writing nothing`, async () => {
+            await installUnversioned();
+            const file = path.join(envPath, PKG, "publisher.json");
+            const fileBefore = fs.readFileSync(file, "utf-8");
+            server.requested.length = 0;
+
+            const answer = await refusal(() =>
+               controller.updatePackage(ENV_NAME, PKG, {
+                  name: PKG,
+                  description: "not applied",
+                  manifestLocation: location,
+               }),
+            );
+            expect(answer.status).toBe(400);
+            expect(answer.json.message).toBe(BIND_TO_VERSIONS);
+            expect(server.requested).toEqual([]);
+            expect(fs.readFileSync(file, "utf-8")).toBe(fileBefore);
+            expect(JSON.stringify(answer)).not.toContain(SIGNATURE);
+            expect(logText()).not.toContain(SIGNATURE);
+         });
+      }
+
+      it("refuses a PATCH that echoes back the https manifest its own publisher.json names", async () => {
+         await installUnversioned(`${SIGNED_ORIGIN}/plain-manifest.json`);
+         const answer = await refusal(() =>
+            controller.updatePackage(ENV_NAME, PKG, {
+               name: PKG,
+               description: "echoed",
+               manifestLocation: `${SIGNED_ORIGIN}/plain-manifest.json`,
+            }),
+         );
+         expect(answer.status).toBe(400);
+         expect(server.requested).toEqual([]);
+      });
+
+      it("still binds a PATCH that names a manifest file, as before", async () => {
+         await installUnversioned();
+         const file = path.join(root, "manifest.json");
+         fs.writeFileSync(file, JSON.stringify({ entries: {} }));
+         const patched = await controller.updatePackage(ENV_NAME, PKG, {
+            name: PKG,
+            manifestLocation: file,
+         });
+         expect(patched.manifestLocation).toBe(file);
+         expect(
+            JSON.parse(
+               fs.readFileSync(
+                  path.join(envPath, PKG, "publisher.json"),
+                  "utf-8",
+               ),
+            ),
+         ).toMatchObject({ manifestLocation: file });
+      });
+   });
+
+   describe("a fresh signed link to the recorded object", () => {
+      const WRONG = `${NAMED_MANIFEST}?sig=WRONG&exp=1`;
+      /** Each route's request for one location: the whole object, or the bare body. */
       const routes = {
          PUT: async (location: string) => {
             await publish(SIGNED, SIGNED_MANIFEST);
@@ -698,14 +641,6 @@ describe("a package published from a signed https .zip", () => {
                   manifestLocation: location,
                } as never);
          },
-         "unversioned PATCH": async (location: string) => {
-            await installBound();
-            return () =>
-               controller.updatePackage(ENV_NAME, PKG, {
-                  name: PKG,
-                  manifestLocation: location,
-               });
-         },
       };
 
       for (const [route, request] of Object.entries(routes)) {
@@ -717,7 +652,6 @@ describe("a package published from a signed https .zip", () => {
             expect(answer.json).toMatchObject({
                reason: "MANIFEST_UNAVAILABLE",
             });
-            expect(echoWarnings()).toEqual([]);
          });
 
          it(`answers 503 when its read times out, on a ${route}`, async () => {
@@ -725,15 +659,8 @@ describe("a package published from a signed https .zip", () => {
             manifestReadsTimeOut = true;
             logged.length = 0;
             expect((await refusal(send)).status).toBe(503);
-            expect(echoWarnings()).toEqual([]);
          });
       }
-
-      it("is told apart from an echo by a query or a fragment on the recorded URL", async () => {
-         const send = await routes.PUT(`${NAMED_MANIFEST}?x=1#f`);
-         manifestReadsTimeOut = true;
-         expect((await refusal(send)).status).toBe(503);
-      });
 
       it("is the bind's refusal for another location whose failed bind could not put the row back, though the row now names it", async () => {
          await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
@@ -752,36 +679,6 @@ describe("a package published from a signed https .zip", () => {
             }),
          );
          expect(answer.status).toBe(400);
-         expect(echoWarnings()).toEqual([]);
-      });
-
-      it("says nothing of an echo it then fails to answer", async () => {
-         await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
-         manifestReadsTimeOut = true;
-         spied(env, "getPackage").mockRejectedValue(
-            new Error("the version is gone"),
-         );
-         logged.length = 0;
-         await versionController
-            .setManifest(ENV_NAME, PKG, "1.0.0", {
-               manifestLocation: `${SIGNED_ORIGIN}/plain-manifest.json`,
-            })
-            .catch(() => undefined);
-         expect(echoWarnings()).toEqual([]);
-      });
-
-      it("answers an unversioned PATCH that echoes its manifest with an upper-case scheme unchanged, as the lower-case one is", async () => {
-         await installBound();
-         manifestReadsTimeOut = true;
-         logged.length = 0;
-         const patched = await controller.updatePackage(ENV_NAME, PKG, {
-            name: PKG,
-            description: "echoed",
-            manifestLocation: NAMED_MANIFEST.replace("https:", "HTTPS:"),
-         });
-         expect(patched.description).toBe("echoed");
-         expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
-         expect(echoWarnings()).toHaveLength(1);
       });
    });
 
@@ -859,49 +756,15 @@ describe("a package published from a signed https .zip", () => {
          .getLoaded(PKG, "1.0.0")
          .catch((err: unknown) => err);
 
-      // The reload's own condition and answer: one reason for both.
-      expect(error).toBeInstanceOf(PackageReloadUnavailableError);
+      // The files-missing answer an Azure SAS restore gives.
+      expect(error).toBeInstanceOf(VersionFilesMissingError);
       expect(
-         internalErrorToHttpError(error as Error, { log: false }),
-      ).toMatchObject({
-         status: 424,
-         json: { reason: "PACKAGE_RELOAD_UNAVAILABLE" },
-      });
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(424);
       expect((error as Error).message).toContain(
          "installed from an https URL: publish it again",
       );
       expect((error as Error).message).not.toContain(SIGNATURE);
-      expect(server.requested).toEqual([]);
-   });
-
-   it("is refused, not fetched again, on a reload of an unversioned package recorded with that location", async () => {
-      await env.installPackage(
-         PKG,
-         async (stagingPath) => {
-            fs.mkdirSync(stagingPath, { recursive: true });
-            fs.writeFileSync(
-               path.join(stagingPath, "publisher.json"),
-               JSON.stringify({ name: PKG }),
-            );
-         },
-         { update: { location: NAMED } },
-      );
-      server.requested.length = 0;
-
-      const error = await controller
-         .getPackage(ENV_NAME, PKG, true)
-         .catch((err: unknown) => err);
-
-      expect(error).toBeInstanceOf(PackageReloadUnavailableError);
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }),
-      ).toMatchObject({
-         status: 424,
-         json: { reason: "PACKAGE_RELOAD_UNAVAILABLE" },
-      });
-      expect((error as Error).message).toContain(
-         "installed from an https URL: publish it again",
-      );
       expect(server.requested).toEqual([]);
    });
 

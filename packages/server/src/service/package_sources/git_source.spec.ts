@@ -16,7 +16,12 @@ import { assertNoGitHubQuery, GitPackageSource } from "./git_source";
 /** A simple-git stand-in: each clone answers with the next result. */
 function fakeGit(results: (Error | null)[]) {
    const calls: Record<string, unknown>[] = [];
+   const envs: Record<string, string | undefined>[] = [];
    const factory = () => ({
+      env(vars: Record<string, string | undefined>) {
+         envs.push(vars);
+         return this;
+      },
       clone(
          _url: string,
          _dir: string,
@@ -27,7 +32,7 @@ function fakeGit(results: (Error | null)[]) {
          callback(results.shift() ?? null);
       },
    });
-   return { git: factory as unknown as typeof simpleGit, calls };
+   return { git: factory as unknown as typeof simpleGit, calls, envs };
 }
 
 describe("GitPackageSource", () => {
@@ -51,6 +56,18 @@ describe("GitPackageSource", () => {
       );
       expect(calls).toHaveLength(1);
       expect(calls[0]["--branch"]).toBe("v0.18.9");
+   });
+
+   it("runs git under LC_ALL=C, so the failure classes it is read by do not depend on the host's locale", async () => {
+      const { git, envs } = fakeGit([null]);
+      await new GitPackageSource(git).fetch(
+         "https://github.com/owner/repo",
+         target(),
+      );
+      expect(envs).toHaveLength(1);
+      expect(envs[0].LC_ALL).toBe("C");
+      // The rest of the environment goes on as it was.
+      expect(envs[0].PATH).toBe(process.env.PATH);
    });
 
    it("serves the default branch when the ref is not a branch or a tag", async () => {
@@ -83,6 +100,9 @@ describe("GitPackageSource", () => {
       async (location, ref, directory) => {
          const calls: { url: string; options: Record<string, unknown> }[] = [];
          const git = (() => ({
+            env() {
+               return this;
+            },
             clone(
                url: string,
                dir: string,
@@ -301,6 +321,9 @@ describe("GitPackageSource", () => {
    it("keeps a `#` in a ref: the branch name is the whole segment", async () => {
       const calls: Record<string, unknown>[] = [];
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone(
             _url: string,
             dir: string,
@@ -323,6 +346,9 @@ describe("GitPackageSource", () => {
    it("never hands git a location with userinfo", async () => {
       const urls: string[] = [];
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone(
             url: string,
             _dir: string,
@@ -401,6 +427,9 @@ describe("GitPackageSource cancellation", () => {
       let cloning!: () => void;
       const cloneStarted = new Promise<void>((r) => (cloning = r));
       const factory = (options: { abort?: AbortSignal }) => ({
+         env() {
+            return this;
+         },
          clone(
             _url: string,
             _dir: string,

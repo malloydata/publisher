@@ -47,6 +47,9 @@ describe("a package location in a download or clone line", () => {
 
    // A git that, like the real one, echoes the URL it was asked to clone.
    const echoingGit = (() => ({
+      env() {
+         return this;
+      },
       clone: (
          url: string,
          _dir: string,
@@ -153,6 +156,9 @@ describe("a package location in a download or clone line", () => {
          null,
       ];
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _url: string,
             _dir: string,

@@ -118,10 +118,6 @@ export type ErrorReason =
    // 400: an archive this server will not extract (not a zip, corrupt, or
    // holding a symbolic link). Never retried.
    | "PACKAGE_ARCHIVE_INVALID"
-   // 424: a reload of a package installed from an https `.zip`, which is
-   // recorded without its signature and so cannot be fetched again; publish it
-   // again. Distinct from PACKAGE_FETCH_FAILED, which is a fetch that was made.
-   | "PACKAGE_RELOAD_UNAVAILABLE"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -2187,22 +2183,6 @@ export class VersionFilesMissingError extends Error {
 }
 
 /**
- * A reload of a package installed from an https `.zip`: its recorded location
- * has lost the signature, so nothing is fetched. 424
- * `PACKAGE_RELOAD_UNAVAILABLE`; publish the package again.
- */
-export class PackageReloadUnavailableError extends Error {
-   get kind(): "package_reload_unavailable" {
-      return "package_reload_unavailable";
-   }
-
-   constructor(message: string) {
-      super(message);
-      this.name = "PackageReloadUnavailableError";
-   }
-}
-
-/**
  * The package's publisher.json cannot be used as written, so the package is not
  * served. 424, like a model that does not compile; 400 for a materialization
  * mistake (`materialization.freshness`), as the same mistake on an annotation
@@ -3977,7 +3957,6 @@ interface ErrorByKind {
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
    version_files_missing: VersionFilesMissingError;
-   package_reload_unavailable: PackageReloadUnavailableError;
    package_manifest: PackageManifestError;
    materialization_eligibility: MaterializationEligibilityError;
    chained_upstream_missing: ChainedUpstreamMissingError;
@@ -4117,7 +4096,6 @@ const ERROR_CLASSES: {
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
    version_files_missing: VersionFilesMissingError,
-   package_reload_unavailable: PackageReloadUnavailableError,
    package_manifest: PackageManifestError,
    materialization_eligibility: MaterializationEligibilityError,
    chained_upstream_missing: ChainedUpstreamMissingError,
@@ -4869,16 +4847,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    version_files_missing: { status: 424, mcp: { advice: "internal" } },
-   package_reload_unavailable: {
-      status: 424,
-      reason: "PACKAGE_RELOAD_UNAVAILABLE",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "This is not transient: a package installed from a signed link cannot be fetched again. Publish it again with a fresh link.",
-         ],
-      },
-   },
    package_manifest: {
       status: (error) => error.status,
       mcp: {

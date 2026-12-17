@@ -309,6 +309,30 @@ export function unprovenGenerationWarnings(
 /** The warning on a package whose manifest simulated materialization left unbound. */
 const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
 
+/** The warning on a package with no versions whose own publisher.json names an https manifest. */
+const CONTENT_MANIFEST_NOT_BOUND_CODE = "content-manifest-not-bound";
+
+/**
+ * The one warning on a package with no versions whose publisher.json names an
+ * https manifest (`refused`): it is never bound from the package's own
+ * content, so the package serves live. The location is not quoted: it can
+ * carry a signed URL's secrets.
+ */
+export function contentManifestWarnings(refused: boolean): ApiPackageWarning[] {
+   if (!refused) return [];
+   return [
+      {
+         code: CONTENT_MANIFEST_NOT_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package's own publisher.json names an https manifestLocation, ` +
+            `which a package with no versions never binds from its content, so ` +
+            `the package serves live. Publish a version and bind its manifest ` +
+            `with a request that names the location.`,
+      },
+   ];
+}
+
 /**
  * The one warning on a package or version whose `manifestLocation` simulated
  * materialization left unbound and unfetched (`skipped`): it serves live

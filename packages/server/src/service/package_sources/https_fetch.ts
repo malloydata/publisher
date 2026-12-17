@@ -6,12 +6,31 @@ import * as https from "node:https";
 import * as net from "node:net";
 import { pipeline, Readable, Transform } from "node:stream";
 import { redactLocation } from "../../redaction";
+import { isAzureBlobObject } from "../azure_blob";
 
 /** The platform's `fetch`, as far as a download by location uses it. `startedAt` is when the whole download began, which a redirect's hop counts its deadline from. */
 export type HttpsFetch = (
    url: string,
    init?: RequestInit & { startedAt?: number },
 ) => Promise<Response>;
+
+/**
+ * Whether a build manifest at `location` is read through the guarded https
+ * fetch: any https URL but a blob the server's own Azure identity reads. That
+ * is a well-formed Blob URL in its plain spelling, with no query, userinfo or
+ * fragment; a signed link, and any other spelling of that host (a port, a
+ * trailing dot), is guarded, so what cannot be told apart fails closed.
+ */
+export function isGuardedHttpsManifest(location: string): boolean {
+   const text = location.trim();
+   return (
+      /^https:/i.test(text) &&
+      !(
+         isAzureBlobObject(text) &&
+         /^https:\/\/[^/?#:@]+\.blob\.core\.windows\.net\//i.test(text)
+      )
+   );
+}
 
 const MAX_REDIRECTS = 5;
 /** The host names a download never reaches, beside the addresses {@link isForbiddenAddress} refuses. */

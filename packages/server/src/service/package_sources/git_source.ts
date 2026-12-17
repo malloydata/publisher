@@ -6,6 +6,7 @@ import type { simpleGit } from "simple-git";
 import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
+import { inheritedEnv } from "../../settings/external";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
@@ -157,24 +158,27 @@ export class GitPackageSource implements PackageSource {
                progress: (event) => reporter.onProgress(event),
                // Kills the clone's git process when the load is cancelled.
                ...(signal ? { abort: signal } : {}),
-            }).clone(repoUrl, absoluteDirPath, options, (err) => {
-               reporter.done();
-               if (signal?.aborted) {
-                  reject(signal.reason);
-                  return;
-               }
-               if (err) {
-                  err.message = stripGitProgressNoise(err.message);
-                  if (err.stack) {
-                     // V8 captures the message into the stack at construction,
-                     // so the spew survives there unless stripped too.
-                     err.stack = stripGitProgressNoise(err.stack);
+            })
+               // The failure classes below match git's English text, whatever the host's locale.
+               .env(inheritedEnv({ LC_ALL: "C" }))
+               .clone(repoUrl, absoluteDirPath, options, (err) => {
+                  reporter.done();
+                  if (signal?.aborted) {
+                     reject(signal.reason);
+                     return;
                   }
-                  reject(err);
-                  return;
-               }
-               resolve();
-            });
+                  if (err) {
+                     err.message = stripGitProgressNoise(err.message);
+                     if (err.stack) {
+                        // V8 captures the message into the stack at construction,
+                        // so the spew survives there unless stripped too.
+                        err.stack = stripGitProgressNoise(err.stack);
+                     }
+                     reject(err);
+                     return;
+                  }
+                  resolve();
+               });
          });
       };
 

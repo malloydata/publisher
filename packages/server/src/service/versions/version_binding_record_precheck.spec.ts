@@ -44,7 +44,7 @@ let log: string[];
 /** The contract location the host holds for the version now. */
 let contractLocation: string | undefined;
 /** The fetch scopes open now, innermost last, as the environment's shared fetches nest. */
-let scopes: { preread?: ManifestPreread; named?: string | null }[];
+let scopes: { preread?: ManifestPreread }[];
 /** For each load, whether a request's signed read was armed while it ran. */
 let loadsSeeingPreread: boolean[];
 
@@ -76,8 +76,8 @@ function host(): VersionHost<Loaded> {
          log.push(`bind ${loaded.versionId} ${manifestPath}`);
       },
       boundManifestOf: (loaded) => loaded.manifest,
-      shareManifestFetches: async (fn, preread, named) => {
-         scopes.push({ preread, named });
+      shareManifestFetches: async (fn, preread) => {
+         scopes.push({ preread });
          try {
             return await fn();
          } finally {

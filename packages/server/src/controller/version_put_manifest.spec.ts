@@ -1,11 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A PUT that names the recorded https manifest again asks for no change, so a
-// failed read of it is answered with the version as served. One that also
-// names a `contractLocation` or a `bindingRecord` asks for more than an echo,
-// and a failed read is the bind's error: the contract is put back and no part
-// of the request is answered as applied.
+// A PUT reads the manifest it is sent, every time: naming the recorded https
+// location again is no exception, so a failed read of it is the bind's error,
+// and one that also names a `contractLocation` or a `bindingRecord` puts the
+// contract back, with no part of the request answered as applied.
 import {
    afterAll,
    afterEach,
@@ -167,7 +166,7 @@ async function answered(send: () => Promise<unknown>) {
    );
 }
 
-describe("a PUT that names the recorded https manifest again with more than an echo", () => {
+describe("a PUT that names the recorded https manifest again", () => {
    for (const restart of [false, true]) {
       for (const [failure, status] of [
          ["timeout", 503],
@@ -213,7 +212,7 @@ describe("a PUT that names the recorded https manifest again with more than an e
       });
    }
 
-   it("still answers an echo that names neither unchanged when the read is refused", async () => {
+   it("answers the bind's 400 when it names nothing else and the read is refused (restart: true)", async () => {
       const { controller } = await bound(true);
       mode = "refuse";
 
@@ -223,7 +222,7 @@ describe("a PUT that names the recorded https manifest again with more than an e
                manifestLocation: MANIFEST,
             }),
          ),
-      ).toEqual({ status: 200 });
+      ).toEqual({ status: 400 });
    });
 });
 

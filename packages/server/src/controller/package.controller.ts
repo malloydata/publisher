@@ -41,7 +41,6 @@ import {
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanUnavailableError,
-   PackageReloadUnavailableError,
    VersionRegistryUnboundError,
 } from "../errors";
 import { logger } from "../logger";
@@ -51,7 +50,7 @@ import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
 import type { ManifestPreread } from "../service/materialization";
-import { isHttpsArchiveURL } from "../service/package_sources";
+import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
 import { formatPublishRejections } from "../service/publish_checks";
 import { refuseUnderSimulation } from "../service/simulation";
 import {
@@ -61,9 +60,6 @@ import {
 import type { VersionService } from "../service/versions/version_service";
 import {
    isManifestLocation,
-   echoesRecorded,
-   isUnreadableEcho,
-   logEchoAnswered,
    type ManifestRequest,
    versionManifestRequest,
 } from "./manifest_location";
@@ -662,12 +658,6 @@ export class PackageController {
       }
       const location = resident?.location;
       if (resident && location) {
-         // Recorded without its signature, so there is nothing to fetch it with.
-         if (isHttpsArchiveURL(location)) {
-            throw new PackageReloadUnavailableError(
-               `Package ${packageName} was installed from an https URL: publish it again.`,
-            );
-         }
          // Re-apply only what the orchestrator set (location and manifest),
          // else the package serves live until the next drift check. All else
          // is the new tree's to declare, and a reload stays fail-safe rather
@@ -1107,8 +1097,19 @@ export class PackageController {
       ) {
          throw reinstallInPlaceRefused(packageName);
       }
+      // An https manifest the server reads through its guarded fetch binds to a
+      // version, never to a package with none: that read is made for a request
+      // naming the location, and a package's own content may not name one.
+      if (
+         typeof body.manifestLocation === "string" &&
+         isGuardedHttpsManifest(body.manifestLocation)
+      ) {
+         throw new BadRequestError(
+            "publish a version; https manifests bind to versions",
+         );
+      }
       // The manifest goes through the same edge as a version's: validated, and
-      // stored, logged and answered without a signed URL's credential.
+      // stored, logged and answered in its redacted form.
       // A client that echoes the package back sends the location it stores,
       // which a relative one from before the refusal (see isManifestLocation)
       // is: nothing rebinds, so it is neither refused nor stored again.
@@ -1117,36 +1118,19 @@ export class PackageController {
          body.manifestLocation ===
             target.getPackageMetadata().manifestLocation &&
          !isManifestLocation(body.manifestLocation);
-      const manifest = echoed
-         ? { location: undefined, preread: undefined }
+      const { location } = echoed
+         ? { location: undefined }
          : versionManifestRequest(body.manifestLocation);
       const { manifestLocation: _echoed, ...unechoed } = body;
       const applied = echoed
          ? unechoed
-         : manifest.location === undefined
+         : location === undefined
            ? body
-           : { ...body, manifestLocation: manifest.location };
+           : { ...body, manifestLocation: location };
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.
-      const update = (fields: typeof applied, preread = manifest.preread) =>
-         environment.updatePackage(packageName, fields, {
-            admit: (change, resident) =>
-               admitPatch(packageName, change, resident),
-            manifestPreread: preread,
-         });
-      const echoes = echoesRecorded(
-         manifest,
-         target.getPackageMetadata().manifestLocation,
-      );
-      return update(applied).catch(async (error: unknown) => {
-         // An echo of the stored https manifest whose read fails, whatever the failure (a signed link's bare URL after a restart, a timeout): the refused bind changed nothing, so the other fields apply alone.
-         if (!isUnreadableEcho(echoes, error)) throw error;
-         const unchanged = await update(unechoed, undefined);
-         logEchoAnswered(manifest.location as string, error, {
-            environmentName: environment.getEnvironmentName(),
-            packageName,
-         });
-         return unchanged;
+      return environment.updatePackage(packageName, applied, {
+         admit: (change, resident) => admitPatch(packageName, change, resident),
       });
    }
 
@@ -1213,15 +1197,11 @@ export class PackageController {
          throw refuse("it has no latest version to apply this to.");
       }
       const version = await versions.getVersion(packageName, latest);
-      const served = await environment.getPackage(
-         parsePackageName(packageName),
-         false,
-         { versionId: VersionRef.parse(latest) },
-      );
-      const current = (await environment.describePackage(served)) as Record<
-         string,
-         unknown
-      >;
+      const current = (await environment.describePackage(
+         await environment.getPackage(parsePackageName(packageName), false, {
+            versionId: VersionRef.parse(latest),
+         }),
+      )) as Record<string, unknown>;
       const changed = changedFields(
          fields,
          current,
@@ -1248,35 +1228,31 @@ export class PackageController {
       // which would otherwise turn latest back to serving live. Clearing a
       // binding is PUT .../versions/{version}/manifest's.
       // A client that echoes the package back sends the location it was
-      // given. One bound from a signed link is stored without its credential,
-      // so nothing rebinds; an ordinary https manifest rebinds, as on PUT.
-      const echoes = echoesRecorded(manifest, version.manifestPath);
-      const signedEcho =
-         echoes &&
-         environment.boundManifestSnapshot(served)?.credentialed === true;
-      let loaded = served;
-      if (manifest.location && !signedEcho) {
-         try {
-            loaded = await versions.setManifest(
-               packageName,
-               latest,
-               manifest.location,
-               undefined,
-               undefined,
-               manifest.preread,
-            );
-         } catch (error) {
-            // Nothing in memory says the echo was signed (a restart, an archive
-            // or an eviction forgot it), and the bare URL cannot be read: the
-            // refused bind put the binding back, so the echo changes nothing.
-            if (!isUnreadableEcho(echoes, error)) throw error;
-            logEchoAnswered(manifest.location, error, {
-               environmentName: environment.getEnvironmentName(),
-               packageName,
-               versionId: latest,
-            });
-         }
-      }
+      // given. One the server reads through its guarded fetch cannot be read
+      // again as it was (a signed link's recorded form has lost its signature),
+      // so naming it again with no credential is no change to the binding, as
+      // every other field sent back unchanged is no change. Any other location
+      // binds again, as on PUT.
+      const repeatsRecorded =
+         !manifest.preread &&
+         typeof manifest.location === "string" &&
+         manifest.location === version.manifestPath &&
+         isGuardedHttpsManifest(manifest.location);
+      const loaded =
+         manifest.location && !repeatsRecorded
+            ? await versions.setManifest(
+                 packageName,
+                 latest,
+                 manifest.location,
+                 undefined,
+                 undefined,
+                 manifest.preread,
+              )
+            : await environment.getPackage(
+                 parsePackageName(packageName),
+                 false,
+                 { versionId: VersionRef.parse(latest) },
+              );
       return environment.describePackage(loaded);
    }
 

@@ -282,6 +282,12 @@ export class PackageMaterialization {
     */
    private manifestSkippedUnderSimulation = false;
    /**
+    * This package's own publisher.json names an https manifest, which a
+    * package with no versions never binds from its content, so it serves live
+    * ({@link markManifestNamedByContent}).
+    */
+   private manifestNamedByContent = false;
+   /**
     * The sources this server's builds last failed, by sourceEntityId, with
     * why: each run adds its failures and clears the addresses it built.
     */
@@ -650,6 +656,16 @@ export class PackageMaterialization {
    markManifestSkippedUnderSimulation(): void {
       this.manifestSkippedUnderSimulation = true;
       this.binding.markServingLive();
+   }
+
+   /**
+    * Record that this package's own publisher.json names an https manifest it
+    * never binds: it serves live, reported `bind_failed`, and says why in a
+    * `content-manifest-not-bound` warning.
+    */
+   markManifestNamedByContent(): void {
+      this.manifestNamedByContent = true;
+      this.binding.markManifestBindFailed();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -1284,6 +1300,7 @@ export class PackageMaterialization {
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),
+         ...this.contentManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
          ...this.keptTableWarnings(),
@@ -1386,6 +1403,11 @@ export class PackageMaterialization {
       return warnings.simulationManifestWarnings(
          this.manifestSkippedUnderSimulation,
       );
+   }
+
+   /** See package_warnings.ts, `contentManifestWarnings`. */
+   contentManifestWarnings(): ApiPackageWarning[] {
+      return warnings.contentManifestWarnings(this.manifestNamedByContent);
    }
 
    /** See package_warnings.ts, `lateRowWarnings`. */

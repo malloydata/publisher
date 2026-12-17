@@ -972,6 +972,9 @@ describe("EnvironmentStore Service", () => {
       // shared download (publishConfiguredPackages).
       const packageNames = ["first", "middle", "last"];
       const fakeGit = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _repoUrl: string,
             dir: string,

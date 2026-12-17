@@ -11,7 +11,6 @@ import {
    it,
    spyOn,
 } from "bun:test";
-import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -27,7 +26,6 @@ import {
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
 import { slashed } from "../../test_helpers/link_text";
-import { storedZip } from "../../test_helpers/stored_zip";
 import { restoredSpies } from "../../test_helpers/restored_spies";
 import {
    SIGNATURE,
@@ -197,6 +195,9 @@ describe("an https .zip location", () => {
    it("leaves a GitHub https URL on the clone path, for a publish and a configured package", async () => {
       const cloned: string[] = [];
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             url: string,
             dir: string,
@@ -223,6 +224,9 @@ describe("an https .zip location", () => {
       const logs = capturedLogs();
       // A git that, like the real one, echoes the URL it was asked to clone.
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             url: string,
             _dir: string,
@@ -248,6 +252,9 @@ describe("an https .zip location", () => {
       const logs = capturedLogs();
       let cloned = 0;
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _url: string,
             _dir: string,
@@ -298,6 +305,9 @@ describe("an https .zip location", () => {
       const logs = capturedLogs();
       let cloned = 0;
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             _url: string,
             _dir: string,
@@ -802,6 +812,9 @@ describe("an https .zip location", () => {
       async (location) => {
          const cloned: string[] = [];
          const git = (() => ({
+            env() {
+               return this;
+            },
             clone: (
                url: string,
                _dir: string,
@@ -829,6 +842,9 @@ describe("an https .zip location", () => {
    it("clones a GitHub location whatever the case of its host or its ssh form", async () => {
       const cloned: string[] = [];
       const git = (() => ({
+         env() {
+            return this;
+         },
          clone: (
             url: string,
             _dir: string,
@@ -943,133 +959,6 @@ describe("a signed Azure blob link (SAS)", () => {
       expect(logs()).not.toContain(SECRET);
       expect(logs()).not.toContain("sv=");
       expect(redactLocation(SAS)).toBe(NAMED_AZURE);
-   });
-});
-
-describe("a package fetched from a remote location may not name an https manifest", () => {
-   const publisherJson = (manifestLocation: string) =>
-      JSON.stringify({ name: "sales", manifestLocation });
-   let zipServer: SignedArchiveServer;
-   let zipFile: string;
-
-   const withManifest = (manifestLocation: string) => {
-      zipServer?.stop();
-      zipFile = path.join(root, "pkg.zip");
-      fs.writeFileSync(
-         zipFile,
-         storedZip([
-            {
-               name: "publisher.json",
-               content: publisherJson(manifestLocation),
-            },
-         ]),
-      );
-      zipServer = startSignedArchiveServer(zipFile);
-      return new PackageSources(
-         { fetch: zipServer.fetch },
-         (location) => location,
-      );
-   };
-   afterEach(() => zipServer?.stop());
-
-   it("refuses a mounted tree whose publisher.json names one, with a 400 and no request to it, upper case included", async () => {
-      for (const manifestLocation of [
-         "https://10.0.0.5/x.json",
-         "HTTPS://10.0.0.5/x.json",
-      ]) {
-         const target = path.join(root, `mounted-${manifestLocation.length}`);
-         const sources = withManifest(manifestLocation);
-         await sources.fetchForPublish("env", "sales", SIGNED, target);
-         const error = await failure(
-            sources.assertNamesNoHttpsManifest(target),
-         );
-         expect(error).toBeInstanceOf(BadRequestError);
-         expect(error.message).toContain("manifestLocation");
-      }
-      // The one request was the archive's own, twice.
-      expect(zipServer.requested).toEqual([`/sales.zip?sig=${SECRET}&exp=999`]);
-   });
-
-   it("installs a tree whose publisher.json names one when a version or a reload places it, since neither binds that field", async () => {
-      const target = path.join(root, "published");
-      await withManifest("https://10.0.0.5/x.json").fetchForPublish(
-         "env",
-         "sales",
-         SIGNED,
-         target,
-      );
-      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
-      expect(zipServer.requested).toEqual([`/sales.zip?sig=${SECRET}&exp=999`]);
-   });
-
-   it("installs one that names a gs:// manifest, or none", async () => {
-      const target = path.join(root, "staged");
-      await withManifest("gs://b/m.json").fetchForPublish(
-         "env",
-         "sales",
-         SIGNED,
-         target,
-      );
-      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
-   });
-
-   it("reads publisher.json inside the tree only: a link out to a device, a FIFO or a file is left to the load, and none is read", async () => {
-      const outside = path.join(root, "outside.json");
-      fs.writeFileSync(outside, publisherJson("https://10.0.0.5/x.json"));
-      const fifo = path.join(root, "fifo");
-      execFileSync("mkfifo", [fifo]);
-      for (const link of ["/dev/zero", fifo, outside]) {
-         const tree = fs.mkdtempSync(path.join(root, "linked-"));
-         fs.symlinkSync(link, path.join(tree, "publisher.json"));
-         // Bounded: a read through the link would fill memory or never settle.
-         await Promise.race([
-            withManifest("gs://b/m.json").assertNamesNoHttpsManifest(tree),
-            new Promise((_, reject) =>
-               setTimeout(() => reject(new Error(`read ${link}`)), 3000),
-            ),
-         ]);
-      }
-   });
-
-   it("refuses a bare https manifest in package content, but not the Azure blob URL the server reads as its own identity, as it does a gs:// one", async () => {
-      const tree = (manifestLocation: string) => {
-         const dir = fs.mkdtempSync(path.join(root, "tree-"));
-         fs.writeFileSync(
-            path.join(dir, "publisher.json"),
-            publisherJson(manifestLocation),
-         );
-         return dir;
-      };
-      const check = (manifestLocation: string) =>
-         withManifest("gs://b/m.json").assertNamesNoHttpsManifest(
-            tree(manifestLocation),
-         );
-      await check("https://acct.blob.core.windows.net/c/m.json");
-      await check("HTTPS://ACCT.blob.core.windows.net:443/c/m.json");
-      await check("gs://b/m.json");
-      // A SAS link is a signed https location, whoever the host.
-      expect(
-         await failure(
-            check("https://acct.blob.core.windows.net/c/m.json?sv=1&sig=x"),
-         ),
-      ).toBeInstanceOf(BadRequestError);
-   });
-
-   it("leaves a local directory, which the operator owns, to name one", async () => {
-      const local = path.join(root, "local");
-      fs.mkdirSync(local);
-      fs.writeFileSync(
-         path.join(local, "publisher.json"),
-         publisherJson("https://10.0.0.5/x.json"),
-      );
-      const target = path.join(root, "staged");
-      await withManifest("gs://b/m.json").fetchForPublish(
-         "env",
-         "sales",
-         local,
-         target,
-      );
-      expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
    });
 });
 

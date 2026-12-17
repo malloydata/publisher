@@ -25,7 +25,6 @@ type Internals = {
    shareManifestFetches<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
-      named?: string | null,
    ): Promise<T>;
    sharedManifestFetches: AsyncLocalStorage<Scope>;
    fetchManifestEntriesWithTimeout(location: string): Promise<FetchedManifest>;
@@ -113,22 +112,6 @@ describe("a request's manifest-fetch scope", () => {
                expect(bound.credentialed).toBe(true);
             }, signed);
          });
-      });
-
-      it("is read again for a location the request names, and a fetch made while it was armed is its own", async () => {
-         await internals().shareManifestFetches(async () => {
-            await internals().fetchManifestEntriesWithTimeout(LOCATION);
-            await internals().shareManifestFetches(
-               async () => {
-                  await internals().fetchManifestEntriesWithTimeout(LOCATION);
-                  await internals().fetchManifestEntriesWithTimeout(LOCATION);
-               },
-               undefined,
-               LOCATION,
-            );
-         });
-         // One before the request named it, one after, shared by the two reads inside.
-         expect(bare).toEqual([LOCATION, LOCATION]);
       });
    });
 });

@@ -43,3 +43,10 @@ export function externalEnv(name: ExternalVariable): string | undefined {
 export function referencedVariable(name: string): string | undefined {
    return process.env[name];
 }
+
+/** The environment a child process Publisher starts inherits, with `overrides` set over it. */
+export function inheritedEnv(
+   overrides: Record<string, string>,
+): Record<string, string | undefined> {
+   return { ...process.env, ...overrides };
+}

@@ -20,6 +20,7 @@ import { inMemoryVersionRegistry } from "../test_helpers/in_memory_version_regis
 import { PackageFetchFailedError } from "../errors";
 import { logger } from "../logger";
 import { EnvironmentStore } from "./environment_store";
+import { MANIFEST_HTTPS_FOR_TESTS } from "./materialization/run/manifest_loader";
 import { GIT_CLONE_OPTIONS } from "./package_sources";
 import type { simpleGit } from "simple-git";
 import { startedStore } from "../test_helpers/started_store";
@@ -70,10 +71,14 @@ let storageInitMessage = "storage init failed (test)";
 let cloneFailure: Error | null = null;
 /** A `manifestLocation` the fake clone writes into each package's publisher.json. */
 let clonedManifestLocation: string | undefined;
+const originalManifestFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
 
 const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
    lastFactoryOpts = factoryOpts ?? null;
    return {
+      env() {
+         return this;
+      },
       clone: (
          repoUrl: string,
          dir: string,
@@ -158,6 +163,7 @@ describe("git clone wiring", () => {
    });
 
    afterEach(() => {
+      MANIFEST_HTTPS_FOR_TESTS.fetch = originalManifestFetch;
       stderrSpy.mockRestore();
       rmSync(serverRootPath, { recursive: true, force: true });
    });
@@ -235,8 +241,13 @@ describe("git clone wiring", () => {
       expect(readyLines[0]).toContain("load_errors=0");
    });
 
-   it("refuses a cloned package whose publisher.json names an https manifest, serving nothing of it", async () => {
+   it("loads a cloned package whose publisher.json names an https manifest, never requesting it: a version binds only what a request names", async () => {
       clonedManifestLocation = "https://10.0.0.5/x.json";
+      const requested: string[] = [];
+      MANIFEST_HTTPS_FOR_TESTS.fetch = (async (input: unknown) => {
+         requested.push(String(input));
+         throw new Error("no host is asked");
+      }) as never;
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
          JSON.stringify({
@@ -261,10 +272,18 @@ describe("git clone wiring", () => {
 
       expect(
          existsSync(
-            path.join(serverRootPath, "publisher_data", ENV_NAME, PKG_NAME),
+            path.join(
+               serverRootPath,
+               "publisher_data",
+               ENV_NAME,
+               PKG_NAME,
+               "1.0.0",
+               "publisher.json",
+            ),
          ),
-      ).toBe(false);
-      expect(stderrWrites.join("")).toContain("load_errors=1");
+      ).toBe(true);
+      expect(stderrWrites.join("")).toContain("load_errors=0");
+      expect(requested).toEqual([]);
    });
 
    it("clones each ref a location names, once per repository and ref", async () => {

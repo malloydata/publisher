@@ -111,7 +111,6 @@ import {
    UnparseableTextError,
    UnsupportedCatalogFormatError,
    ArchiveTooLargeError,
-   PackageReloadUnavailableError,
    VersionFilesMissingError,
    WriteConflictError,
    InstalledFromLocationError,
@@ -492,10 +491,6 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ArchiveTooLargeError",
       () => new ArchiveTooLargeError("past a fixed limit"),
-   ],
-   [
-      "PackageReloadUnavailableError",
-      () => new PackageReloadUnavailableError("publish it again"),
    ],
    [
       "PackageManifestError",

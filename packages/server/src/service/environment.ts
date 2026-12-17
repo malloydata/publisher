@@ -102,7 +102,7 @@ import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { redactSecrets } from "../redaction";
+import { redactLocation, redactSecrets } from "../redaction";
 import {
    isTransientDatabaseError,
    TransientTableReadError,
@@ -156,7 +156,10 @@ import {
    type FetchedManifest,
    type ManifestPreread,
 } from "./materialization/run/manifest_loader";
-import { classifyFetchFailure } from "./package_sources/https_fetch";
+import {
+   classifyFetchFailure,
+   isGuardedHttpsManifest,
+} from "./package_sources/https_fetch";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
@@ -278,8 +281,6 @@ export const STAGING_DIR_NAME = ".staging";
  * fetch fallback (fetchVersionManifest); the least recently bound go first.
  */
 const MAX_LAST_BOUND_MANIFESTS = 256;
-/** The credentialed records' own bound: each is the only copy of a read the stored location can no longer repeat, so ordinary binds never evict one. */
-const MAX_CREDENTIALED_MANIFESTS = 1024;
 /** The bytes of every kept record together, whatever their count: an https manifest read is capped at 64 MiB, other schemes' are not, and the memory governor does not see these. */
 const MAX_KEPT_MANIFEST_BYTES = 256 * 1024 * 1024;
 /**
@@ -885,21 +886,18 @@ export class Environment {
       { uri: string; manifest: FetchedManifest }
    >();
    /**
-    * The manifest each version, or unversioned package (keyed `package@`),
-    * last bound on this worker, as fetched, by `package@version`. A load of a
-    * host-owned version binds it when the fetch of that same location fails (a
-    * reload, a load after an eviction or a memory unload), rather than serving
-    * live (fetchVersionManifest). One read with a credential (a signed link,
-    * `credentialed`) is never read again: every rebind binds it, since the
-    * stored location has lost the credential (credentialedOrFetched). Kept
-    * past the copy (that is its point: a load after an eviction or a memory
-    * unload), dropped when the version is archived or deleted or its manifest
-    * cleared, and the least recently bound dropped past
-    * {@link MAX_LAST_BOUND_MANIFESTS} (credentialed ones, past
-    * {@link MAX_CREDENTIALED_MANIFESTS}, apart from the rest), and past
-    * {@link MAX_KEPT_MANIFEST_BYTES} in all. In memory: a
-    * restart starts with none, and a credentialed manifest is bound again
-    * with a fresh link.
+    * The manifest each version last bound on this worker, as fetched, by
+    * `package@version`. A load of a host-owned version binds it when the fetch
+    * of that same location fails (a reload, a load after an eviction or a
+    * memory unload), rather than serving live (fetchVersionManifest). One read
+    * with a credential (a signed link, `credentialed`) is never read again:
+    * every rebind binds it, since the stored location has lost the credential
+    * (credentialedOrFetched). Kept past the copy (that is its point: a load
+    * after an eviction or a memory unload), dropped when the version is
+    * archived or deleted or its manifest cleared, and the least recently bound
+    * dropped past {@link MAX_LAST_BOUND_MANIFESTS} or {@link MAX_KEPT_MANIFEST_BYTES}.
+    * In memory: a restart starts with none, and a credentialed manifest is
+    * bound again with a fresh link.
     */
    private readonly lastBoundManifests = new Map<
       string,
@@ -4581,8 +4579,8 @@ export class Environment {
                this.boundFromLastBound.has(loaded)
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
-            shareManifestFetches: (fn, preread, named) =>
-               this.shareManifestFetches(fn, preread, named),
+            shareManifestFetches: (fn, preread) =>
+               this.shareManifestFetches(fn, preread),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
@@ -7339,8 +7337,9 @@ export class Environment {
          if (versioned.has(packageName)) continue;
          const resident = this.packages.get(packageName);
          const locations = new Set<string>();
+         // An https manifest a package's own content names is never bound, so it holds no table.
          const bound = resident?.getManifestLocation();
-         if (bound) locations.add(bound);
+         if (bound && !isGuardedHttpsManifest(bound)) locations.add(bound);
          let unreadable: string | undefined;
          try {
             const read = await readPackageManifest(
@@ -7348,7 +7347,11 @@ export class Environment {
             );
             const location =
                "manifest" in read ? read.manifest.manifestLocation : undefined;
-            if (typeof location === "string" && location !== "") {
+            if (
+               typeof location === "string" &&
+               location !== "" &&
+               !isGuardedHttpsManifest(location)
+            ) {
                locations.add(location);
             }
          } catch (error) {
@@ -9166,13 +9169,11 @@ export class Environment {
    }
 
    /**
-    * What a package binds for `location`: the manifest it last bound from a
+    * What a version binds for `location`: the manifest it last bound from a
     * read with a credential, whose stored location has lost it, else `fetch`
     * of the location. Never the record for a read the request makes: one with
-    * a credential (its own), one it fetches, or a location it names other than
-    * the recorded one is read fresh, since that read is what the request binds.
-    * A request that names the recorded bare location again, or names something
-    * else (a contract location, say), binds the record.
+    * a credential (its own), or one it fetches, since that read is what the
+    * request binds.
     */
    private credentialedOrFetched(
       packageName: string,
@@ -9182,12 +9183,10 @@ export class Environment {
          this.fetchManifestEntriesWithTimeout(location),
    ): Promise<FetchedManifest> {
       const scope = this.sharedManifestFetches.getStore();
-      const named =
+      const reading =
          scope?.open &&
-         (scope.prereads.has(location) ||
-            scope.fetches.has(location) ||
-            scope.named.has(location));
-      const recorded = named
+         (scope.prereads.has(location) || scope.fetches.has(location));
+      const recorded = reading
          ? undefined
          : this.credentialedRecord(packageName, versionId, location);
       return recorded ? Promise.resolve(recorded) : fetch();
@@ -9245,6 +9244,25 @@ export class Environment {
       options: { restoring?: boolean; fromRetry?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
+      // A package with no versions never binds a guarded https manifest its own
+      // content names, so package content cannot aim a fetch at a host; only a
+      // request names one, to a version. Every bind passes here, whichever
+      // route or load drives it.
+      if (
+         pkg.getVersionId() === undefined &&
+         isGuardedHttpsManifest(manifestLocation)
+      ) {
+         pkg.materialization().markManifestNamedByContent();
+         logger.warn(
+            "An unversioned package never binds an https manifestLocation its own publisher.json names; serving live",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               manifestLocation: redactLocation(manifestLocation),
+            },
+         );
+         return;
+      }
       // What this attempt binds, for its transient retry: the location until
       // the manifest is read, then its bind key.
       let attemptKey = manifestLocation;
@@ -9777,8 +9795,6 @@ export class Environment {
       fetches: Map<string, Promise<FetchedManifest>>;
       /** Reads a request holds a credential for, by location; each starts when first needed. */
       prereads: Map<string, ManifestPreread["read"]>;
-      /** Locations the request names without a credential: read fresh, never from what is kept. */
-      named: Set<string>;
       open: boolean;
    }>();
 
@@ -9792,34 +9808,24 @@ export class Environment {
    private async shareManifestFetches<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
-      named?: string | null,
    ): Promise<T> {
       const open = this.sharedManifestFetches.getStore();
       if (open?.open) {
-         if (!preread && !named) return fn();
-         if (preread) open.prereads.set(preread.location, preread.read);
-         if (named) open.named.add(named);
+         if (!preread) return fn();
+         open.prereads.set(preread.location, preread.read);
          // A fetch made before the request named the location read something else (its bare URL, say): the request's own read must win.
-         if (preread) open.fetches.delete(preread.location);
-         if (named) open.fetches.delete(named);
+         open.fetches.delete(preread.location);
          try {
             return await fn();
          } finally {
             // Work this request leaves running inherits the scope: it must not keep the credential reachable.
-            if (preread) {
-               open.prereads.delete(preread.location);
-               open.fetches.delete(preread.location);
-            }
-            if (named) {
-               open.named.delete(named);
-               open.fetches.delete(named);
-            }
+            open.prereads.delete(preread.location);
+            open.fetches.delete(preread.location);
          }
       }
       const scope = {
          fetches: new Map<string, Promise<FetchedManifest>>(),
          prereads: new Map<string, ManifestPreread["read"]>(),
-         named: new Set<string>(named ? [named] : []),
          open: true,
       };
       if (preread) scope.prereads.set(preread.location, preread.read);
@@ -9829,7 +9835,6 @@ export class Environment {
          scope.open = false;
          scope.fetches.clear();
          scope.prereads.clear();
-         scope.named.clear();
       }
    }
 
@@ -9873,67 +9878,40 @@ export class Environment {
       }
       this.boundFromLastBound.delete(pkg);
       const versionId = pkg.getVersionId();
-      const key = versionKey(pkg.getPackageName(), versionId ?? "");
-      // Re-inserted, so the map's order is least recently bound first. An
-      // unversioned package records only a credentialed read, the one thing
-      // it cannot fetch again; any other bind drops what it held.
+      // An unversioned package binds no manifest it cannot read again.
+      if (versionId === undefined) return;
+      const key = versionKey(pkg.getPackageName(), versionId);
+      // Re-inserted, so the map's order is least recently bound first.
       this.lastBoundManifests.delete(key);
-      if (versionId === undefined && !bound.manifest.credentialed) return;
+      // One past the byte bound on its own is not kept, nor does it cost the older records theirs.
+      if ((bound.manifest.bytes ?? 0) > MAX_KEPT_MANIFEST_BYTES) return;
       this.lastBoundManifests.set(key, bound);
-      const credentialed = bound.manifest.credentialed === true;
-      let count = 0;
-      for (const kept of this.lastBoundManifests.values()) {
-         if ((kept.manifest.credentialed === true) === credentialed) count++;
-      }
-      const cap = credentialed
-         ? MAX_CREDENTIALED_MANIFESTS
-         : MAX_LAST_BOUND_MANIFESTS;
-      for (const [oldest, kept] of this.lastBoundManifests) {
-         if (count <= cap) break;
-         if ((kept.manifest.credentialed === true) === credentialed) {
-            this.lastBoundManifests.delete(oldest);
-            count--;
-         }
-      }
-      // The bytes bound: the ordinary records go first, the least recently bound first. A credentialed record goes only for another credentialed bind, and the one just bound only if it is ordinary.
       let bytes = 0;
-      let olderOrdinary = 0;
-      for (const [other, kept] of this.lastBoundManifests) {
-         const size = kept.manifest.bytes ?? 0;
-         bytes += size;
-         if (other !== key && kept.manifest.credentialed !== true) {
-            olderOrdinary += size;
-         }
+      for (const kept of this.lastBoundManifests.values()) {
+         bytes += kept.manifest.bytes ?? 0;
       }
-      // An ordinary record that cannot fit beside the credentialed ones goes alone, not after every older ordinary one.
-      if (!credentialed && bytes - olderOrdinary > MAX_KEPT_MANIFEST_BYTES) {
-         this.lastBoundManifests.delete(key);
-         return;
-      }
-      for (const evictCredentialed of credentialed ? [false, true] : [false]) {
-         for (const [oldest, kept] of this.lastBoundManifests) {
-            if (bytes <= MAX_KEPT_MANIFEST_BYTES) break;
-            if (
-               (credentialed && oldest === key) ||
-               (kept.manifest.credentialed === true) !== evictCredentialed
-            ) {
-               continue;
-            }
-            this.lastBoundManifests.delete(oldest);
-            bytes -= kept.manifest.bytes ?? 0;
+      for (const [oldest, kept] of this.lastBoundManifests) {
+         if (
+            this.lastBoundManifests.size <= MAX_LAST_BOUND_MANIFESTS &&
+            bytes <= MAX_KEPT_MANIFEST_BYTES
+         ) {
+            break;
          }
+         this.lastBoundManifests.delete(oldest);
+         bytes -= kept.manifest.bytes ?? 0;
       }
    }
 
-   /** The record of a read the package (or version) made with a credential at `location`, if one is kept. */
+   /** The record of a read the version made with a credential at `location`, if one is kept. */
    private credentialedRecord(
       packageName: string,
       versionId: string | undefined,
       location: string,
    ): FetchedManifest | undefined {
-      const last = this.lastBoundManifests.get(
-         versionKey(packageName, versionId ?? ""),
-      );
+      const last =
+         versionId !== undefined
+            ? this.lastBoundManifests.get(versionKey(packageName, versionId))
+            : undefined;
       return last?.manifest.credentialed && last.uri === location
          ? last.manifest
          : undefined;
@@ -10051,25 +10029,6 @@ export class Environment {
          : undefined;
    }
 
-   /** A request's own read of `location`'s manifest, as a bind takes it: undefined when it holds none. */
-   private prereadOf(
-      location: string | null | undefined,
-      preread: ManifestPreread | undefined,
-   ): Promise<FetchedManifest> | undefined {
-      if (!preread || preread.location !== location) return undefined;
-      // Once per request: the signed read is sent a single time however many binds and loads of it ask.
-      const scope = this.sharedManifestFetches.getStore();
-      if (!scope?.open) {
-         return this.fetchManifestOnce(preread.location, preread.read);
-      }
-      let reading = scope.fetches.get(preread.location);
-      if (!reading) {
-         reading = this.fetchManifestOnce(preread.location, preread.read);
-         scope.fetches.set(preread.location, reading);
-      }
-      return reading;
-   }
-
    /**
     * Binding happens before a package is SERVING, so a slow manifest store
     * must not block it: past {@link MANIFEST_FETCH_TIMEOUT_MS} the fetch is
@@ -10141,6 +10100,8 @@ export class Environment {
             ? this.storeExtractEntries(packageName, {})
             : [];
       }
+      // Never bound from the package's own content (bindManifestUncounted), so never read for it.
+      if (isGuardedHttpsManifest(location)) return [];
       try {
          return extractEntriesOf(
             (await this.fetchManifestEntriesWithTimeout(location))
@@ -10347,8 +10308,6 @@ export class Environment {
           * throws to refuse it with nothing changed.
           */
          admit?: AdmitUpdate;
-         /** The request's read of `body.manifestLocation`, when its URL carried a credential. */
-         manifestPreread?: ManifestPreread;
       } = {},
    ) {
       assertSafePackageName(packageName);
@@ -10364,7 +10323,6 @@ export class Environment {
             return await this._updatePackageLocked(packageName, body, {
                recordLocation: false,
                admit: options.admit,
-               manifestPreread: options.manifestPreread,
             });
          } finally {
             // The PATCH changed the resident copy in place: /status reads it.
@@ -10422,8 +10380,6 @@ export class Environment {
          recordLocation: boolean;
          /** The install already ran the gates under this body's listing, inside its swap. */
          regated?: boolean;
-         /** The request's read of the body's `manifestLocation`, when its URL carried a credential. */
-         manifestPreread?: ManifestPreread;
          /**
           * The install already bound the body's `manifestLocation` (or, null,
           * none) before it committed: it is recorded, not bound again.
@@ -10587,10 +10543,7 @@ export class Environment {
                   _package,
                   body.manifestLocation as string,
                   "always",
-                  this.prereadOf(
-                     body.manifestLocation,
-                     options.manifestPreread,
-                  ),
+                  undefined,
                   "refuse",
                );
             } catch (error) {
@@ -10612,7 +10565,7 @@ export class Environment {
                _package,
                body.manifestLocation as string,
                "always",
-               this.prereadOf(body.manifestLocation, options.manifestPreread),
+               undefined,
                "serve-live",
             ),
          );
@@ -10637,8 +10590,6 @@ export class Environment {
             }
             throw error;
          });
-         // After the clear, which a failure leaves bound to what was kept.
-         this.lastBoundManifests.delete(versionKey(packageName, ""));
          if (!recompiled) await _package.relintReports();
       } else {
          // The surface may have changed with no file changing.
@@ -11398,7 +11349,6 @@ export class Environment {
                   // Not loaded, and no versions: its rows go under the lock too,
                   // so a first versioned publish cannot land between.
                   await options.removeRecords?.();
-                  this.lastBoundManifests.delete(versionKey(packageName, ""));
                   if (retiredPath) this.removeRetiredInBackground(retiredPath);
                }
                return;
@@ -11437,7 +11387,6 @@ export class Environment {
             // Its rows, still under the lock: a first versioned publish that
             // waited for it must find the package gone, rows and all.
             await options.removeRecords?.();
-            this.lastBoundManifests.delete(versionKey(packageName, ""));
 
             if (retiredPath) this.removeRetiredInBackground(retiredPath);
          }),

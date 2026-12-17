@@ -11,9 +11,7 @@ import {
    type AzureBlobServiceFactory,
    defaultAzureBlobService,
    isAzureBlobURL,
-   isAzureIdentityURL,
 } from "../azure_blob";
-import { readPackageManifest } from "../package_manifest";
 import { AzureBlobPackageSource } from "./azure_source";
 import { guardedFetch, type HttpsFetch } from "./https_fetch";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
@@ -187,37 +185,6 @@ export class PackageSources {
       }
 
       return undefined;
-   }
-
-   /**
-    * Refuse a package tree fetched from a remote location whose publisher.json
-    * names an https `manifestLocation`: a package with no versions binds that
-    * field at every load, so package content could aim the server at an
-    * internal host. Only a request to this server names an https manifest.
-    * A local directory is the operator's own and is not checked, and a
-    * published version or a reload is not either: neither binds the field.
-    */
-   async assertNamesNoHttpsManifest(treeRoot: string): Promise<void> {
-      let read;
-      try {
-         // The one reader of publisher.json: confined to the tree, so a link to a device or a FIFO is never opened.
-         read = await readPackageManifest(treeRoot);
-      } catch {
-         // No readable publisher.json: the load reports that.
-         return;
-      }
-      if (!("manifest" in read)) return;
-      const manifestLocation = read.manifest.manifestLocation;
-      // The guarded-https forms only: an Azure blob URL is read as the server's own identity, as a gs:// one is.
-      if (
-         typeof manifestLocation === "string" &&
-         /^\s*https:/i.test(manifestLocation) &&
-         !isAzureIdentityURL(manifestLocation.trim())
-      ) {
-         throw new BadRequestError(
-            "Refusing this package: its publisher.json names an https manifestLocation. Only a request to this server names one (the manifestLocation of a publish or a PATCH).",
-         );
-      }
    }
 
    /**

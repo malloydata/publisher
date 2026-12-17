@@ -49,6 +49,9 @@ let repoFiles: Record<string, string> = {};
 let clones = 0;
 
 const fakeSimpleGit = (() => ({
+   env() {
+      return this;
+   },
    clone: (
       _repoUrl: string,
       dir: string,

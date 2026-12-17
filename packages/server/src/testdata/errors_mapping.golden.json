@@ -2709,40 +2709,6 @@
       ]
     }
   },
-  "PackageReloadUnavailableError": {
-    "class": "PackageReloadUnavailableError",
-    "http": {
-      "status": 424,
-      "json": {
-        "code": 424,
-        "message": "publish it again",
-        "reason": "PACKAGE_RELOAD_UNAVAILABLE"
-      },
-      "logged": false,
-      "logs": []
-    },
-    "mcp": {
-      "message": "publish it again",
-      "suggestions": [
-        "This is not transient: a package installed from a signed link cannot be fetched again. Publish it again with a fresh link."
-      ],
-      "reason": "PACKAGE_RELOAD_UNAVAILABLE",
-      "logs": []
-    },
-    "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: publish it again",
-      "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
-      ],
-      "logs": [
-        [
-          "error",
-          "[MCP Server Error] Error accessing package/model for query"
-        ]
-      ]
-    }
-  },
   "PackageManifestError": {
     "class": "PackageManifestError",
     "http": {
