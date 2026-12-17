@@ -186,7 +186,7 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       package_node.ts compose them.
 //   R19 (SD-R17) in service/**, only service/locks/** imports a mutex
 //       (the `async-mutex` package). A rule with `bare: true` also judges a
-//       package specifier, by its name.
+//       package specifier, by its package's name (a subpath included).
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -599,8 +599,13 @@ const importDirectionRule = {
       const check = (node, specifier, typeOnly, names) => {
          if (typeof specifier !== "string") return;
          const bare = !specifier.startsWith(".");
+         // A package specifier is judged by its package's name, so a subpath
+         // (`async-mutex/lib/Mutex`) is the package (`async-mutex`).
          const target = bare
             ? specifier
+                 .split("/")
+                 .slice(0, specifier.startsWith("@") ? 2 : 1)
+                 .join("/")
             : path.posix
                  .normalize(
                     path.posix.join(path.posix.dirname(from), specifier),

@@ -729,6 +729,18 @@ describe("import-direction rule: fixtures", () => {
             ),
          ),
       ).toEqual(["R19"]);
+      // A subpath is its package.
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import { Mutex } from "async-mutex/lib/Mutex";`,
+            ),
+         ),
+      ).toEqual(["R19"]);
+      expect(
+         lint("service/x.ts", `import { Mutex } from "async-mutex/lib/Mutex";`),
+      ).toEqual([expect.stringContaining("(service/x.ts -> async-mutex)")]);
       expect(
          lint("service/locks/lock.ts", `import { Mutex } from "async-mutex";`),
       ).toEqual([]);
