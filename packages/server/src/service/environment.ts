@@ -956,6 +956,8 @@ export class Environment {
       string,
       { destination: string; schemas: Set<string> }
    >();
+   /** Admin schema drops this replica has finished: a landing that began before one keeps no receipt, since its create may have found the schema the drop was removing. */
+   private dropsForgotten = 0;
    /** A schema may exist that a connection attached before it cannot read: set when a landing may have made one, cleared by the reopen that follows. */
    private reopenPending = false;
    /**
@@ -1391,6 +1393,7 @@ export class Environment {
          },
       );
       if (landing.length === 0) return;
+      const dropsBefore = this.dropsForgotten;
       // Outside the lock: attaching a destination and running DDL is network I/O.
       const made =
          fresh.length > 0
@@ -1399,7 +1402,7 @@ export class Environment {
                  path: this.environmentPath,
               })
             : [];
-      this.recordLanded(made);
+      if (this.dropsForgotten === dropsBefore) this.recordLanded(made);
       // A pair whose create failed is left out of `made`, and is tried again by the next push.
       const incomplete = made.length < fresh.length;
       // A failed create may have made schemas before it failed, which the retry then finds present.
@@ -1465,6 +1468,7 @@ export class Environment {
 
    /** Forgets a landed schema of the catalog `lake` names: an admin drop finished, so one that was landed while it ran may now be gone, and the next landing must create it. */
    public forgetLanded(lake: ApiConnection, schema: string): void {
+      this.dropsForgotten++;
       const dropped = schema.toLowerCase();
       for (const { destination, schemas } of landingSchemas(
          this.apiConnections,

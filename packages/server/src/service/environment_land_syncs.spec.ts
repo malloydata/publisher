@@ -294,6 +294,30 @@ describe("Environment.landSyncs", () => {
       }
    });
 
+   it("keeps no receipt for a landing whose create ran while an admin drop was in flight and finished before it returned", async () => {
+      const gate = Promise.withResolvers<string[]>();
+      const issued = Promise.withResolvers<void>();
+      const create = spyOn(storageAdmin, "createStorageSchemas")
+         .mockImplementationOnce(() => {
+            issued.resolve();
+            return gate.promise;
+         })
+         .mockResolvedValue(["shop"]);
+      try {
+         const landing = env.landSyncs(["shop"]);
+         await issued.promise;
+         // The drop finishes after the create was issued and tells the environment to forget the schema.
+         env.forgetLanded(env.listApiConnections()[0], "shop");
+         // The create found the schema present (the drop was uncommitted), so it made nothing.
+         gate.resolve([]);
+         await landing;
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
    it("lands a schema again once its connection stops listing it and lists it again", async () => {
       const create = spyOn(
          storageAdmin,

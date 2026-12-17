@@ -77,7 +77,15 @@ export function createDuckDBRepository(
       deleteEnvironment: (id, within) =>
          writing(() => environments.deleteEnvironmentCascade(id, within)),
       applyEnvironmentChange: (environmentId, change) =>
-         writing(() => applyEnvironmentChange(db, environmentId, change)),
+         writing(
+            () => applyEnvironmentChange(db, environmentId, change),
+            // Syncs hold no run history; only a change carrying more drops it.
+            change.description === undefined &&
+               change.connections === undefined &&
+               change.storageDestinations === undefined
+               ? () => undefined
+               : undefined,
+         ),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
 
