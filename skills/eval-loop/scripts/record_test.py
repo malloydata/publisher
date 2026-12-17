@@ -1729,6 +1729,31 @@ class ModelChangeTest(ModelRepoBase):
         self.assertNotIn("put_back_pending", self.state()["candidates"]["1"])
         self.assertIsNone(self.state().get("step"))
 
+    def test_a_serve_that_wrote_the_files_and_was_not_taken_up_leaves_no_side_said_served(self):
+        """R served a change's base, then tried to serve its edit: the files were written, and the server was
+        not seen to take them up, so the serve failed. R still held the base as the side served, so R end
+        took the edit as put back already: it wrote nothing, said the model before the edit was served, and
+        left the edit in the files. A failed serve now leaves no side said served."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, env_file=None)
+        st = record.State.load(self.out)
+        c = st.cands()["1"]
+        record.record_tree(a, st, c)   # the edit, as R measure served it
+        self.assertTrue(record.serve_model(a, st, c, "baseline"))
+        self.assertEqual(model.read_text(), before)
+        with mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the load "
+                                                                    "it had before"):
+            self.assertFalse(record.serve_model(a, st, c, "candidate"))
+        self.assertEqual(model.read_text(), "source: s is t\n", "the files were written before the check failed")
+        self.assertEqual(self.state()["candidates"]["1"]["serving"], "unknown")
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        self.assertEqual(model.read_text(), before, "R end puts the edit back")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+
     def test_files_changed_after_the_edit_was_measured_are_left_when_the_run_ends(self):
         """R served the edit it recorded, and somebody changed the model's files after that. The run ends
         with the change still open. R put "its edit" back because it had last served it, and wrote the

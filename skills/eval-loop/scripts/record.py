@@ -4224,7 +4224,7 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
     # left as it is.
     # A put-back that failed is tried again whatever the files hold: R may have written them and the server
     # not taken them up.
-    served = c.get("serving") == "candidate" or c.get("put_back_pending") or bool(
+    served = c.get("serving") in ("candidate", "unknown") or c.get("put_back_pending") or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
         return
@@ -11605,7 +11605,17 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         c["serving"] = "baseline"
         st.save()
         print(f"# serving the base of {c['id']}: the edits kept at search, up to {under}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
     return ok
+
+
+def serving_unknown(st: State, c: dict) -> None:
+    """A serve of candidate c failed. Its files may be written already and the server not seen to take
+    them up, so neither side is said served (`unknown`): the next serve of either side is made, and R end
+    puts the edit back rather than take it as back already."""
+    c["serving"] = "unknown"
+    st.save()
 
 
 def serve_before(a, st: State, c: dict) -> bool:
@@ -11977,6 +11987,8 @@ def serve_model(a, st: State, c: dict, side: str) -> bool:
         c["serving"] = side
         st.save()
         print(f"# serving {'the candidate' if side == 'candidate' else 'its base'} of {c['id']}", file=sys.stderr)
+    else:
+        serving_unknown(st, c)
     return ok
 
 
