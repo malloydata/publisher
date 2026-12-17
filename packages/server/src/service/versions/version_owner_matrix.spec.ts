@@ -214,6 +214,8 @@ describe("the owner matrix", () => {
             manifestLocation: null,
          });
          await server!.settle();
+         // The injected failure ran: without it the row write would succeed.
+         expect(markSpy).toHaveBeenCalled();
       } finally {
          markSpy.mockRestore();
       }

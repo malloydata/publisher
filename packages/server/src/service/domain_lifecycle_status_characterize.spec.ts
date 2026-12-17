@@ -74,15 +74,20 @@ function normalize(value: unknown, root: string): unknown {
       return out;
    }
    if (typeof value === "string") {
-      return value
-         .split(root)
-         .join("<root>")
-         .replace(
-            /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
-            "<uuid>",
-         )
-         .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>")
-         .replace(/\d+(\.\d+)?\s?(ms|s)\b/g, "<duration>");
+      return (
+         value
+            .split(root)
+            .join("<root>")
+            // A path under the root keeps the OS's separators (a bound
+            // manifest's location on Windows): pin it with "/" on every OS.
+            .replace(/<root>[^\s"]*/g, (p) => p.replaceAll("\\", "/"))
+            .replace(
+               /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+               "<uuid>",
+            )
+            .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>")
+            .replace(/\d+(\.\d+)?\s?(ms|s)\b/g, "<duration>")
+      );
    }
    return value;
 }
