@@ -63,6 +63,7 @@ source: answer_check is measurement extend {
 
 #(doc) Each change's newest outcome: its newest event, and that event's reason code. A change kept at search may be dropped at its answer check; when both are stored in the same second, the drop came after the keep. An `open` stored in the same second as another event came before it: a change is opened first.
 source: candidate_last_event is candidate_event -> {
+  where: event != 'serve_owed' and event != 'owed_served'
   group_by: candidate_id, `at`, event, reason, drop_first is pick 1 when event = 'dropped' else 0,
     after_open is pick 0 when event = 'open' else 1
   calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc, drop_first desc, after_open desc }

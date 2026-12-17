@@ -1841,6 +1841,37 @@ class ModelChangeTest(ModelRepoBase):
         self.assertNotIn("serve_owed", self.state())
         self.assertEqual(len(self.state()["candidates"]), 2)
 
+    def test_a_resume_from_rows_owes_what_the_state_owed(self):
+        """A decision could not serve the model the run goes on from, and the run was resumed from its rows,
+        with no state.json. The debt lived only in the state, so the resume dropped it and the next candidate
+        opened on whatever the files held. It is now stored as rows, and a resume owes it again."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        failing = mock.patch.object(record, "reload_target", lambda *_: "the watching server still serves the "
+                                                                         "load it had before")
+        self.R("measure"), self.R("measure"), self.R("check")
+        st = record.State.load(self.out)
+        st.cands()["1"]["served_by_r"] = True  # R served its edit, so R serves the model after it
+        st.save()
+        with failing:
+            self.R("decide")
+        owed = self.state()["serve_owed"]
+        (row,) = [e for e in self.rows("opt_candidate_event__") if e["event"] == "serve_owed"]
+        self.assertEqual((row["candidate_id"], row["tree"]), (owed["id"], owed["files"]))
+        self.resume()
+        self.assertEqual(self.state()["serve_owed"], {"id": owed["id"], "when": "resume", "files": owed["files"]})
+        with failing:
+            msg = self.refused("candidate", "--targets", "q2", "--title", "u")
+        self.assertIn("was decided is not served (the line above says why)", msg)
+        self.assertEqual(len(self.state()["candidates"]), 1)
+        # Served: the debt is paid in the rows too, so a resume after it owes nothing.
+        self.assertEqual(self.R("candidate", "--targets", "q2", "--title", "u")[0], 0)
+        self.assertNotIn("serve_owed", self.state())
+        self.assertTrue([e for e in self.rows("opt_candidate_event__") if e["event"] == "owed_served"])
+        self.resume()
+        self.assertNotIn("serve_owed", self.state())
+
     def test_a_model_a_decision_owes_is_served_before_the_run_ends(self):
         """A decision could not serve the model the run goes on from, and the next step was R end, not another
         measurement. R end ended the run with the model owed never served: the files or the server could still

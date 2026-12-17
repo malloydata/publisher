@@ -267,8 +267,13 @@ OUTCOMES = decide_rules.OUTCOMES
 RELEASE_EVENTS = ("pr_opened", "merged", "published")
 KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
 EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+# Not steps of a candidate's life: R decided it and could not serve the model the run goes on from
+# (serve_owed, with the tree the files held then), and later served it (owed_served). A resume reads them
+# back, so it owes what the state owed (resume_owed_serve). No status or timeline reads them.
+SERVE_EVENTS = ("serve_owed", "owed_served")
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
-              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
+              "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro",
+              "serve_owed": "ow", "owed_served": "os"}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
@@ -782,11 +787,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V)]),
     "candidate_event": (("candidate_id", "event"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
+        ("at", "timestamp", V), ("event", "varchar", (*EVENTS, *SERVE_EVENTS)),
+        ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
         # An outcome's reason code (decide_rules.REASONS); on `reopened`, why.
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
-        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
+        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, "")),
+        # On serve_owed: the git tree the model's files held when the serve failed.
+        ("tree", "varchar", V)]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS) and reason (decide_rules.REASONS: the
     # first rule that failed, or `more_runs` when it asks for a rerun round),
@@ -3862,6 +3870,7 @@ def resume(a) -> int:
         # The next candidate is built on the newest kept edit, whichever check kept it (cmd_decide,
         # measure_search): R serves that one as its base.
         st["base_candidate"] = kept_quality(st)[-1][1]["id"]
+    resume_owed_serve(st, events)
     if not wfrow.get("signoff_by"):
         # Every workflow row written since these were stored says who signs off: this one is older.
         print(f"# the record of workflow run {wf} was written before a run's budget, its spend outside the run "
@@ -3881,6 +3890,29 @@ def resume(a) -> int:
     audit_at_begin(a, st)
     issue_mark(st)
     return 0
+
+
+def resume_owed_serve(st: State, events: dict[str, dict[str, dict]]) -> None:
+    """On resume: the model a decision owed and R had not served yet (owe_serve), from the candidate's
+    serve_owed and owed_served rows, so served_guards and R end serve it, or refuse, as they would have.
+    The files it left are written over by nothing new. The server's content hashes are not stored, so
+    the first serve of it asks the server to read the files (unconfirmed_write) rather than take files
+    that match as served."""
+    owed = []
+    for cid, ev in events.items():
+        o, done = ev.get("serve_owed"), ev.get("owed_served")
+        at = parse_at((o or {}).get("at"))
+        # A serve paid in the same second as the debt came after it: R serves only after it decides.
+        if o and at and not (done and (parse_at(done.get("at")) or at) >= at):
+            owed.append((at, cid, o))
+    if not owed:
+        return
+    at, cid, o = max(owed, key=lambda x: x[0])
+    st["serve_owed"] = {"id": cid, "when": "resume", **({"files": o["tree"]} if o.get("tree") else {})}
+    if o.get("tree"):
+        st["unconfirmed_write"] = {"tree": o["tree"]}
+    print(f"# {cid}: the model the run goes on from after it was decided was not served when the record was "
+          f"written: R serves it before the next measurement, or refuses", file=sys.stderr)
 
 
 def undecided_confirm(decisions: list[dict], ids: list[str], since) -> dict | None:
@@ -4872,6 +4904,7 @@ def owe_serve(a, st: State, c: dict, when: str) -> None:
         files = None
     st["serve_owed"] = {"id": c["id"], "when": when, **({"files": files} if files else {})}
     st.save()
+    event(a, st, c["id"], "serve_owed", tree=files or None)
     print(f"# {c['id']}: the model the run goes on from could not be served; R measures nothing until it is "
           f"(R serves it again before the next measurement)", file=sys.stderr)
 
@@ -4887,6 +4920,7 @@ def serve_owed_again(a, st: State, then: str = "") -> None:
     if c is None:
         st.pop("serve_owed")
         st.save()
+        event(a, st, owed["id"], "owed_served")
         return
     # The model's files are written only over what the decision left: the files as they were then, a model
     # this run recorded, or the tree R was writing when it stopped. Anything else is an edit made since (the next candidate's), which
@@ -4909,6 +4943,7 @@ def serve_owed_again(a, st: State, then: str = "") -> None:
                       f"model server), then {then or 'measure'} again: R serves it first")
     st.pop("serve_owed")
     st.save()
+    event(a, st, c["id"], "owed_served")
 
 
 def serve_kept_again(a, st: State, then: str = "") -> None:
@@ -11192,7 +11227,8 @@ def rejected_edits(a) -> list[dict]:
     # A candidate is dropped when its latest event says so (a reopened one is open again).
     last: dict[str, str] = {}
     for e in sorted(stored_rows(a, "candidate_event"), key=lambda e: str(e.get("at") or "")):
-        last[e.get("candidate_id")] = e.get("event")
+        if e.get("event") not in SERVE_EVENTS:
+            last[e.get("candidate_id")] = e.get("event")
     rejected = {c for c, ev in last.items() if ev == "dropped"}
     # "dropped": attempts.same_edit's word for an edit not kept.
     rows = [{"at": r.get("at"), "what": r.get("candidate_id"), "outcome": "dropped",

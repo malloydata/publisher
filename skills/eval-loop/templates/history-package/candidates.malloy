@@ -12,7 +12,9 @@ source: candidate_reopened is candidate_event -> {
 #(doc) Each candidate's events that still stand: every event since its last reopening, and its `open`.
 source: candidate_standing_event is candidate_event extend {
   join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
-  where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
+  // serve_owed and owed_served say whether R served the model after a decision (record.py SERVE_EVENTS),
+  // not where the candidate got to.
+  where: event != 'reopened' and event != 'serve_owed' and event != 'owed_served' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
 #(doc) Each candidate's newest outcome (kept, dropped or undecided) since its last reopening, and its reason code.
@@ -72,6 +74,7 @@ source: first_change is candidate_named -> {
 #(doc) Each event of a candidate's life (record.py EVENTS): its outcome's reason code (rules.json reasons has its words), a prediction's numbers, its pull request and version.
 source: candidate_events is candidate_event extend {
   primary_key: `key`
+  where: event != 'serve_owed' and event != 'owed_served'
   #(doc) One candidate's life, oldest first, filtered by candidate_id.
   view: life is {
     select: event, `at`, reason, metric, `before`, `after`, basis, pr_number, pr_url, version
