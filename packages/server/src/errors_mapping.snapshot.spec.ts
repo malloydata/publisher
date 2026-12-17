@@ -110,6 +110,7 @@ import {
    UnconfiguredConnectionError,
    UnparseableTextError,
    UnsupportedCatalogFormatError,
+   ArchiveTooLargeError,
    PackageReloadUnavailableError,
    VersionFilesMissingError,
    WriteConflictError,
@@ -487,6 +488,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionFilesMissingError",
       () => new VersionFilesMissingError("version files are missing"),
+   ],
+   [
+      "ArchiveTooLargeError",
+      () => new ArchiveTooLargeError("past a fixed limit"),
    ],
    [
       "PackageReloadUnavailableError",

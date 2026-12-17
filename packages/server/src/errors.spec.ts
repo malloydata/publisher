@@ -34,6 +34,7 @@ import {
    NotQueryableError,
    PackageVersionError,
    ManifestBindFailedError,
+   ArchiveTooLargeError,
    PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
@@ -436,7 +437,7 @@ describe("internalErrorToHttpError", () => {
       expect(refused.headers?.["Retry-After"]).toBeUndefined();
    });
 
-   it("advises raising a cap only for a 413 that names a configured one, never a fixed limit", () => {
+   it("advises raising a cap for a result cap, never for an archive's fixed limit", () => {
       const advice = (error: PayloadTooLargeError) =>
          JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions);
       expect(advice(new PayloadTooLargeError("rows", "rows"))).toContain(
@@ -444,7 +445,7 @@ describe("internalErrorToHttpError", () => {
       );
       expect(
          advice(
-            new PayloadTooLargeError(
+            new ArchiveTooLargeError(
                "it expands past 8 bytes (a fixed limit).",
             ),
          ),

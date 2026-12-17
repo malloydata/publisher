@@ -2677,6 +2677,38 @@
       ]
     }
   },
+  "ArchiveTooLargeError": {
+    "class": "ArchiveTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "past a fixed limit"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "past a fixed limit",
+      "suggestions": [
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: past a fixed limit",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "PackageReloadUnavailableError": {
     "class": "PackageReloadUnavailableError",
     "http": {
@@ -6079,7 +6111,8 @@
     "mcp": {
       "message": "`files` holds 501 files",
       "suggestions": [
-        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
+        "If it is already minimal, raise the configured cap named in the message."
       ],
       "logs": []
     },
@@ -6148,7 +6181,8 @@
     "mcp": {
       "message": "query timed out",
       "suggestions": [
-        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
+        "If it is already minimal, raise the configured cap named in the message."
       ],
       "logs": []
     },

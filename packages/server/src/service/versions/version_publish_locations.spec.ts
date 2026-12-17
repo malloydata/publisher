@@ -8,7 +8,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Readable } from "stream";
-import { PackageFetchFailedError, PackageVersionError } from "../../errors";
+import {
+   BadRequestError,
+   PackageFetchFailedError,
+   PackageVersionError,
+} from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
@@ -577,15 +581,13 @@ describe("what a publish fetches, by location kind", () => {
       );
    }
 
-   it("a relative path: nothing, as before versions (only a configured package resolves one)", async () => {
+   it("a relative path: refused with a 400 (only a configured package resolves one), where it once fetched nothing", async () => {
       sourceFolder("relative", FIRST);
       const target = path.join(root, "staged");
-      await downloads.downloadPackageInto(
-         ENV_NAME,
-         PKG,
-         "./sources/relative",
-         target,
-      );
+      const error = await downloads
+         .downloadPackageInto(ENV_NAME, PKG, "./sources/relative", target)
+         .catch((e: unknown) => e as Error);
+      expect(error).toBeInstanceOf(BadRequestError);
       expect(filesUnder(target)).toEqual([]);
    });
 });

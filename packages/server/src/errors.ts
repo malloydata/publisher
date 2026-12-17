@@ -3747,6 +3747,16 @@ export class PayloadTooLargeError extends Error {
 }
 
 /**
+ * A package archive past a limit no setting changes (2 GiB to download, 8 GiB
+ * or 100,000 entries to extract): still 413, but it is not told to raise a cap.
+ */
+export class ArchiveTooLargeError extends PayloadTooLargeError {
+   override get kind(): "archive_too_large" {
+      return "archive_too_large";
+   }
+}
+
+/**
  * A response that could not be serialized at all. Still 413, but distinct so
  * callers are not told to raise a cap: no cap makes it serialize.
  */
@@ -3906,7 +3916,10 @@ type ServiceUnavailableKind =
    | "extract_catalog_unreadable"
    | "extract_declarations_unreadable"
    | PackageAdmissionKind;
-type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
+type PayloadTooLargeKind =
+   | "payload_too_large"
+   | "response_unserializable"
+   | "archive_too_large";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
@@ -4014,6 +4027,7 @@ interface ErrorByKind {
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
+   archive_too_large: ArchiveTooLargeError;
    query_timeout: QueryTimeoutError;
    query_cancelled: QueryCancelledError;
    package_load_timeout: PackageLoadTimeoutError;
@@ -4153,6 +4167,7 @@ const ERROR_CLASSES: {
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
+   archive_too_large: ArchiveTooLargeError,
    query_timeout: QueryTimeoutError,
    query_cancelled: QueryCancelledError,
    package_load_timeout: PackageLoadTimeoutError,
@@ -4332,26 +4347,17 @@ const BACK_PRESSURE = {
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
 
-/** What a limit that a setting can raise is told: change the request, or raise the cap. */
-const RAISABLE_CAP_SUGGESTIONS = [
-   NOT_TRANSIENT_CHANGE_QUERY,
-   "If it is already minimal, raise the configured cap named in the message.",
-] as const;
-
 const TOO_LARGE = {
    status: 413,
    capType: (error: PayloadTooLargeError) => error.capType,
    mcp: {
       advice: "fixed",
       // The message already says to refine the query; this adds that it is
-      // not transient, which is why it is a 413 and not the retryable 503. Only
-      // a result cap (it names a `capType`) is a setting; the rest are fixed.
-      suggestions: (error) =>
-         error.capType
-            ? RAISABLE_CAP_SUGGESTIONS
-            : [
-                 "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
-              ],
+      // not transient, which is why it is a 413 and not the retryable 503.
+      suggestions: [
+         NOT_TRANSIENT_CHANGE_QUERY,
+         "If it is already minimal, raise the configured cap named in the message.",
+      ],
    },
 } as const satisfies ErrorMapping<PayloadTooLargeError>;
 
@@ -5272,9 +5278,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   archive_too_large: {
+      ...TOO_LARGE,
+      mcp: {
+         // Not TOO_LARGE's "raise the cap": an archive's limits are fixed.
+         advice: "fixed",
+         suggestions: [
+            "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
+         ],
+      },
+   },
    query_timeout: {
       status: 504,
-      mcp: { advice: "fixed", suggestions: RAISABLE_CAP_SUGGESTIONS },
+      mcp: TOO_LARGE.mcp,
    },
    // Client Closed Request: the caller left, so nobody reads this answer.
    query_cancelled: {

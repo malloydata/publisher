@@ -27,6 +27,7 @@ import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
+import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
 import {
@@ -531,10 +532,10 @@ export async function fetchManifestEntries(
    try {
       parsed = JSON.parse(raw);
    } catch (err) {
-      // The parser's text quotes the body, which can be an internal host's: it goes to the log, never the answer.
+      // The parser's text quotes the body, which can be an internal host's: never the answer, and the log carries its code (the cause keeps the text).
       logger.warn("A build manifest did not parse", {
          manifestLocation: uri,
-         error: err instanceof Error ? err.message : String(err),
+         code: errorCodeOf(err),
       });
       throw new ManifestUnusableError(
          "invalid",

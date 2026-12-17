@@ -3,7 +3,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { PackageArchiveInvalidError, PayloadTooLargeError } from "../../errors";
+import { ArchiveTooLargeError, PackageArchiveInvalidError } from "../../errors";
 import { logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import { redactLocation } from "../../redaction";
@@ -93,7 +93,7 @@ function capped(
             total += chunk.byteLength;
             if (total > maxBytes) {
                controller.error(
-                  new PayloadTooLargeError(
+                  new ArchiveTooLargeError(
                      `The package archive at ${named} is over the ${maxBytes}-byte limit (a fixed limit).`,
                   ),
                );

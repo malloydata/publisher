@@ -10,6 +10,7 @@ import yauzl from "yauzl";
 import {
    BadRequestError,
    PackageArchiveInvalidError,
+   ArchiveTooLargeError,
    PayloadTooLargeError,
 } from "../../errors";
 import { errorCodeOf } from "../../error_code";
@@ -232,12 +233,12 @@ function archiveFailure(
 }
 
 const tooManyEntries = (label: string, limits: ExtractLimits) =>
-   new PayloadTooLargeError(
+   new ArchiveTooLargeError(
       `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries (a fixed limit).`,
    );
 
 const expandsTooFar = (label: string, limits: ExtractLimits) =>
-   new PayloadTooLargeError(
+   new ArchiveTooLargeError(
       `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
    );
 
