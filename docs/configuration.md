@@ -106,7 +106,8 @@ connection reference (BigQuery, Snowflake, Postgres, DuckDB, and more), see
 ## Environment variables & CLI flags
 
 Every setting below is one entry in the settings registry (`packages/server/src/settings/registry`),
-and this table is generated from it. Each setting's variable, flag and file key are derived from its
+and this table is generated from it. Each dot in a key is one level of nesting in the file, as in
+`{"admin": {"allowedHosts": …}}`. Each setting's variable, flag and file key are derived from its
 key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
 a name that shipped before that is listed under "Deprecated names", still read, with a startup
 warning.
