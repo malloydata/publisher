@@ -745,6 +745,77 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.calls.map((c) => c.opts.versionId)).toEqual(["2.0.0"]);
    });
 
+   it("fires nothing for a version latest moved away from after the sweep read latest, though its fresh arming is due at once", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("2.0.0", scheduled("package")),
+         ],
+         latest,
+      );
+      // Its last scheduled fire is long past: a fresh arming catches up at
+      // once.
+      const service = fakeService({ lastFireAt: new Date(t0 - 600_000) });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = async (...args) => {
+         // `PUT …/latest` lands while 1.0.0 is armed, after the sweep read
+         // `latest`: the arming is stored after the move dropped the old.
+         latest.v = "2.0.0";
+         sched.latestMoved("env1", "v");
+         return anchor(...args);
+      };
+      await sched.tick(t0);
+      expect(service.calls).toEqual([]);
+   });
+
+   it("compares a move against every sweep running, however they overlap", async () => {
+      const latest: Record<string, string> = { v: "1.0.0" };
+      const env = fakeEnv(
+         "env1",
+         [],
+         [fakeVersion("1.0.0", scheduled("package"))],
+         latest,
+      );
+      const service = fakeService({ lastFireAt: new Date(t0 - 600_000) });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = async (...args) => {
+         entered();
+         await gate;
+         return anchor(...args);
+      };
+      // The first sweep read `latest` and waits while arming 1.0.0.
+      const first = sched.tick(t0);
+      await blocked;
+      sched.latestMoved("env1", "v");
+      // A second sweep, beside it, finishes first: the first's comparison
+      // still sees the move.
+      service.getLatestScheduledFireAt = anchor;
+      await sched.tick(t0 + 1);
+      const fired = service.calls.length;
+      release();
+      await first;
+      expect(service.calls.length).toBe(fired);
+   });
+
    it("fires no older scope-package version when the newest is the host's: the host builds the shared tables", async () => {
       for (const host of [
          { hostOwned: true },

@@ -105,11 +105,17 @@ export class MaterializationScheduler {
       { startedAtMs: number; skipped: number }
    >();
    /**
-    * Per package (`${environmentName}::${packageName}`), how many times its
-    * `latest` has moved, as {@link latestMoved} heard: a sweep that read
-    * `latest` before a move fires none of its package-scoped schedules.
+    * Per package (`${environmentName}::${packageName}`), the number of the
+    * last move of its `latest` {@link latestMoved} heard, from
+    * {@link movesHeard}: a sweep that read `latest` before a move (it holds
+    * a lower number) fires none of its package-scoped schedules. Cleared
+    * once no sweep is running, since only a running sweep compares.
     */
    private readonly latestMoves = new Map<string, number>();
+   /** Every move of `latest` heard, numbered from 1. */
+   private movesHeard = 0;
+   /** Sweeps running now: they can overlap (see {@link tick}). */
+   private sweepsRunning = 0;
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -148,7 +154,7 @@ export class MaterializationScheduler {
     */
    public latestMoved(environmentName: string, packageName: string): void {
       const pkgKey = `${environmentName}::${packageName}`;
-      this.latestMoves.set(pkgKey, (this.latestMoves.get(pkgKey) ?? 0) + 1);
+      this.latestMoves.set(pkgKey, ++this.movesHeard);
       for (const [key, armed] of this.state) {
          if (armed.followsLatest && armed.packageKey === pkgKey) {
             this.state.delete(key);
@@ -178,9 +184,18 @@ export class MaterializationScheduler {
     * stalls only its own schedule.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
+      this.sweepsRunning++;
+      try {
+         await this.sweepAll(nowMs);
+      } finally {
+         // No sweep holds a read of `latest` to compare a move against.
+         if (--this.sweepsRunning === 0) this.latestMoves.clear();
+      }
+   }
+
+   /** {@link tick}'s sweep. */
+   private async sweepAll(nowMs: number): Promise<void> {
       const seen = new Set<string>();
-      /** Packages with versions this sweep read, by `${env}::${package}`. */
-      const sweptPackages = new Set<string>();
       const sweep = { fired: 0 };
 
       // Each step checks `stopped`: once a shutdown begins, the sweep reads
@@ -219,8 +234,7 @@ export class MaterializationScheduler {
          const latest = new Map<string, string | null | undefined>();
          for (const packageName of new Set(active.map((v) => v.packageName))) {
             const pkgKey = `${environmentName}::${packageName}`;
-            moves.set(pkgKey, this.latestMoves.get(pkgKey) ?? 0);
-            sweptPackages.add(pkgKey);
+            moves.set(pkgKey, this.movesHeard);
             latest.set(
                packageName,
                await versions.latestOf(packageName).catch((err: unknown) => {
@@ -260,7 +274,8 @@ export class MaterializationScheduler {
                {
                   followsLatest: () => choice.followsLatest,
                   stillChosen: () =>
-                     (this.latestMoves.get(pkgKey) ?? 0) === moves.get(pkgKey),
+                     (this.latestMoves.get(pkgKey) ?? 0) <=
+                     (moves.get(pkgKey) ?? 0),
                },
             );
          }
@@ -268,9 +283,6 @@ export class MaterializationScheduler {
 
       for (const key of [...this.state.keys()]) {
          if (!seen.has(key)) this.state.delete(key);
-      }
-      for (const pkgKey of [...this.latestMoves.keys()]) {
-         if (!sweptPackages.has(pkgKey)) this.latestMoves.delete(pkgKey);
       }
    }
 
