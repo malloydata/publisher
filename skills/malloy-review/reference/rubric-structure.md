@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Rubric: Structure
 
 **Dimension:** `structure`
-**Rules:** 5
+**Rules:** 6
 
 Applies to the organization of `.malloy` files within a package. Skip a file for structural review if it's a report (a `.malloy` file anywhere in the package whose model-level notes carry an `## artifact` tag, of either layout, `layout="grid"` or `layout="linear"` or the deprecated `kind=`, written as `tiles=[…]`; or a legacy query-level `# artifact` on a `query:`), which has its own conventions (the `malloy-reports` skill), or a one-off sandbox script. Do not flag a report for where it sits: no directory is required for one, and the package root is the default.
 
@@ -67,6 +67,14 @@ For every rule, the linked instruction-skill section is the canonical source for
 - **See:** `skill:malloy-model` § Base Source Templates (file convention is implicit; weak counterpart)
 
 ---
+
+## S-06: A query stage that only adds columns
+
+- **Severity:** major (non-blocking) · **Category:** structure · machine-checkable
+- **Why:** a source built this way drops the measures, joins and views of the source it reads, and its compiled form carries a whole copy of that source. `extend` adds the same columns and keeps the rest.
+- **Detection:** `source: x is y -> { select: * } extend { ... }`, or a stage with no `group_by:`, `aggregate:`, `where:` or `calculate:` that lists the columns of the source it reads.
+- **Fix:** `source: x is y extend { ... }`.
+- **See:** `skill:malloy-model` § Key Rules · `malloy-model/reference/query-sources.md` § Key Rules
 
 ## Cross-cutting note
 
