@@ -497,10 +497,14 @@ export function formatReadinessLine(counts: {
 }): string {
    const host = displayHost(settings.get("host"));
    const port = settings.get("port");
-   const mcpPort = settings.get("mcp.port");
+   // A build process binds no MCP server, so it names none.
+   const mcp =
+      settings.get("role") === "build"
+         ? ""
+         : `mcp=http://${host}:${settings.get("mcp.port")} `;
    return (
       `PUBLISHER_READY url=http://${host}:${port} ` +
-      `mcp=http://${host}:${mcpPort} ` +
+      mcp +
       `environments=${counts.environments} packages=${counts.packages} ` +
       `load_errors=${counts.loadErrors}`
    );
@@ -1282,6 +1286,59 @@ export class EnvironmentStore
    }
 
    /**
+    * The row with the path this server root holds it at. A row stores the
+    * absolute path its environment was created at, so after the whole server
+    * root moves (a volume reattached at another mount point) that path is
+    * gone while `<root>/publisher_data/<name>` holds the environment (#2222).
+    * Then the derived path is served and written back to the row, as a
+    * configured environment's is; a write that fails is logged and the
+    * derived path still served. A row whose stored path exists, or whose
+    * derived one does not, is returned as it is.
+    */
+   private async environmentRowAtThisRoot(
+      dbEnvironment: DbEnvironment,
+      repository: ResourceRepository,
+   ): Promise<DbEnvironment> {
+      const exists = (p: string) =>
+         fs.promises
+            .access(p)
+            .then(() => true)
+            .catch(() => false);
+      if (await exists(dbEnvironment.path)) return dbEnvironment;
+      let derived: string;
+      try {
+         derived = safeJoinUnderRoot(
+            this.serverRootPath,
+            PUBLISHER_DATA_DIR,
+            dbEnvironment.name,
+         );
+      } catch {
+         return dbEnvironment;
+      }
+      if (
+         path.resolve(derived) === path.resolve(dbEnvironment.path) ||
+         !(await exists(derived))
+      ) {
+         return dbEnvironment;
+      }
+      logger.info(
+         `Environment "${dbEnvironment.name}" is not at its stored path; serving it from this server root`,
+         { storedPath: dbEnvironment.path, path: derived },
+      );
+      try {
+         await repository.updateEnvironment(dbEnvironment.id, {
+            path: derived,
+         });
+      } catch (error) {
+         logger.warn(
+            `Could not record environment "${dbEnvironment.name}"'s path at this server root`,
+            { code: errorCodeOf(error) },
+         );
+      }
+      return { ...dbEnvironment, path: derived };
+   }
+
+   /**
     * Rebuild one environment the database holds: its connections,
     * destinations and seeded package statuses, or, when its directory has
     * gone, re-add it from the config. A failure is recorded and the
@@ -1570,7 +1627,13 @@ export class EnvironmentStore
 
          let existingEnvironments: DbEnvironment[] = [];
          if (!reInit) {
-            existingEnvironments = await repository.listEnvironments();
+            // Each at the path this server root holds it at, before anything
+            // reads the path (the built-in check below included).
+            existingEnvironments = await Promise.all(
+               (await repository.listEnvironments()).map((row) =>
+                  this.environmentRowAtThisRoot(row, repository),
+               ),
+            );
          }
          // The rows the built-in logs environment wrote are the server's,
          // not the operator's: a database holding only those is empty, so

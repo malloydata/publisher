@@ -234,6 +234,42 @@ class Referee(unittest.TestCase):
         _, said = box("redo", "--scorecard", bases[0], "--tally", "first")
         self.assertEqual([x.split()[0] for x in said.splitlines()], ["scored"] * 10 + ["compared"] + ["decided"] * 4)
 
+    def test_two_sides_scored_with_another_tally_or_veto_are_never_compared(self):
+        """The Scorer's `tally` and `veto` only re-read the saved judge replies, so one side can be scored
+        with another reading than its pair. That pair is two ways of scoring, not a change to the model:
+        Compare refuses it, whichever side differs, and says how to score both alike."""
+        w, k = pin.workload(self.set), score_answer.goldens(self.set, pin.workload(self.set).id)
+
+        def scored(run, model, **how):
+            m = measure_answer.measure_run(run, w.items, F.subject(model), w.id, self.set)
+            return score_answer.score(m, k, w, score_answer.scorer(m, **how))
+        base = scored(self.runs["b"][0], "m-base")
+        self.assertEqual((base.totals["settings"]["tally"], base.totals["settings"]["veto"]), ("majority", True))
+        for how, said in (({"tally": "first"}, "tally (base 'majority', candidate 'first'"),
+                          ({"veto": False}, "veto (base True, candidate False")):
+            other = scored(self.runs["kept"][0], "m-cand", **how)
+            with self.assertRaises(compare.CompareRefused) as e:
+                compare.pool([base], [other])
+            self.assertIn(said, str(e.exception))
+            self.assertIn("Fix: score both sides the same way (box.py redo", str(e.exception))
+            # Within one side too: the second base Scorecard is refused against the first. The candidate is
+            # scored as the first base is, so only the check within the side can refuse this pool.
+            alike = scored(self.runs["kept"][0], "m-cand")
+            compare.pool([base, scored(self.runs["b"][1], "m-base")], [alike])
+            with self.assertRaises(compare.CompareRefused) as e:
+                compare.pool([base, scored(self.runs["b"][1], "m-base", **how)], [alike])
+            self.assertIn(said, str(e.exception))
+        # Scored alike, with either reading, the pair compares, and the keep rule sees no setting moved.
+        first = compare.pool([scored(self.runs["b"][0], "m-base", tally="first")],
+                             [scored(self.runs["kept"][0], "m-cand", tally="first")])
+        self.assertEqual(keep_answer.settings_moved(first), [])
+        # A Scorecard stored before the reading was kept says neither: the pair is not refused for it, and
+        # the keep rule does not count it as a setting that moved.
+        import dataclasses
+        old = dataclasses.replace(base, totals={**base.totals, "settings": {
+            x: v for x, v in base.totals["settings"].items() if x not in ("tally", "veto")}})
+        self.assertEqual(keep_answer.settings_moved(compare.pool([old], [scored(self.runs["kept"][0], "m-cand")])), [])
+
     def test_a_redo_reads_the_judges_replies_and_cost_from_the_stored_verdicts(self):
         rec, run = self.root / "record-replies", self.root / "replies-run"
         shutil.copytree(self.runs["doubt"][0], run)

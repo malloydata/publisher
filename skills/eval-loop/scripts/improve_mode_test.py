@@ -316,6 +316,22 @@ class Mode(unittest.TestCase):
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "run", "run", "accept", "stop"])
 
+    def test_an_edit_cut_short_stops_the_experiment_it_started(self):
+        # Left open by the second review: an error or an interrupt between `experiment start` and
+        # `experiment stop` left the edit served beside the main package.
+        for exc in (RuntimeError("the run crashed"), KeyboardInterrupt()):
+            with self.subTest(exc=type(exc).__name__):
+                self.tearDown(), self.setUp()
+
+                def run(*args, exc=exc):
+                    raise exc
+                R = FakeRoutine(self.cfg, "night", {**self.steps(accepted=True), "run": run})
+                with self.assertRaises(type(exc)):
+                    im.improve_quality(R)
+                steps = [(n.split()[0], a[:3]) for n, a in R.ran]
+                self.assertEqual([n for n, _ in steps], ["improve", "experiment", "run", "stop"])
+                self.assertEqual(steps[-1][1], ("experiment", "stop", "night-c1"))
+
     def real_accept(self, judge_fails=None, cost=None, fails=(), answer=None, doubted=()):
         """Steps whose runs are written to disk and whose acceptance check is
         accept.py itself. The edit fixes `fix` every time it is asked.
@@ -767,6 +783,31 @@ class Speed(Base):
                 self.assertEqual((got["branch"], got["head"], got["dirty"]), (got["start"], got["was"], ""), got)
                 self.assertNotIn("#(materialize)", got["model"])
                 self.assertEqual(got["branches"], "", "an undecided candidate was left on the branch to merge")
+
+    def test_an_edit_cut_short_stops_the_experiment_it_started(self):
+        # Left open by the second review: an error or an interrupt between `experiment start` and
+        # `experiment stop` left the edit served beside the main package, with its tables built.
+        for exc in (RuntimeError("boom"), KeyboardInterrupt()):
+            with self.subTest(exc=type(exc).__name__):
+                self.tearDown(), self.setUp()
+                self.write_replay("night", self.replay_rows())
+
+                def improve(*args):
+                    d = self.run / "artifacts" / "clusters" / "perf-hot-orders"
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "result.json").write_text(json.dumps({"edit": "materialize orders"}))
+                    (d / "edit.patch").write_text("+#(materialize)\n")
+                    (self.repo / "pkg" / "m.malloy").write_text("#(materialize)\nsource: orders is t\n")
+                    return 0
+
+                def replay(*args, exc=exc):
+                    raise exc
+                R = FakeRoutine(self.cfg, "night", {"improve": improve, "query-replay": replay})
+                with self.assertRaises(type(exc)):
+                    im.improve_speed(R)
+                steps = [(n.split()[0], a[:3]) for n, a in R.ran]
+                self.assertEqual([n for n, _ in steps], ["improve", "experiment", "query-replay", "stop"])
+                self.assertEqual(steps[-1][1], ("experiment", "stop", "night-c1"))
 
     def test_a_simulated_materialization_is_never_kept_by_the_scheduled_routine(self):
         # The reviewer's case (P1-3). The rows are the base's, the aimed query is routed to a rollup that

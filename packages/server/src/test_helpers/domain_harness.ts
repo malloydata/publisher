@@ -42,7 +42,7 @@ export interface DomainServer {
    source(name: string, version?: string, model?: string): string;
    environment(name: string): Promise<Environment>;
    versionService(name: string): Promise<VersionService<Package>>;
-   /** Wait out loads, background work and DuckDB releases. */
+   /** Wait out loads, and the background work and DuckDB releases begun since boot. */
    settle(): Promise<void>;
    restart(): Promise<void>;
    close(): Promise<void>;
@@ -57,6 +57,12 @@ export async function bootDomainServer(
    environments: Array<{ name: string; packages: string[] }>,
    env: Record<string, string> = {},
 ): Promise<DomainServer> {
+   // Both counters are process-wide, and a spec that ran earlier in the same
+   // bun process can leave work it never settles (a fake read held open for
+   // a deadline test). Settling waits for this server's work, so it waits
+   // for the counts to come back to where they stood before the boot.
+   const backgroundBefore = backgroundWorkInFlight();
+   const releasesBefore = pendingDuckDBReleases();
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "domain-char-")),
    );
@@ -125,7 +131,10 @@ export async function bootDomainServer(
                   ),
                );
             }
-            if (backgroundWorkInFlight() === 0 && pendingDuckDBReleases() === 0)
+            if (
+               backgroundWorkInFlight() <= backgroundBefore &&
+               pendingDuckDBReleases() <= releasesBefore
+            )
                return;
             if (Date.now() > deadline) {
                throw new Error("background work still under way after 30 s");
