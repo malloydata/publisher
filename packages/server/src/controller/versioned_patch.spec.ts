@@ -161,6 +161,25 @@ describe("changedFields", () => {
       ).toEqual(["location"]);
    });
 
+   it("reads an exact echo of a location that holds a literal `?` as the same, where only an https query is refused", () => {
+      const echo = (location: string, publishedFrom: string) =>
+         changedFields({ location }, current, "sales", publishedFrom);
+      for (const location of [
+         "gs://b/dir?x/p.zip",
+         "s3://b/dir?x/p.zip",
+         "/srv/pkgs/what?/p.zip",
+      ]) {
+         expect(echo(location, location), location).toEqual([]);
+      }
+      // Not the recorded one, whatever it holds: still a change.
+      expect(echo("gs://b/dir?x/q.zip", "gs://b/dir?x/p.zip")).toEqual([
+         "location",
+      ]);
+      expect(echo("gs://b/dir?x/p.zip", "gs://b/dir/p.zip")).toEqual([
+         "location",
+      ]);
+   });
+
    it("tells two local paths that hold `://` apart, since redaction leaves a path as written", () => {
       expect(
          changedFields(

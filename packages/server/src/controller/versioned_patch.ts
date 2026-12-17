@@ -85,17 +85,21 @@ export function echoes(sent: unknown, current: unknown): boolean {
 /**
  * Whether a PATCH's `location` names `recorded`, the location stored without its
  * userinfo, query and fragment. Compared redacted, so the echo of an answer is
- * the same; but a location that carries a query is never the same
+ * the same; but an https location that carries a query is never the same
  * one: its signature cannot be told from a meaningful parameter (`?versionId=2`),
- * so a PATCH naming it is a different location, not a no-op.
+ * so a PATCH naming it is a different location, not a no-op. A `gs://`, `s3://`
+ * or local location is recorded as written, a `?` in it included, so its exact
+ * echo is the same.
  */
 export function sameLocation(
    sent: string,
    recorded: string | null | undefined,
 ): boolean {
+   if (sent === recorded) return true;
    const scope = { keepGitHubRef: true };
    // The parser drops tabs and newlines, so a `?` hidden by one is still a query.
-   if (sent.replace(/[\t\n\r]/g, "").includes("?")) return false;
+   const parsed = sent.replace(/[\t\n\r]/g, "");
+   if (/^https:/i.test(parsed) && parsed.includes("?")) return false;
    return redactLocation(sent, scope) === redactLocation(recorded ?? "", scope);
 }
 
