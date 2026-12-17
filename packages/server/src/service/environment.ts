@@ -8290,7 +8290,13 @@ export class Environment {
             refreshSchemas: true,
             ...(options.inputs ? { inputs: options.inputs } : {}),
          },
-      );
+      ).catch((error: unknown) => {
+         // The location served a tree with no publisher.json: its fault (400), not a server copy gone (404, which a router places again).
+         if (error instanceof PackageNotFoundError) {
+            throw new BadRequestError(error.message, { cause: error });
+         }
+         throw error;
+      });
       this.attachDeploymentFacts(pkg);
       // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.

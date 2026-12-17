@@ -178,7 +178,6 @@ import {
    ModelRefusedError,
    VersionLoadRefusedError,
    PackageManifestError,
-   PackageArchiveInvalidError,
    PackageNotFoundError,
    ServiceUnavailableError,
    ConnectionSetupCrashedError,
@@ -7098,8 +7097,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // file. So the manifest cannot tell what lies outside the package.
       const notThere = () => {
          logger.error(`Can't find ${packageConfigPath}`);
-         // The tree is no package this server loads: a location that served files with no manifest.
-         return new PackageArchiveInvalidError(
+         return new PackageNotFoundError(
             callerVisibleText(
                `Package manifest for ${packagePath} does not exist.`,
                packagePath,
