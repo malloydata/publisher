@@ -28,6 +28,12 @@ import { pathToFileURL } from "node:url";
  * quotes and the backslashes before them escaped as the C runtime reads them
  * back. Any other argument, the generator's `--additional-properties=…`
  * included, is passed byte for byte.
+ *
+ * This keeps boundaries; it does not make an argument safe from cmd. Inside
+ * the quotes cmd still expands `%VAR%`, and an argument holding both a quote
+ * and a metacharacter (`a"&b`) can still be split, since cmd's own quoting
+ * flips at the escaped quote. The arguments the package scripts pass hold
+ * neither, and none comes from outside the repository.
  */
 export function windowsCommandLine(command, args) {
   return [command, ...args].map(quoteForCmd).join(" ");
