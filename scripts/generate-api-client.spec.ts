@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,6 +76,25 @@ describe("generate-api-client.mjs", () => {
 
   it("passes on the generator's own failing exit code", () => {
     expect(run("process.exit(3)").status).toBe(3);
+  });
+
+  it("runs, not exits 0 silently, when started through a symlink", () => {
+    // A linked checkout or a bin shim puts argv's path on the link and the
+    // module's URL on the target; the script must still see itself as run.
+    const dir = mkdtempSync(path.join(tmpdir(), "gen-api-client-link-"));
+    dirs.push(dir);
+    const link = path.join(dir, "linked.mjs");
+    symlinkSync(SCRIPT, link);
+    const runtimes = [process.execPath];
+    const node = Bun.which("node");
+    if (node) runtimes.push(node);
+    for (const runtime of runtimes) {
+      const result = Bun.spawnSync([runtime, link, "--expect", "x"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect({ runtime, code: result.exitCode }).toEqual({ runtime, code: 2 });
+    }
   });
 
   it("refuses a call with no command", () => {

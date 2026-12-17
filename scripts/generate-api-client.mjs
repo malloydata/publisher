@@ -15,9 +15,9 @@
 // passed on when it fails.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 /**
  * The command line cmd.exe runs for `command` and `args` on Windows, where the
@@ -45,7 +45,27 @@ function quoteForCmd(arg) {
   return `"${escaped}"`;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();
+if (isEntryPoint()) main();
+
+/**
+ * Whether this file is the script being run, not a module a test imported.
+ * `import.meta.main` where the runtime has it (Bun, newer Node); otherwise
+ * both paths are compared after resolving symlinks, since a script run
+ * through a link (a linked checkout, a bin shim) has its argv path on the
+ * link and its module URL on the target.
+ */
+function isEntryPoint() {
+  if (typeof import.meta.main === "boolean") return import.meta.main;
+  const script = process.argv[1];
+  if (!script) return false;
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) === realpathSync(script)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function main() {
   const args = process.argv.slice(2);
