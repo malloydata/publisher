@@ -874,6 +874,30 @@ About ten, each marked `x-audience: host` in `api-doc.v1.yaml` (proposed 2026-12
 
 A runner in `role: build` uses a subset: `/status`, the environment push, the publish, the serving `PUT`, and run create, read and cancel.
 
+##### What the slice must also give a home before v0's host surfaces go
+
+(proposed 2026-12-17; pending maintainer approval) Credible's survey of what its control plane and router call today (its host-operations list, input 1 to the audience marks) names 17 uses the ten operations above do not cover. Each needs a v1 home, and an audience mark where a host uses it, before v0 goes at 1.0.0. Most already have a v1 route; the slice marks them rather than adding them.
+
+| # | What Credible uses today (v0) | v1 home |
+|---|---|---|
+| 1 | The build-plan read (`GET …/build-plan`), at publish, before each build, at finalize and for the build graph | `get-build-plan` (`GET …/versions/{versionId}/build-plan`), host-marked for serving workers. A runner does not need it (R3), and decision 11 removes the finalize read |
+| 2 | A dry-run publish (`POST …/packages?dryRun=true`) | `publish-version` with `?dryRun=true` (decision A6) |
+| 3 | A lenient placement (`strict=false`; a publish is strict) | needs a v1 route (proposed: a host-marked `?strict=false` on `publish-version`, the placement's load reporting what strict would have refused as `warnings`, never failing it) |
+| 4 | A version deleted from a worker (unload, files removed, its own tables dropped) | `delete-version` (`DELETE …/versions/{versionId}`), host-marked; `:unload` keeps the files, so a host deletes to reclaim a worker's disk |
+| 5 | An environment deleted from a worker | `delete-environment` (`DELETE …/environments/{environmentName}?force=true`), host-marked |
+| 6 | A package's warnings between binds (`GET` package) | `get-version-status` (`GET …/versions/{versionId}/status`), whose `warnings` carry them |
+| 7 | Serve verdicts per materialized source | `get-version-status`, `serveVerdicts`, and the answers of `:load` and `:reload` |
+| 8 | A forced load (`GET` package with `reload=true`) | `load-version` (`:load`) for a version not resident, `reload-version` (`:reload`) to recompile one that is; both answer the `VersionStatus` |
+| 9 | The connection test (`POST /connections/test`) | `create-connection` or `update-connection` with `?dryRun=true`, in the environment the host is about to push (decision A6); there is no environment-free test |
+| 10 | A table drop by SQL (`run-sql` with `DROP TABLE IF EXISTS`) | `drop-table` (`DELETE …/packages/{packageName}/tables/{tableId}`, decision A55), host-marked; `run-sql` stays public and is not a drop path |
+| 11 | The connection type read, for the drop's identifier quoting | none needed: `drop-table` quotes for the host. `get-connection` stays public until then |
+| 12 | The orphan sweep's listings (`list-schemas`, `list-tables` on a connection) | `list-schemas` and `list-tables`, public operations also marked for the host's generated client |
+| 13 | Cancel with the pre-0.23.0 `stop` fallback | `update-run` (`PATCH …/runs/{runId}` with `status: cancelled`); the fallback goes |
+| 14 | The admin listener's 14 operations (catalogs, schemas, tables, table loads and drops, compactions, snapshot expiry) | admin API (`/admin/v1`, decision A21): a separate spec, host-only by construction, not given audience marks |
+| 15 | The publish answer's `inputs[].findings`, `secureGivens`, `materializationSummary` and `serveVerdicts` | needs v1 fields (proposed: the publish's and the dry run's answers carry them as fields of the answer, not of `Version`'s record, and a placement's host reads `get-version-status` for the rest, as it reads the contract) |
+| 16 | The privileged query (`x-publisher-bypass-authorize` on the data-management query) | `query-model` (`:query`) with the same header; it needs an audience mark at the parameter level, so the router strips it from customer requests by construction |
+| 17 | Static files and `/sdk/publisher.js` | outside every spec: data-app pages at their versioned path outside the API (decision A49) and the Console's files; no audience mark applies, and the router keeps its own rule for them |
+
 ##### Schedule by release
 
 (proposed 2026-12-17; pending maintainer approval) Every protocol item P1 to P10 of Credible's decisions has one release. A Credible change that uses an item waits until that release is on every cell with no rollback past it (Credible's decision 1).
@@ -943,6 +967,7 @@ The slice gets a minor of its own, the first minor after 0.28.0 that carries not
 | Where a runner's "new data arrived" signal goes once the host deletes the runner | the slice's runner path; 0.28.0 too if hosted ingest (#2687) runs on runners then |
 | The descriptor's format rule (refuse a newer `formatVersion` outright) | the slice: the serving `PUT` |
 | Whether runners are built before or after the slice (R4) | 0.28.0's plan for #2641's signed manifest links; the slice's runner path |
+| `BUILD_ROUTES` refuses `GET` package, which Credible's planner calls first before a build. Either the planner plans from the build-plan read, or `BUILD_ROUTES` admits `GET` package. Recommended, for Kyle's decision: the planner plans from the build-plan read, which keeps R3's "the runner needs no build-plan route" true for the runner, since the planning read happens on a serving worker or before the runner exists | the runner path |
 
 #### Requested by materialization v2: the path report and the agent tools' routes
 
@@ -2217,7 +2242,7 @@ Every claim about today's storage, with the file and lines it rests on, under `p
 - [x] Step 3 opens with `storage/records/`, the migration runner and migrations 0001–0019 before any record moves, so every later PR is a migration: the runner and 0001–0019 in #2216 (2026-12-03), then #2514, #2525, #2544 and #2545 (2026-12-15 to 2026-12-16). What remains of step 3 is listed under [step 3](#step-3-the-catalog-becomes-the-system-of-record).
 - [ ] Step 4 opens with #1563 merged (done, 2026-11-21) and the admin sibling spec (still to do); the route-parity test holds both specs from the first v1 route.
 - [ ] The host slice of step 4 (proposed 2026-12-17, R1–R4; pending maintainer approval) opens once #2697, #2698 and #2702/#2703 have merged, with SD-H3's declared owner and SD-HO-K10's persisted serving generation in it; decisions A6, A11, A28, A32, A53 and A62, B1's promote and step 5's restart are amended as proposed, and `docs/inputs.md`, `docs/build-runner.md` and `docs/design/server-domain.md` follow.
-- [ ] The host slice's schedule (proposed 2026-12-17; pending maintainer approval): `bootId` and the audience marks in 0.27.0, `retry`/`scope` in a 0.27.x patch, K-E with "rebuild every generation" in 0.28.0, the slice in the first minor after 0.28.0 that carries nothing else (0.30.0 if DuckDB 2.0.1 and SD-D3 hold 0.29.0) (proposed), v0's host surfaces gone at 1.0.0 ([the host slice](#the-host-slice-of-apiv1)); Credible's inputs arrive by the milestones listed there, and the six open items are decided before the release each blocks.
+- [ ] The host slice's schedule (proposed 2026-12-17; pending maintainer approval): `bootId` and the audience marks in 0.27.0, `retry`/`scope` in a 0.27.x patch, K-E with "rebuild every generation" in 0.28.0, the slice in the first minor after 0.28.0 that carries nothing else (0.30.0 if DuckDB 2.0.1 and SD-D3 hold 0.29.0) (proposed), v0's host surfaces gone at 1.0.0 ([the host slice](#the-host-slice-of-apiv1)); Credible's inputs arrive by the milestones listed there, the 17 v0 uses outside the ten operations each have a v1 home, and the seven open items are decided before the release each blocks.
 - [ ] Step 5 opens with the config split (`malloy-pub apply`, `--apply`, the deprecated `environments` block).
 - [ ] Step 6's first PR gives every row of [section 5](#5-what-10-removes) that has no coded warning and label one, so the counters run before release R.
 - [ ] Each step's hammer scenarios are written before its code, from its acceptance list.
