@@ -1981,3 +1981,38 @@ describe("a declared connection's sizes", () => {
       await declared.close();
    });
 });
+
+describe("the session gauges", () => {
+   it("sums two environments' connections of one name into one series, as their labels carry no environment", () => {
+      const reading = (inUse: number): metrics.DatabaseGaugeReading => ({
+         connection: "pg",
+         catalog: false,
+         open: inUse,
+         pools: [
+            {
+               class: "query",
+               lane: "query",
+               inUse,
+               waiting: 1,
+               capEffective: 4,
+            },
+         ],
+      });
+      expect(metrics.mergedGaugeReadings([reading(1), reading(2)])).toEqual([
+         {
+            connection: "pg",
+            catalog: false,
+            open: 3,
+            pools: [
+               {
+                  class: "query",
+                  lane: "query",
+                  inUse: 3,
+                  waiting: 2,
+                  capEffective: 8,
+               },
+            ],
+         },
+      ]);
+   });
+});

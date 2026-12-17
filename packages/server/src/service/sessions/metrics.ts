@@ -133,6 +133,39 @@ export interface DatabaseGaugeReading {
    pools: PoolGaugeReading[];
 }
 
+/**
+ * Readings merged by their labels, which carry no environment: two
+ * environments' connections of one name are summed into one series, not
+ * observed twice under the same labels.
+ */
+export function mergedGaugeReadings(
+   readings: readonly DatabaseGaugeReading[],
+): DatabaseGaugeReading[] {
+   const out = new Map<string, DatabaseGaugeReading>();
+   for (const r of readings) {
+      const key = `${r.connection}\u0000${r.catalog}`;
+      const merged = out.get(key);
+      if (!merged) {
+         out.set(key, { ...r, pools: r.pools.map((p) => ({ ...p })) });
+         continue;
+      }
+      merged.open += r.open;
+      for (const pool of r.pools) {
+         const same = merged.pools.find(
+            (p) => p.class === pool.class && p.lane === pool.lane,
+         );
+         if (!same) {
+            merged.pools.push({ ...pool });
+            continue;
+         }
+         same.inUse += pool.inUse;
+         same.waiting += pool.waiting;
+         same.capEffective += pool.capEffective;
+      }
+   }
+   return [...out.values()];
+}
+
 let observed: (() => DatabaseGaugeReading[]) | null = null;
 let lastGaugeFailureLog = 0;
 
@@ -164,7 +197,7 @@ const gauges = lazyInstrument(() => {
       (result) => {
          let readings: DatabaseGaugeReading[];
          try {
-            readings = observed?.() ?? [];
+            readings = mergedGaugeReadings(observed?.() ?? []);
          } catch (error) {
             // Logged at most once a minute: the export interval would repeat it.
             const now = Date.now();
