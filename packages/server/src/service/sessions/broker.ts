@@ -1450,8 +1450,10 @@ export class SessionBroker {
       }
       // Room for a login: a generation's statement sessions stay within its
       // pools, closing one of its idle sessions first when they would not.
+      // A catalog connection opens no build sessions (as in capacity()).
       const capacity = gen.pooled
-         ? this.sizeOf(gen, "query") + this.sizeOf(gen, "build")
+         ? this.sizeOf(gen, "query") +
+           (conn.role === "catalog" ? 0 : this.sizeOf(gen, "build"))
          : Number.POSITIVE_INFINITY;
       const overBy = gen.open - gen.reserved + gen.opening + 1 - capacity;
       if (overBy > 0 && gen.idle.length < overBy) return "cap";
