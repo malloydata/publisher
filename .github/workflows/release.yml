@@ -658,6 +658,17 @@ jobs:
       - name: Install dependencies
         run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
 
+      # The deprecation expiry gate at the version being released, before
+      # anything is tagged or published: an entry of the register at or past
+      # its removeIn stops the release. The fix is the removal, or a dated
+      # slip in packages/server/src/deprecations/registry.ts.
+      - name: Deprecation expiry gate
+        if: needs.plan.outputs.publisher_version != ''
+        working-directory: packages/server
+        env:
+          PUBLISHER_RELEASE_VERSION: ${{ needs.plan.outputs.publisher_version }}
+        run: bun test src/deprecations/expiry.spec.ts
+
       - uses: actions/download-artifact@v4
         with:
           name: release-plan

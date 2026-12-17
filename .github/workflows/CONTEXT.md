@@ -391,8 +391,11 @@ was staged).
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
   fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
-- **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
-  builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
+- **`stage-npm`** checks out the planned commit, runs the deprecation expiry gate at the Publisher
+  version being released (`PUBLISHER_RELEASE_VERSION=<version> bun test
+  src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past its `removeIn`;
+  the fix is the removal or a dated slip, see `docs/deprecations.md`), writes every package's version
+  and the notes, builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
   tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
