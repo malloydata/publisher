@@ -93,9 +93,15 @@ class Measurements(unittest.TestCase):
         self.assertEqual(measure_rules.made_by("q-1a", "ms-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00+00:00"),
                          "run")
         self.assertIsNone(loop_rules.run_ended_at([]))
-        self.assertEqual(loop_rules.run_ended_at([{"seq": 1, "event": "started", "at": "1"},
-                                                  {"seq": 1, "event": "ended", "at": "3"},
-                                                  {"seq": 2, "event": "started", "at": "2"}]), "3")
+        self.assertEqual(loop_rules.run_ended_at([{"seq": 1, "event": "started", "at": "1", "command": False},
+                                                  {"seq": 1, "event": "ended", "at": "3", "command": False},
+                                                  {"seq": 2, "event": "started", "at": "2", "command": True}]), "3")
+        # A run still going (its own task step has not ended) has no end, however many commands ended in it, so a
+        # check it makes next is its own, not one made after it.
+        going = [{"seq": 1, "event": "started", "at": "1", "command": False},
+                 {"seq": 2, "event": "started", "at": "2", "command": True}, {"seq": 2, "event": "ended", "at": "3", "command": True}]
+        self.assertIsNone(loop_rules.run_ended_at(going))
+        self.assertEqual(measure_rules.made_by("s-c1", "ms-2", "4", loop_rules.run_ended_at(going)), "run")
 
     def test_a_usable_replay(self):
         fx = record("latency-run-3")

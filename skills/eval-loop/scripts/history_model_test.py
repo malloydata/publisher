@@ -56,8 +56,9 @@ REPLAY_ROWS: dict[tuple, dict] = {}
 
 def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
     """Timings or calls, given in the columns the timing and timing_call
-    tables had, as each replay's Measurement (convert_record.replay_values,
-    the one map from that shape), with the run's measurement row naming it.
+    tables had, as each replay's Measurement and the Scorecard of its times
+    (convert_record.replay_values, the one map from that shape), with the
+    run's measurement row naming it.
     A replay's items are written again with every row given for it so far."""
     import convert_record
     for r in rows:
@@ -76,10 +77,11 @@ def write_timings(d: pathlib.Path, table: str, rows: list[dict]) -> None:
                   "kind": "latency"})
         made = convert_record.replay_values(run, got["timing"], got["timing_call"], m)
         ANSWER_RUNS[(d, run)] = {"measurement_id": made.pop("_measurement_id")[0]["id"], "instrument": "replay"}
-        for f in d.glob(f"{record.PREFIX}replay_call__{run}.csv"):
+        for f in [*d.glob(f"{record.PREFIX}replay_call__{run}.csv"), *d.glob(f"{record.PREFIX}scorecard__{run}.csv")]:
             f.unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "measurement_item", run, made["measurement_item"])
+            record.write(d, "scorecard", run, made["scorecard"])
             if made["replay_call"]:
                 record.write(d, "replay_call", run, made["replay_call"])
         for f in files:

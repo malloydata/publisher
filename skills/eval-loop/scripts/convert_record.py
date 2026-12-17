@@ -1360,10 +1360,14 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
 def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) -> dict[str, list[dict]]:
     """One replay's timing and timing_call rows as the Measurement that holds
     them now: each query's replay row as its item, its calls in order as the
-    row's call log. Read back (history_model's timing views), they give the
-    old rows' facts. What an old row never held stays out: the rows it
-    returned, the rest of the server's path report, and the base replay it
-    was compared with, so no Scorecard is made of it."""
+    row's call log, and the Scorecard of its times. Read back (history_model's
+    timing views), they give the old rows' facts. What an old row never held
+    stays out: the rows it returned, the rest of the server's path report, and
+    the base replay it was compared with. Its Scorecard holds the times alone
+    (measure_rules.replay_numbers over its items, every query with a time
+    counted as often as it runs) and no verdict: there was nothing to check
+    rows against. It is the shape a replay has now, so a reader reads a
+    replay's times from its Scorecard and nowhere else."""
     from boxes import values
     by_q: dict[str, list[dict]] = {}
     for c in sorted(calls, key=lambda c: int(c.get("seq") or 0)):
@@ -1401,7 +1405,7 @@ def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) 
     base = {"workflow_run_id": m.get("workflow_run_id") or first.get("workflow_run_id") or "",
             "target": m.get("target") or first.get("target") or ""}
     j = json.dumps
-    from boxes import measure_replay
+    from boxes import measure_replay, measure_rules
     return {
         "measurement_item": [{**base, "run_id": run_id, "qid": it["qid"], "seq": n, "latency_s": it["latency_s"],
                               "error": it["error"], "request_json": j(it["request"], sort_keys=True),
@@ -1410,6 +1414,12 @@ def replay_values(run_id: str, timings: list[dict], calls: list[dict], m: dict) 
                              for n, it in enumerate(items, 1)],
         "replay_call": [{**base, "run_id": run_id, "qid": it["qid"], **c}
                         for it in items for c in measure_replay.call_rows(it["event"])],
+        "scorecard": [{**base, "scorecard_id": f"sc-converted-{ms_.id}", "measurement_id": ms_.id,
+                       "instrument": "replay", "items": len(items), "undecided": 0, "scorer_id": "convert_record",
+                       "at": m.get("ended_at") or m.get("started_at") or "",
+                       "totals_json": j(measure_rules.replay_numbers(
+                           {"median_ms": it["event"]["median_ms"], "times_run": it["event"]["count"]} for it in items),
+                           sort_keys=True)}],
         "_measurement_id": [{"id": ms_.id}]}
 
 

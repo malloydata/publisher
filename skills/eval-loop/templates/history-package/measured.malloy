@@ -82,13 +82,13 @@ source: measurement_totals is measurement_as_stored extend {
     #(doc) A try measured in parts: its parts' questions added up.
     try_questions is pick ta.try_questions when parts > 1 and ta.answered_parts > 0 else null
     queries is t.queries
-    total_ms is sc.total_ms ?? t.total_ms
+    total_ms is sc.total_ms
     failed is t.failed
-    // A replay stored with no Scorecard (converted from the old timing rows) has its numbers from its items.
-    p50_ms is sc.p50_ms ?? t.p50_ms
-    p95_ms is sc.p95_ms ?? t.p95_ms
-    share_instant is pick sc.share_instant when sc.scorecard_id is not null else t.share_instant
-    share_slow is pick sc.share_slow when sc.scorecard_id is not null else t.share_slow
+    // A replay's times and shares as Score stored them on the Scorecard that counts for it.
+    p50_ms is sc.p50_ms
+    p95_ms is sc.p95_ms
+    share_instant is sc.share_instant
+    share_slow is sc.share_slow
     bytes_once is t.bytes_once
     bytes_weighted is t.bytes_weighted
     bytes_recorded is t.bytes_recorded

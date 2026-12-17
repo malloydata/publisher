@@ -123,7 +123,7 @@ class Convert(unittest.TestCase):
         tried = {d["verdict"]: (d["try_outcome"], d["wrong_tag"]) for d in details}
         self.assertEqual(tried, {"needs_human": (None, None), "no_match": ("wrong", "another_population"),
                                  "match": ("right", None)})
-        cards = rows(self.rows, "scorecard")  # one a run
+        cards = [c for c in rows(self.rows, "scorecard") if c["instrument"] != "replay"]  # one an answer run
         self.assertEqual({r["scorecard_id"] for r in rows(self.rows, "verdict")}, {c["scorecard_id"] for c in cards})
         self.assertEqual(len(cards), 2)
         self.assertEqual(len([i for i in rows(self.rows, "measurement_item") if "answer_text" in i["event_json"]]), 3)

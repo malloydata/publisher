@@ -248,7 +248,7 @@ ENTITY_NEEDS = """select n.target, n.qid, n.entity, coalesce(f.kind, n.kind) as 
 # (boxes/score_rules.SEARCH_FOUND). The share is over the items with one of the
 # four ranked search outcomes: one with no route, or not judged, is in neither number. Over
 # every item and over the working items, the ones not held out.
-SEARCH_SCORECARDS = """select s.*, s.first_search as found,
+SEARCH_SCORECARDS = """select s.* exclude (working_items, working_found), s.first_search as found,
       s.first_search * 1.0 / nullif(s.first_search + s.later_search + s.listing + s.never, 0) as found_share,
       w.working_items, w.working_found, w.working_found * 1.0 / nullif(w.working_items, 0) as working_found_share,
       b.content_hash

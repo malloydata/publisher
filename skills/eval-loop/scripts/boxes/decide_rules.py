@@ -913,6 +913,16 @@ def standing_after(standing: str, event: str) -> str:
     return standing
 
 
+NEWEST_EVENT_VERSION = 1
+
+
+def newest_event(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """A change's newest event, with its reason. A change kept at search may be dropped at its answer check;
+    when both are stored in the same second, the drop came after the keep. An `open` stored in the same second
+    as another event came before it: a change is opened first."""
+    return max(events, key=lambda e: (str(e.get("at") or ""), e["event"] == "dropped", e["event"] != "open"), default=None)
+
+
 def standing(events: Iterable[str]) -> str:
     """Where a change stands after its events, oldest first; `open` with none."""
     now = "open"
@@ -1157,3 +1167,78 @@ def defined_by(measurements: Iterable[dict[str, Any]], routes: Iterable[dict[str
         if q not in out or (at, cid) < out[q]:
             out[q] = (at, cid)
     return {q: cid for q, (_, cid) in sorted(out.items())}
+# ---- A change's tries side by side ----
+# What the Changes page shows of a change beside its effect: each try's answers right on the base and with it,
+# the questions right on every try of a side, and what an answer took in tokens. Stored on the candidate.
+SIDE_BY_SIDE_VERSION = 1
+SIDE_BY_SIDE = ("base_a", "base_b", "cand_a", "cand_b", "baseline_passed", "baseline_out_of", "candidate_passed",
+                "candidate_out_of", "confirm_passed", "confirm_out_of", "kept_confirms", "screened_on_focus",
+                "base_right_every", "base_right_some", "cand_right_every", "cand_right_some",
+                "baseline_tokens_per_answer", "candidate_tokens_per_answer")
+
+
+def question_reading(outcomes: Iterable[str | None]) -> str:
+    """One question over a side's tries: `none` when no try was decided (pass or fail), `every` when every try
+    with an outcome was right, `no_try` when none was, else `some`. An unsure try counts as a try that was not
+    right."""
+    got = [o for o in outcomes if o in ("pass", "fail", "unsure")]
+    right = sum(1 for o in got if o == "pass")
+    if not any(o in ("pass", "fail") for o in got):
+        return "none"
+    return "every" if right == len(got) else "no_try" if right == 0 else "some"
+
+
+def tries_side_by_side(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A change's tries side by side, from its runs (each: `role` baseline, candidate or confirm; `side`; `draft`;
+    `selection`; `answers` {qid: {"outcome": pass|fail|unsure|..., "tokens": int|None}}). Only its counted runs: not
+    voided, not a rerun of chosen questions. A try measured in parts is its parts added up. A change screened on
+    `focus` (its candidate runs answered its focus questions) has its baseline and candidate tries counted on those
+    questions alone, so both sides are the same questions. The confirm check of the kept edits (a draft confirm) is
+    a `kept_confirm`."""
+    runs = list(runs)
+    focus = {q for r in runs if r["role"] == "candidate" and r.get("selection") == "focus" for q in r["answers"]}
+    tries: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in runs:
+        role = "kept_confirm" if r["role"] == "confirm" and r.get("draft") else r["role"]
+        tries.setdefault((role, r.get("side") or "a"), []).append(r)
+
+    def counted(role: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+        on = [a for r in parts for q, a in r["answers"].items() if not (focus and role in ("baseline", "candidate")) or q in focus]
+        with_tokens = [a["tokens"] for a in on if a.get("tokens") is not None]
+        return {"passed": sum(1 for a in on if a["outcome"] == "pass") if on else None, "out_of": len(on) if on else None,
+                "tokens": sum(with_tokens), "token_answers": len(with_tokens)}
+    t = {k: counted(k[0], v) for k, v in tries.items()}
+
+    def pick(role: str, side: str) -> Any:
+        return (t.get((role, side)) or {}).get("passed")
+
+    def of(roles: tuple[str, ...], what: str, how: Any) -> Any:
+        got = [v[what] for (role, _), v in t.items() if role in roles and v[what] is not None]
+        return how(got) if got else None
+
+    def reading(role: str) -> dict[str, int] | None:
+        by_q: dict[str, list[str]] = {}
+        for r in tries.get((role, "a"), []) + tries.get((role, "b"), []) + [x for (ro, s), v in tries.items()
+                                                                              if ro == role and s not in ("a", "b") for x in v]:
+            for q, a in r["answers"].items():
+                if not focus or q in focus:
+                    by_q.setdefault(q, []).append(a["outcome"])
+        if not by_q:
+            return None
+        got = [question_reading(o) for o in by_q.values()]
+        return {"every": got.count("every"), "some": got.count("some")}
+    base, cand = reading("baseline"), reading("candidate")
+
+    def per_answer(role: str) -> float | None:
+        n = sum(v["token_answers"] for (ro, _), v in t.items() if ro == role)
+        return sum(v["tokens"] for (ro, _), v in t.items() if ro == role) / n if n else None
+    return {"base_a": pick("baseline", "a"), "base_b": pick("baseline", "b"), "cand_a": pick("candidate", "a"),
+            "cand_b": pick("candidate", "b"),
+            "baseline_passed": of(("baseline",), "passed", min), "baseline_out_of": of(("baseline",), "out_of", max),
+            "candidate_passed": of(("candidate",), "passed", min), "candidate_out_of": of(("candidate",), "out_of", max),
+            "confirm_passed": of(("confirm", "kept_confirm"), "passed", min),
+            "confirm_out_of": of(("confirm", "kept_confirm"), "out_of", max),
+            "kept_confirms": sum(1 for (role, _) in t if role == "kept_confirm"), "screened_on_focus": bool(focus),
+            "base_right_every": base and base["every"], "base_right_some": base and base["some"],
+            "cand_right_every": cand and cand["every"], "cand_right_some": cand and cand["some"],
+            "baseline_tokens_per_answer": per_answer("baseline"), "candidate_tokens_per_answer": per_answer("candidate")}

@@ -33,14 +33,21 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("in_use", "boolean", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("change_n", "integer", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("search_state", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
-        ("search_current", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION)],
+        ("search_current", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
+        ("search_comparison_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
+        ("search_decision_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
+        ("search_answer_checked", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
+        *[(f"search_{c}", "boolean", "search_loop.check_places", search_loop.CHECK_PLACE_VERSION)
+          for c in ("in_use", "replaced", "compared", "first_compared", "latest_compared", "newest_in_use")]],
     "scorecard": [
         *[(c, "integer", "score_rules.search_split", score_rules.SEARCH_SPLIT_VERSION)
           for c in ("passed", "scored", "unsure", *score_rules.SEARCH_SPLIT_GROUPS, "not_checkable", "not_scored",
                     "nothing_right", "nothing_wrong", "nothing_neither")],
         *[(c, "double", "score_replay.totals", 1) for c in ("p50_ms", "p95_ms", "total_ms")],
         ("share_instant", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION),
-        ("share_slow", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION)],
+        ("share_slow", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION),
+        ("working_items", "integer", "search_loop.working_found", search_loop.WORKING_FOUND_VERSION),
+        ("working_found", "integer", "search_loop.working_found", search_loop.WORKING_FOUND_VERSION)],
     "verdict": [
         ("outcome_now", "varchar", "score_rules.outcome_now", score_rules.OUTCOME_NOW_VERSION),
         ("overridden_by", "varchar", "score_rules.outcome_now", score_rules.OUTCOME_NOW_VERSION)],
@@ -54,6 +61,8 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
     "candidate": [
         ("status", "varchar", "decide_rules.standing", decide_rules.CANDIDATE_STANDING_VERSION),
         ("kept", "boolean", "decide_rules.standing", decide_rules.CANDIDATE_STANDING_VERSION),
+        ("last_event", "varchar", "decide_rules.newest_event", decide_rules.NEWEST_EVENT_VERSION),
+        ("last_reason", "varchar", "decide_rules.newest_event", decide_rules.NEWEST_EVENT_VERSION),
         ("tried_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
         ("kept_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
         ("change_n", "integer", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
@@ -62,6 +71,8 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("effect_before_of", "integer", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
         ("effect_after", "double", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
         ("effect_after_of", "integer", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        *[(c, "boolean" if c == "screened_on_focus" else "double" if c.endswith("_per_answer") else "integer",
+           "decide_rules.tries_side_by_side", decide_rules.SIDE_BY_SIDE_VERSION) for c in decide_rules.SIDE_BY_SIDE],
         ("confirm_run_id", "varchar", "decide_rules.latest_confirm", decide_rules.LATEST_CONFIRM_VERSION),
         ("baseline_run_id", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION),
         ("baseline_basis", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION)],
@@ -72,7 +83,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("shown", "boolean", "propose_rules.shown_simulation", propose_rules.OPTION_WRITER_VERSION)],
     "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION)],
     "workflow": [
-        ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.STEP_READING_VERSION),
+        ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.RUN_ENDED_VERSION),
         *[(c, "varchar" if c == "latency_run_id" else "double" if c.endswith("_ms") else "integer",
            "loop_rules.run_numbers", loop_rules.RUN_NUMBERS_VERSION)
           for c in ("quality_right_every", "quality_right_some", "quality_low", "quality_high", "quality_out_of",
@@ -82,8 +93,12 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
                     "steps_stopped", "steps_running", "workflows_done")]],
 }
 # One row a question of a check: a table of its own, every column a fact.
-CHECK_ITEM = ("check_item", ("workflow_run_id", "check_n", "qid"),
-              [("workflow_run_id", "varchar"), ("target", "varchar"), ("check_n", "integer"), ("qid", "varchar"),
+# Keyed on the check (`check_key`: "<workflow_run_id>|<check_n>") and the question. A full quality measurement
+# made outside any check is a check of its own, with one try: its `check_key` is its run's label (`run_id`),
+# and check_n is empty.
+CHECK_ITEM = ("check_item", ("check_key", "qid"),
+              [("check_key", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"), ("check_n", "integer"),
+               ("qid", "varchar"), ("run_id", "varchar"),
                ("split", "varchar"), ("tries", "integer"), ("right_tries", "integer"), ("reading", "varchar")])
 CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
 FACT_RULES = "fact_rules"
@@ -141,10 +156,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             r, m.get("measurement_id"), m.get("started_at"), ended.get(m.get("workflow_run_id") or ""))
         card = first_card.get(m.get("measurement_id") or "") if made[r] != "box" else None
         card_of[r] = card["scorecard_id"] if card else None
-        # A replay stored with no Scorecard (converted from the old timing rows) is read from its items.
-        if m.get("kind") == "latency" and card_of[r] not in totals and made[r] != "box" and items.get(r):
-            totals[f"items:{r}"] = measure_rules.replay_numbers(items[r])
-        p50 = (totals.get(card_of[r]) or totals.get(f"items:{r}") or {}).get("p50_ms")
+        p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r],
             usable=usable[r] if m.get("kind") == "latency" else None,
@@ -171,7 +183,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         put("scorecard", (card_of[r],), **{c: n[c] for c, _, rule, _ in COLUMNS["scorecard"] if rule.endswith("search_split")})
     replay = {}
     for r, m in by_run.items():
-        t = totals.get(card_of[r] or "") or totals.get(f"items:{r}")
+        t = totals.get(card_of[r] or "")
         if t is None or made[r] == "box":
             continue
         shares = measure_rules.replay_shares({"median_ms": num(i["median_ms"]), "count": num(i.get("times_run")) or 1}
@@ -196,7 +208,9 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         es = events.get(cid) or []
         k = kept.get(cid) or {}
         status = decide_rules.standing(e["event"] for e in es) if es else None
+        newest = decide_rules.newest_event(es)
         put("candidate", (cid,), status=status, kept=status in decide_rules.KEPT_STATES,
+            last_event=newest and newest["event"], last_reason=(newest and newest.get("reason")) or None,
             tried_at=str(es[0]["at"]) if es else None, kept_at=k.get("kept_at"), change_n=k.get("change_n"))
 
     # Whether each measurement measured the model people use (its role, and whether its change was kept): a
@@ -221,11 +235,17 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
 
     # Compare: each question across the tries of a check, and the check's counts.
     tries_of: dict[tuple[str, str], dict[str, list[str]]] = {}
+    alone: dict[tuple[str, str], str] = {}   # a check of one measurement made outside any check -> its run
     for r in own:
         m = by_run[r]
-        if m.get("kind") == "quality" and m.get("check_n") not in (None, "") and m.get("rerun") in (None, "") and r in answers:
+        if m.get("kind") != "quality" or m.get("rerun") not in (None, "") or r not in answers:
+            continue
+        if m.get("check_n") not in (None, ""):
             tries_of.setdefault((m["workflow_run_id"], str(int(float(m["check_n"])))), {}).setdefault(
                 out["measurement"][(r,)]["try_key"], []).append(r)
+        elif m.get("selection") in (None, "", "all") and (m.get("status") or "complete") == "complete":
+            alone[(m.get("workflow_run_id") or "", f"alone:{r}")] = r
+            tries_of[(m.get("workflow_run_id") or "", f"alone:{r}")] = {r: [r]}
     check_counts: dict[tuple[str, str], dict[str, Any]] = {}
     results: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for (wf, n), tries in tries_of.items():
@@ -235,7 +255,9 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             got = compare_rules.check_reading([t[q]["outcome"] if q in t else None for t in merged])
             split = next((t[q].get("split") for t in merged if q in t and t[q].get("split")), None)
             count[{"every": "right_every", "some": "right_some", "no_try": "right_none", "none": "no_reading"}[got["reading"]]] += 1
-            put(CHECK_ITEM[0], (wf, n, q), workflow_run_id=wf, check_n=n, qid=q, split=split,
+            lone = alone.get((wf, n))
+            put(CHECK_ITEM[0], (lone or f"{wf}|{n}", q), check_key=lone or f"{wf}|{n}", workflow_run_id=wf,
+                check_n=None if lone else n, qid=q, run_id=lone, split=split,
                 target=by_run[next(iter(tries.values()))[0]].get("target"), **got)
             scored = [t[q]["outcome"] for t in merged if q in t and t[q]["outcome"] in ("pass", "fail")]
             if scored:
@@ -293,6 +315,25 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         if e:
             put("candidate", (cid,), effect_kind=e["kind"], effect_before=e["before"], effect_before_of=e["before_of"],
                 effect_after=e["after"], effect_after_of=e["after_of"])
+    # Each change's tries side by side: its counted runs (not voided, not a rerun of chosen questions), each with
+    # its answers as the Scorecard that counts for it read them, and what each answer took in tokens.
+    tokens: dict[str, dict[str, int | None]] = {}
+    for it in read("measurement_item"):
+        if it.get("input_tokens") not in (None, ""):
+            tokens.setdefault(it["run_id"], {})[it["qid"]] = int(float(it["input_tokens"])) + int(float(it.get("output_tokens") or 0))
+    for cid in cands:
+        runs = []
+        for role, rs in (runs_of.get(cid) or {}).items():
+            for r in sorted(set(rs)):
+                m = by_run.get(r)
+                if not m or r in voided or made.get(r) == "box" or m.get("rerun") not in (None, "") \
+                        or not measure_rules.loop_measurement(m.get("kind"), m.get("instrument") or ("answer" if m.get("kind") == "quality" else "replay"), r, m.get("measurement_id")):
+                    continue
+                runs.append({"role": role, "side": m.get("side"), "draft": yes(m.get("draft")), "selection": m.get("selection"),
+                             "answers": {q: {"outcome": a["outcome"], "tokens": (tokens.get(r) or {}).get(q)}
+                                         for q, a in (answers.get(r) or {}).items()}})
+        if runs:
+            put("candidate", (cid,), **decide_rules.tries_side_by_side(runs))
     # A change nothing measured yet: its newest prediction.
     for cid in cands:
         p = None if (out["candidate"].get((cid,)) or {}).get("effect_kind") else decide_rules.predicted_effect(events.get(cid) or [])
@@ -300,16 +341,21 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             put("candidate", (cid,), effect_kind=p["kind"], effect_before=p["before"], effect_after=p["after"])
 
     # The search loop: where each search check of a run stands, and the one the run stands on.
-    last_event = {cid: max(es, key=lambda e: (str(e.get("at") or ""), e["event"] == "dropped", e["event"] != "open"))["event"]
-                  for cid, es in events.items()}
+    last_event = {cid: decide_rules.newest_event(es)["event"] for cid, es in events.items() if es}
     search_card = {}
     for s in cards:
         if s.get("instrument") == "search":
             search_card.setdefault(s["measurement_id"], s["scorecard_id"])
     cmp_by_id = {c["comparison_id"]: c for c in comparisons}
+    # In the order decided. Two decisions stored in the same second are in the order their candidates' checks were
+    # measured: a change is decided after its own check.
+    check_order = {search_card.get(m.get("measurement_id") or ""): (m.get("started_at") or "", m["run_id"])
+                   for m in meas if m.get("instrument") == "search"}
     decisions = sorted((d for d in read("decision") if d.get("instrument") == "search" and d.get("comparison_id") in cmp_by_id),
-                       key=lambda d: str(d.get("at") or ""))
-    for wf in {m.get("workflow_run_id") for m in meas if m.get("instrument") == "search"}:
+                       key=lambda d: (str(d.get("at") or ""),
+                                      check_order.get(cmp_by_id[d["comparison_id"]].get("candidate_scorecard_id"), ("", ""))))
+    all_checks: list[dict[str, Any]] = []
+    for wf in sorted({m.get("workflow_run_id") or "" for m in meas if m.get("instrument") == "search"}):
         mine = sorted((m for m in meas if m.get("instrument") == "search" and m.get("workflow_run_id") == wf
                        and search_card.get(m.get("measurement_id") or "")), key=lambda m: (m.get("started_at") or "", m["run_id"]))
         paid = [by_run[r] for r in own if by_run[r].get("kind") == "quality"]
@@ -322,10 +368,42 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
             {"result": d["result"], "base_scorecard_id": cmp_by_id[d["comparison_id"]]["base_scorecard_id"],
              "candidate_scorecard_id": cmp_by_id[d["comparison_id"]]["candidate_scorecard_id"]}
             for d in decisions if cmp_by_id[d["comparison_id"]].get("workflow_run_id") == wf])
-        for m in mine:
-            st = states.get(search_card[m["measurement_id"]])
+        mine_decisions = [d for d in decisions if cmp_by_id[d["comparison_id"]].get("workflow_run_id") == wf]
+        own_checks = []
+        for m, a in zip(mine, asked):
+            card = search_card[m["measurement_id"]]
+            st = states.get(card)
+            cmp_ = next((c for c in comparisons if c.get("instrument") == "search" and c.get("workflow_run_id") == wf
+                         and c.get("candidate_scorecard_id") == card), None)
+            dec = next((d for d in reversed(mine_decisions) if cmp_ and d["comparison_id"] == cmp_["comparison_id"]), None)
             put("measurement", (m["run_id"],), search_state=st["state"] if st else None,
-                search_current=st["current"] if st else False)
+                search_current=st["current"] if st else False,
+                search_comparison_id=cmp_ and cmp_["comparison_id"], search_decision_id=dec and dec["decision_id"],
+                search_answer_checked=a["answer_checked"] if st else None)
+            if st:
+                own_checks.append({"scorecard_id": card, "run_id": m["run_id"], "target": m.get("target"),
+                                   "workflow_run_id": wf, "candidate_id": m.get("candidate_id") or "",
+                                   "order": f"{m.get('started_at') or ''}|{m['run_id']}",
+                                   # None: no rule compared it; "": compared, nothing decided yet
+                                   "result": (dec["result"] if dec else "") if cmp_ else None,
+                                   "last_event": a["last_event"]})
+        all_checks += own_checks
+    for c, place in search_loop.check_places(all_checks).items():
+        r = next(x["run_id"] for x in all_checks if x["scorecard_id"] == c)
+        put("measurement", (r,), **{f"search_{k}": v for k, v in place.items()})
+    # Each search Scorecard's working items, and of those the ones the first search found.
+    held: dict[str, set[str]] = {}
+    for wi in read("workload_item"):
+        if wi.get("working") in (False, "false", "False", 0, "0"):
+            held.setdefault(wi["workload_id"], set()).add(wi["qid"])
+    by_card: dict[str, list[dict[str, Any]]] = {}
+    for v in read("verdict"):
+        if v.get("instrument") == "search":
+            by_card.setdefault(v["scorecard_id"], []).append(v)
+    for s in cards:
+        if s.get("instrument") == "search":
+            n = search_loop.working_found(by_card.get(s["scorecard_id"], []), held.get(s.get("workload_id") or "", set()))
+            put("scorecard", (s["scorecard_id"],), working_items=n["items"], working_found=n["found"])
 
     # Propose: the edit that undoes an edit; the candidate a simulated option is shown with.
     edits = read("model_edit")

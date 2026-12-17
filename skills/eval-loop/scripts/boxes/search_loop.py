@@ -92,7 +92,7 @@ def walk(base_id: str, steps: Iterable[tuple[str, str, str, bool]]) -> tuple[str
 # ---- Each search check of a run, as the loop's account reads it ----
 # The loop's account says which check the run stands on. A check box.py added to the record later is not
 # the run's (measure_rules.made_by): it has no state here and is never the current one.
-CHECK_STATE_VERSION = 1
+CHECK_STATE_VERSION = 2  # 2: the base is the one the run's decisions compared against, else its newest
 CHECK_STATES = ("base", "before_answers", "dropped", "answer_dropped", "answer_checked", "waiting", "undecided")
 
 
@@ -121,14 +121,17 @@ def check_states(checks: Iterable[dict[str, Any]], steps: Iterable[dict[str, Any
     are the search rule's decisions in the order decided: `result`,
     `base_scorecard_id`, `candidate_scorecard_id`.
 
-    The base is `base_scorecard_id` (the account's), else the run's first
-    check of no change. The current check is the
-    one `walk` ends on: the base, or the newest change the search rule kept
-    on it. A check made before a change's answer check is never current: no
-    rule decided it."""
+    The base is `base_scorecard_id` (the account's), else the base the run's
+    first decision compared against, else the run's newest check of no
+    change: a base measured again (a session that takes a run over measures
+    it again) replaces the earlier one. The current check is the one `walk`
+    ends on: the base, or the newest change the search rule kept on it. A
+    check made before a change's answer check is never current: no rule
+    decided it."""
     own = [c for c in checks if c.get("made_by", "run") == "run"]
-    base = base_scorecard_id or next((c["scorecard_id"] for c in own if not c.get("candidate_id")), None)
     steps = list(steps)
+    base = (base_scorecard_id or next((s["base_scorecard_id"] for s in steps), None)
+            or next((c["scorecard_id"] for c in reversed(own) if not c.get("candidate_id")), None))
     current, on = walk(base, [(s["result"], s["base_scorecard_id"], s["candidate_scorecard_id"], True)
                               for s in steps]) if base else (None, [])
     decided = {s["candidate_scorecard_id"]: s["result"] for s, mine in zip(steps, on) if mine}
@@ -263,3 +266,70 @@ def report_lines(r: dict[str, Any]) -> list[str]:
                    + (f"; tried by {tried}" if tried else "; no candidate aimed at it"))
         out.append(f"     items: {', '.join(x['items'])}")
     return out
+
+
+# ---- Where each of a run's search checks sits among the target's checks ----
+# The pages read these with the state above. A check made later by box.py (not the run's) gets none.
+CHECK_PLACE_VERSION = 1
+KEPT_EVENTS = ("kept", "pr_opened", "merged", "published")
+
+
+def check_places(checks: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each search check by its Scorecard: whether it checked the model in use (`in_use`), whether a later check
+    of the same thing replaced it (`replaced`), whether it is one the search rule compares (`compared`), and
+    whether it is its target's first or latest compared check, and whether it is the target's newest check of the
+    model in use (`newest_in_use`: what the Search page reads; a check made before the answer check of a change
+    then kept can be it, though the loop never stands on one). `checks` are the runs' own checks, any order:
+    `scorecard_id`, `target`, `workflow_run_id`, `candidate_id` ('' for a base's), `order` (when it was
+    measured, then its run label), `result` (the search rule's decision on it, None when no rule compared it)
+    and `last_event` (its change's newest event).
+
+    - In use: a base's, a change kept at search, or a check made before the answer check of a change that
+      was then kept. One made for a change still open, or dropped, is not.
+    - Replaced: a check no rule decided (a base's, or one before a change's answer check) that a later
+      check of the same thing in the same run, also undecided, came after. A decided check is never replaced.
+    - Compared: not replaced, and a base or a change kept at search. A check made before a change's answer
+      check is not: no rule decided it, so it is not made the same way."""
+    checks = list(checks)
+    last: dict[tuple[str, str], str] = {}
+    for c in checks:
+        if c.get("result") is None:
+            k = (c.get("workflow_run_id") or "", c.get("candidate_id") or "")
+            last[k] = max(last.get(k, ""), c["order"])
+    out: dict[str, dict[str, Any]] = {}
+    for c in checks:
+        base, result = not c.get("candidate_id"), c.get("result")
+        replaced = result is None and c["order"] != last[(c.get("workflow_run_id") or "", c.get("candidate_id") or "")]
+        out[c["scorecard_id"]] = {
+            "in_use": base or result == "kept" or (result is None and (c.get("last_event") or "") in KEPT_EVENTS),
+            "replaced": replaced, "compared": not replaced and (base or result == "kept")}
+    newest: dict[str, str] = {}
+    for c in checks:
+        if out[c["scorecard_id"]]["in_use"]:
+            newest[c.get("target") or ""] = max(newest.get(c.get("target") or "", ""), c["order"])
+    for c in checks:
+        out[c["scorecard_id"]]["newest_in_use"] = (out[c["scorecard_id"]]["in_use"]
+                                                   and c["order"] == newest.get(c.get("target") or ""))
+    ends: dict[str, tuple[str, str]] = {}
+    for c in checks:
+        if out[c["scorecard_id"]]["compared"]:
+            t = c.get("target") or ""
+            lo, hi = ends.get(t, (c["order"], c["order"]))
+            ends[t] = (min(lo, c["order"]), max(hi, c["order"]))
+    for c in checks:
+        o, (lo, hi) = out[c["scorecard_id"]], ends.get(c.get("target") or "", ("", ""))
+        o["first_compared"] = o["compared"] and c["order"] == lo
+        o["latest_compared"] = o["compared"] and c["order"] == hi
+    return out
+
+
+WORKING_FOUND_VERSION = 1
+
+
+def working_found(verdicts: Iterable[dict[str, Any]], held_out: set[str]) -> dict[str, int]:
+    """A search Scorecard's working items: those with one of the four ranked search outcomes (`items`), and
+    of those the ones the first search found (`found`). A question the workload holds out is not working; one
+    the workload does not list counts as working."""
+    work = [v for v in verdicts if v["qid"] not in held_out]
+    return {"items": sum(1 for v in work if v.get("status") in score_rules.SEARCH_OUTCOMES),
+            "found": sum(1 for v in work if v.get("status") in score_rules.SEARCH_FOUND)}

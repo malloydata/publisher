@@ -80,7 +80,7 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
         m = self.got["measurement"]
         self.assertEqual({k[0]: v["voided"] for k, v in m.items()}, {"a": False, "b1": False, "b2": False, "x": True})
         # Its check has no item: the voided run was its only try.
-        self.assertEqual({k[1] for k in self.got["check_item"]}, {"1"})
+        self.assertEqual({k[0] for k in self.got["check_item"]}, {f"{WF}|1"})
 
     def test_an_override_replaces_the_judges_outcome_in_every_count(self):
         v = self.got["verdict"]
@@ -91,7 +91,7 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
     def test_a_try_in_parts_is_one_try(self):
         m = self.got["measurement"]
         self.assertEqual(m[("b1",)]["try_key"], m[("b2",)]["try_key"])
-        items = {k[2]: (v["tries"], v["right_tries"], v["reading"]) for k, v in self.got["check_item"].items()}
+        items = {k[1]: (v["tries"], v["right_tries"], v["reading"]) for k, v in self.got["check_item"].items()}
         # q1 right on both tries; q2 right on a (overridden) and wrong on b; q3 right on a and wrong on b's part 2.
         self.assertEqual(items, {"q1": (2, 2, "every"), "q2": (2, 1, "some"), "q3": (2, 1, "some")})
         self.assertEqual({c: self.got["check"][(WF, "1")][c] for c in ("right_every", "right_some", "right_none", "no_reading")},
@@ -129,7 +129,7 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
         stored["verdict"] += [{"scorecard_id": f"sc-c{s}", "qid": "q3", "instrument": "answer", "outcome": "pass",
                                "split": "dev"} for s in "ab"]
         got = derive(stored)
-        self.assertEqual({k[2]: v["reading"] for k, v in got["check_item"].items() if k[1] == "3"}, {"q3": "every"})
+        self.assertEqual({k[1]: v["reading"] for k, v in got["check_item"].items() if k[0] == f"{WF}|3"}, {"q3": "every"})
         self.assertNotIn((WF, "3"), got["check"])
 
     def test_a_measurement_stored_after_the_run_ended_is_not_the_runs(self):
@@ -141,7 +141,7 @@ class TheRulesTheRecordsNeverExercise(unittest.TestCase):
         stored["verdict"].append({"scorecard_id": "sc-late", "qid": "q1", "instrument": "answer", "outcome": "fail"})
         got = derive(stored)
         self.assertEqual(got["measurement"][("late",)]["made_by"], "after_run")
-        self.assertEqual(got["check_item"][(WF, "1", "q1")]["reading"], "every")  # it is no try of the check
+        self.assertEqual(got["check_item"][(f"{WF}|1", "q1")]["reading"], "every")  # it is no try of the check
 
 
 class Fill(unittest.TestCase):

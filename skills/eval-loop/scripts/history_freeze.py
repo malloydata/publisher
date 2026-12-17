@@ -820,6 +820,7 @@ class Ruled:
     rows: bool = False
     pages: tuple[str, ...] = ()
     lines: str = r"(?!)"
+    moved: tuple[str, ...] = ()   # patterns of a query's text that may be sent on one side only: it follows a fact
 
     def only_ids(self, ra: list, rb: list) -> bool:
         """Every row that differs, at any depth of nesting, is one of `ids`."""
@@ -846,6 +847,11 @@ class Ruled:
                 and set(d.get("columns_that_differ_row_by_row") or []) <= set(self.columns)
                 and (self.rows or len(set(d.get("rows") or [])) <= 1))
 
+    def only_one_side(self, target: str, text: str) -> bool:
+        """A query sent on one side only, because the ruled fact names what it asks for (a check's run, a
+        model version)."""
+        return target == self.target and any(re.fullmatch(m, text) for m in self.moved)
+
     def page(self, target: str, page: str, lines: list[str]) -> bool:
         return (target == self.target and any(re.fullmatch(p, page) for p in self.pages)
                 and all(re.search(self.lines, l[1:]) for l in lines))
@@ -869,7 +875,22 @@ RULED: tuple[Ruled, ...] = (
           columns=("effect_before", "candidates.effect_before"), id_column="candidate_id",
           ids=("261213142557_9efa75_c1", "261213142557_9efa75_c2"),
           why=NO_TRY_NO_EFFECT + " Changes 1 and 2, kept at the search check with no answer check of their own."),
-
+    Ruled(ruling=2, facts=(2,), target="storefront",
+          queries=(r"Q\.searchChecks", r"Q\.runSearchChecks\(.*\)", r"Q\.candidateSearch\(.*\)", r"Q\.searchItems"),
+          columns=("state", "is_current", "in_use", "replaced", "compared", "is_first_compared", "is_latest_compared",
+                   "answer_right_tries", "answer_tries", "answers_right", "candidate_id", "causes", "defined_by",
+                   "first_hits", "found", "key", "owners", "qid", "run_id", "status", "lacks", "searches",
+                   "searches_sent", "error", "workflow_run_id", "started_at", "working"),
+          moved=(r"run: question_routes -> attested(_held_out)? \+ \{ where: target = 'storefront', content_hash = '\w+' \}",
+                 r"run: search_tries -> fell_short_tries \+ \{ where: target = 'storefront', check_run = "
+                 r"'s-261213142557_9efa75-(tr-end-smm|c3-4)' \}"),
+          pages=(r"overview", r"quality", r"quality-search", r"run/261213142557_9efa75"), lines=r".*",
+          why="A search check added after the run (the ten checks of Dec 15, seq 9000 and up) is not the run's "
+              "(measure_rules.made_by): it has no state, is never current, and no check of the run is 'measured "
+              "again' because of one (the coordinator, 2026-12-16). The pages read the target's newest check of the "
+              "model in use among the run's own checks: change 3's check of Dec 13, 14:47, made before its answer "
+              "check (change 3 was kept). So the headline, the current questions, the routes and the tries that fell "
+              "short are that check's. The loop itself stands on change 2's check (measurement.search_current)."),
 )
 
 
@@ -980,8 +1001,15 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
         matched_a.add((x["text"], y["text"]))
         matched_b.add(y["text"])
     moved_a = {x for x, _ in matched_a}
-    out["queries_only_in_a"] = [k[1] for k in sorted(set(qa) - set(qb)) if k[1] not in moved_a]
-    out["queries_only_in_b"] = [k[1] for k in sorted(set(qb) - set(qa)) if k[1] not in matched_b]
+    for side, keys, seen in (("a", set(qa) - set(qb), moved_a), ("b", set(qb) - set(qa), matched_b)):
+        for k in sorted(keys):
+            if k[1] in seen:
+                continue
+            rule = next((r for r in ruled if r.only_one_side(target, k[1])), None)
+            if rule:
+                allowed.append({"text": k[1], f"only_in_{side}": True, "ruling": rule.ruling, "facts": list(rule.facts)})
+            else:
+                out[f"queries_only_in_{side}"].append(k[1])
     pa, pb = ({p["page"]: p for p in f["pages"]} for f in (fa, fb))
     out["pages_only_in_a"] = sorted(set(pa) - set(pb))
     out["pages_only_in_b"] = sorted(set(pb) - set(pa))

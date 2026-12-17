@@ -489,9 +489,19 @@ def _seconds_between(a: str, b: str) -> float:
     return (measure_rules.instant(b) - measure_rules.instant(a)).total_seconds() if a and b else 0.0
 
 
+RUN_ENDED_VERSION = 2  # 2: a run whose own task step has not ended is still going, and has no end
+
+
 def run_ended_at(rows: Iterable[dict[str, Any]]) -> str | None:
     """When a workflow run's last step ended, from its stored `step` rows: the
-    newest end, or start for a step that recorded no end. None with no step."""
+    newest end, or start for a step that recorded no end. None with no step,
+    and None while the run is still going: a step of the run's own task (not a
+    command) started and has not ended. A command step ends many times in a
+    run; only `R end` ends the run's own."""
+    rows = list(rows)
+    own = {int(r["seq"]) for r in rows if str(r.get("command")).lower() in ("false", "", "none", "0")}
+    if any(not any(int(x["seq"]) == n and x.get("event") == "ended" for x in rows) for n in own):
+        return None
     ends: dict[int, tuple[str, str]] = {}
     for r in rows:
         started, ended = ends.get(int(r["seq"]), ("", ""))

@@ -946,7 +946,7 @@ def voided_measurements(void_rows: Iterable[dict[str, Any]]) -> set[str]:
 # alone is named by its Measurement's id. One stored under a run's name after the run's last step ended
 # was added to the record by a person or a script. Neither of those is a try of a run's check, the
 # check the run stands on, or a number of the run.
-MADE_BY_VERSION = 1
+MADE_BY_VERSION = 2  # 2: a run still going has no end (loop_rules.run_ended_at), so nothing it makes is after it
 MADE_BY = ("run", "box", "after_run")
 # The instrument each loop's own number is read from; '' is a row written before the column existed.
 LOOP_INSTRUMENT = {"quality": ("answer", ""), "latency": ("replay", "")}
@@ -985,9 +985,9 @@ REPLAY_NUMBERS_VERSION = 1
 
 
 def replay_numbers(items: Iterable[dict[str, Any]]) -> dict[str, float | None]:
-    """A replay's numbers from its stored items, for a replay stored with no
-    Scorecard (one converted from the old timing rows, which made none:
-    convert_record.replay_values): the typical query (`p50_ms`) and the time
+    """A replay's numbers from its stored items, for the Scorecard
+    convert_record.replay_values makes of a replay converted from the old
+    timing rows (which made none): the typical query (`p50_ms`) and the time
     the slowest 5% take (`p95_ms`), each query counted as often as it runs
     (`times_run`, 1 when the workload does not say), and the typical times
     added up (`total_ms`). Every query with a time counts, as the history

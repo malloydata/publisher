@@ -62,149 +62,6 @@ source: candidate_version is candidate_life -> {
   select: candidate_id, version
 }
 
-#(doc) The questions a candidate screened on `focus` answered: its effect is counted on those alone, on the base and with it, so both sides are the same questions.
-source: focus_questions is candidate_run extend {
-  join_one: m is measurement_counted on m.run_id = run_id
-  join_many: a is answer on a.run_id = run_id
-} -> {
-  where: role = 'candidate' and m.rerun is null and m.selection = 'focus' and a.qid is not null
-  group_by: candidate_id, qid is a.qid
-}
-
-#(doc) The candidates screened on `focus`.
-source: focus_candidates is focus_questions -> {
-  group_by: candidate_id
-} extend {
-  primary_key: candidate_id
-}
-
-#(doc) Each candidate's measurements by role and try, a try measured in parts added up. The confirm check of the kept edits (a draft measured on every question) is `kept_confirm`. A rerun answers a few chosen questions, not the set: not an effect. A candidate screened on `focus` has its baseline and candidate tries in focus_tries instead.
-source: candidate_tries is candidate_run extend {
-  join_one: m is measurement_counted on m.run_id = run_id
-  join_one: fc is focus_candidates on fc.candidate_id = candidate_id
-} -> {
-  where: m.run_id is not null and m.rerun is null
-    and (fc.candidate_id is null or not (role = 'baseline' | 'candidate'))
-  group_by:
-    candidate_id
-    try_role is pick 'kept_confirm' when role = 'confirm' and m.draft else role
-    try_side is pick m.side when (m.side ?? '') != '' else 'a'
-  aggregate:
-    passed is pick source.sum(m.passed) when count() { where: m.passed is not null } > 0 else null
-    out_of is pick source.sum(m.questions) when count() { where: m.questions is not null } > 0 else null
-    total_ms is pick source.sum(m.total_ms) when count() { where: m.total_ms is not null } > 0 else null
-    p50_ms is max(m.p50_ms)
-    p95_ms is max(m.p95_ms)
-    tokens is source.sum((m.input_tokens ?? 0) + (m.output_tokens ?? 0))
-    token_answers is pick source.sum(m.answers_with_tokens) when count() { where: m.answers_with_tokens is not null } > 0 else null
-}
-
-#(doc) A candidate screened on `focus`: its baseline and candidate tries counted on its focus questions alone.
-source: focus_tries is candidate_run extend {
-  join_one: m is measurement_counted on m.run_id = run_id
-  join_many: a is answer on a.run_id = run_id
-  join_one: fq is focus_questions on fq.candidate_id = candidate_id and fq.qid = a.qid
-} -> {
-  where: (role = 'baseline' | 'candidate') and m.run_id is not null and m.rerun is null and fq.candidate_id is not null
-  group_by:
-    candidate_id
-    try_role is role
-    try_side is pick m.side when (m.side ?? '') != '' else 'a'
-  // a.count(), never count(): count() counts the candidate_run rows, one per try, not its answers
-  aggregate:
-    passed is a.count() { where: a.outcome_code = 'pass' }
-    out_of is a.count()
-    tokens is pick a.sum((a.input_tokens ?? 0) + (a.output_tokens ?? 0)) { where: a.input_tokens is not null }
-      when a.count() { where: a.input_tokens is not null } > 0 else null
-    token_answers is a.count() { where: a.input_tokens is not null }
-}
-
-#(doc) Each question of a candidate's check, on the base and with it: how many of its tries on that side had an outcome, and how many were right, read as the loop reads a check's questions (compare_rules.check_reading: every, some, no_try, none). A candidate screened on `focus` is counted on its focus questions alone.
-source: candidate_question_tries is candidate_run extend {
-  join_one: m is measurement_counted on m.run_id = run_id
-  join_many: a is answer on a.run_id = run_id
-  join_one: fc is focus_candidates on fc.candidate_id = candidate_id
-  join_one: fq is focus_questions on fq.candidate_id = candidate_id and fq.qid = a.qid
-} -> {
-  where: (role = 'baseline' | 'candidate') and m.run_id is not null and m.rerun is null and a.`key` is not null
-    and (fc.candidate_id is null or fq.candidate_id is not null)
-  group_by: candidate_id, try_role is role, qid is a.qid
-  aggregate:
-    tries is count(a.`key`) { where: a.outcome_code = 'pass' | 'fail' | 'unsure' }
-    decided is count(a.`key`) { where: a.outcome_code = 'pass' | 'fail' }
-    right_tries is count(a.`key`) { where: a.outcome_code = 'pass' }
-} extend {
-  dimension: reading is
-    pick 'none' when decided = 0
-    pick 'every' when right_tries = tries
-    pick 'no_try' when right_tries = 0
-    else 'some'
-}
-
-#(doc) Each candidate's questions right on every try, on the base (`base_right_every`) and with it (`cand_right_every`), and those right on some tries and not all, which are failures to fix and never half a point.
-source: candidate_right_counts is candidate_question_tries -> {
-  group_by: candidate_id
-  aggregate:
-    base_right_every is count() { where: try_role = 'baseline' and reading = 'every' }
-    base_right_some is count() { where: try_role = 'baseline' and reading = 'some' }
-    base_questions is count() { where: try_role = 'baseline' }
-    cand_right_every is count() { where: try_role = 'candidate' and reading = 'every' }
-    cand_right_some is count() { where: try_role = 'candidate' and reading = 'some' }
-    cand_questions is count() { where: try_role = 'candidate' }
-} extend {
-  primary_key: candidate_id
-}
-
-#(doc) Each candidate's tries by role, side by side: the two tries on the base (`base_a`, `base_b`) and with it (`cand_a`, `cand_b`), the confirm, and what an answer took in tokens on each side.
-source: candidate_role_totals is candidate_tries -> {
-  group_by: candidate_id
-  aggregate:
-    base_a is max(passed) { where: try_role = 'baseline' and try_side = 'a' }
-    base_b is max(passed) { where: try_role = 'baseline' and try_side = 'b' }
-    cand_a is max(passed) { where: try_role = 'candidate' and try_side = 'a' }
-    cand_b is max(passed) { where: try_role = 'candidate' and try_side = 'b' }
-    baseline_passed is min(passed) { where: try_role = 'baseline' }
-    baseline_out_of is max(out_of) { where: try_role = 'baseline' }
-    candidate_passed is min(passed) { where: try_role = 'candidate' }
-    candidate_out_of is max(out_of) { where: try_role = 'candidate' }
-    confirm_passed is min(passed) { where: try_role = 'confirm' | 'kept_confirm' }
-    confirm_out_of is max(out_of) { where: try_role = 'confirm' | 'kept_confirm' }
-    kept_confirms is count() { where: try_role = 'kept_confirm' }
-    baseline_total_ms is max(total_ms) { where: try_role = 'baseline' }
-    candidate_total_ms is max(total_ms) { where: try_role = 'candidate' }
-    confirm_total_ms is max(total_ms) { where: try_role = 'confirm' }
-    baseline_p50_ms is max(p50_ms) { where: try_role = 'baseline' }
-    baseline_p95_ms is max(p95_ms) { where: try_role = 'baseline' }
-    confirm_p50_ms is max(p50_ms) { where: try_role = 'confirm' }
-    confirm_p95_ms is max(p95_ms) { where: try_role = 'confirm' }
-    baseline_tokens is sum(tokens) { where: try_role = 'baseline' }
-    baseline_token_answers is sum(token_answers) { where: try_role = 'baseline' }
-    candidate_tokens is sum(tokens) { where: try_role = 'candidate' }
-    candidate_token_answers is sum(token_answers) { where: try_role = 'candidate' }
-} extend {
-  primary_key: candidate_id
-}
-
-#(doc) A focus-screened candidate's tries on its focus questions, side by side.
-source: focus_role_totals is focus_tries -> {
-  group_by: candidate_id
-  aggregate:
-    base_a is max(passed) { where: try_role = 'baseline' and try_side = 'a' }
-    base_b is max(passed) { where: try_role = 'baseline' and try_side = 'b' }
-    cand_a is max(passed) { where: try_role = 'candidate' and try_side = 'a' }
-    cand_b is max(passed) { where: try_role = 'candidate' and try_side = 'b' }
-    baseline_passed is min(passed) { where: try_role = 'baseline' }
-    baseline_out_of is max(out_of) { where: try_role = 'baseline' }
-    candidate_passed is min(passed) { where: try_role = 'candidate' }
-    candidate_out_of is max(out_of) { where: try_role = 'candidate' }
-    baseline_tokens is sum(tokens) { where: try_role = 'baseline' }
-    baseline_token_answers is sum(token_answers) { where: try_role = 'baseline' }
-    candidate_tokens is sum(tokens) { where: try_role = 'candidate' }
-    candidate_token_answers is sum(token_answers) { where: try_role = 'candidate' }
-} extend {
-  primary_key: candidate_id
-}
-
 #(doc) The base each latency confirm replay was compared with, as the confirm stored its Comparison (record.py confirm_comparison): `base_kind` says which (record.BASE_KINDS: beside, same_run or baseline). The newest Comparison of a confirm.
 source: confirm_base is comparison -> {
   where: instrument = 'replay' and candidate_run_id != ''
@@ -226,10 +83,6 @@ source: candidate_status is candidate_as_stored extend {
   join_one: orr is candidate_outcome_reason on orr.candidate_id = candidate_id
   join_one: pr is candidate_prediction on pr.candidate_id = candidate_id
   join_one: vr is candidate_version on vr.candidate_id = candidate_id
-  join_one: rt is candidate_role_totals on rt.candidate_id = candidate_id
-  join_one: ft is focus_role_totals on ft.candidate_id = candidate_id
-  join_one: crc is candidate_right_counts on crc.candidate_id = candidate_id
-  join_one: fc is focus_candidates on fc.candidate_id = candidate_id
   // A latency change's confirm replay and the base it was compared with: the stored facts confirm_run_id and baseline_run_id.
   join_one: lc is measurement_counted on lc.run_id = confirm_run_id
   join_one: lb is measurement_counted on lb.run_id = baseline_run_id
@@ -308,31 +161,8 @@ source: candidate_status is candidate_as_stored extend {
     version is vr.version
     #(doc) When it last moved: its newest event, or its reopening.
     last_event_at is greatest(rc.last_at, ro.reopened_at ?? rc.last_at)
-    #(doc) Screened on `focus`: its effect is counted on its focus questions alone.
-    screened_on_focus is fc.candidate_id is not null
-    base_a is pick ft.base_a when fc.candidate_id is not null else rt.base_a
-    base_b is pick ft.base_b when fc.candidate_id is not null else rt.base_b
-    cand_a is pick ft.cand_a when fc.candidate_id is not null else rt.cand_a
-    cand_b is pick ft.cand_b when fc.candidate_id is not null else rt.cand_b
-    #(doc) Its questions right on every try on the base and with it, and those right on some tries and not all: whole questions, never an average of tries. Null on a side that was not measured.
-    base_right_every is pick crc.base_right_every when (crc.base_questions ?? 0) > 0 else null
-    base_right_some is pick crc.base_right_some when (crc.base_questions ?? 0) > 0 else null
-    cand_right_every is pick crc.cand_right_every when (crc.cand_questions ?? 0) > 0 else null
-    cand_right_some is pick crc.cand_right_some when (crc.cand_questions ?? 0) > 0 else null
-    baseline_passed is pick ft.baseline_passed when fc.candidate_id is not null else rt.baseline_passed
-    baseline_out_of is pick ft.baseline_out_of when fc.candidate_id is not null else rt.baseline_out_of
-    candidate_passed is pick ft.candidate_passed when fc.candidate_id is not null else rt.candidate_passed
-    candidate_out_of is pick ft.candidate_out_of when fc.candidate_id is not null else rt.candidate_out_of
-    confirm_passed is rt.confirm_passed
-    confirm_out_of is rt.confirm_out_of
     #(doc) The most questions either side was asked.
     out_of is greatest(baseline_out_of ?? candidate_out_of, candidate_out_of ?? baseline_out_of)
-    #(doc) What an answer took in tokens (the answerer's, read and written) on the base, over the same runs as its effect: shown beside the effect, never part of the keep rule.
-    baseline_tokens_per_answer is ((ft.baseline_tokens ?? 0) + (rt.baseline_tokens ?? 0))
-      / nullif((ft.baseline_token_answers ?? 0) + (rt.baseline_token_answers ?? 0), 0)
-    #(doc) What an answer took in tokens with the edit.
-    candidate_tokens_per_answer is ((ft.candidate_tokens ?? 0) + (rt.candidate_tokens ?? 0))
-      / nullif((ft.candidate_token_answers ?? 0) + (rt.candidate_token_answers ?? 0), 0)
     #(doc) How much more an answer took in tokens with the edit, as a share.
     token_change is candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1
     #(doc) An answer took more than a quarter more tokens with the edit: a flag only.
@@ -343,13 +173,13 @@ source: candidate_status is candidate_as_stored extend {
     #(doc) A latency change's noise allowance, as its confirm replay recorded it; empty on an older row.
     latency_band is lc.latency_band
     min_delta_ms is lc.min_delta_ms
-    confirm_total_ms is pick lc.total_ms when kind = 'latency' else rt.confirm_total_ms
-    confirm_p50_ms is pick lc.p50_ms when kind = 'latency' else rt.confirm_p50_ms
-    confirm_p95_ms is pick lc.p95_ms when kind = 'latency' else rt.confirm_p95_ms
-    baseline_total_ms is lb.total_ms ?? rt.baseline_total_ms
-    baseline_p50_ms is pick lb.p50_ms when baseline_run_id is not null else rt.baseline_p50_ms
-    baseline_p95_ms is pick lb.p95_ms when baseline_run_id is not null else rt.baseline_p95_ms
-    candidate_total_ms is rt.candidate_total_ms
+    #(doc) A latency change's confirm replay and the base it was compared with: their times as Score stored them.
+    confirm_total_ms is lc.total_ms
+    confirm_p50_ms is lc.p50_ms
+    confirm_p95_ms is lc.p95_ms
+    baseline_total_ms is lb.total_ms
+    baseline_p50_ms is lb.p50_ms
+    baseline_p95_ms is lb.p95_ms
     #(doc) Still open though its run is no longer running: the run stopped before the keep rule decided it.
     undecided is status = 'open' and not (w.running ?? false)
     #(doc) Why its run stopped, in words, when it stopped before the keep rule decided it.
@@ -397,7 +227,7 @@ source: candidate_status is candidate_as_stored extend {
       else concat('improve_', kind)
     #(doc) Which measurement the effect is read from: the confirm check of the kept edits, a confirm, or the candidate's own.
     effect_from is
-      pick 'confirm_check' when effect_kind = 'measured' and rt.kept_confirms > 0
+      pick 'confirm_check' when effect_kind = 'measured' and kept_confirms > 0
       pick 'confirm' when effect_kind = 'measured' and (confirm_passed is not null or confirm_total_ms is not null)
       pick 'candidate' when effect_kind = 'measured'
       else null
@@ -489,7 +319,7 @@ source: quality_try_rows is measurement extend {
 
 #(doc) Each check's questions by the stored reading of their tries (check_item.reading, compare_rules.check_reading, the loop's own): right on every try, on some, on none, or no try right or wrong; the same for the working and held-out questions.
 source: check_readings is check_item -> {
-  group_by: check_key is concat(workflow_run_id, '|', check_n::string)
+  group_by: check_key
   aggregate:
     questions is count()
     right_every is count() { where: reading = 'every' }
@@ -502,7 +332,7 @@ source: check_readings is check_item -> {
     holdout_right_some is count() { where: reading = 'some' and split = 'holdout' }
 }
 
-#(doc) One row per full quality measurement (a check: its tries together), with its questions by the stored reading of their tries (check_readings). A measurement of no check is its own, with one try: a question is right on every try when it was right. A check the harness stored as not VALID, or one with a voided try, is left out.
+#(doc) One row per full quality measurement (a check: its tries together), with its questions by the stored reading of their tries (check_readings). A measurement of no check is its own check, with one try (its check_item rows are keyed on its run). A check the harness stored as not VALID, or one with a voided try, is left out.
 source: quality_check_rows is quality_try_rows extend {
   join_one: k is checks on k.workflow_run_id = workflow_run_id and k.check_n = check_n
   join_one: rc is check_readings on rc.check_key = check_key
@@ -521,22 +351,22 @@ source: quality_check_rows is quality_try_rows extend {
     answers is max(answers)
     measured_in_use is max(measured_in_use)
     measured_change_n is max(measured_change_n)
-    right_every is coalesce(max(rc.right_every), pick sum(right_answers) when count() = 1 else null)
-    right_some is coalesce(max(rc.right_some), pick 0 when count() = 1 else null)
-    right_no_try is coalesce(max(rc.right_no_try), pick sum(wrong_answers) when count() = 1 else null)
-    no_reading is coalesce(max(rc.no_reading), pick sum(unsure_answers + no_verdict_answers) when count() = 1 else null)
+    right_every is max(rc.right_every)
+    right_some is max(rc.right_some)
+    right_no_try is max(rc.right_no_try)
+    no_reading is max(rc.no_reading)
     // whole answers added up over its tries, for the one score line (rules.json score_line)
     right_total is sum(right_answers)
     decided_total is sum(right_answers + wrong_answers)
     unsure_total is sum(unsure_answers)
     right_tries is string_agg(right_answers::string, ', ') { order_by: side, started_at }
     working_answers is max(working_answers)
-    working_right_every is coalesce(max(rc.working_right_every), pick sum(working_right) when count() = 1 else null)
-    working_right_some is coalesce(max(rc.working_right_some), pick 0 when count() = 1 else null)
+    working_right_every is max(rc.working_right_every)
+    working_right_some is max(rc.working_right_some)
     working_tries is string_agg(working_right::string, ', ') { order_by: side, started_at }
     holdout_answers is max(holdout_answers)
-    holdout_right_every is coalesce(max(rc.holdout_right_every), pick sum(holdout_right) when count() = 1 else null)
-    holdout_right_some is coalesce(max(rc.holdout_right_some), pick 0 when count() = 1 else null)
+    holdout_right_every is max(rc.holdout_right_every)
+    holdout_right_some is max(rc.holdout_right_some)
     holdout_tries is string_agg(holdout_right::string, ', ') { order_by: side, started_at }
     try_run_ids is string_agg(run_id, ',') { order_by: side, started_at }
 }

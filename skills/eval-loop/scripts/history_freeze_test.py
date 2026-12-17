@@ -43,11 +43,11 @@ import history_freeze as hf  # noqa: E402
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
     "stored_tables": 64,
-    "stored_columns": 1158,           # S3 stored candidate.kept; main (#2626) added subject_field.joins_read
-    "sources": 290,                   # S3: 24 derived sources gave way to the stored facts; S4: 11 nothing read
-    "joins": 248,
+    "stored_columns": 1191,           # S3 stored candidate.kept; main (#2626) added subject_field.joins_read
+    "sources": 270,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
+    "joins": 227,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
-    "deepest_chain_with_joins": 17,   # sources under option_rows, counting joined sources
+    "deepest_chain_with_joins": 13,   # sources under workflows, counting joined sources
     "app_queries": 113,
     "app_sources": 60,
 }
@@ -56,8 +56,9 @@ BUDGET = {
 # Measured at S2: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Lowered by S3 and S4 of the
 # rebuild (2026-12-16) to 314.7 MB, 4.67 MB and 289 names. Raised twice: by the loop
 # follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB; and by the rebuild's stored check_item
-# source (one name, 2.4 KB in memory).
-COMPILED_BUDGET = {"json_bytes_less_folder": 315_000_000, "memory_bytes_less_folder": 4_680_000, "entries": 289}
+# source (one name, 2.4 KB in memory). Lowered by S3b (2026-12-17) to 118.3 MB, 4.40 MB and 269 names: a change's
+# tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source.
+COMPILED_BUDGET = {"json_bytes_less_folder": 118_400_000, "memory_bytes_less_folder": 4_410_000, "entries": 269}
 
 
 class AppQueries(unittest.TestCase):
@@ -438,6 +439,25 @@ class Compare(unittest.TestCase):
         # Never a view, and never another table's columns.
         self.assertTrue(hf.differs(pair(added, "run: steps -> { where: workflow_run_id = 'w'; select: * }")))
         self.assertTrue(hf.differs(pair([{**r, "voided": False} for r in base])))
+
+    def test_a_query_sent_on_one_side_only_passes_only_when_a_ruling_names_it(self):
+        # Ruling 2: the run stands on another check, so the app asks for that check's tries and no longer the old one's.
+        rule = hf.Ruled(ruling=2, facts=(2,), target="t", why="another check", pages=(r"quality",), lines=r".*",
+                        moved=(r"run: search_tries -> fell_short_tries \+ \{ where: check_run = 's-(old|new)' \}",))
+        old, new = ("run: search_tries -> fell_short_tries + { where: check_run = 's-%s' }" % x for x in ("old", "new"))
+
+        def pair(target: str, b_text: str) -> dict:
+            a, b = self.d / f"a{target}{len(b_text)}", self.d / f"b{target}{len(b_text)}"
+            for out, text in ((a, old), (b, b_text)):
+                f = hf.Freeze(_Kept({text: []}), target, out, lambda s: None)
+                f.write({"quality": {"text": "Quality", "errors": [], "ready": True, "queries": [text]}}, [], {})
+            return hf.compare(a, b, (rule,))
+        got = pair("t", new)
+        self.assertFalse(hf.differs(got, strict=True), json.dumps(got, indent=1))
+        self.assertEqual(sorted((r["ruling"], r["text"]) for r in got["ruled"]), [(2, new), (2, old)])
+        # Another record, or a query the ruling does not name: each fails.
+        self.assertTrue(hf.differs(pair("u", new)))
+        self.assertTrue(hf.differs(pair("t", "run: search_tries -> sentence + { where: check_run = 's-new' }")))
 
     def test_each_ruling_names_its_facts_a_record_and_what_it_may_change(self):
         self.assertTrue(hf.RULED)

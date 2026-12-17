@@ -134,7 +134,7 @@ HOMES = {
                    "confirm_due", "covered_edits", "base_is_origin", "origin_candidate", "base_candidate_of",
                    "edit_stands_on", "STEP_STATUS_VERSION", "NORMAL_END_REASONS", "command_status", "step_end",
                    "SEARCH_GAIN_VERSION", "SEARCH_PHASE_VERSION",
-                   "STEP_READING_VERSION", "LOST_AFTER_S", "STEP_READINGS", "step_readings", "run_ended_at",
+                   "STEP_READING_VERSION", "LOST_AFTER_S", "STEP_READINGS", "step_readings", "RUN_ENDED_VERSION", "run_ended_at",
                    "RUN_NUMBERS_VERSION", "run_numbers", "CHECK_VERDICTS", "check_verdict",
                    "TARGET_LOOPS_VERSION", "LOOP_STEP_KINDS", "target_loops"],
 }
