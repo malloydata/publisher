@@ -226,8 +226,9 @@ describe("GitPackageSource", () => {
          await new GitPackageSource(git)
             .fetch("https://github.com/owner/repo", target())
             .catch(() => undefined);
-         const [message, meta] = warn.mock.calls.find(([text]) =>
-            String(text).startsWith("Failed to download the package"),
+         const [message, meta] = (warn.mock.calls as unknown[][]).find(
+            ([text]) =>
+               String(text).startsWith("Failed to download the package"),
          ) as [string, Record<string, unknown>];
          expect(message).toContain("https://github.com/owner/repo");
          expect(meta.failure).toBe("refused");

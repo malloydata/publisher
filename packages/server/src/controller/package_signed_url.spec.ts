@@ -17,7 +17,6 @@ import {
    internalErrorToHttpError,
    PackageFetchFailedError,
    PackageReloadUnavailableError,
-   VersionFilesMissingError,
 } from "../errors";
 import { logger, redactSensitive } from "../logger";
 import { Environment } from "../service/environment";

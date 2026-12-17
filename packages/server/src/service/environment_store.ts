@@ -3544,7 +3544,10 @@ export class EnvironmentStore
       );
       // What a request for the package would be answered: a refusal's own words, and for a failure it cannot place a fixed text, never git's or an SDK's, which can name this server's paths (the log above has them).
       const message = redactSecrets(
-         String(internalErrorToHttpError(error, { log: false }).json.message),
+         String(
+            internalErrorToHttpError(error as Error, { log: false }).json
+               .message,
+         ),
          "operator",
       );
       for (const packageName of packageNames) {
