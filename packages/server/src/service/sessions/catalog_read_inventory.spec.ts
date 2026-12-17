@@ -76,6 +76,7 @@ const CATALOG_READ_FUNCTIONS: Record<string, readonly string[]> = {
       "probeAt",
       "probeTableHolder",
       "ownedElsewhere",
+      "markedElsewhere",
       "tableExistsAt",
    ],
    "service/extracts/describe_extract.ts": ["describeExtractColumns"],

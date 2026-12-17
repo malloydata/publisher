@@ -257,7 +257,7 @@ its session, for the reason given) or **unbrokered** (it runs on a driver the br
 | `readTableStats` and the other reads of committed tables (`table_metadata_read.ts`) | route: it reads committed tables, so it needs no build session |
 | Native-type capture after a build (`database_native_types.ts`) | route: a fresh lease of the committed table, keeping the build's deadline through its scope |
 | Incremental `information_schema` probes (`incremental_apply.ts`) | route: one lease per statement, reading committed state, with the build's deadline |
-| Ownership probes (`table_ownership.ts` `probeAt`, and the reclaimer's probe before a drop) | route. The ownership mark is a write and stays on its session |
+| Ownership probes (`table_ownership.ts` `probeAt`, and the reclaimer's probe before a drop) | route. The ownership mark is a write and stays on its session. A reclaim whose probe cannot be read (its catalog connection busy or refusing) drops nothing and leaves the drop owed for a later sweep |
 | An extract's origin describe (`describe_extract.ts`, the Postgres and SQL Server describes) | route |
 | Connection tests | route, as a fresh login (below) |
 | The extract origin's `pg_type` probe and value read (`extract_origin_read.ts`) | stay: they run on the build's own DuckDB attach session, which DuckDB opens itself |

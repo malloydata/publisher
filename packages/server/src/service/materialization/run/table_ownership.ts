@@ -513,32 +513,46 @@ export async function markOwnedTable(
 
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
+ * names at `site` carries (`markedBy`), or why the probe could not tell
+ * (`unread`). Neither for no such mark, no table, or a dialect that cannot
+ * be asked. Never throws.
+ */
+export async function markedElsewhere(
+   site: Pick<TableSite, "dialect" | "segments" | "run">,
+   physicalTableName: string,
+   owner: string,
+): Promise<{ markedBy?: string; unread?: string }> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return {};
+   let rows: Record<string, unknown>[];
+   try {
+      rows = await probeAt(
+         site,
+         ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
+      );
+   } catch (err) {
+      return { unread: errMessage(err) };
+   }
+   for (const row of rows) {
+      if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
+         continue;
+      }
+      const marked = parseOwnedTableComment(field(row, "comment"));
+      if (marked !== undefined && marked !== owner) return { markedBy: marked };
+   }
+   return {};
+}
+
+/**
+ * The package other than `owner` whose mark the table `physicalTableName`
  * names at `site` carries, or undefined (no such mark, no table, or the
- * probe cannot run). Never throws: a drop that cannot tell goes ahead as
- * before, since the table is in this package's records.
+ * probe cannot run). Never throws.
  */
 export async function ownedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
 ): Promise<string | undefined> {
-   if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
-   try {
-      const rows = await probeAt(
-         site,
-         ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
-      );
-      for (const row of rows) {
-         if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
-            continue;
-         }
-         const marked = parseOwnedTableComment(field(row, "comment"));
-         if (marked !== undefined && marked !== owner) return marked;
-      }
-   } catch {
-      // Unknown: the caller drops.
-   }
-   return undefined;
+   return (await markedElsewhere(site, physicalTableName, owner)).markedBy;
 }
 
 /**

@@ -95,7 +95,7 @@ import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { packageOwner } from "./table_mark_sql";
 import {
-   ownedElsewhere,
+   markedElsewhere,
    markedFor,
    probeAt,
    tableExistsAt,
@@ -683,11 +683,14 @@ function tablesStillReferenced(
 }
 
 /**
- * Whether a run's entry is left in place without a drop: another committed
- * run still references its table, or another package has marked the table as
- * its own since this run built it (it holds that package's `name=` now), so
- * it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). Logged either way.
+ * Whether a run's entry is left in place without a drop: `kept` when another
+ * committed run still references its table, or another package has marked
+ * the table as its own since this run built it (it holds that package's
+ * `name=` now), so it is no longer this package's to drop: retired, not owed
+ * (table_ownership.ts). `owed` when the ownership probe could not be read
+ * (its catalog connection busy or refusing): the drop waits for a sweep that
+ * can read it, since the table may be another package's by now. `drop`
+ * otherwise. Logged either way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -696,7 +699,7 @@ async function keptInPlace(
    stillReferenced: Set<string>,
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
-): Promise<boolean> {
+): Promise<"kept" | "owed" | "drop"> {
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
@@ -715,7 +718,7 @@ async function keptInPlace(
             destinationName: destForKey,
          },
       );
-      return true;
+      return "kept";
    }
    if (verdict === "may_be_served") {
       logger.info("Keeping a table a reclaim would drop: it may be served", {
@@ -724,18 +727,19 @@ async function keptInPlace(
          destinationName: destForKey,
          guard: "may_be_served",
       });
-      return true;
+      return "kept";
    }
-   const markedBy = await atTableSite(
-      {
-         connectionName,
-         ...(entryDestination(entry)
-            ? { storageDestinationName: entryDestination(entry) }
-            : {}),
-      },
-      siteContext,
-      (site) => ownedElsewhere(site, physicalTableName, owner),
-   ).catch(() => undefined);
+   const { markedBy, unread } =
+      (await atTableSite(
+         {
+            connectionName,
+            ...(entryDestination(entry)
+               ? { storageDestinationName: entryDestination(entry) }
+               : {}),
+         },
+         siteContext,
+         (site) => markedElsewhere(site, physicalTableName, owner),
+      ).catch(() => undefined)) ?? {};
    if (markedBy !== undefined) {
       logger.warn(
          "Skipping drop: another package has built and marked this table since",
@@ -746,9 +750,21 @@ async function keptInPlace(
             markedBy,
          },
       );
-      return true;
+      return "kept";
    }
-   return false;
+   if (unread !== undefined) {
+      logger.warn(
+         "Keeping a table a reclaim would drop: its ownership could not be read, so it stays owed",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+            error: unread,
+         },
+      );
+      return "owed";
+   }
+   return "drop";
 }
 
 /**
@@ -2681,17 +2697,20 @@ export class Reclaimer {
             continue;
          }
 
-         if (
-            await keptInPlace(
-               entry,
-               connectionName,
-               physicalTableName,
-               stillReferenced,
-               reach,
-               materializationId,
-            )
-         ) {
+         const kept = await keptInPlace(
+            entry,
+            connectionName,
+            physicalTableName,
+            stillReferenced,
+            reach,
+            materializationId,
+         );
+         if (kept === "kept") {
             skipped?.push(entry);
+            continue;
+         }
+         if (kept === "owed") {
+            owed.push(entry);
             continue;
          }
 
