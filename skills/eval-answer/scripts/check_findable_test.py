@@ -8,6 +8,7 @@ retrieval miss forever, which reads as the model's fault rather than the golden'
 """
 from __future__ import annotations
 
+import io
 import os
 import sys
 import unittest
@@ -727,7 +728,8 @@ class EmbeddingIndexRead(unittest.TestCase):
             def __exit__(self, *a): return False
             def read(self): return _json.dumps(self.body).encode()
 
-        def urlopen(url, timeout=None):
+        def urlopen(req, timeout=None):
+            url = req.full_url
             if url.endswith("/embedding-index"):
                 if "embeddingIndex" in payload:
                     return Resp(payload["embeddingIndex"])
@@ -749,7 +751,8 @@ class EmbeddingIndexRead(unittest.TestCase):
             def __exit__(self, *a): return False
             def read(self): return _json.dumps({"embeddingIndex": idx}).encode()
 
-        def urlopen(url, timeout=None):
+        def urlopen(req, timeout=None):
+            url = req.full_url
             calls.append(url)
             if url.endswith("/embedding-index"):
                 raise check_findable.urllib.error.HTTPError(
@@ -816,6 +819,80 @@ class WhatTheWordListLeavesOutOfTheIndex(unittest.TestCase):
                           "Number of distinct checklists, valid rows only.", "only"))
         (plain,) = check_findable.field_rows("s", [{"name": "x", "kind": "dimension"}], "m.malloy")
         self.assertEqual((plain["doc"], plain["rule_sentences"], plain["rule_words"]), ("", "", ""))
+
+
+
+class Hosted(unittest.TestCase):
+    """A hosted server: every call carries the token, the catalog comes from
+    get_context's own listing when no REST catalog is read, and a miss says
+    which step of search lost it, or that the reply carried no trace."""
+
+    SOURCES = {0: {"sources": [{"source_info": {"resource_id": {"source": "flights", "model_path": "f.malloy"}}}],
+                   "next_offset": 1},
+               1: {"sources": [{"source_info": {"resource_id": {"source": "airports", "model_path": "a.malloy"}}}]}}
+    FIELDS = {("flights", 0): {"sources": [{"entities": [{"entity_id": "measure:flights:flight_count"}]}],
+                               "next_entity_offset": 1},
+              ("flights", 1): {"sources": [{"entities": [{"entity_id": "dimension:flights:carrier.name"}]}]},
+              ("airports", 0): {"sources": [{"entities": [{"entity_id": "dimension:airports:state"}]}]}}
+
+    def answer(self, args):
+        if args.get("search_targets"):
+            return {"sources": []}
+        scope = args["scopes"][0]
+        if "source" in scope:
+            return self.FIELDS[(scope["source"], args.get("entity_offset", 0))]
+        return self.SOURCES[args.get("offset", 0)]
+
+    def test_the_listing_is_read_page_by_page_into_the_catalog(self):
+        got = check_findable.listing_entities("u", "e", "p", call=self.answer)
+        self.assertEqual(got, {"flights": {"source:flights", "measure:flight_count", "dimension:carrier.name"},
+                               "airports": {"source:airports", "dimension:state"}})
+
+    def test_every_call_carries_the_header_and_a_missing_id_is_named_from_the_listing(self):
+        import json as _json
+        import tempfile
+        seen = []
+
+        def urlopen(req, timeout=None):
+            seen.append(dict(req.header_items()))
+            if req.get_header("Authorization") != "Bearer tok":
+                raise check_findable.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", None, None)
+            args = _json.loads(req.data)["params"]["arguments"]
+            text = _json.dumps(self.answer(args))
+            body = _json.dumps({"result": {"content": [{"text": text}]}}).encode()
+            return mock.Mock(read=lambda: body)
+
+        with tempfile.TemporaryDirectory() as d:
+            c = {"qid": "q1", "question": "?", "expectedEntities": {"required": ["measure:flights:gone"]}}
+            open(os.path.join(d, "cases.jsonl"), "w").write(_json.dumps(c) + "\n")
+            out = io.StringIO()
+            with mock.patch.object(check_findable.urllib.request, "urlopen", urlopen), \
+                    mock.patch("sys.stdout", out):
+                code = check_findable.main(["--set", d, "--mcp-url", "https://host/mcp", "--environment", "e",
+                                            "--package", "p", "--mcp-header", "Authorization: Bearer tok"])
+        self.assertEqual(code, 1)
+        self.assertTrue(seen and all(h.get("Authorization") == "Bearer tok" for h in seen))
+        self.assertTrue(all(h.get("X-publisher-retrieval-trace") == "full" for h in seen))
+        self.assertIn("served catalog (get_context listing): 5 entities across 2 sources", out.getvalue())
+        self.assertIn("measure:flights:gone: the compiled flights source declares no field 'gone'", out.getvalue())
+
+    def trace(self, kept):
+        return {"sources": [], "retrieval_trace_full": {"fcj": {
+            "search": [{"target_index": 0, "candidates": [{"id": "measure:flights:delay", "rank": 3}]}],
+            "group": {"kept": [{"source": s, "offers": {"0": [{"id": "measure:flights:delay"}]}} for s in kept]},
+            "rerank": {"mode": "judged", "sources": []}}}}
+
+    def test_a_miss_names_the_step_that_lost_it(self):
+        self.assertEqual(check_findable.lost_at(self.trace([]), "measure:flights:delay"),
+                         "lost after search, at rank 3: " + check_findable.measure_rules.CUT_WORDS["source_not_kept"])
+        self.assertEqual(check_findable.lost_at(self.trace(["flights"]), "measure:flights:delay"),
+                         "lost after search, at rank 3: " + check_findable.measure_rules.CUT_WORDS["not_picked"])
+        self.assertEqual(check_findable.lost_at(self.trace(["flights"]), "measure:flights:other"),
+                         "lost at search: not a candidate of the search")
+
+    def test_a_reply_with_no_trace_says_the_stage_is_unknown(self):
+        self.assertEqual(check_findable.lost_at({"sources": []}, "measure:flights:delay"),
+                         "no trace: stage unknown")
 
 
 if __name__ == "__main__":

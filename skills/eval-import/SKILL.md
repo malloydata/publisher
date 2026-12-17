@@ -108,7 +108,10 @@ python3 check_findable.py --set <set> --publisher <rest>
 ```
 
 It checks every target's ids against the compiled model and sends each target as
-written. A target whose own search does not return its golden is a finding: fix
+written. Against a hosted server, pass `--mcp-url` and
+`--mcp-header 'Authorization: Bearer <token>'` instead of `--publisher`: the ids
+are checked against the served catalog, and each miss says which step of search
+lost it when the reply carries a trace. A target whose own search does not return its golden is a finding: fix
 the wording or the model's docs before any run is scored against it.
 
 ## Step 3: run their query, if they gave one
