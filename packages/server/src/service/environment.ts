@@ -1438,6 +1438,9 @@ export class Environment {
       versionId: VersionRef = VersionRef.LATEST,
       overlay?: readonly OverlayFile[],
    ): Promise<CompileSourceResult> {
+      // A name in another case than the package's own is not found (SD-A6),
+      // as in getPackage: its folder would load as a second copy.
+      await this.assertPackageSpelling(packageName);
       return compileSource(
          {
             environmentName: this.environmentName,
@@ -7859,6 +7862,14 @@ export class Environment {
       },
    ): Promise<void> {
       const { replaces } = options;
+      // The folded key holds another spelling's copy (SD-A6): serving this
+      // one would overwrite it. Every entry point refuses the name first;
+      // this keeps a caller that does not from replacing a package.
+      const holder = this.packages.get(packageKeyOf(packageName));
+      if (holder !== undefined && holder.getPackageName() !== packageName) {
+         await pkg.releaseConnections().catch(() => {});
+         throw this.wrongSpelling(packageName, holder.getPackageName());
+      }
       // The new copy's bindings are prepared under the load (a bind that
       // recompiles shares its deadline), before anything serves it.
       if (options.bindServeState) {
@@ -11013,12 +11024,15 @@ export class Environment {
          return;
       }
       const registered = await this.packageCaseVariant(name, false);
-      if (registered !== undefined) {
-         throw new PackageNotFoundError(
-            `Package ${name} not found in environment ${this.environmentName}; ` +
-               `it has a package named ${registered}. Package names match only as spelled, letter case included.`,
-         );
-      }
+      if (registered !== undefined) throw this.wrongSpelling(name, registered);
+   }
+
+   /** The 404 for `name`, which differs only in case from `registered`. */
+   private wrongSpelling(name: string, registered: string): Error {
+      return new PackageNotFoundError(
+         `Package ${name} not found in environment ${this.environmentName}; ` +
+            `it has a package named ${registered}. Package names match only as spelled, letter case included.`,
+      );
    }
 
    /**

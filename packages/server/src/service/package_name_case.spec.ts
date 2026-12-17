@@ -24,6 +24,10 @@ import {
 } from "../test_helpers/domain_harness";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import type { EnvironmentStore } from "./environment_store";
+import { CompileController } from "../controller/compile.controller";
+import { registerCompileTool } from "../mcp/tools/compile_tool";
+import { QuerySlots } from "../query_concurrency";
+import { packageKeyOf } from "./registry_keys";
 
 let server: DomainServer | undefined;
 afterEach(async () => {
@@ -178,6 +182,81 @@ describe("a request naming a package in another case", () => {
       ).not.toContain("sales");
       expect(dev.peekPackage("sales")).toBeUndefined();
       expect(dev.peekPackage("Sales")?.getPackageName()).toBe("Sales");
+   });
+});
+
+describe("a compile naming a package in another case", () => {
+   const text = "query: q is numbers -> { select: answer }";
+
+   async function bootSales(): Promise<DomainServer> {
+      const s = await bootDomainServer([{ name: "dev", packages: ["Sales"] }], {
+         PUBLISHER_WATCH: "dev",
+      });
+      await s.packages.reloadPackage("dev", "Sales");
+      await s.settle();
+      return s;
+   }
+
+   /** The served copies, by folded key: `Sales` alone, as it was. */
+   async function servedCopies(s: DomainServer) {
+      const dev = await s.environment("dev");
+      const copies = (
+         dev as unknown as {
+            packages: Map<string, { getPackageName(): string }>;
+         }
+      ).packages;
+      return [...copies.entries()].map(
+         ([k, v]) => `${k}=${v.getPackageName()}`,
+      );
+   }
+
+   it("answers 404 over REST, and loads no second copy", async () => {
+      server = await bootSales();
+      const dev = await server.environment("dev");
+      const before = dev.peekPackage("Sales");
+      const compile = new CompileController(server.store);
+      const error = await refusal(
+         compile.compile("dev", "SALES", "model.malloy", text),
+      );
+      expect(error).toBeInstanceOf(PackageNotFoundError);
+      expect((error as Error).message).toContain("named Sales");
+      expect(dev.peekPackage("Sales")).toBe(before);
+      expect(await servedCopies(server)).toEqual([
+         `${packageKeyOf("Sales")}=Sales`,
+      ]);
+      expect(dev.packageNode("Sales")?.life).toBe("live");
+   });
+
+   it("answers 404 over MCP's compile_model, and loads no second copy", async () => {
+      server = await bootSales();
+      const dev = await server.environment("dev");
+      const before = dev.peekPackage("Sales");
+      let handler:
+         | ((p: Record<string, unknown>) => Promise<{
+              isError?: boolean;
+              content: { text?: string }[];
+           }>)
+         | undefined;
+      registerCompileTool(
+         {
+            registerTool: (_n: string, _c: unknown, h: never) => (handler = h),
+         } as never,
+         new CompileController(server.store),
+         new QuerySlots(),
+      );
+      const result = await handler!({
+         environmentName: "dev",
+         packageName: "SALES",
+         modelPath: "model.malloy",
+         source: text,
+      });
+      expect(result.isError).toBe(true);
+      // MCP answers a missing package in its own words.
+      expect(JSON.stringify(result.content)).toContain("Resource not found");
+      expect(dev.peekPackage("Sales")).toBe(before);
+      expect(await servedCopies(server)).toEqual([
+         `${packageKeyOf("Sales")}=Sales`,
+      ]);
    });
 });
 
