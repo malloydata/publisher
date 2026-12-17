@@ -234,10 +234,6 @@ function useSearchChecks(rows) {
   waiting.clear()
   for (const r of arr(rows)) if (r.state === 'waiting' && r.candidate_id) waiting.add(r.candidate_id)
 }
-// What each change's status reads in words, from a change's row (candidates -> candidate_row: Q.candidates or
-// Q.candidate(id)): a block that lists one fills this before it draws, so an option names the change that wrote it
-// in the words the Changes page uses.
-const changeRows = new Map()
 // A change's row holds its codes (status, reason, kind, undecided, stop_reason); its words are built here, once, for
 // every row of a change any query returns, nested rows included (candidateWords, rule R5). A change's row says so
 // (`row_kind` 'change', changes.malloy): a measurement's row has a candidate_id, status and kind too.
@@ -255,15 +251,13 @@ function withWords(rows) {
   }
   return rows
 }
-function useCandidates(rows) {
-  for (const r of arr(rows)) if (r && r.candidate_id && 'status_label' in r && 'kind_label' in r) changeRows.set(r.candidate_id, r)
-}
-const changeStatusLabel = (id) => (id && changeRows.has(id) ? changeRows.get(id).status_label : null)
+// The status of the change that wrote an option, in the words the Changes page uses, from the codes the option's own
+// row carries (options and option_rows: the writer's status as its candidate row stores it).
+const writerStatus = (o) => (o?.candidate_status ? candidateWords({ status: o.candidate_status, reason: o.candidate_reason, kind: 'latency', undecided: o.candidate_undecided, confirm_run_id: o.candidate_confirm_run_id }).status_label : null)
 function block(spec) {
   const own = (rs) => {
     rs.forEach(withWords)
     useNames(rs.at(-1)); useSearchChecks(rs.at(-2))
-    for (const rows of rs.slice(0, -2)) useCandidates(rows)
     return rs.slice(0, -2)
   }
   return kitBlock({
@@ -3001,7 +2995,7 @@ function replayBytes(m) {
 const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was recorded on a machine that holds its own run only, or filling them failed. Until they are, a number or state worked out from other rows (each kept change’s number, the current search check, the recently asked window) may be missing or out of date. python3 fill_facts.py over the whole record fills them.'
 /** What became of a simulated option, and why it was or was not chosen. */
 function optionOutcome(o) {
-  if (isTrue(o.chosen)) return `Chosen by a change: ${changeStatusLabel(o.candidate_id) || 'a change wrote it'}.`
+  if (isTrue(o.chosen)) return `Chosen by a change: ${writerStatus(o) || 'a change wrote it'}.`
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
@@ -3117,7 +3111,7 @@ function queryPage(s) {
     ),
     fold('Could it get faster, and every call each replay sent', blocks(
       block({
-        kicker: 'Can this query get faster?', period: false, allowEmpty: true, reserve: 220, queries: () => [Q.query(id), Q.optionRows(id), Q.options, Q.candidates],
+        kicker: 'Can this query get faster?', period: false, allowEmpty: true, reserve: 220, queries: () => [Q.query(id), Q.optionRows(id), Q.options],
         what: `For this one query: its forecast time with each set of tables the newest simulation scored. A set covers the query when one of its tables can answer it; otherwise it runs live (raw data), and the row says why. The set a candidate wrote is marked as chosen. An older simulation stored how many queries a set of tables covers and not which ones: for it, the sets of tables over this query’s source are listed instead, and one of them may not cover it.`,
         headline: ([rows, pred]) => {
           if (!rows.length) return null
@@ -3125,7 +3119,7 @@ function queryPage(s) {
           if (!mine.length) return 'The simulations so far did not store each query’s predicted time.'
           const covering = mine.filter((o) => isTrue(o.covered))
           // Two changes may choose the same set: the one that was kept speaks for it.
-          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(changeStatusLabel(y.candidate_id) || '')) - Number(/^kept/i.test(changeStatusLabel(x.candidate_id) || '')))[0]
+          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(writerStatus(y) || '')) - Number(/^kept/i.test(writerStatus(x) || '')))[0]
           const best = [...covering].sort((a, z) => a.predicted_ms - z.predicted_ms)[0]
           const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
           if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]
@@ -3184,7 +3178,7 @@ function optionPage(s) {
     top,
     blocks(
       block({
-        kicker: 'What it was predicted to do', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.option(key), Q.optionQueries(key), Q.candidates],
+        kicker: 'What it was predicted to do', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.option(key), Q.optionQueries(key)],
         what: `A set of tables the simulator scored before anything was built: its forecast for the whole workload, and the queries one of its tables would answer. ${FORECAST_METHOD}`,
         headline: ([[o], rows]) => {
           if (!o) return 'This set of tables is not in the history.'

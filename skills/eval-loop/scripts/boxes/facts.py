@@ -22,6 +22,10 @@ from typing import Any, Callable
 from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, pin_rules, propose_rules, score_replay,
                    score_rules, search_loop)
 
+# An option's writer's status codes (candidate.status, outcome_reason, undecided, confirm_run_id), stored with the
+# option so a page of one option or one query says the writer's status from the row it reads.
+OPTION_WRITER_STATUS = ("candidate_status", "candidate_reason", "candidate_undecided", "candidate_confirm_run_id")
+
 # table -> the columns the facts add: (name, type, the rule that makes it, the rule's version).
 COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
     "measurement": [
@@ -87,7 +91,10 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
     "option": [
         ("candidate_id", "varchar", "propose_rules.option_writers", propose_rules.OPTION_WRITER_VERSION),
         ("candidates", "integer", "propose_rules.option_writers", propose_rules.OPTION_WRITER_VERSION),
-        ("shown", "boolean", "propose_rules.shown_simulation", propose_rules.OPTION_WRITER_VERSION)],
+        ("shown", "boolean", "propose_rules.shown_simulation", propose_rules.OPTION_WRITER_VERSION),
+        # The writer's own status codes, as its candidate row stores them: the app says them (candidateWords).
+        *[(c, "boolean" if c == "candidate_undecided" else "varchar", "propose_rules.option_writers",
+           propose_rules.OPTION_WRITER_VERSION) for c in OPTION_WRITER_STATUS]],
     "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION)],
     "workflow": [
         ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.RUN_ENDED_VERSION),
@@ -110,7 +117,7 @@ CROSS_RUN: dict[str, tuple[str, ...]] = {
     "candidate": ("change_n", "kept_at", "kind_n"),
     "measurement": ("change_n", "routes_id", "search_current", "search_first_compared", "search_latest_compared"),
     "check": ("recent_n", "recent_passed", "recent_low", "recent_high"),
-    "option": ("candidate_id", "candidates", "shown"),
+    "option": ("candidate_id", "candidates", "shown", *OPTION_WRITER_STATUS),
 }
 PENDING = "pending"
 
@@ -487,8 +494,11 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         mine = [c for c in with_kept if (c.get("target") or "") == target]
         w = propose_rules.option_writers(mine).get((o["simulation_id"], o["option"]))
         shown = propose_rules.shown_simulation([{"simulation_id": s, "simulated_at": at} for s, at in sims.get(target, {}).items()], mine)
+        f = (out["candidate"].get((w["candidate_id"],)) or {}) if w else {}
         put("option", (o["simulation_id"], o["option"]), candidate_id=w and w["candidate_id"],
-            candidates=w["candidates"] if w else 0, shown=o["simulation_id"] == shown)
+            candidates=w["candidates"] if w else 0, shown=o["simulation_id"] == shown,
+            candidate_status=f.get("status"), candidate_reason=f.get("outcome_reason"),
+            candidate_undecided=f.get("undecided") if w else None, candidate_confirm_run_id=f.get("confirm_run_id"))
 
     # The run's numbers.
     for w in read("workflow"):

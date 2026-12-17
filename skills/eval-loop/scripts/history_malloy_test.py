@@ -2206,6 +2206,16 @@ class LatencyFamily(Served):
         self.assertEqual(got, [("baseline", False, None, 0), ("fastest", True, f"{LWF}_c2", 2)])
         self.assertEqual(len(self.run_view("option_two", "option_rows", "for_option", "", "t")), 2)
 
+    def test_an_option_carries_its_writers_status_codes(self):
+        """An option's page and a query's page say the status of the change that wrote it from the option's own row,
+        never from a list of the newest changes it may have dropped out of."""
+        cols = ("candidate_id", "candidate_status", "candidate_reason", "candidate_undecided", "candidate_confirm_run_id")
+        got = {r["option"]: tuple(r[c] for c in cols) for r in self.run_view("option_two", "options", "by_option", "", "t")}
+        self.assertEqual(got, {"baseline": (None, None, None, None, None),
+                               "fastest": (f"{LWF}_c2", "kept", None, False, None)})
+        rows = self.run_view("option_two", "option_rows", "for_row", "query_id = 'a'", "t")
+        self.assertEqual([tuple(r[c] for c in cols) for r in rows if r["chosen"]], [got["fastest"]])
+
     def test_a_query_that_failed_on_either_side_is_not_compared(self):
         got = sorted((r["query_id"], r["compared"], r["same_rows"])
                      for r in self.run_view("pairs_failed", "query_pairs", "by_query", "", "t"))
