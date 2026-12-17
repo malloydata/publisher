@@ -278,14 +278,21 @@ class OneQueryAtATime(unittest.TestCase):
     def test_each_query_reaches_the_server_once_and_never_two_at_once(self):
         texts = [f"run: s{n % 5} -> v" for n in range(20)]
         got: list = []
-        threads = [threading.Thread(target=lambda t=t: got.append(self.post(t))) for t in texts]
+
+        def ask(t: str) -> None:
+            # A request that raises in its thread is kept as what it raised: join() would not say so.
+            try:
+                got.append(self.post(t))
+            except Exception as e:  # noqa: BLE001
+                got.append((type(e).__name__, str(e)))
+        threads = [threading.Thread(target=ask, args=(t,)) for t in texts]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
         self.assertEqual(sorted(self.up.posts), sorted(set(texts)))
         self.assertEqual(self.up.most, 1)
-        self.assertEqual({s for s, _ in got}, {200})
+        self.assertEqual([s for s, _ in got], [200] * 20, got)
         # The tool's own query of the same text is the same request: it is not sent again.
         self.assertEqual(self.answers.run("run: s1 -> v"), {"status": "ok", "rows": [{"q": "run: s1 -> v", "n": 1}]})
         self.assertEqual(len(self.up.posts), 5)
@@ -388,12 +395,20 @@ class Compare(unittest.TestCase):
                          [("Q.answer(r|q1|0)", ["old_only"], []), ("Q.answer(r|q2|0)", [], ["outcome"])])
 
     def test_a_query_only_this_tool_sends_is_saved_and_not_compared(self):
-        a = hf.Freeze(_Kept({"run: answers -> { select: `key` }": [{"key": "k1"}], "run: one -> v": []}), "t", self.d / "a", lambda s: None)
-        a.readers[("history.malloy", "run: answers -> { select: `key` }")] = {hf.OWN + "the pages to read"}
-        a.write({}, [], {})
-        b = self.frozen("b", {"run: one -> v": []}, {})
-        self.assertEqual(len(json.loads((self.d / "a" / "freeze.json").read_text())["queries"]), 2)
-        self.assertFalse(hf.differs(hf.compare(self.d / "a", b), strict=True))
+        def freeze(name: str, rows: dict) -> pathlib.Path:
+            f = hf.Freeze(_Kept(rows), "t", self.d / name, lambda s: None)
+            f.readers[("history.malloy", "run: answers -> { select: `key` }")] = {hf.OWN + "the pages to read"}
+            f.readers[("history.malloy", "run: one -> v")] = {"R report"}   # a script reads this one
+            f.write({}, [], {})
+            return self.d / name
+        a = freeze("a", {"run: answers -> { select: `key` }": [{"key": "k1"}], "run: one -> v": [{"n": 1}]})
+        b = freeze("b", {"run: answers -> { select: `key` }": [{"key": "k2"}], "run: one -> v": [{"n": 1}]})
+        c = freeze("c", {"run: answers -> { select: `key` }": [{"key": "k1"}], "run: one -> v": [{"n": 2}]})
+        self.assertEqual(len(json.loads((a / "freeze.json").read_text())["queries"]), 2)
+        self.assertFalse(hf.differs(hf.compare(a, b), strict=True))
+        # The script's query is compared: its rows changed.
+        got = hf.compare(a, c)["differs"]
+        self.assertEqual([x["text"] for x in got["rows_differ"]], ["run: one -> v"])
 
     def test_a_ruled_difference_is_listed_apart_and_nothing_else_passes_with_it(self):
         # A ruling allows one entry's one column to differ on one record, and the lines of one page that match it.
@@ -496,6 +511,86 @@ class Compare(unittest.TestCase):
         self.assertTrue(hf.differs(hf.compare(a, b, (other,))))
         self.assertTrue(hf.differs(pair([{"k": 1, "label": "kept", "x": 1}])))  # a column no ruling names
 
+    def test_a_ruled_column_counts_only_in_its_direction(self):
+        # Two rulings name the query, so the comparison sets their columns aside: only where one side has the
+        # column, and only in the direction each allows.
+        shapes = hf.app_queries()
+        opts = next(s for s in shapes if s.key == "options")
+        rules = (hf.Ruled(ruling=8, facts=(), target="*", why="words", queries=(r"Q\.options",), removed=("label",),
+                          added=("pending", "kids.flag")),
+                 hf.Ruled(ruling=7, facts=(), target="*", why="pending", queries=(r"Q\.options",), added=("late",)))
+        made = iter(range(100))
+
+        def pair(a_rows: list, b_rows: list) -> dict:
+            text, n = hf.shape_text(opts, "t"), next(made)
+            a, b = self.d / f"da{n}", self.d / f"db{n}"
+            for out, rows in ((a, a_rows), (b, b_rows)):
+                hf.Freeze(_Kept({text: rows}), "t", out, lambda s: None).write(
+                    {"latency-options": {"text": "Options", "errors": [], "ready": True, "queries": [text]}}, [], {})
+            return hf.compare(a, b, rules)
+        base = [{"k": 1, "label": "x", "kids": [{"id": 1}]}]
+        self.assertFalse(hf.differs(pair(base, [{"k": 1, "pending": True, "late": 1, "kids": [{"id": 1, "flag": 1}]}]),
+                                    strict=True))
+        self.assertTrue(hf.differs(pair([{"k": 1, "pending": True}], [{"k": 1}])))         # an added column lost
+        self.assertTrue(hf.differs(pair([{"k": 1, "pending": True}], [{"k": 1, "pending": False}])))  # its value changed
+        self.assertTrue(hf.differs(pair([{"k": 1}], [{"k": 1, "label": "x"}])))            # a removed column gained
+        self.assertTrue(hf.differs(pair([{"k": 1, "kids": [{"id": 1, "flag": 1}]}], [{"k": 1, "kids": [{"id": 1}]}])))
+
+    def test_two_refusals_are_the_same_only_with_one_status_and_reason(self):
+        def refused(name: str, http: int, reason: str) -> pathlib.Path:
+            f = hf.Freeze(_Kept({"run: gone -> v": None}), "t", self.d / name, lambda s: None)
+            f.readers[("history.malloy", "run: gone -> v")] = {"R report"}
+            got = f.answers.kept[next(iter(f.answers.kept))]
+            got["http"], got["raw"] = http, json.dumps({"message": reason}).encode()
+            f.write({}, [], {})
+            return self.d / name
+        a, b, c = refused("ra", 400, "no such source"), refused("rb", 400, "no such source"), refused("rc", 503, "busy")
+        self.assertFalse(hf.differs(hf.compare(a, b), strict=True))
+        got = hf.compare(a, c)["differs"]["status_differs"]
+        self.assertEqual([(x["http"], x["reasons"]) for x in got], [([400, 503], ["no such source", "busy"])])
+
+    def test_a_page_not_finished_or_with_new_errors_is_never_equal(self):
+        def read(name: str, ready: bool = True, errors: list | None = None) -> pathlib.Path:
+            hf.Freeze(_Kept({}), "t", self.d / name, lambda s: None).write(
+                {"overview": {"text": "Overview", "errors": errors or [], "ready": ready, "queries": []}}, [], {})
+            return self.d / name
+        a = read("pa")
+        got = hf.compare(a, read("pb", ready=False))["differs"]["pages_not_read"]
+        self.assertEqual([(x["page"], x["not_finished"]) for x in got], [("overview", ["b"])])
+        self.assertTrue(hf.differs(hf.compare(a, read("pc", errors=["the page says undefined"]))))
+        # The same errors on both sides are the page's own: its text is compared.
+        self.assertFalse(hf.differs(hf.compare(read("pd", errors=["e"]), read("pe", errors=["e"])), strict=True))
+
+    def test_a_page_line_that_looks_like_a_diff_header_is_a_change(self):
+        rule = hf.Ruled(ruling=2, facts=(2,), target="t", why="x", pages=(r"quality",), lines=r"^Found \d+$")
+
+        def pair(a_text: str, b_text: str) -> dict:
+            out = []
+            for name, text in (("ha", a_text), ("hb", b_text)):
+                shutil.rmtree(self.d / name, ignore_errors=True)
+                hf.Freeze(_Kept({}), "t", self.d / name, lambda s: None).write(
+                    {"quality": {"text": text, "errors": [], "ready": True, "queries": []}}, [], {})
+                out.append(self.d / name)
+            return hf.compare(*out, (rule,))
+        self.assertFalse(hf.differs(pair("Quality\nFound 3", "Quality\nFound 4"), strict=True))
+        self.assertTrue(hf.differs(pair("Quality\n-- a note\nFound 3", "Quality\nFound 3")))
+        self.assertTrue(hf.differs(pair("Quality\nFound 3", "Quality\n++ a note\nFound 3")))
+
+    def test_a_page_ruling_by_line_allows_those_lines_and_no_other(self):
+        sha = (hf.page_line_sha("quality", "-Found 3"), hf.page_line_sha("quality", "+Found 4"))
+        rule = hf.Ruled(ruling=2, facts=(2,), target="t", why="x", pages=(r"quality",), line_sha=sha)
+
+        def pair(n: int, b_text: str) -> dict:
+            a, b = self.d / f"la{n}", self.d / f"lb{n}"
+            for out, text in ((a, "Quality\nFound 3\nHeading"), (b, b_text)):
+                hf.Freeze(_Kept({}), "t", out, lambda s: None).write(
+                    {"quality": {"text": text, "errors": [], "ready": True, "queries": []}}, [], {})
+            return hf.compare(a, b, (rule,))
+        self.assertFalse(hf.differs(pair(1, "Quality\nFound 4\nHeading"), strict=True))
+        self.assertTrue(hf.differs(pair(2, "Quality\nFound 4")))            # a heading gone too
+        self.assertTrue(hf.differs(pair(3, "Quality\nFound 5\nHeading")))  # another line
+        self.assertEqual(len(hf.RULING_2_LINES), len(set(hf.RULING_2_LINES)))
+
     def test_each_ruling_names_its_facts_a_record_and_what_it_may_change(self):
         self.assertTrue(hf.RULED)
         for r in hf.RULED:
@@ -508,6 +603,66 @@ class Compare(unittest.TestCase):
         b = self.frozen("b", {"run: two -> v": [{"k": 2}, {"k": 1}]}, {"questions": "q2\nq1"})
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual((hf.main(["compare", str(a), str(b)]), hf.main(["compare", "--strict", str(a), str(b)])), (0, 1))
+
+
+class _NoRows(_Kept):
+    """Answers with no server: every query has no rows."""
+
+    def post(self, path: str, body: bytes) -> dict:
+        model = path.split("/models/", 1)[-1].rsplit("/query", 1)[0]
+        asked = json.loads(body)
+        return self.kept.setdefault((model, json.dumps(asked, sort_keys=True)), {
+            "model": model, "asked": asked, "http": 200, "content_type": "application/json",
+            "raw": json.dumps({"result": "[]"}).encode(), "seconds": 0.0, "n": len(self.kept)})
+
+
+class PagesFrom(unittest.TestCase):
+    def test_an_earlier_freeze_with_no_pages_reads_no_page_and_starts_no_browser(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        hf.Freeze(_Kept({}), "t", d / "before", lambda s: None).write({}, [], {})
+        answers = _NoRows({})
+        with mock.patch.object(hf, "read_app_pages", side_effect=AssertionError("a page was read")), \
+                mock.patch.object(hf, "proxy", side_effect=AssertionError("a browser was started")):
+            frozen = hf.freeze(answers, d / "after", "t", pages_from=d / "before", say=lambda s: None)
+        self.assertEqual(frozen["pages"], [])
+
+    def test_an_earlier_freeze_s_pages_are_read_by_name_and_no_other(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        hf.Freeze(_Kept({}), "t", d / "before", lambda s: None).write(
+            {p: {"text": p, "errors": [], "ready": True, "queries": []} for p in ("(how it works)", "quality", "run/w1")},
+            [], {})
+        front = mock.MagicMock(server_address=("127.0.0.1", 1))
+        with mock.patch.object(hf, "read_app_pages", return_value=({}, [])) as read, \
+                mock.patch.object(hf, "proxy", return_value=front):
+            hf.freeze(_NoRows({}), d / "after", "t", pages_from=d / "before", say=lambda s: None)
+        (base, listed, _), kw = read.call_args
+        self.assertEqual((sorted(listed), kw), (["", "quality", "run/w1"], {"every": False}))
+
+
+class ServerStops(unittest.TestCase):
+    def test_a_server_that_does_not_load_is_stopped(self):
+        import subprocess
+        import history_server
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        started = []
+        real = subprocess.Popen
+
+        def popen(cmd, **kw):
+            started.append(real(["sleep", "60"], stdout=kw.get("stdout"), stderr=kw.get("stderr")))
+            return started[-1]
+
+        def refuse(self, seconds=0):
+            raise AssertionError("A package did not load")
+        with mock.patch.object(history_server, "build_package", lambda home: home), \
+                mock.patch.object(history_server.subprocess, "Popen", popen), \
+                mock.patch.object(history_server.Served, "wait", refuse), \
+                mock.patch.dict("os.environ", {"HISTORY_PORTS": ""}):
+            with self.assertRaisesRegex(AssertionError, "did not load"):
+                history_server.Served(d / "server")
+        self.assertIsNotNone(started[0].poll(), "the server was left running")
 
 
 class Served(unittest.TestCase):

@@ -90,7 +90,13 @@ class Served:
              "--root", str(root), "--config", str(root / "publisher.config.json"), "--watch-env", "default",
              "--no-mcp-config-file-enabled"],
             cwd=root, env=env, stdout=self._out, stderr=subprocess.STDOUT)
-        self.wait()
+        try:
+            self.wait()
+        except BaseException:
+            # The caller never gets this server to stop: a package that did not load is the answer, and the
+            # server must not stay on its port to answer the next run from this tree's files.
+            self.stop()
+            raise
 
     def wait(self, seconds: float = 300) -> None:
         """Until the server serves the package. A CI runner is slow to start it, so the wait is long and

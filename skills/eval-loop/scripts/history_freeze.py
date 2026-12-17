@@ -137,7 +137,7 @@ _SCOPE = "+ { where: target = @T }"
 def app_queries(js: str | None = None) -> list[Shape]:
     """Every query in app.js's Q table. Raises ValueError naming an entry it cannot read, so an entry written
     a new way is noticed here and not left out of a freeze without a word."""
-    js = APP_JS.read_text() if js is None else js
+    js = APP_JS.read_text(encoding="utf-8") if js is None else js
     m = re.search(r"^const Q = \{\n(.*?)^\}\n", js, re.S | re.M)
     if not m:
         raise ValueError("Cannot find `const Q = {` in app.js: expected the app's table of queries.")
@@ -237,7 +237,7 @@ class ModelText:
         imports: dict[str, list[str]] = {}
         raw_refs: dict[str, tuple[str | None, list[str]]] = {}
         for f in sorted(package.glob("*.malloy")):
-            raw = f.read_text()
+            raw = f.read_text(encoding="utf-8")
             # A SQL source that reads no table is a list of constants (`slots`: eight numbered rows).
             reads = {m.group(1): bool(re.search(r"\bfrom\b", m.group(2), re.I))
                      for m in re.finditer(r'^source:\s*`?(\w+)`?\s+is\s+\w+\.sql\(\s*"""(.*?)"""', raw, re.S | re.M)}
@@ -345,7 +345,7 @@ def doc_views(source_names: Iterable[str]) -> list[tuple[str, str, str]]:
         for doc in sorted(root.glob("*/**/*.md")):
             if str(doc.relative_to(SKILLS)) in NOT_THIS_MODEL:
                 continue
-            for src, view in re.findall(r"`(\w+) -> (\w+)`", doc.read_text()):
+            for src, view in re.findall(r"`(\w+) -> (\w+)`", doc.read_text(encoding="utf-8")):
                 if src in known:
                     out.setdefault((src, view), str(doc.relative_to(SKILLS)))
     if ("targets", "next_quality") in out:
@@ -355,7 +355,7 @@ def doc_views(source_names: Iterable[str]) -> list[tuple[str, str, str]]:
 
 def doc_examples(text: str | None = None) -> list[str]:
     """Each example query of querying-the-record.md, as written: an indented block that starts with `run:`."""
-    lines = (QUERYING.read_text() if text is None else text).splitlines()
+    lines = (QUERYING.read_text(encoding="utf-8") if text is None else text).splitlines()
     out, i = [], 0
     while i < len(lines):
         m = re.match(r"( {4,})run: ", lines[i])
@@ -507,12 +507,14 @@ def proxy(answers: Answers, port: int = 0) -> http.server.ThreadingHTTPServer:
 BATCH = 80   # pages a run of the reader
 
 
-def read_app_pages(base: str, entities: list[str], say: Callable[[str], None]) -> tuple[dict[str, dict], list[str]]:
+def read_app_pages(base: str, entities: list[str], say: Callable[[str], None],
+                   every: bool = True) -> tuple[dict[str, dict], list[str]]:
     """Every fixed page of the app and each page in `entities` ("question/q1"), read by the loop's own page
-    reader (read_pages.py). Returns ({page: {text, errors, queries, ready}}, the pages whose text changed
-    between two reads). A page that had not finished loading is read once more: what it asked for is kept by
-    then. A question's page and an answer's are read here, which the command refuses an agent that runs a
-    loop: a freeze is for a person or an agent changing the model."""
+    reader (read_pages.py); with `every` False, the pages `entities` names and no other. Returns ({page:
+    {text, errors, queries, ready}}, the pages whose text changed between two reads). A page that had not
+    finished loading is read once more: what it asked for is kept by then. A question's page and an answer's
+    are read here, which the command refuses an agent that runs a loop: a freeze is for a person or an agent
+    changing the model."""
     import read_pages
     try:
         module, exe = read_pages.find_browser()
@@ -535,7 +537,7 @@ def read_app_pages(base: str, entities: list[str], say: Callable[[str], None]) -
                 pages[name] = p
 
     for i in range(0, max(len(entities), 1), BATCH):
-        take(([read_pages.EVERY_PAGE] if i == 0 else []) + entities[i:i + BATCH])
+        take(([read_pages.EVERY_PAGE] if i == 0 and every else []) + entities[i:i + BATCH])
         say(f"pages read: {len(pages)}")
     for _ in range(2):
         late = [n for n, p in pages.items() if not p.get("ready")]
@@ -695,7 +697,7 @@ class Freeze:
             else:
                 entry["http"], entry["reason"] = result["http"], result["reason"]
             (out / "queries" / name).write_text(json.dumps({**entry, "rows": result.get("rows")}, indent=1,
-                                                           ensure_ascii=False, sort_keys=True) + "\n")
+                                                           ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
             files[text] = entry["file"]
             queries.append(entry)
             timing.setdefault("queries", {})[entry["file"]] = got["seconds"]
@@ -703,7 +705,7 @@ class Freeze:
         for name in sorted(pages):
             p = pages[name]
             f = page_file(name)
-            (out / "pages" / f).write_text(p["text"] + "\n")
+            (out / "pages" / f).write_text(p["text"] + "\n", encoding="utf-8")
             page_list.append({"page": name, "file": f"pages/{f}", "sha": hashlib.sha256(p["text"].encode()).hexdigest(),
                               "chars": len(p["text"]), "ready": bool(p.get("ready")), "errors": p.get("errors") or [],
                               "queries": sorted({files[t] for t in p.get("queries") or [] if t in files})})
@@ -718,8 +720,9 @@ class Freeze:
             "app_not_in_q": sorted(q["text"] for q in queries if "app" in q["readers"] and not q["q"]),
             "pages_that_changed_between_two_reads": unstable_pages,
             "not_run": self.not_run, "queries": queries, "pages": page_list}
-        (out / "freeze.json").write_text(json.dumps(frozen, indent=1, ensure_ascii=False, sort_keys=True) + "\n")
-        (out / "timing.json").write_text(json.dumps(timing, indent=1, sort_keys=True) + "\n")
+        (out / "freeze.json").write_text(json.dumps(frozen, indent=1, ensure_ascii=False, sort_keys=True) + "\n",
+                                         encoding="utf-8")
+        (out / "timing.json").write_text(json.dumps(timing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         return frozen
 
 
@@ -729,9 +732,10 @@ def model_files(home: pathlib.Path) -> pathlib.Path:
     second model. No rows and no app, so it needs no DuckDB."""
     import history_model
     home.mkdir(parents=True, exist_ok=True)
-    (home / MODEL).write_text(history_model.build("local"))
+    (home / MODEL).write_text(history_model.build("local"), encoding="utf-8")
     history_model.place_models(home, "local")
-    (home / COST_MODEL).write_text((history_model.PACKAGE_TEMPLATE / f"{COST_MODEL}.tmpl").read_text())
+    (home / COST_MODEL).write_text((history_model.PACKAGE_TEMPLATE / f"{COST_MODEL}.tmpl").read_text(encoding="utf-8"),
+                                   encoding="utf-8")
     return home
 
 
@@ -774,16 +778,21 @@ def freeze(answers: Answers, out: pathlib.Path, target: str | None = None, entit
     unstable: list[str] = []
     if with_pages:
         if pages_from:
-            listed = [p["page"] for p in json.loads((pages_from / "freeze.json").read_text())["pages"] if "/" in p["page"]]
+            # Exactly the earlier freeze's pages, fixed ones included, by the names the reader takes; none (a
+            # freeze made with --no-pages) reads none, and starts no browser.
+            listed = ["" if p["page"] == "(how it works)" else p["page"]
+                      for p in json.loads((pages_from / "freeze.json").read_text(encoding="utf-8"))["pages"]]
+            say(f"{target}: reading the {len(listed)} pages of {pages_from}")
         else:
             listed = f.entities(entities)
-        say(f"{target}: reading the fixed pages and {len(listed)} more")
+            say(f"{target}: reading the fixed pages and {len(listed)} more")
+    if with_pages and (listed or not pages_from):
         front = proxy(answers)
         try:
             base = (f"http://127.0.0.1:{front.server_address[1]}/environments/{answers.environment}/packages/"
                     f"{answers.package}/index.html?target={urllib.request.quote(target)}&check=1")
             t0 = time.time()
-            pages, unstable = read_app_pages(base, listed, say)
+            pages, unstable = read_app_pages(base, listed, say, every=not pages_from)
             timing["pages_seconds"] = round(time.time() - t0, 1)
         finally:
             front.shutdown()
@@ -820,6 +829,7 @@ class Ruled:
     rows: bool = False
     pages: tuple[str, ...] = ()
     lines: str = r"(?!)"
+    line_sha: tuple[str, ...] = ()  # each line a page may gain or lose, as page_line_sha: only those, when set
     moved: tuple[str, ...] = ()   # patterns of a query's text that may be sent on one side only: it follows a fact
     added: tuple[str, ...] = ()   # columns a query may gain, every other column and row the same
     removed: tuple[str, ...] = ()  # columns a query may lose: the app builds the words from other rows (rule R5)
@@ -842,11 +852,11 @@ class Ruled:
     def query(self, target: str, entries: list[str], d: dict, ra: list | None = None, rb: list | None = None) -> bool:
         if self.ids and not (ra is not None and rb is not None and self.only_ids(ra, rb)):
             return False
-        nested = [c for c in self.removed + self.added if "." in c]
-        if nested and ra is not None and rb is not None:
-            # A column of a nested list (`candidates.status_label`) is set aside on both sides, and what is left
-            # must be the same but for what the ruling allows.
-            ra, rb = strip_columns(ra, nested), strip_columns(rb, nested)
+        if any("." in c for c in self.removed + self.added) and ra is not None and rb is not None:
+            # A column of a nested list (`candidates.status_label`) the ruling lets a query lose is set aside
+            # where only `a` has it, and one it lets a query gain where only `b` has it; what is left must be the
+            # same but for what the ruling allows.
+            ra, rb = one_sided(ra, rb, [c for c in self.removed if "." in c], [c for c in self.added if "." in c])
             cols_a, cols_b = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (ra, rb))
             d = {**d, "columns_only_in_a": sorted(cols_a - cols_b), "columns_only_in_b": sorted(cols_b - cols_a),
                  "columns_that_differ_row_by_row": sorted(differing(ra, rb))}
@@ -870,14 +880,54 @@ class Ruled:
         return (target == self.target or self.target == "*") and any(re.fullmatch(m, text) for m in self.moved)
 
     def page(self, target: str, page: str, lines: list[str]) -> bool:
-        return (target == self.target and any(re.fullmatch(p, page) for p in self.pages)
-                and all(re.search(self.lines, l[1:]) for l in lines))
+        if self.line_sha:
+            ok = all(page_line_sha(page, l) in self.line_sha for l in lines)
+        else:
+            ok = all(re.search(self.lines, l[1:]) for l in lines)
+        return target == self.target and any(re.fullmatch(p, page) for p in self.pages) and ok
+
+
+def page_line_sha(page: str, line: str) -> str:
+    """A line a page gained (`+...`) or lost (`-...`), named without its text: a page holds the set's questions,
+    which a ruling in this file does not repeat."""
+    return hashlib.sha256(f"{page}\n{line}".encode()).hexdigest()[:16]
 
 
 # The four rulings of step S2 of the rebuild (fix-reports/rebuild-S2.md), the only differences from the
 # yardstick a stored fact may make. Ruling 4 (fact 17, a step as a reader takes it) makes none: the stored
 # reading equals what the model showed, and the stored status stays what happened. Add an entry only for a
 # ruling the owner made; never widen one to let a difference through.
+# The lines ruling 2 changed on storefront's four pages, each as page_line_sha: the diff of the yardstick
+# (rebuild-freeze/frozen) and the step that moved the search pages to the stored current check (S3b). Any other
+# line of those pages that differs fails the comparison.
+RULING_2_LINES = (
+    "0086dc541180f043", "00fcf6fe8401c823", "01ed747a0b55faa7", "045fbfd67398699c", "05dc7fcda9d8ff31",
+    "0614013a745ad1c9", "092c831f3f73bf1c", "09633a453c8e5677", "0bf7504f9893c6d8", "0c1fb73555d7e565",
+    "0de42712488cc121", "0e545d13ccfac0b1", "10f8dd9846a433a1", "137301e4666c5245", "16120908678946fc",
+    "164d09e9d8eb62f1", "18b2432fea2e7188", "1b203fde6e61d989", "1beaf0abe4b93b03", "1da34bc93e739321",
+    "1db8a0bd3e4bba4b", "247d997ad66348d8", "2872b663348f50e4", "28bc24f4dc5a17ca", "2af6cceb234d75d2",
+    "2bc97568ee2b9f52", "2e707c701ffde2a8", "303a478c24cb409d", "31ea13cec418437c", "343c89c642390b85",
+    "345d1791dd4c3fd4", "36bb7714cf6a461f", "379cd1b02b04605a", "3a789fb02105bc14", "3dfddcc278f1fb85",
+    "3f825a2f3d6ea44d", "3ff8c63fe3cb0a49", "40c2ab406d3e9930", "4252a888c3e87954", "43ef8d787e90ca96",
+    "442894537aca658e", "444fa00b54ca53b1", "45b6b605c0cf1a1c", "46c3c872a8d6354e", "4b4367f5fa14d1fd",
+    "4c23d9917ab39e18", "4c523cea6c4a72df", "4cba550f59326cd1", "4d64242d78a7025a", "4f590fb1f36a3502",
+    "5003800051d3a5bb", "5055f8b8454070b4", "5260183dc2e7d4a5", "53c19f4696f400cb", "57509bb873748cc3",
+    "58bd31a9c2fc52bf", "58e97884d056aab8", "594d1026a458e101", "59c328143b2f64ea", "5a3543c50ea5f742",
+    "5ab2d35ff9a5a25f", "5d9aec1e61e1165a", "613a4979df1e0171", "649c09e36f45ee94", "64e2d24e39f7600c",
+    "671f1e7e71692998", "67967a639bef2c0d", "68234504968cf948", "6bd54ca70428a72c", "6bda0815fb5fa049",
+    "72c15792c130bab1", "75186a2360ed4d7f", "7650eb94b7b97b08", "803c89413921baa1", "834f1ae4e71643cb",
+    "85c6c86c69e31466", "86de1ccd4bbbe1a3", "8ad016309871b3b2", "8c15684cd2baeaf0", "8ddac593ebed641b",
+    "8f6cf1cf2e76aa05", "936254d4827882c7", "939b61bd2cc85ba5", "93b7f9991ebf4c9a", "93f36e5eda1e0904",
+    "9a4d1fbdcf4beb8d", "9d3d99782b2645fa", "9d85fa788665238e", "9fcd7445100d1299", "a0addad36c5b985a",
+    "ac22477eab7e0d63", "ae389f345707d44f", "b1ca64b5e486d073", "b745ce74cf8819da", "bbf0175e783a043f",
+    "bc274990331f74c4", "bcc5bbe15355ba59", "c64e3b28ab797670", "c7bdd1d94245664b", "c982bf8c3a021225",
+    "ca70302c02591d53", "cb9eceac469c0e53", "cc868b733641d005", "cd42a7074e072038", "d0d34a7cbb3c69e3",
+    "d2efcba7253280ca", "d603509545b021e0", "d6140cc12b18a209", "d6b94f06c4dfa071", "d79a3cf6ba79970f",
+    "d7d235f0e39692ae", "d9de0f4a68058c35", "db84c70b37c69c37", "dbc54cd7a3f69ea2", "ddb632947ee80253",
+    "e11d897b95da9e87", "e2ed9222a0301fe2", "e5020dbc228e5442", "e5a375ca5bb56266", "e6eab6128efd2645",
+    "e6edd582374bc07b", "e7aa62d87a75b913", "e9be427b39abcf3c", "eb99cb71c33ed9cb", "ec4aceb4d3a41892",
+    "f01d959094ba054c", "f486c4b98e71b5a0", "facd1c00dda6d07c",
+)
 CANDIDATE_VIEWS = (r"Q\.candidates", r"Q\.candidate\(.*\)", r"Q\.runs", r"Q\.run\(.*\)")
 RUN_ROW_DOC = (r"run: workflows -> run_row \+ \{ where: workflow_run_id = '[^']*' \}",)
 NO_TRY_NO_EFFECT = ("A change with no try of its own has no effect, so no `before` either: the old model copied the "
@@ -901,7 +951,7 @@ RULED: tuple[Ruled, ...] = (
           moved=(r"run: question_routes -> attested(_held_out)? \+ \{ where: target = 'storefront', content_hash = '\w+' \}",
                  r"run: search_tries -> fell_short_tries \+ \{ where: target = 'storefront', check_run = "
                  r"'s-261213142557_9efa75-(tr-end-smm|c3-4)' \}"),
-          pages=(r"overview", r"quality", r"quality-search", r"run/261213142557_9efa75"), lines=r".*",
+          pages=(r"overview", r"quality", r"quality-search", r"run/261213142557_9efa75"), line_sha=RULING_2_LINES,
           why="A search check added after the run (the ten checks of Dec 15, seq 9000 and up) is not the run's "
               "(measure_rules.made_by): it has no state, is never current, and no check of the run is 'measured "
               "again' because of one (the coordinator, 2026-12-16). The pages read the target's newest check of the "
@@ -1056,6 +1106,24 @@ def strip_columns(rows: list, paths: list[str]) -> list:
     return out
 
 
+def has_column(rows: list, path: str) -> bool:
+    """Whether any row of `rows` has the column `path` names (a dotted path names a column of a nested list)."""
+    head, _, rest = path.partition(".")
+    for r in rows:
+        if isinstance(r, dict) and head in r and (not rest or (isinstance(r[head], list) and has_column(r[head], rest))):
+            return True
+    return False
+
+
+def one_sided(ra: list, rb: list, removed: list[str], added: list[str]) -> tuple[list, list]:
+    """(ra, rb) with each column a ruling lets a query lose (`removed`) set aside from `ra` where only `ra` has
+    it, and each it lets a query gain (`added`) set aside from `rb` where only `rb` has it. A column both sides
+    have, or one that went the other way, is left on both, so it is compared."""
+    lose = [c for c in removed if has_column(ra, c) and not has_column(rb, c)]
+    gain = [c for c in added if has_column(rb, c) and not has_column(ra, c)]
+    return strip_columns(ra, lose), strip_columns(rb, gain)
+
+
 def differing(ra: list, rb: list, prefix: str = "") -> set[str]:
     """The columns whose values differ between two lists of rows, row by row. A nested list of rows that
     holds the same number of rows on both sides names its own columns (`candidates.effect_before`), so a
@@ -1090,22 +1158,28 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
     view is still compared with what it read before. A page is matched by its address. `order_only` holds
     what is the same in another order: a query's rows, or a page's lines. `ruled` holds what differs only
     where a ruling allows it (RULED); it does not fail a comparison."""
-    fa, fb = (json.loads((d / "freeze.json").read_text()) for d in (a, b))
+    fa, fb = (json.loads((d / "freeze.json").read_text(encoding="utf-8")) for d in (a, b))
     out: dict[str, list] = {"queries_only_in_a": [], "queries_only_in_b": [], "status_differs": [],
-                            "rows_differ": [], "pages_only_in_a": [], "pages_only_in_b": [], "pages_differ": []}
+                            "rows_differ": [], "pages_only_in_a": [], "pages_only_in_b": [], "pages_differ": [],
+                            "pages_not_read": []}
     order: dict[str, list] = {"queries": [], "pages": []}
     allowed: list[dict] = []
     target = fa["target"] if fa.get("target") == fb.get("target") else None
 
     def pair(x: dict, y: dict, said: dict) -> None:
-        if x["status"] != y["status"]:
+        if x["status"] != y["status"] or (x["status"] != "ok" and (x.get("http"), x.get("reason")) !=
+                                          (y.get("http"), y.get("reason"))):
+            # Two refusals are the same only with the same HTTP status and reason.
             out["status_differs"].append({**said, "a": x["status"], "b": y["status"],
-                                          "reason": x.get("reason") or y.get("reason")})
+                                          "reason": x.get("reason") or y.get("reason"),
+                                          **({"http": [x.get("http"), y.get("http")],
+                                              "reasons": [x.get("reason"), y.get("reason")]}
+                                             if x["status"] == y["status"] else {})})
         elif x["status"] == "ok" and x["sha"] != y["sha"]:
             if x["sha_any_order"] == y["sha_any_order"]:
                 order["queries"].append(said.get("entry") or said["text"])
                 return
-            ra, rb = (json.loads((d / q["file"]).read_text())["rows"] for d, q in ((a, x), (b, y)))
+            ra, rb = (json.loads((d / q["file"]).read_text(encoding="utf-8"))["rows"] for d, q in ((a, x), (b, y)))
             cols_a, cols_b = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (ra, rb))
             d = {**said, "a": x["file"], "b": y["file"], "rows": [len(ra), len(rb)],
                  "columns_only_in_a": sorted(cols_a - cols_b), "columns_only_in_b": sorted(cols_b - cols_a),
@@ -1114,12 +1188,11 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
             rule = next((r for r in ruled if r.query(target, entries, d, ra, rb)), None)
             if rule is None:
                 # Several rulings on one query: the columns the rulings that name it let it gain or lose (at any
-                # depth of nesting) are set aside on both sides; what is left must be the same, or be allowed by
-                # another ruling.
+                # depth of nesting) are set aside, each only where one side has it and in the direction a ruling
+                # allows; what is left must be the same, or be allowed by another ruling.
                 gl = [r for r in ruled if (r.added or r.removed) and r.names(target, entries, d)]
                 if gl:
-                    drop = [c for r in gl for c in (*r.added, *r.removed)]
-                    sa, sb = strip_columns(ra, drop), strip_columns(rb, drop)
+                    sa, sb = one_sided(ra, rb, [c for r in gl for c in r.removed], [c for r in gl for c in r.added])
                     ca, cb = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (sa, sb))
                     rest = {**d, "columns_only_in_a": sorted(ca - cb), "columns_only_in_b": sorted(cb - ca),
                             "columns_that_differ_row_by_row": sorted(differing(sa, sb))}
@@ -1167,12 +1240,22 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
     out["pages_only_in_a"] = sorted(set(pa) - set(pb))
     out["pages_only_in_b"] = sorted(set(pb) - set(pa))
     for name in sorted(set(pa) & set(pb)):
+        # A page read before it finished is not compared as equal: its text says nothing. Nor is one whose errors
+        # changed (the same errors on both sides, such as the app's own check of a stored answer's text, are
+        # compared with the text).
+        unread = [side for side, p in (("a", pa[name]), ("b", pb[name])) if not p.get("ready", True)]
+        if unread or (pa[name].get("errors") or []) != (pb[name].get("errors") or []):
+            out["pages_not_read"].append({"page": name, "not_finished": unread,
+                                          "errors": [pa[name].get("errors") or [], pb[name].get("errors") or []]})
+            continue
         if pa[name]["sha"] != pb[name]["sha"]:
-            ta, tb = ((d / p[name]["file"]).read_text().splitlines() for d, p in ((a, pa), (b, pb)))
+            ta, tb = ((d / p[name]["file"]).read_text(encoding="utf-8").splitlines() for d, p in ((a, pa), (b, pb)))
             if sorted(ta) == sorted(tb):
                 order["pages"].append(name)
                 continue
-            diff = [l for l in difflib.unified_diff(ta, tb, "a", "b", lineterm="", n=0) if not l.startswith(("---", "+++", "@@"))]
+            # The two file header lines are dropped by their place: a page line that starts with `--` or `++`
+            # reads `---` or `+++` in the diff, and is a change.
+            diff = [l for l in list(difflib.unified_diff(ta, tb, "a", "b", lineterm="", n=0))[2:] if not l.startswith("@@")]
             d = {"page": name, "lines": diff[:12], "more": max(0, len(diff) - 12)}
             rule = next((r for r in ruled if r.page(target, name, diff)), None)
             if rule:
@@ -1187,7 +1270,7 @@ def view_orders(package: pathlib.Path = TEMPLATE) -> dict[tuple[str, str], list[
     files that orders its rows."""
     out: dict[tuple[str, str], list[str]] = {}
     for f in sorted(package.glob("*.malloy")):
-        text = _bare(f.read_text())
+        text = _bare(f.read_text(encoding="utf-8"))
         starts = list(re.finditer(r"^source:\s*`?(\w+)`?\s+is\s+", text, re.M))
         for i, st in enumerate(starts):
             body = text[st.end():starts[i + 1].start() if i + 1 < len(starts) else len(text)]
@@ -1207,7 +1290,7 @@ def view_orders(package: pathlib.Path = TEMPLATE) -> dict[tuple[str, str], list[
 def order_ties(out: pathlib.Path) -> list[dict]:
     """Each query of the app in a freeze whose view's order_by leaves two different rows tied: the order of
     those rows is the database's, and can change between two freezes of the same record."""
-    frozen = json.loads((out / "freeze.json").read_text())
+    frozen = json.loads((out / "freeze.json").read_text(encoding="utf-8"))
     shapes = {s.name: s for s in app_queries()}
     orders = view_orders()
     found = []
@@ -1218,7 +1301,7 @@ def order_ties(out: pathlib.Path) -> list[dict]:
         cols = orders.get((s.source, s.view)) if s else None
         if not cols:
             continue
-        rows = json.loads((out / q["file"]).read_text())["rows"] or []
+        rows = json.loads((out / q["file"]).read_text(encoding="utf-8"))["rows"] or []
         for x, y in zip(rows, rows[1:]):
             if all(c in x for c in cols) and all(x[c] == y.get(c) for c in cols) and x != y:
                 found.append({"query": q["text"], "order_by": cols, "row": {c: x[c] for c in cols}})
@@ -1346,7 +1429,7 @@ def text_size(package: pathlib.Path) -> dict:
         "app_queries": len(app_queries()),
         "app_sources": len(app),
         "malloy_files": len([f for f in package.glob("*.malloy") if f.name != COST_MODEL]),
-        "malloy_lines": sum(len(f.read_text().splitlines()) for f in package.glob("*.malloy") if f.name != COST_MODEL),
+        "malloy_lines": sum(len(f.read_text(encoding="utf-8").splitlines()) for f in package.glob("*.malloy") if f.name != COST_MODEL),
     }
 
 
@@ -1358,7 +1441,7 @@ def compiled_size(package: pathlib.Path, model: str = MODEL) -> dict:
         raise SystemExit(f"Cannot compile the model: node, or Malloy at {home}, is missing. Fix: bun install.")
     with tempfile.TemporaryDirectory() as d:
         js = pathlib.Path(d) / "measure_def.mjs"
-        js.write_text(MEASURE_DEF)
+        js.write_text(MEASURE_DEF, encoding="utf-8")
         got = subprocess.run(["node", "--max-old-space-size=8192", str(js), str(home), str(package.resolve()), model],
                              capture_output=True, text=True, timeout=1800)
     if got.returncode != 0:
@@ -1394,7 +1477,7 @@ def serve(rows: pathlib.Path, root: pathlib.Path, ports: str | None):
 
 def load_times(log: pathlib.Path) -> dict:
     """What the server's own log says the package's load took."""
-    m = re.search(r"Package load via worker pool completed (\{.*?\})\s*$", log.read_text(errors="replace"), re.M)
+    m = re.search(r"Package load via worker pool completed (\{.*?\})\s*$", log.read_text(encoding="utf-8", errors="replace"), re.M)
     try:
         said = json.loads(m.group(1)) if m else {}
     except ValueError:
