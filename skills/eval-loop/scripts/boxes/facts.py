@@ -19,7 +19,7 @@ import json
 import re
 from typing import Any, Callable
 
-from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules,
+from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_replay, score_rules,
                    search_loop)
 
 # table -> the columns the facts add: (name, type, the rule that makes it, the rule's version).
@@ -42,7 +42,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         *[(c, "integer", "score_rules.search_split", score_rules.SEARCH_SPLIT_VERSION)
           for c in ("passed", "scored", "unsure", *score_rules.SEARCH_SPLIT_GROUPS, "not_checkable", "not_scored",
                     "nothing_right", "nothing_wrong", "nothing_neither")],
-        *[(c, "double", "score_replay.totals", 1) for c in ("p50_ms", "p95_ms", "total_ms")],
+        *[(c, "double", "score_replay.totals", score_replay.TOTALS_VERSION) for c in ("p50_ms", "p95_ms", "total_ms")],
         ("share_instant", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION),
         ("share_slow", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION),
         ("working_items", "integer", "search_loop.working_found", search_loop.WORKING_FOUND_VERSION),
@@ -198,19 +198,24 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
            and measure_rules.loop_measurement(m.get("kind"), m.get("instrument"), r, m.get("measurement_id"))}
 
     # Score: each answer after a person's override, an answer run's counts, a replay's times and shares.
-    over = {(o["run_id"], o["qid"]): o for o in read("answer_override")}
+    # A verdict is a run's attempt 0 (each try is a run of its own): an override of another attempt is not its.
+    over = {(o["run_id"], o["qid"]): o for o in read("answer_override") if str(o.get("attempt") or "0") in ("0", "0.0")}
     run_of_card = {c: r for r, c in card_of.items() if c}
     answers: dict[str, dict[str, dict[str, Any]]] = {}
     for v in read("verdict"):
         if v.get("instrument") not in ("answer", "", None):
             continue
         r = run_of_card.get(v["scorecard_id"])
-        a = score_rules.outcome_now({**v, "counts": None if v.get("counts") in (None, "") else yes(v["counts"])},
-                                    over.get((r, v["qid"])) if r else None)
+        o = over.get((r, v["qid"])) if r else None
+        a = score_rules.outcome_now({**v, "counts": None if v.get("counts") in (None, "") else yes(v["counts"])}, o)
         put("verdict", (v["scorecard_id"], v["qid"]), outcome_now=a["outcome"], overridden_by=a["overridden_by"])
         if r:
-            answers.setdefault(r, {})[v["qid"]] = {**a, "retrieval": v.get("retrieval"), "split": v.get("split"),
-                                                   "try_outcome": v.get("try_outcome")}
+            # The try's outcome is the person's when their override applies (it states one), else the judges'.
+            said = bool(o and o.get("outcome"))
+            answers.setdefault(r, {})[v["qid"]] = {
+                **a, "retrieval": v.get("retrieval"), "split": v.get("split"),
+                "try_outcome": (o.get("try_outcome") or score_rules.person_outcome(o["outcome"])[1]) if said
+                else v.get("try_outcome")}
     for r, qs in answers.items():
         n = score_rules.search_split(qs.values())
         put("scorecard", (card_of[r],), **{c: n[c] for c, _, rule, _ in COLUMNS["scorecard"] if rule.endswith("search_split")})
@@ -229,7 +234,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
 
     # Decide: where each change stands, and the kept ones numbered across each target.
     events: dict[str, list[dict[str, Any]]] = {}
-    for e in sorted(read("candidate_event"), key=lambda e: str(e.get("at") or "")):
+    for e in sorted(read("candidate_event"), key=decide_rules.event_order):
         events.setdefault(e["candidate_id"], []).append(e)
     cands = {c["candidate_id"]: c for c in read("candidate")}
     kept_by_target: dict[str, list[dict[str, Any]]] = {}
@@ -261,14 +266,21 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     for r, m in by_run.items():
         put("measurement", (r,), in_use=decide_rules.measures_model_in_use(
             m.get("role"), m.get("candidate_id"), m.get("candidate_id") in kept))
+    # Each target's kept changes' models: the loop's own measurements of each kept change, once a target.
+    measured_of: dict[str, list[dict[str, Any]]] = {}
+    for y in sorted(own):
+        x = by_run[y]
+        if x.get("role") in ("candidate", "confirm") and x.get("candidate_id"):
+            measured_of.setdefault(x["candidate_id"], []).append(x)
+    models_of = {target: [{"change_n": k["change_n"], "package": x.get("package") or target,
+                           "content_hash": x.get("content_hash"), "model_sha": x.get("model_sha")}
+                          for k in ks for x in measured_of.get(k["candidate_id"], [])]
+                 for target, ks in kept_by_target.items()}
     for r in own:
         m = by_run[r]
         target = m.get("target") or ""
         ks = kept_by_target.get(target) or []
-        models = [{"change_n": k["change_n"], "package": x.get("package") or target, "content_hash": x.get("content_hash"),
-                   "model_sha": x.get("model_sha")}
-                  for k in ks for x in (by_run[y] for y in own) if x.get("candidate_id") == k["candidate_id"]
-                  and x.get("role") in ("candidate", "confirm")]
+        models = models_of.get(target) or []
         point = {"in_use": decide_rules.measures_model_in_use(m.get("role"), m.get("candidate_id"), m.get("candidate_id") in kept),
                  # A change's baseline measured the model before the change: it is not a measurement of it.
                  "candidate_id": m.get("candidate_id") if m.get("role") in ("candidate", "confirm") else "",
@@ -471,7 +483,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         wf = w["workflow_run_id"]
         numbers = loop_rules.run_numbers([c for c in checks.get(wf, []) if not c["voided"]],
                                          [x for r, x in replay.items() if x["usable"] and by_run[r].get("workflow_run_id") == wf
-                                          and r in own], steps.get(wf, []))
+                                          and r in own], steps.get(wf, []), now)
         put("workflow", (wf,), ended_at=ended.get(wf), facts_pending=False,
             stop_reason=loop_rules.run_stop_reason(steps.get(wf, [])), **numbers)
     return out

@@ -245,3 +245,77 @@ class FactsThatSpanRuns(unittest.TestCase):
         self.assertEqual((got["w1_c1"]["change_n"], got["w2_c1"]["change_n"]), ("1", "2"))
         self.assertNotIn("pending", got["w2_c1"]["fact_rules"])
         self.assertEqual({r["facts_pending"] for r in record.read_rows(whole, "workflow")}, {"false"})
+
+
+class ReviewedRules(unittest.TestCase):
+    """What a review of the facts found (PR #2686): each case a record can hold and the three real ones do not."""
+
+    def change(self, **more) -> dict[str, list[dict]]:
+        """A quality change: a baseline try (run a) and the change's own try (run k), both right on q1."""
+        def m(run, role, cid, n):
+            return {"run_id": run, "measurement_id": f"ms-{run}", "workflow_run_id": WF, "target": T, "kind": "quality",
+                    "instrument": "answer", "role": role, "check_n": n, "side": "a", "status": "complete",
+                    "selection": "all", "started_at": f"2026-03-09T1{n}:00:00+00:00", "candidate_id": cid}
+        got = {
+            "workflow": [{"workflow_run_id": WF, "target": T, "started_at": "2026-03-09T09:00:00+00:00"}],
+            "measurement": [m("a", "baseline", "", 1), m("k", "candidate", f"{WF}_c1", 2)],
+            "scorecard": [{"scorecard_id": f"sc-{r}", "measurement_id": f"ms-{r}", "instrument": "answer", "target": T,
+                           "at": AT, "workflow_run_id": WF} for r in ("a", "k")],
+            "verdict": [{"scorecard_id": f"sc-{r}", "qid": "q1", "instrument": "answer", "outcome": "pass",
+                         "split": "dev", "target": T, "try_outcome": "right"} for r in ("a", "k")],
+            "candidate": [{"candidate_id": f"{WF}_c1", "workflow_run_id": WF, "target": T, "kind": "quality", "n": 1}],
+            "candidate_run": [{"candidate_id": f"{WF}_c1", "role": role, "run_id": r, "workflow_run_id": WF, "target": T}
+                              for role, r in (("baseline", "a"), ("candidate", "k"))],
+        }
+        return {**got, **more}
+
+    def candidate(self, stored: dict) -> dict:
+        return derive(stored)["candidate"][(f"{WF}_c1",)]
+
+    def test_a_persons_override_of_a_right_answer_counts_in_the_changes_effect(self):
+        self.assertEqual(self.candidate(self.change())["effect_after"], 1)
+        over = {"run_id": "k", "qid": "q1", "workflow_run_id": WF, "target": T, "at": AT, "outcome": "fail",
+                "try_outcome": "wrong", "reviewer": "ana", "reason": "the golden says otherwise"}
+        self.assertEqual(self.candidate(self.change(answer_override=[{**over, "attempt": 0}]))["effect_after"], 0)
+        # An override of another attempt is not the verdict's, which is attempt 0.
+        got = derive(self.change(answer_override=[{**over, "attempt": 1}]))
+        self.assertEqual((got["candidate"][(f"{WF}_c1",)]["effect_after"], got["verdict"][("sc-k", "q1")]["outcome_now"]),
+                         (1, "pass"))
+
+    def test_a_keep_and_a_drop_in_one_second_are_read_in_one_order(self):
+        e = {"candidate_id": f"{WF}_c1", "workflow_run_id": WF, "target": T, "at": AT}
+        # The drop is stored (and read) first: the keep at search and the drop at the answer check share a second.
+        got = self.candidate(self.change(candidate_event=[{**e, "event": "dropped", "reason": "answer_check_lost"},
+                                                          {**e, "event": "kept", "reason": "search_gain_held"}]))
+        self.assertEqual((got["status"], got["last_event"], got["kept"]), ("dropped", "dropped", False))
+
+    def test_a_fact_the_rules_no_longer_give_is_emptied(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            with contextlib.redirect_stdout(io.StringIO()):
+                for table, stored in self.change().items():
+                    record.write(out, table, "one", stored)
+                record.fill_facts(out)
+                self.assertEqual(record.read_rows(out, "candidate")[0]["effect_after"], "1")
+                # Every try of the change is voided: it has no effect any more, not the one an earlier fill wrote.
+                record.write(out, "measurement_void", "one", [{"run_id": "k", "workflow_run_id": WF, "target": T,
+                                                               "at": AT, "by": "ana", "why": "wrong model"}])
+                record.fill_facts(out)
+            (c,) = record.read_rows(out, "candidate")
+            self.assertEqual((c["effect_kind"], c["effect_after"], c["candidate_out_of"]), ("", "", ""))
+
+    def test_only_the_row_a_key_is_read_from_is_filled(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            with contextlib.redirect_stdout(io.StringIO()):
+                for table, stored in self.change().items():
+                    record.write(out, table, "one", stored)
+                w = self.change()["workflow"][0]
+                record.write(out, "workflow", f"{WF}_row1", [{**w, "caveat": "old"}])
+                record.write(out, "workflow", f"{WF}_row2", [{**w, "caveat": "new"}])
+                older = {f.name: f.read_bytes() for f in out.glob("opt_workflow__*.csv") if "row2" not in f.name}
+                record.fill_facts(out)
+            # The older batches are as they were; the newest holds the facts and the newest caveat.
+            self.assertEqual({f.name: f.read_bytes() for f in out.glob("opt_workflow__*.csv") if f.name in older}, older)
+            (row,) = record.read_rows(out, "workflow")
+            self.assertEqual((row["caveat"], row["facts_pending"]), ("new", "false"))

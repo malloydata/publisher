@@ -923,15 +923,21 @@ def standing_after(standing: str, event: str) -> str:
 NEWEST_EVENT_VERSION = 1
 
 
+def event_order(e: dict[str, Any]) -> tuple[str, bool, bool]:
+    """A change's events in the order they happened, the one order every reader sorts them by: by `at`. A change
+    kept at search may be dropped at its answer check; when both are stored in the same second, the drop came
+    after the keep. An `open` stored in the same second as another event came before it: a change is opened
+    first."""
+    return (str(e.get("at") or ""), e.get("event") == "dropped", e.get("event") != "open")
+
+
 def newest_event(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
-    """A change's newest event, with its reason. A change kept at search may be dropped at its answer check;
-    when both are stored in the same second, the drop came after the keep. An `open` stored in the same second
-    as another event came before it: a change is opened first."""
-    return max(events, key=lambda e: (str(e.get("at") or ""), e["event"] == "dropped", e["event"] != "open"), default=None)
+    """A change's newest event, with its reason: the last in event_order."""
+    return max(events, key=event_order, default=None)
 
 
 def standing(events: Iterable[str]) -> str:
-    """Where a change stands after its events, oldest first; `open` with none."""
+    """Where a change stands after its events, oldest first (event_order); `open` with none."""
     now = "open"
     for e in events:
         now = standing_after(now, e)
@@ -947,7 +953,7 @@ def candidate_life(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
     one. `predicted_*`: its newest prediction (metric, before, after, basis). `pr_number` and `pr_url`: its pull
     request. `version`: its newest event that names one. `last_event_at`: when it last moved (its newest event,
     a reopening included). Events, any order: `event`, `at`, and the event's own columns."""
-    es = sorted(events, key=lambda e: str(e.get("at") or ""))
+    es = sorted(events, key=event_order)
     reopened = max((str(e.get("at") or "") for e in es if e.get("event") == "reopened"), default="")
     stand = [e for e in es if e.get("event") != "reopened"
              and (not reopened or str(e.get("at") or "") >= reopened or e.get("event") == "open")]
@@ -977,6 +983,13 @@ def left_undecided(status: str | None, running_steps: int) -> bool:
 KIND_NUMBER_VERSION = 1
 
 
+def candidate_order(cid: str) -> tuple[str, int, str]:
+    """A candidate id in the order its changes were tried: its run (the id starts with the run's start time),
+    then its number in the run as a number (`..._c10` after `..._c2`)."""
+    run, sep, n = cid.rpartition("_c")
+    return (run, int(n), "") if sep and n.isdigit() else (cid, 0, cid)
+
+
 def kind_numbers(candidates: Iterable[dict[str, Any]]) -> dict[str, int]:
     """Each change's place among its target's changes of its kind, in the order they were tried (a candidate id
     starts with its run's start time): the 2 of "Quality change 2". Numbered within the target, so two runs'
@@ -984,7 +997,7 @@ def kind_numbers(candidates: Iterable[dict[str, Any]]) -> dict[str, int]:
     `candidate_id`, `target`, `kind`."""
     out: dict[str, int] = {}
     seen: dict[tuple[str, str], int] = {}
-    for c in sorted(candidates, key=lambda c: str(c["candidate_id"])):
+    for c in sorted(candidates, key=lambda c: candidate_order(str(c["candidate_id"]))):
         k = (str(c.get("target") or ""), str(c.get("kind") or ""))
         seen[k] = seen.get(k, 0) + 1
         out[c["candidate_id"]] = seen[k]
@@ -1040,7 +1053,7 @@ def kept_changes(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     `candidate_event` rows. `tried_at` is a change's first event and
     `kept_at` its first event that kept it or released it."""
     by: dict[str, list[dict[str, Any]]] = {}
-    for e in sorted(events, key=lambda e: str(e.get("at") or "")):
+    for e in sorted(events, key=event_order):
         by.setdefault(str(e["candidate_id"]), []).append(e)
     kept = []
     for cid, es in by.items():
@@ -1241,11 +1254,7 @@ def question_reading(outcomes: Iterable[str | None]) -> str:
     """One question over a side's tries: `none` when no try was decided (pass or fail), `every` when every try
     with an outcome was right, `no_try` when none was, else `some`. An unsure try counts as a try that was not
     right."""
-    got = [o for o in outcomes if o in ("pass", "fail", "unsure")]
-    right = sum(1 for o in got if o == "pass")
-    if not any(o in ("pass", "fail") for o in got):
-        return "none"
-    return "every" if right == len(got) else "no_try" if right == 0 else "some"
+    return compare_rules.check_reading(outcomes)["reading"]
 
 
 def tries_side_by_side(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:

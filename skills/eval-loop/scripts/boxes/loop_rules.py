@@ -531,7 +531,7 @@ RUN_NUMBERS_VERSION = 1
 
 
 def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
-                steps: Iterable[dict[str, Any]]) -> dict[str, Any]:
+                steps: Iterable[dict[str, Any]], now: str | None = None) -> dict[str, Any]:
     """The numbers of one workflow run that the list of runs shows, from what
     the run stored.
 
@@ -543,9 +543,10 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
     baseline check is carried whatever its verdict.
     `replays`: its usable replays (measure_rules.usable_replay); its latency
     is the newest.
-    `steps`: its stored `step` rows. A workflow step that stopped or was lost
-    counts as stopped; a command that failed inside a step that went on does
-    not."""
+    `steps`: its stored `step` rows, read at `now` as step_readings reads them
+    (the step facts are read at the same time). A workflow step that stopped or
+    was lost counts as stopped; a command that failed inside a step that went
+    on does not."""
     checks = list(checks)
     counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
     base = [c for c in checks if c.get("role") == "baseline"]
@@ -559,7 +560,7 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
         got = [int(c[key]) for c in rows if c.get(key) not in (None, "")]
         return pick(got) if got else None
     rows = list(steps)
-    read = step_readings(rows)
+    read = step_readings(rows, now)
     command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
     # The newest replay by its start; one that stored no start is never the newest (as the model ordered it).
     timed = [r for r in replays if r.get("started_at")]

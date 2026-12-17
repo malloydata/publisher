@@ -619,6 +619,7 @@ def check_reading(outcomes: Iterable[str | None]) -> dict[str, Any]:
     when no try was right or wrong (every one was left for a person),
     `every` when every try was right, `no_try` when none was, else `some`.
     A check's answers right are its questions that read `every`."""
+    outcomes = list(outcomes)   # read twice below: a generator would be empty the second time
     got = answers_on_model(outcomes)
     decided = sum(1 for o in outcomes if o in ("pass", "fail"))
     reading = "none" if not decided else "every" if got["right_tries"] == got["tries"] else \

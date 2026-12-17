@@ -2156,7 +2156,12 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
         row = {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]}
         if facts_ is None:
             return row
-        new = {**row, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole)}
+        # A fact the rules no longer give this row (a change whose every try was voided has no effect) is empty,
+        # never what an earlier fill wrote. A fact that spans runs is left as stored when the folder is not the
+        # whole record (within_run took it out).
+        cross = () if whole else fact_columns.CROSS_RUN.get(table, ())
+        cleared = {c: None for c, *_ in fact_columns.COLUMNS[table] if c not in cross}
+        new = {**row, **cleared, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole)}
         if any(cell(new[c]) != cell(row[c]) for c in new):
             changed[table] = changed.get(table, 0) + 1
         return new
@@ -2189,20 +2194,30 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
             return changed
         for table in fact_columns.COLUMNS:
             home = stored_table(table)
-            for f in sorted(f for f in rows_dir.glob(f"{PREFIX}{home}__*.csv") if table_of(f) == home):
+            files = sorted((f for f in rows_dir.glob(f"{PREFIX}{home}__*.csv") if table_of(f) == home), key=name_order)
+            # Only the row a key is read from (the last batch that holds it) is filled. An older batch's row of the
+            # key (a run's workflow row before its caveat was written) is left as it is: written again, it would be
+            # loaded after the newer one and a keyed load would keep it.
+            last: dict[str, pathlib.Path] = {}
+            for f in files:
+                with f.open(newline="") as fh:
+                    for r in csv.DictReader(fh):
+                        last[r.get("key") or ""] = f
+            for f in files:
                 with f.open(newline="") as fh:
                     rows = list(csv.DictReader(fh))
                 before = changed.get(table, 0)
                 if table in ROW_KINDS:
                     # A kind's rows in its shared table: only its own are filled, every other kind's row as it is.
-                    mine = [r.get(FROM_TABLE) == table for r in rows]
+                    mine = [r.get(FROM_TABLE) == table and last.get(r.get("key") or "") == f for r in rows]
                     rows = [as_stored(table, {**filled(table, as_kind(table, r)), "key": as_kind(table, r)["key"]}) if m
                             else {c: (None if r.get(c) in ("", None) else r.get(c)) for c in table_columns(home)}
                             for r, m in zip(rows, mine)]
                     if changed.get(table, 0) > before:
                         write_stored(rows_dir, home, f.stem[len(PREFIX) + len(home) + 2:], rows)
                     continue
-                rows = [filled(table, r) for r in rows]
+                rows = [filled(table, r) if last.get(r.get("key") or "") == f else
+                        {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]} for r in rows]
                 if changed.get(table, 0) > before:
                     write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
         was = read_rows(rows_dir, item)
@@ -3847,7 +3862,7 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
                               **({"unattested_why": r.get("why") or ""}
                                  if propose_rules.unattested(r.get("edit_kind"), r.get("attested_source")) else {})}
     events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
-    for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
+    for r in sorted(R["candidate_event"], key=decide_rules.event_order):
         n = cand_n(r["candidate_id"])
         events.setdefault(r["candidate_id"], {})[r["event"]] = r
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})

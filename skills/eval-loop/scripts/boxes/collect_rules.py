@@ -290,6 +290,16 @@ def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> d
     return out
 
 
+def newest_of_revision(rows: Iterable[dict]) -> list[dict]:
+    """One row a question and revision: the one written last (`at`), else the one read last."""
+    out: dict[tuple[str, str, str], dict] = {}
+    for r in rows:
+        k = (str(r.get("target") or ""), str(r.get("qid") or ""), str(r.get("revision") or ""))
+        if k not in out or str(r.get("at") or "") >= str(out[k].get("at") or ""):
+            out[k] = r
+    return list(out.values())
+
+
 # ---- The set over time ----
 SET_EVENTS_VERSION = 1
 SET_EVENTS = ("added", "retired", "selected_again", "golden_revised", "golden_accepted", "golden_rejected")
@@ -302,8 +312,12 @@ def set_events(cases: Iterable[dict], goldens: Iterable[dict], reviews: Iterable
     whose state differs from the one before it), goldens stored again with a
     higher revision (`golden_revised`), and a person's reviews (the newest
     review of each golden revision: `golden_accepted`, or `golden_rejected`).
-    `cases`, `goldens` and `reviews` are the stored rows of each revision."""
+    `cases`, `goldens` and `reviews` are the stored rows of each revision. A
+    revision stored with two contents (the key holds the content's hash) is
+    counted once: the content written last at it."""
     n: dict[tuple[str, str, str, str], int] = {}
+    cases = newest_of_revision(cases)
+    goldens = newest_of_revision(goldens)
 
     def count(at: object, run: object, what: str, source: object = "") -> None:
         key = (str(at or "")[:10], str(run or ""), what, str(source or ""))

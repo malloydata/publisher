@@ -9,7 +9,7 @@ import json
 import pathlib
 import unittest
 
-from boxes import (collect_rules, compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules,
+from boxes import (collect_rules, compare_rules, decide_rules, facts, loop_rules, measure_rules, propose_rules, score_rules,
                    search_loop)
 
 DATA = pathlib.Path(__file__).resolve().parents[1] / "testdata" / "history_facts"
@@ -381,6 +381,9 @@ class Line(unittest.TestCase):
         # The same model file names a model only where a side recorded no content hash.
         self.assertEqual(f({**at, "content_hash": "h9", "model_sha": "m2"}, kept, models), 2)
         self.assertEqual(f({**at, "content_hash": "h9", "model_sha": "m"}, kept, models), 1)   # falls to "kept before"
+        # Before change 1 was kept, a file match with change 1 (which recorded a content hash) is no match: None.
+        self.assertIsNone(f({**at, "started_at": "2025-12-31T00:00:00+00:00", "content_hash": "h9", "model_sha": "m"},
+                            kept, models))
         self.assertEqual(f({**at, "started_at": "2025-12-31T00:00:00+00:00"}, kept, models), None)
         self.assertIsNone(f({**at, "in_use": False, "candidate_id": "c2"}, kept, models))
         g = decide_rules.measures_model_in_use
@@ -407,7 +410,9 @@ class Runs(unittest.TestCase):
                            if runs[r]["workflow_run_id"] == wf
                            and measure_rules.usable_replay(runs[r]["kind"], runs[r]["status"], t["p50_ms"], False)]
                 got = loop_rules.run_numbers(checks, replays, [s for s in fx["steps"] if s["workflow_run_id"] == wf])
-                self.assertEqual(got, {k: want[k] for k in got}, name)
+                # Every column the workflow's facts say run_numbers makes, whether or not it returned it.
+                own = [c for c, _, rule, _ in facts.COLUMNS["workflow"] if rule == "loop_rules.run_numbers"]
+                self.assertEqual({k: got.get(k, "missing") for k in own}, {k: want[k] for k in own}, name)
                 taken = sum(1 for m in fx["measurements"] if m["workflow_run_id"] == wf and measure_rules.loop_measurement(
                     m["kind"], m["instrument"], m["run_id"], m["measurement_id"]))
                 self.assertEqual(taken, want["measurements_taken"], name)
