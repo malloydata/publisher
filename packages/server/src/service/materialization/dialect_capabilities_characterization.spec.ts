@@ -18,6 +18,7 @@
 import { describe, expect, it } from "bun:test";
 import { tableNamesFoldCase } from "./domain/storage_table_path";
 import { dialectsWith } from "./domain/dialect";
+import { recordedTableKey } from "./domain/physical_table";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -145,9 +146,7 @@ async function probesServerVersion(dialect: string): Promise<boolean> {
       reseed: false,
       now: new Date("2024-07-01T00:00:00Z"),
       declarations: {},
-      ledger: {
-         getIncrementalLedgerEntry: async () => MERGE_LEDGER,
-      },
+      boundLedger: new Map([[recordedTableKey(MERGE_LINEAGE), MERGE_LEDGER]]),
    } as unknown as IncrementalRunContext;
    try {
       await planSourceRefresh({

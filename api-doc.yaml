@@ -14357,8 +14357,7 @@ components:
             materialization create, stop or delete, a materialized table
             drop, a storage destination's table drop and file cleanup, a
             version delete or archive, the delete of an environment or of a
-            package that has versions, run records or incremental-ledger
-            rows, a publish of a version whose id a deleted version left run
+            package that has versions or run records, a publish of a version whose id a deleted version left run
             records under, a watch-mode change, and a manifest binding
             (`update-package` or `create-package` with a `manifestLocation`,
             `set-package-version-manifest`). It fails the same way until the
@@ -16396,11 +16395,13 @@ components:
             entry is a `ManifestEntry.ledger` an earlier run reported, returned
             unmodified.
 
-            Absent, the publisher uses its own ledger store — today's behavior,
-            every existing caller. Present (even empty), it IS the ledger for
-            this run: boundaries are read from here, the local store is neither
-            read nor written, and an incremental source with no entry here
-            seeds. Two entries for one table, or an entry naming a
+            Absent (or null), each boundary is read from the `ledger` on the
+            package's bound manifest entry for its source, so a host that
+            stores and binds the manifests it is sent needs no echo. Present
+            (even empty), it IS the ledger for this run: boundaries are read
+            only from here, never from the bound manifest, and an incremental
+            source with no entry here seeds. Omitting an entry is how a caller
+            forces its source to reseed. Two entries for one table, or an entry naming a
             `storageDestinationName` (retired: a stored table builds only in
             its source's own connection), are a 400. Any other entry that does
             not fit this run is dropped with a logged warning: one whose own
@@ -16408,11 +16409,9 @@ components:
             must (see `LedgerEntry`); an entry for a source being `reseed`-ed
             is ignored.
 
-            For an orchestrator that dispatches one package's refreshes across
-            interchangeable workers: the local store is per-process, so a
-            refresh landing on a worker that has never built the table would
-            otherwise re-seed a source whose whole purpose is not being
-            rebuilt.
+            Publisher keeps no ledger of its own (from 0.27.0; before, an
+            absent ledger read a per-process store). The boundary reached
+            travels back only on each manifest entry's `ledger`.
 
     ManifestReference:
       type: object
