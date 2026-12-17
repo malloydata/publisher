@@ -603,6 +603,17 @@ def run_only(d: pathlib.Path) -> None:
         record.fill_facts(d, whole=False)
 
 
+def search_after_run(d: pathlib.Path) -> None:
+    """A run that ended at 01:00 with one search check of its own, and one a box added at 03:00 under its id."""
+    w = history_model_test.write
+    w(d, "step", [{"workflow_run_id": LWF, "seq": 1, "event": e, "task": "improve-quality", "kind": "improve_quality",
+                   "command": False, "at": at, **({"status": "done"} if e == "ended" else {})}
+                  for e, at in (("started", "2026-12-10T00:00:00+00:00"), ("ended", "2026-12-10T01:00:00+00:00"))])
+    w(d, "measurement", [{"run_id": r, "measurement_id": f"m-{r}", "workflow_run_id": LWF, "kind": "quality",
+                          "instrument": "search", "status": "complete", "started_at": at}
+                         for r, at in (("s-own", "2026-12-10T00:30:00+00:00"), ("s-later", "2026-12-10T03:00:00+00:00"))])
+
+
 def _timed(run: str, q: str, ms, lo=None, hi=None, sha: str | None = None, **more) -> dict:
     return {"target": "t", "workflow_run_id": "w1", "run_id": run, "query_id": q, "median_ms": ms,
             "min_ms": ms if lo is None else lo, "max_ms": ms if hi is None else hi, "rows_sha": sha, **more}
@@ -1131,7 +1142,7 @@ FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_late
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
-            "two_sims": (two_simulations,),
+            "two_sims": (two_simulations,), "search_after_run": (search_after_run,),
             # A record both guides can follow: a question wrong at first and right at the latest measurement, with a
             # kept change aimed at it, and a slow query a kept latency change's stored table made fast.
             "guides": (guides,)}
@@ -2135,6 +2146,22 @@ class ChangeFamily(Served):
         (c,) = self.run_view("done", "candidates", "candidate_row", f"candidate_id = '{WF}_c2'")
         self.assertIn("search_open", c["gates"].split(","))
         self.assertEqual(c["why"], ENDED_WHY)
+
+
+class FactsAsTimePasses(Served):
+    """Facts filled once, read later with nothing written since: what a reader sees changes with the clock alone, or
+    says it is out of date."""
+
+    def test_a_search_check_added_after_the_run_is_not_in_the_runs_list_or_counts(self):
+        every = {r["run_id"] for r in self.run_view("search_after_run", "search_checks", "over_time", "", "t")}
+        self.assertEqual(every, {"s-own", "s-later"})
+        counts = self.run_view("search_after_run", "search_checks", "by_run", "", "t")
+        self.assertEqual([(r["workflow_run_id"], r["checks"]) for r in counts], [(LWF, 1)])
+        # The run page's list (app.js Q.runSearchChecks) reads the view of the run's own.
+        app = (history_model.TEMPLATE / "app.js").read_text()
+        self.assertIn("one('search_checks', 'run_own', 'workflow_run_id', id)", app)
+        own = self.run_view("search_after_run", "search_checks", "run_own", f"workflow_run_id = '{LWF}'", "t")
+        self.assertEqual([r["run_id"] for r in own], ["s-own"])
 
 
 class LatencyFamily(Served):

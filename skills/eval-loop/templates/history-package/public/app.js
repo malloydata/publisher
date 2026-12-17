@@ -187,7 +187,8 @@ const Q = {
   // answers came out on the model version the check read (history.malloy search_answers).
   searchItems: all('search_answers', 'current_answered'),
   searchSplit: all('search_answers', 'by_status'),
-  runSearchChecks: (id) => one('search_checks', 'over_time', 'workflow_run_id', id),
+  // A run's own search checks: one added after the run (measurement.made_by) stays in the target's history, not the run's.
+  runSearchChecks: (id) => one('search_checks', 'run_own', 'workflow_run_id', id),
   candidateSearch: (id) => one('search_checks', 'over_time', 'candidate_id', id),
   candidateSearchItems: (id) => one('search_items', 'of_change', 'candidate_id', id),
   candidateRoutes: (id) => one('candidate_routes', 'of_candidate', 'candidate_id', id),

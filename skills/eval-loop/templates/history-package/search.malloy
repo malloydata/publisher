@@ -8,7 +8,7 @@
 import "record.malloy"
 import "set.malloy"
 
-#(doc) Each search check a workflow measured, the base's or a change's: how many working questions the first search found on every stored try, how the searches were ranked (`ranked_by`: lexical, semantic or mixed; two checks ranked differently are never compared), and for a change the check it was compared with and the search rule's decision. Where a check stands is the search loop's own reading, stored on the check's measurement (search_loop.check_states and check_places): its state, whether it is the current check (`is_current`: the target's newest check of the model in use), whether it checked the model in use, whether a later check of the same thing replaced it, and whether the headline compares it. A check box.py added after its run is not the run's (measurement.made_by): it has no state. The headline of a check is said per stored try: `search_tries`, view `sentence`.
+#(doc) Each search check a workflow measured, the base's or a change's: how many working questions the first search found on every stored try, how the searches were ranked (`ranked_by`: lexical, semantic or mixed; two checks ranked differently are never compared), and for a change the check it was compared with and the search rule's decision. Where a check stands is the search loop's own reading, stored on the check's measurement (search_loop.check_states and check_places): its state, whether it is the current check (`is_current`: the target's newest check of the model in use), whether it checked the model in use, whether a later check of the same thing replaced it, and whether the headline compares it. A check box.py added after its run is not the run's (measurement.made_by): it has no state, and a run's own list and counts (`by_run`, and the app's run page) leave it out. The headline of a check is said per stored try: `search_tries`, view `sentence`.
 source: search_checks is measurement extend {
   join_one: s is scorecard on s.scorecard_id = scorecard_id
   join_one: c is comparison on c.comparison_id = search_comparison_id
@@ -19,6 +19,8 @@ source: search_checks is measurement extend {
   where: instrument = 'search'
   select:
     run_id, workflow_run_id, target, started_at, candidate_id is pick null when candidate_id = '' else candidate_id,
+    // who made it (measure_rules.made_by): only `run` is the workflow run's own check
+    made_by,
     is_base is (candidate_id ?? '') = '',
     // the model version it read: the package's content hash, else its version
     model_key is pick content_hash when (content_hash ?? '') != '' else base_version ?? '',
@@ -61,8 +63,11 @@ source: search_checks is measurement extend {
     order_by: started_at, run_id
     limit: 5000
   }
-  #(doc) Per workflow run: changes checked, decided by the search rule, dropped with no answer run, and waiting for their answer check, and whether a decision found the bar reached.
+  #(doc) One workflow run's own search checks, filtered by workflow_run_id: over_time without a check added after the run (made_by = 'run').
+  view: run_own is over_time + { where: made_by = 'run' }
+  #(doc) Per workflow run: changes checked, decided by the search rule, dropped with no answer run, and waiting for their answer check, and whether a decision found the bar reached. Only the run's own checks (made_by = 'run'): one added after it is not its work.
   view: by_run is {
+    where: made_by = 'run'
     group_by: workflow_run_id
     aggregate: changes_checked, decided, dropped_free, waiting, checks is count(), bar_reached is bar_reached_checks
     limit: 5000
