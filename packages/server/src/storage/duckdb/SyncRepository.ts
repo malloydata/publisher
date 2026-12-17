@@ -4,25 +4,30 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SyncInput, SyncRecord } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import { deleteSecrets, secretRef, syncRowId, writeSecrets } from "../secrets";
 import { Row, rowRevision, rowTimestamps } from "./rows";
+
+// A sync's secrets are the ciphertext its `secret_ref` names, read in the same statement.
+const SELECT_SYNCS = `SELECT s.*, x.ciphertext AS secrets_ciphertext
+   FROM syncs s LEFT JOIN secrets x ON x.ref = s.secret_ref
+   WHERE s.environment_id = ?`;
 
 // An environment's delete removes its syncs in its own cascade (EnvironmentRepository).
 export class SyncRepository {
    constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string): Promise<SyncRecord[]> {
-      const rows = await this.db.all<Row>(
-         "SELECT * FROM syncs WHERE environment_id = ? ORDER BY name",
-         [environmentId],
-      );
+      const rows = await this.db.all<Row>(`${SELECT_SYNCS} ORDER BY s.name`, [
+         environmentId,
+      ]);
       return rows.map(mapToSync);
    }
 
    async get(environmentId: string, name: string): Promise<SyncRecord | null> {
-      const row = await this.db.get<Row>(
-         "SELECT * FROM syncs WHERE environment_id = ? AND name = ?",
-         [environmentId, name],
-      );
+      const row = await this.db.get<Row>(`${SELECT_SYNCS} AND s.name = ?`, [
+         environmentId,
+         name,
+      ]);
       return row ? mapToSync(row) : null;
    }
 
@@ -40,10 +45,9 @@ export class SyncRepository {
          const environmentId = env.id as string;
          const listed = async () =>
             (
-               await tx.all<Row>(
-                  "SELECT * FROM syncs WHERE environment_id = ? ORDER BY name",
-                  [environmentId],
-               )
+               await tx.all<Row>(`${SELECT_SYNCS} ORDER BY s.name`, [
+                  environmentId,
+               ])
             ).map(mapToSync);
          const stored = await listed();
          const wrote = await this.write(
@@ -56,7 +60,7 @@ export class SyncRepository {
       });
    }
 
-   /** Two statements however many syncs: one delete of what is no longer listed, one upsert of what changed. Whether it wrote anything. */
+   /** The same statements however many syncs: a delete of what is no longer listed (and of its secrets), an upsert of what changed (and of its secrets). Whether it wrote anything. */
    private async write(
       tx: CatalogQueries,
       environmentId: string,
@@ -69,6 +73,11 @@ export class SyncRepository {
          await tx.run(
             `DELETE FROM syncs WHERE environment_id = ? AND name IN (${dropped.map(() => "?").join(", ")})`,
             [environmentId, ...dropped.map((sync) => sync.name)],
+         );
+         await deleteSecrets(
+            tx,
+            "syncs",
+            dropped.map((sync) => syncRowId(environmentId, sync.name)),
          );
       }
       const byName = new Map(stored.map((sync) => [sync.name, sync]));
@@ -84,24 +93,29 @@ export class SyncRepository {
       });
       if (writes.length === 0) return dropped.length > 0;
       const now = new Date().toISOString();
+      const owned = writes.map((sync) => ({
+         id: syncRowId(environmentId, sync.name),
+         secrets: Object.keys(sync.secrets).length > 0 ? sync.secrets : null,
+      }));
+      await writeSecrets(tx, "syncs", owned, now);
       await tx.run(
          `INSERT INTO syncs
-             (environment_id, name, source, package_name, settings, secrets, created_at, updated_at)
+             (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at)
           VALUES ${writes.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
           ON CONFLICT (environment_id, name) DO UPDATE SET
              revision = syncs.revision + 1,
              source = excluded.source,
              package_name = excluded.package_name,
              settings = excluded.settings,
-             secrets = excluded.secrets,
+             secret_ref = excluded.secret_ref,
              updated_at = excluded.updated_at`,
-         writes.flatMap((sync) => [
+         writes.flatMap((sync, i) => [
             environmentId,
             sync.name,
             sync.source,
             sync.package,
             JSON.stringify(sync.settings),
-            JSON.stringify(sync.secrets),
+            owned[i].secrets === null ? null : secretRef("syncs", owned[i].id),
             now,
             now,
          ]),
@@ -117,7 +131,9 @@ function mapToSync(row: Row): SyncRecord {
       source: row.source as string,
       package: row.package_name as string,
       settings: JSON.parse(row.settings as string),
-      secrets: JSON.parse(row.secrets as string),
+      secrets: row.secrets_ciphertext
+         ? JSON.parse(row.secrets_ciphertext as string)
+         : {},
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

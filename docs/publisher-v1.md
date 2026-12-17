@@ -179,7 +179,7 @@ The API and the storage share one vocabulary. Each row is a record in the catalo
 |---|---|---|---|
 | **environment** | a namespace for packages and connections; the unit of tenancy | `name` | `environments` |
 | **connection** | a warehouse handle the models read | `(environment, name)` | `connections`, with secrets in `secrets` |
-| **sync** | a dlt source with its settings and write-only secrets, held by the environment (`syncs[]`, a sibling of `connections`); its name is the lake schema its streams land in, and `package` names the package that owns it | `(environment, name)` | `syncs`, secrets in `secrets` through `secret_ref`; as built, inline and keyed by environment id, which migrates with connections ([connections.md](connections.md#syncs-syncs)) |
+| **sync** | a dlt source with its settings and write-only secrets, held by the environment (`syncs[]`, a sibling of `connections`); its name is the lake schema its streams land in, and `package` names the package that owns it | `(environment, name)` | `syncs`, secrets in `secrets` through `secret_ref`, as a connection's are; as built, keyed by environment id, which migrates with connections ([connections.md](connections.md#syncs-syncs)) |
 | **destination** | where extract builds write (an extract's `into=`, or a retired `storage=` rewritten into an extract); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
 | **package** | a record with pointers (`source`, `description`, `latestVersionId`); it holds no content | `(environment, name)` | `packages` |
 | **version** | an immutable snapshot of a package's content; `latest` is the package's pointer to one; a live (watched) package has the one pseudo-version `live` | `(environment, package, versionId)`, ordered by `seq` | `versions`, trees and blobs in the content store |
@@ -416,9 +416,9 @@ CREATE TABLE destinations (
   PRIMARY KEY (environment, name));
 
 -- A sync is a dlt source an environment holds; its name is the lake schema its streams land in.
--- As built (migration 0029, kept) it carries `revision`, is written row by row, is keyed by the environment's id and stores its secrets inline
--- (`environment_id`, `package_name`, `secrets JSON`); the key and the secrets migrate with connections to the shape below, so a recreated
--- environment still never inherits the old one's secrets.
+-- As built (migration 0029, kept) it carries `revision`, is written row by row, and is keyed by the environment's id (`environment_id`,
+-- `package_name`); its secret is the `secrets` row `syncs/<environment id>/<name>`. The key migrates with connections to the shape below,
+-- so a recreated environment still never inherits the old one's secrets.
 CREATE TABLE syncs (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
   source VARCHAR NOT NULL,                  -- 'builtin:<name>' or '<file>.py:<function>'

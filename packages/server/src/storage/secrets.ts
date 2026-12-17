@@ -5,7 +5,7 @@ import { isSecretFieldName } from "../redaction";
 import type { CatalogQueries } from "./catalog_driver";
 
 /** A table whose rows carry settings and a secret: docs/publisher-v1.md. */
-export type SettingsTable = "connections" | "storage_destinations";
+export type SettingsTable = "connections" | "storage_destinations" | "syncs";
 
 // The entry's own columns, and what only the API answers with.
 const NOT_SETTINGS = new Set(["name", "type", "resource", "withheldFields"]);
@@ -69,6 +69,18 @@ function split(value: unknown): { kept: unknown; secret?: unknown } {
    return { kept: value };
 }
 
+/** A sync has no id column: its secret is derived from its environment's id and its name. */
+export function syncRowId(environmentId: string, name: string): string {
+   return `${environmentId}/${name}`;
+}
+
+/** The SQL that gives a row's id as its secret's ref derives it. */
+const ROW_ID_SQL: Record<SettingsTable, string> = {
+   connections: "id",
+   storage_destinations: "id",
+   syncs: "environment_id || '/' || name",
+};
+
 /** The secret a row owns: derived from the row, so a delete can find it. */
 export function secretRef(table: SettingsTable, id: string): string {
    return `${refPrefix(table)}${id}`;
@@ -78,11 +90,45 @@ export function secretRef(table: SettingsTable, id: string): string {
 const SETTINGS_TABLES: readonly SettingsTable[] = [
    "connections",
    "storage_destinations",
+   "syncs",
 ];
 
 /** The prefix of every secret ref a row of `table` owns. */
 function refPrefix(table: SettingsTable): string {
    return `${table}/`;
+}
+
+/**
+ * Write the secrets of rows of `table`, on `q` (the transaction that writes
+ * the rows): one statement for those that have some, one for those that have
+ * none, which own no secret.
+ */
+export async function writeSecrets(
+   q: CatalogQueries,
+   table: SettingsTable,
+   entries: readonly { id: string; secrets: Record<string, unknown> | null }[],
+   now: string,
+): Promise<void> {
+   await deleteSecrets(
+      q,
+      table,
+      entries.filter((e) => e.secrets === null).map((e) => e.id),
+   );
+   const set = entries.filter((e) => e.secrets !== null);
+   if (set.length === 0) return;
+   await q.run(
+      `INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at)
+       VALUES ${set.map(() => "(?, ?, NULL, ?, ?)").join(", ")}
+       ON CONFLICT (ref) DO UPDATE SET
+          ciphertext = excluded.ciphertext,
+          updated_at = excluded.updated_at`,
+      set.flatMap((e) => [
+         secretRef(table, e.id),
+         JSON.stringify(e.secrets),
+         now,
+         now,
+      ]),
+   );
 }
 
 /**
@@ -98,21 +144,7 @@ export async function writeSettings(
 ): Promise<void> {
    const { settings, secrets } = splitSettings(config);
    const ref = secretRef(table, id);
-   if (secrets === null) {
-      await q.run("DELETE FROM secrets WHERE ref = ?", [ref]);
-   } else {
-      const text = JSON.stringify(secrets);
-      const updated = await q.all(
-         "UPDATE secrets SET ciphertext = ?, updated_at = ? WHERE ref = ? RETURNING ref",
-         [text, now, ref],
-      );
-      if (updated.length === 0) {
-         await q.run(
-            "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)",
-            [ref, text, now, now],
-         );
-      }
-   }
+   await writeSecrets(q, table, [{ id, secrets }], now);
    const owned = await q.all(
       `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ? RETURNING id`,
       [JSON.stringify(settings), secrets === null ? null : ref, id],
@@ -136,7 +168,7 @@ export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
    for (const table of SETTINGS_TABLES) {
       const prefix = refPrefix(table);
       await q.run(
-         `DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM ${table})`,
+         `DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || ${ROW_ID_SQL[table]} FROM ${table})`,
          [prefix.length, prefix, prefix],
       );
    }
@@ -148,7 +180,21 @@ export async function deleteSecret(
    table: SettingsTable,
    id: string,
 ): Promise<void> {
-   await q.run("DELETE FROM secrets WHERE ref = ?", [secretRef(table, id)]);
+   await deleteSecrets(q, table, [id]);
+}
+
+/** Delete the secrets of these rows, in one statement. */
+export async function deleteSecrets(
+   q: CatalogQueries,
+   table: SettingsTable,
+   ids: readonly string[],
+): Promise<void> {
+   if (ids.length === 0) return;
+   const marks = ids.map(() => "?").join(", ");
+   await q.run(
+      `DELETE FROM secrets WHERE ref IN (${marks})`,
+      ids.map((id) => secretRef(table, id)),
+   );
 }
 
 /** Delete the secrets of every row an environment holds in `table`. */
@@ -158,7 +204,7 @@ export async function deleteEnvironmentSecrets(
    environmentId: string,
 ): Promise<void> {
    await q.run(
-      `DELETE FROM secrets WHERE ref IN (SELECT ? || id FROM ${table} WHERE environment_id = ?)`,
+      `DELETE FROM secrets WHERE ref IN (SELECT ? || ${ROW_ID_SQL[table]} FROM ${table} WHERE environment_id = ?)`,
       [refPrefix(table), environmentId],
    );
 }

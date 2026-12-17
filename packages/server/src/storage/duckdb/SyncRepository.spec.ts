@@ -2,26 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import fs from "fs/promises";
-import os from "os";
-import path from "path";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
+import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
+import { sweepOrphanSecrets } from "../secrets";
 import { createDuckDBRepository } from "./DuckDBRepository";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { initializeSchema } from "./schema";
 import { SyncRepository } from "./SyncRepository";
 
-let dir: string;
-let db: DuckDBConnection;
+let close: () => Promise<void>;
+let db: CatalogDriver;
 let repository: ResourceRepository;
 let syncRepository: SyncRepository;
 let environmentId: string;
 
 beforeEach(async () => {
-   dir = await fs.mkdtemp(path.join(os.tmpdir(), "sync-repo-"));
-   db = new DuckDBConnection(path.join(dir, "test.db"));
-   await db.initialize();
-   await initializeSchema(db);
+   // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+   const catalog = await openSpecCatalog();
+   close = catalog.close;
+   db = catalog.db;
    repository = createDuckDBRepository(db);
    syncRepository = new SyncRepository(db);
    environmentId = (
@@ -29,8 +27,7 @@ beforeEach(async () => {
    ).id;
 });
 afterEach(async () => {
-   await db.close();
-   await fs.rm(dir, { recursive: true, force: true });
+   await close().catch(() => undefined);
 });
 
 const sync = (name: string, secret = "s1"): SyncInput => ({
@@ -50,6 +47,91 @@ async function syncRows(): Promise<number> {
    const [row] = await db.all<{ n: number }>("SELECT count(*) AS n FROM syncs");
    return Number(row.n);
 }
+
+async function secretRows(): Promise<
+   { ref: string; ciphertext: string; updated_at: unknown }[]
+> {
+   return db.all(
+      "SELECT ref, ciphertext, updated_at FROM secrets ORDER BY ref",
+   );
+}
+
+describe("a sync's secrets", () => {
+   it("land in the secrets table as one row, and nowhere in the sync's own", async () => {
+      await seed([sync("a", "hunter2-secret")]);
+      const rows = await secretRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].ref).toBe(`syncs/${environmentId}/a`);
+      expect(JSON.parse(rows[0].ciphertext)).toEqual({
+         account_sid: "hunter2-secret",
+      });
+      const [row] = await db.all<Record<string, unknown>>(
+         "SELECT * FROM syncs",
+      );
+      expect(
+         JSON.stringify(row, (_k, v) =>
+            typeof v === "bigint" ? String(v) : v,
+         ),
+      ).not.toContain("hunter2-secret");
+      expect(row.secret_ref).toBe(rows[0].ref);
+      expect(Object.keys(row)).not.toContain("secrets");
+   });
+
+   it("are deleted with the sync, with every sync the environment holds, and when cleared", async () => {
+      await seed([sync("a"), sync("b"), sync("c")]);
+      expect(await secretRows()).toHaveLength(3);
+      await seed([sync("a"), { ...sync("b"), secrets: {} }, sync("c")]);
+      expect((await secretRows()).map((r) => r.ref)).toEqual([
+         `syncs/${environmentId}/a`,
+         `syncs/${environmentId}/c`,
+      ]);
+      expect(
+         (await db.all("SELECT secret_ref FROM syncs WHERE name = 'b'"))[0],
+      ).toEqual({
+         secret_ref: null,
+      });
+      await seed([sync("a")]);
+      expect(await secretRows()).toHaveLength(1);
+      await repository.deleteEnvironment(environmentId);
+      expect(await secretRows()).toHaveLength(0);
+   });
+
+   it("are kept by the orphan sweep for a live sync, and removed for one whose row is gone", async () => {
+      await seed([sync("live")]);
+      await db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, '{}', NULL, now(), now())",
+         [`syncs/${environmentId}/gone`],
+      );
+      await sweepOrphanSecrets(db);
+      expect((await secretRows()).map((r) => r.ref)).toEqual([
+         `syncs/${environmentId}/live`,
+      ]);
+      expect(
+         (await repository.getSync(environmentId, "live"))?.secrets,
+      ).toEqual({ account_sid: "s1" });
+   });
+
+   it("are not rewritten by a push that echoes them, and are by one that changes them", async () => {
+      await seed([sync("a")]);
+      const [first] = await secretRows();
+      await seed([sync("a")]);
+      expect((await secretRows())[0].updated_at).toEqual(first.updated_at);
+      await seed([sync("a", "rotated-secret")]);
+      const [rotated] = await secretRows();
+      expect(JSON.parse(rotated.ciphertext)).toEqual({
+         account_sid: "rotated-secret",
+      });
+      expect(rotated.updated_at).not.toEqual(first.updated_at);
+   });
+
+   it("are not read when a sync has none", async () => {
+      await seed([{ ...sync("a"), secrets: {} }]);
+      expect(await secretRows()).toHaveLength(0);
+      expect((await repository.getSync(environmentId, "a"))?.secrets).toEqual(
+         {},
+      );
+   });
+});
 
 describe("syncs storage", () => {
    it("stores an environment's syncs, read back by name and listed", async () => {
