@@ -49,7 +49,6 @@ function environment(): Record<string, unknown> & {
       planRefreshBackoff: new Map(),
       planRefreshesRunning: 0,
       loadsInFlight: new PackageLoadTracker(),
-      settleStatusSnapshot: () => undefined,
    });
    return host;
 }
