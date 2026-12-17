@@ -2627,7 +2627,7 @@ export class Environment {
    /** Apply a cleanup event to `versionId`'s slot, when it has one. */
    private applyToSlot(
       packageName: string,
-      versionId: string,
+      versionId: string | undefined,
       event: VersionCleanupEvent,
    ): void {
       this.peekSlot(packageName, versionId)?.apply(event);
@@ -4885,10 +4885,6 @@ export class Environment {
       return last && last.contentHash === version.contentHash
          ? last.verdicts
          : undefined;
-   }
-   /** Forget every version of `packageName`'s retained verdicts, re-check cooldown and carried re-check backoff. */
-   private forgetInputState(packageName: string): void {
-      this.applyToVersionSlots(packageName, { type: "inputsReset" });
    }
 
    /**
@@ -11282,12 +11278,13 @@ export class Environment {
                   // A version published again under one of these ids starts with
                   // no binding record applied, as after a version's own delete.
                   this.forgetPackageBindingRecords(packageName);
-                  // As a version delete does: its versions' retained verdicts,
-                  // query re-check cooldowns, carried re-check backoff and host
-                  // marks go too, so a version published again under one of
-                  // these ids binds this server's run store and starts its
-                  // backoff afresh.
-                  this.forgetInputState(packageName);
+                  // As a version delete does, everything of each version goes,
+                  // timers included: retained verdicts, query re-check
+                  // cooldowns, carried re-check backoff, host marks, bind
+                  // attempts and transient retries, final or pending, so a
+                  // version published again under one of these ids binds this
+                  // server's run store and starts its backoff afresh.
+                  this.applyToVersionSlots(packageName, { type: "delete" });
                   this.forgetPackageHostMarks(packageName);
                   // Its rows went with removeRecords (or before this was called).
                   // Until this read lands, /status still lists the versions, as
@@ -11346,6 +11343,8 @@ export class Environment {
             const retiredPath = await this.retirePackageDirectory(packageName);
 
             this.dropResident(packageName);
+            // Its own retries and timers go with it, as a version's do.
+            this.applyToSlot(packageName, undefined, { type: "delete" });
             this.packageDeletions.set(
                packageName,
                this.packageDeletionCount(packageName) + 1,
