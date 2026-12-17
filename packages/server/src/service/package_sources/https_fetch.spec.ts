@@ -69,6 +69,9 @@ describe("isForbiddenAddress", () => {
       "::ffff:0:6464:64c8",
       "::6464:64c8",
       "64:ff9b::6464:64c8",
+      // 6to4 carries its IPv4 address in the second and third groups.
+      "2002:a9fe:a9fe::",
+      "2002:a9fe:a9fe:1:2:3:4:5",
       // Azure's WireServer and Oracle's metadata address.
       "168.63.129.16",
       "192.0.0.192",
