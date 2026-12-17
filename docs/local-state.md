@@ -153,13 +153,18 @@ its environment has no row either: deleting a package that failed to load keeps 
 no sign of a loss. It still boots
 and serves what the store holds; the strict readiness probe is not failed by it. To recover, restore
 `publisher.db` together with its `.wal` from a backup, or create the environment again and publish each
-package again; an entry clears once its package is registered again, and does not come back when the
-package or its environment is later deleted.
+package again; an entry clears once its package loads and serves again (a load that fails leaves it),
+and does not come back when the package or its environment is later deleted.
 
 Before publishing a reported package again, copy its whole `publisher_data/<env>/<pkg>/` folder to a
 place outside `publisher_data/`, and publish each version from its `<copy>/<version>/` folder. A publish of a package with no version
 rows takes over the package's folder: it moves the folder aside and removes it once the publish
 commits, so every other kept version in it goes with it.
+
+A reported package in the layout before versions (reported only when its environment has no row) has
+its `publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
+`<copy>/` itself. If that `publisher.json` has no `version`, add one (for example `"1.0.0"`) first:
+a publish without one is refused with `PACKAGE_VERSION_MISSING`.
 
 What the boot does not catch, or does not keep:
 
