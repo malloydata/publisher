@@ -17,7 +17,11 @@
 import fs from "fs";
 import path from "path";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { PackageNotFoundError, PackageVersionError } from "../errors";
+import {
+   BadRequestError,
+   PackageNotFoundError,
+   PackageVersionError,
+} from "../errors";
 import {
    bootDomainServer,
    type DomainServer,
@@ -134,6 +138,72 @@ describe("a publish whose name differs only in case", () => {
       expect((error as PackageVersionError).reason).toBe(
          "PACKAGE_NAME_CASE_CONFLICT",
       );
+   });
+});
+
+describe("a publish's name check", () => {
+   it("answers 400 for a name that is not a string, before the case check folds it", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      for (const name of [123, ["sales"], { a: 1 }]) {
+         const error = await refusal(
+            server.packages.addPackage("org", {
+               name: name as never,
+               location: server.source("anchor", "2.0.0"),
+            }),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+      }
+   });
+
+   it("refuses when the environment's folder cannot be listed, rather than finding no conflict", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      const denied = Object.assign(new Error("permission denied"), {
+         code: "EACCES",
+      });
+      const readdir = spyOn(fs.promises, "readdir").mockImplementation(
+         (async () => {
+            throw denied;
+         }) as never,
+      );
+      try {
+         expect(await refusal(org.assertNoPackageCaseConflict("orders"))).toBe(
+            denied,
+         );
+      } finally {
+         readdir.mockRestore();
+      }
+   });
+});
+
+describe("a PATCH naming another package", () => {
+   it("is refused, so the copy stays found under its registered spelling", async () => {
+      server = await bootDomainServer([{ name: "dev", packages: ["Sales"] }], {
+         PUBLISHER_WATCH: "dev",
+      });
+      await server.packages.reloadPackage("dev", "Sales");
+      await server.settle();
+      for (const name of ["sales", "orders"]) {
+         const error = await refusal(
+            server.packages.updatePackage("dev", "Sales", {
+               name,
+               description: "renamed?",
+            }),
+         );
+         expect(error).toBeInstanceOf(BadRequestError);
+         expect((error as Error).message).toContain("cannot rename");
+      }
+      const dev = await server.environment("dev");
+      expect(dev.peekPackage("Sales")?.getPackageName()).toBe("Sales");
+      expect(
+         (await server.packages.getPackage("dev", "Sales", false)).name,
+      ).toBe("Sales");
+      // The name it already has is no rename.
+      await server.packages.updatePackage("dev", "Sales", {
+         name: "Sales",
+         description: "kept",
+      });
+      expect(dev.peekPackage("Sales")?.getPackageName()).toBe("Sales");
    });
 });
 
@@ -322,6 +392,15 @@ describe("a boot holding two packages whose names differ only in case", () => {
       const initError = server.store.getInitError();
       expect(initError).toContain("Sales and sales");
       expect(initError).toContain("Remove or rename one");
+      expect(server.store.getLoadedEnvironments()).toEqual([]);
+   });
+
+   it("fails from two config entries for one environment, checked together", async () => {
+      server = await bootDomainServer([
+         { name: "org", packages: ["Sales"] },
+         { name: "org", packages: ["sales"] },
+      ]);
+      expect(server.store.getInitError()).toContain("Sales and sales");
       expect(server.store.getLoadedEnvironments()).toEqual([]);
    });
 

@@ -3959,12 +3959,21 @@ function refuseCaseVariantPair(
 function refuseCaseVariantConfigPackages(
    config: ProcessedPublisherConfig,
 ): void {
+   // Two entries with one name are one environment: their packages are
+   // checked together. Environment names are not folded.
+   const packagesOf = new Map<string, string[]>();
    for (const environment of config.environments) {
-      const pair = caseVariantPairOf(environment.packages.map((p) => p.name));
+      packagesOf.set(environment.name, [
+         ...(packagesOf.get(environment.name) ?? []),
+         ...environment.packages.map((p) => p.name),
+      ]);
+   }
+   for (const [environment, names] of packagesOf) {
+      const pair = caseVariantPairOf(names);
       if (pair) {
          refuseCaseVariantPair(
             "in publisher.config.json declares",
-            environment.name,
+            environment,
             pair,
          );
       }

@@ -11016,8 +11016,13 @@ export class Environment {
       let entries: string[];
       try {
          entries = await fs.promises.readdir(this.environmentPath);
-      } catch {
-         return undefined;
+      } catch (error) {
+         // No folder yet holds no variant; any other failure (EACCES) is
+         // not "no conflict".
+         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return undefined;
+         }
+         throw error;
       }
       if (!strict && entries.includes(name)) return undefined;
       return caseVariantOf(name, entries);
