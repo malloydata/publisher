@@ -72,6 +72,8 @@ export class S3PackageSource implements PackageSource {
                await writeBody(item.Body, zipFilePath).catch(failed);
             },
             redactLocation(s3Path),
+            // Stops the extract too, as it stops the download.
+            signal,
          );
          logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
          return;

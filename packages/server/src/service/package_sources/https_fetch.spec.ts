@@ -15,6 +15,7 @@ import * as os from "os";
 import * as path from "path";
 import * as tls from "tls";
 import { PackageFetchFailedError } from "../../errors";
+import { asFetchFailure } from "./types";
 import { HttpsArchivePackageSource } from "./https_archive_source";
 import {
    classifyFetchFailure,
@@ -205,6 +206,9 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
                      location: url(METADATA, `/ok?sig=${SECRET}`),
                   },
                });
+            }
+            if (pathname === "/no-location") {
+               return new Response(null, { status: 302 });
             }
             if (pathname === "/slow-hop") {
                // Each hop answers after 200 ms and sends the caller on again.
@@ -423,6 +427,16 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
       );
    });
 
+   it("refuses a redirect that names no target, as the location's own refusal and not a retryable 502", async () => {
+      const error = await httpsGet(
+         url(GOOD, "/no-location"),
+         "the package",
+         guarded(),
+      ).catch((err: unknown) => err as HttpFetchError);
+      expect((error as HttpFetchError).code).toBe("REDIRECT");
+      expect(classifyFetchFailure(error)).toBe("refused");
+   });
+
    it("holds a chain of redirects to one total deadline, not one per hop", async () => {
       const startedAt = Date.now();
       const error = await httpsGet(
@@ -535,6 +549,35 @@ describe.skipIf(!hasOpenssl)("an unresponsive https host", () => {
       );
       expect((error as Error).message).not.toContain(SECRET);
       await closed[before];
+   });
+});
+
+describe("a refusal that is this server's own", () => {
+   const answer = (code: string) =>
+      (() => {
+         try {
+            asFetchFailure(
+               "https://h.test/a.zip",
+               undefined,
+            )(new HttpFetchError("x", undefined, code));
+         } catch (error) {
+            return error as PackageFetchFailedError;
+         }
+         throw new Error("not thrown");
+      })();
+
+   it.each(["ERR_ADDRESS_FORBIDDEN", "REDIRECT"])(
+      "says so for %s, not that the signature was refused",
+      (code) => {
+         const error = answer(code);
+         expect(error.failure).toBe("refused");
+         expect(error.message).toContain("this server will not fetch it");
+         expect(error.message).not.toContain("credential was refused");
+      },
+   );
+
+   it("keeps the location's wording for an unresolvable host", () => {
+      expect(answer("ENOTFOUND").message).toContain("credential was refused");
    });
 });
 

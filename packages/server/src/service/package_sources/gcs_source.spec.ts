@@ -7,9 +7,54 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { internalErrorToHttpError } from "../../errors";
+import { storedZip } from "../../test_helpers/stored_zip";
 import { GcsPackageSource } from "./gcs_source";
 
 describe("GcsPackageSource cancellation", () => {
+   it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {
+      const controller = new AbortController();
+      const why = new Error("the load's deadline passed");
+      const zip = storedZip(
+         [1, 2, 3, 4, 5].map((n) => ({ name: `f${n}`, content: "x" })),
+      );
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [{ name: "pkg.zip", download: async () => [zip] }],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      let created = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         if (created === 2) controller.abort(why);
+         return create(...args);
+      }) as never);
+      try {
+         await expect(
+            new GcsPackageSource(storage).fetch(
+               "gs://bucket/pkg.zip",
+               path.join(dir, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+         expect(created).toBe(2);
+         expect(fs.existsSync(path.join(dir, "pkg"))).toBe(false);
+      } finally {
+         spy.mockRestore();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
    it("stops waiting on the GCS client, which takes no signal, when the load is cancelled", async () => {
       // A listing that never answers: only the load's signal ends the fetch.
       const storage = () =>

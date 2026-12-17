@@ -76,6 +76,8 @@ export class GcsPackageSource implements PackageSource {
                );
             },
             redactLocation(gcsPath),
+            // Stops the extract too, as it stops the download.
+            signal,
          );
          logger.info(
             `Downloaded GCS zip file ${gcsPath} to ${absoluteDirPath}`,

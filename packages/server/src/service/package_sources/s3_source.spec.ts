@@ -11,6 +11,7 @@ import {
    PackageFetchFailedError,
 } from "../../errors";
 import { logger } from "../../logger";
+import { storedZip } from "../../test_helpers/stored_zip";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
 
@@ -311,6 +312,54 @@ describe("S3PackageSource", () => {
 });
 
 describe("S3PackageSource cancellation", () => {
+   it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {
+      const controller = new AbortController();
+      const why = new Error("the load's deadline passed");
+      const zip = storedZip(
+         [1, 2, 3, 4, 5].map((n) => ({ name: `f${n}`, content: "x" })),
+      );
+      const s3 = () =>
+         ({
+            send: async () => ({
+               Body: {
+                  transformToWebStream: () =>
+                     new ReadableStream<Uint8Array>({
+                        start(c) {
+                           c.enqueue(new Uint8Array(zip));
+                           c.close();
+                        },
+                     }),
+               },
+            }),
+         }) as unknown as S3;
+      let created = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         if (created === 2) controller.abort(why);
+         return create(...args);
+      }) as never);
+      try {
+         await expect(
+            new S3PackageSource(s3).fetch(
+               "s3://bucket/pkg.zip",
+               path.join(root, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+         expect(created).toBe(2);
+         expect(fs.existsSync(path.join(root, "pkg"))).toBe(false);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("aborts each request with the load's signal", async () => {
       const options: unknown[] = [];
       const s3 = () =>

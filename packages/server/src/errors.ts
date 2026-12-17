@@ -1400,7 +1400,15 @@ export class PackageFetchFailedError extends Error {
  * The words a location failure answers with, by class, for a message that
  * names no upstream status or errno.
  */
-export function fetchFailureWords(failure: "refused" | "unreachable"): string {
+export function fetchFailureWords(
+   failure: "refused" | "unreachable",
+   /** The error behind it: this server's own refusals are worded as its own. */
+   cause?: unknown,
+): string {
+   const code = (cause as { code?: unknown } | null | undefined)?.code;
+   if (code === "ERR_ADDRESS_FORBIDDEN" || code === "REDIRECT") {
+      return "this server will not fetch it: the address or the redirect is one it refuses, so a fresh signature changes nothing";
+   }
    return failure === "refused"
       ? "the location did not serve it: nothing is there, or the request or its credential was refused"
       : "the location could not be reached, so it may serve it on a retry";
@@ -3232,7 +3240,7 @@ export class ManifestBindFailedError extends Error {
       const failure =
          fetchFailure ?? (problem === "not_found" ? "refused" : undefined);
       const detail = failure
-         ? fetchFailureWords(failure)
+         ? fetchFailureWords(failure, cause)
          : cause instanceof Error
            ? cause.message
            : String(cause);

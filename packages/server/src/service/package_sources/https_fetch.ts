@@ -484,6 +484,11 @@ export async function httpsGet(
          target = redirected;
          continue;
       }
+      // A 3xx with no Location (or a 304) names nothing to fetch: the location's own refusal.
+      if (response.status >= 300 && response.status < 400) {
+         await response.body?.cancel();
+         throw failed("it redirected to no location", undefined, "REDIRECT");
+      }
       if (!response.ok) {
          await response.body?.cancel();
          throw failed(`HTTP ${response.status}`, response.status);

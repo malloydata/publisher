@@ -181,7 +181,7 @@ export function asFetchFailure(
          ].find((value) => typeof value === "string"),
       });
       throw new PackageFetchFailedError(
-         `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,
+         `Could not download the package from ${named}: ${fetchFailureWords(failure, error)}.`,
          failure,
          { cause: error },
       );
