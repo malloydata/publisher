@@ -4,12 +4,15 @@
 import "record.malloy"
 import "candidates.malloy"
 
+#(doc) Each voided measurement (`R void`), as stored: the workflow_event rows whose from_table is measurement_void. A source joins it by this name: Publisher refuses a filtered source joined inline, so it is a query.
+source: measurement_voids is workflow_event -> { where: from_table = 'measurement_void'; select: * }
+
 #(doc) A measurement the workflow named, of its loop's full instrument, with its stored facts (boxes/facts.py): `voided` (by `R void --run`: its rows stay and its own page shows them, but no number, chart or "latest" reads it) and `in_use` (it measured the model people use: decide_rules.measures_model_in_use). Its loop: an answer run (kind quality) or a replay (kind latency). A measurement box.py made alone (its run_id is its Measurement's id) is not a quality or latency number: the search check and the simulation have sources of their own. An empty instrument is a row R wrote before its measurements were values.
 source: measurement_named is measurement extend {
   where: (measurement_id ?? '') != run_id
     and ((kind = 'quality' and (instrument ?? '') = '' | 'answer')
       or (kind = 'latency' and (instrument ?? '') = '' | 'replay'))
-  join_one: void is workflow_event -> { where: from_table = 'measurement_void'; select: * } on void.run_id = run_id
+  join_one: void is measurement_voids on void.run_id = run_id
   #(doc) Why it was voided, as the person who voided it said.
   dimension: void_why is void.why
   #(doc) When it was voided.
