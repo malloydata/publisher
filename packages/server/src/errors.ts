@@ -1513,8 +1513,9 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
- * A caller's own login to its database did not finish within
- * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * A caller's own login to its database did not finish within the caller's
+ * wait (`sessions.waitMs`, or a load's, publish's or bind's own deadline):
+ * the database is slow or unreachable, not short of
  * sessions, so it is answered as the database being unreachable
  * (`CONNECTION_FAILED`), with this server-authored message, rather than as
  * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
@@ -1525,9 +1526,14 @@ export class SessionLoginTimeoutError extends ConnectionError {
       return "session_login_timeout";
    }
 
-   constructor(connectionName: string, waitMs: number) {
+   /** `limit` names the wait that ran out. */
+   constructor(
+      connectionName: string,
+      waitMs: number,
+      limit = "sessions.waitMs",
+   ) {
       super(
-         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (${limit})`,
          { callerSafe: true },
       );
       this.name = "SessionLoginTimeoutError";

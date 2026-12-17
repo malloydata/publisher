@@ -1858,6 +1858,23 @@ describe("a catalog read's wait (phase 2)", () => {
       await catalog.close();
    });
 
+   it("names its caller's deadline, not sessions.waitMs, when a login outlasts it", async () => {
+      const f = fakeDriver();
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         open: () => new Promise<FakeSession>(() => undefined),
+      };
+      const broker = new SessionBroker(limits({ waitMs: 5_000 }));
+      const catalog = member(broker, driver, { role: "catalog" });
+      const err = await withSessionWaitDeadline(40, () =>
+         catalog.acquire("metadata", "bind"),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(SessionLoginTimeoutError);
+      expect((err as Error).message).toMatch(/\(its caller's deadline\)$/);
+      expect(isTransientDatabaseMessage((err as Error).message)).toBe(true);
+      await catalog.close();
+   });
+
    it("stops waiting at its own deadline when that comes before sessions.waitMs", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

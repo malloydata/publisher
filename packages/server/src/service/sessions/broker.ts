@@ -1155,7 +1155,13 @@ export class SessionBroker {
          wait.timer = setTimeout(() => {
             waiter.settle({
                error: waiter.loggingIn
-                  ? new SessionLoginTimeoutError(member.connectionName, waitMs)
+                  ? new SessionLoginTimeoutError(
+                       member.connectionName,
+                       waitMs,
+                       until !== undefined
+                          ? "its caller's deadline"
+                          : "sessions.waitMs",
+                    )
                   : member.spec.attach === "long-lived"
                     ? this.refuseLongLivedAttach(conn, member)
                     : this.exhausted(waiter, waiter.blockedOn),
