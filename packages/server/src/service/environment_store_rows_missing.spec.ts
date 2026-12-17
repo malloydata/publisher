@@ -155,7 +155,8 @@ describe("a store that lost rows, at the environment store (#2345)", () => {
 
    it("keeps the folders when the check cannot read the store, and boots", async () => {
       // The check's first read of the store's packages fails; the restore's
-      // own reads after it succeed.
+      // own reads after it succeed. The case-variant check (SD-A6), which
+      // reads them before, is let through: it is not the check under test.
       const real = PackageRepository.prototype.listPackages;
       let failed = false;
       const read = spyOn(
@@ -165,7 +166,10 @@ describe("a store that lost rows, at the environment store (#2345)", () => {
          this: PackageRepository,
          ...args: Parameters<typeof real>
       ) {
-         if (!failed) {
+         const caseCheck = new Error().stack?.includes(
+            "refuseCaseVariantStorePackages",
+         );
+         if (!failed && !caseCheck) {
             failed = true;
             return Promise.reject(new Error("the store did not answer"));
          }
