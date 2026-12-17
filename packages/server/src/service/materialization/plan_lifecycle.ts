@@ -23,6 +23,7 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -504,7 +505,10 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
-         this.lastFailure = errMessage(err);
+         // Served in the `materialization-plan-rederive-failed` warning: a
+         // DuckDB INTERNAL or FATAL error's text can quote a value or a server
+         // path, so it is recorded as fixed words.
+         this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -589,8 +593,9 @@ export class PlanLifecycle {
    }
 
    /**
-    * Why the last derivation failed, as its error said it (unredacted);
-    * undefined when it succeeded.
+    * Why the last derivation failed, as its error said it (unredacted, but
+    * fixed words for a DuckDB INTERNAL or FATAL error); undefined when it
+    * succeeded.
     */
    lastDerivationError(): string | undefined {
       return this.lastFailure;

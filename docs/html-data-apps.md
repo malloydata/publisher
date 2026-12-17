@@ -219,7 +219,12 @@ The third argument, `opts`, is optional:
 **Versions.** A page opened
 at `…/index.html?versionId=1.2.0` pins every query it makes to its own package
 to version 1.2.0, once a read of the package confirms it has that version;
-otherwise the page queries `latest`. A query that sets `opts.package` to
+when the package answers that it has no such version (`400` or `404`), the page
+queries `latest`, and so it does, with a console warning, when the read is refused
+(another `4xx`, such as a gateway's `403`). A read that fails without an answer (a
+`5xx`, a `408` or `429`, a network error) is retried twice, and if it still fails the
+query rejects with an error rather than run against `latest`; the next query asks
+again. A query that sets `opts.package` to
 another package gets that package's `latest`, and `opts.versionId` pins a
 single query. Only the URL pins: the page's own
 relative requests (`./app.js`, a stylesheet's `url()`) carry no query string,

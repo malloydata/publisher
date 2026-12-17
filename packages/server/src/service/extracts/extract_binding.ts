@@ -128,6 +128,7 @@ import {
    recordExtractBoundConnection,
    type BoundCatalogScope,
 } from "../connection_type";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,
@@ -2282,7 +2283,12 @@ export class ExtractBoundConnection implements Connection {
                originStateVerdict(finding, generationBound).state === "bound",
             readCatalog: (wanted) => this.generationFacts(wanted, destination),
             unreadable: (error, handles) => {
-               const problem = `the destination's catalog could not be read: ${redactSecrets(this.asWritten(errMessage(error)))}`;
+               // A DuckDB INTERNAL or FATAL error's text can quote a value
+               // or a server path: fixed words in its place.
+               const text =
+                  withheldFatalMessage(error) ??
+                  redactSecrets(this.asWritten(errMessage(error)));
+               const problem = `the destination's catalog could not be read: ${text}`;
                // Once per failure, not per statement: logged again only
                // after a read succeeds, or with another error.
                if (this.catalogUnreadableLogged !== problem) {
@@ -2292,7 +2298,7 @@ export class ExtractBoundConnection implements Connection {
                      {
                         destination: d?.name,
                         code: errorCodeOf(error),
-                        error: redactSecrets(this.asWritten(errMessage(error))),
+                        error: text,
                         targets: handles,
                      },
                   );

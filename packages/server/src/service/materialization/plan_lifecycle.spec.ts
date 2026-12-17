@@ -430,3 +430,55 @@ describe("a plan derived on this thread that throws", () => {
       }
    });
 });
+
+describe("why a derivation failed", () => {
+   const FIXED =
+      "FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.";
+   const RAW =
+      "FATAL Error: failed to read '/srv/private/orders.parquet' at value 'hunter2'";
+
+   it("is fixed words, not DuckDB's text, for a DuckDB INTERNAL or FATAL error, whichever thread derived it (#2379)", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      // The worker's derivation failed.
+      expect(await plan.refresh(async () => failedWorkerPlan(RAW))).toBe(false);
+      expect(plan.lastDerivationError()).toBe(FIXED);
+      // The load pool failed with it.
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => {
+            throw new Error(RAW.replace("FATAL", "INTERNAL"));
+         }),
+      ).toBe(false);
+      expect(plan.lastDerivationError()).toBe(
+         FIXED.replace("FATAL", "INTERNAL"),
+      );
+      // This thread's derivation threw it, wrapped.
+      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
+         async () => {
+            throw new Error("the derivation failed", {
+               cause: new Error(RAW),
+            });
+         },
+      );
+      try {
+         const { plan: fresh } = lifecycle();
+         expect(await fresh.load(undefined)).toBeUndefined();
+         expect(fresh.lastDerivationError()).toBe(FIXED);
+      } finally {
+         derive.mockRestore();
+      }
+   });
+
+   it("keeps any other error's text", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan());
+      plan.markStale();
+      const text = "Catalog Error: Table with name orders does not exist!";
+      expect(await plan.refresh(async () => failedWorkerPlan(text))).toBe(
+         false,
+      );
+      expect(plan.lastDerivationError()).toBe(text);
+   });
+});
