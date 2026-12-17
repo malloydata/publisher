@@ -15,53 +15,6 @@ source: measurement_counted is measurement_totals extend {
   where: not voided
 }
 
-#(doc) A candidate's events that still stand (candidate_standing_event).
-source: candidate_life is candidate_standing_event extend {
-}
-
-#(doc) Each candidate's pull request, and when it last moved.
-source: candidate_reach is candidate_life -> {
-  group_by: candidate_id
-  aggregate:
-    pr_number is max(pr_number)
-    pr_url is max(pr_url) { where: pr_url != '' }
-    last_at is max(`at`)
-    first_at is min(`at`)
-} extend {
-  primary_key: candidate_id
-}
-
-#(doc) Each candidate's newest outcome that names a reason: the reason its status reads.
-source: candidate_outcome_reason is candidate_life -> {
-  where: (event = 'kept' | 'dropped' | 'undecided') and reason != ''
-  group_by: candidate_id, `at`, reason
-  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
-} -> {
-  where: nth = 1
-  select: candidate_id, outcome_reason is reason
-}
-
-#(doc) Each candidate's newest prediction: its metric, the value before and the value it predicts after, and what it is based on.
-source: candidate_prediction is candidate_life -> {
-  where: event = 'predicted'
-  group_by: candidate_id, `at`, metric, `before`, `after`, basis
-  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
-} -> {
-  where: nth = 1
-  select: candidate_id, predicted_metric is metric, predicted_before is `before`, predicted_after is `after`,
-    predicted_basis is basis
-}
-
-#(doc) Each candidate's newest event that names a version.
-source: candidate_version is candidate_life -> {
-  where: version != ''
-  group_by: candidate_id, `at`, version
-  calculate: nth is row_number() { partition_by: candidate_id; order_by: `at` desc }
-} -> {
-  where: nth = 1
-  select: candidate_id, version
-}
-
 #(doc) The base each latency confirm replay was compared with, as the confirm stored its Comparison (record.py confirm_comparison): `base_kind` says which (record.BASE_KINDS: beside, same_run or baseline). The newest Comparison of a confirm.
 source: confirm_base is comparison -> {
   where: instrument = 'replay' and candidate_run_id != ''
@@ -74,93 +27,25 @@ source: confirm_base is comparison -> {
   primary_key: candidate_run_id
 }
 
-#(doc) One row per candidate the history shows: where it got to (`status`, record.py EVENTS: its newest outcome, a release step when it was kept or never decided, else the furthest life event it reached), why (`reason`, decide_rules.REASONS), and its effect. Effect, defined once: measured when a candidate or confirm run is linked (a confirm wins: it measured the published version), else the prediction. Quality in questions passed over the whole set, for each of the two tries (`base_a` to `cand_a`, `base_b` to `cand_b`, of `out_of` asked); a try measured in parts is the sum of its parts. Latency in total milliseconds. `undecided`: still open though its run is no longer running, so the run stopped before the keep rule decided it; `stop_reason_label` says why, when the run stored a reason.
+#(doc) One row per candidate the history shows: where it got to (`status`, record.py EVENTS: its newest outcome, a release step when it was kept or never decided, else the furthest life event it reached), why (`reason`, decide_rules.REASONS), and its effect. Effect, defined once: measured when a candidate or confirm run is linked (a confirm wins: it measured the published version), else the prediction. Quality in questions passed over the whole set, for each of the two tries (`base_a` to `cand_a`, `base_b` to `cand_b`, of `out_of` asked); a try measured in parts is the sum of its parts. Latency in total milliseconds. `undecided`: still open though its run is no longer running, so the run stopped before the keep rule decided it; `stop_reason` says why, when the run stored a reason (the app says it in words).
 source: candidate_status is candidate_as_stored extend {
   primary_key: candidate_id
-  join_one: nm is candidate_named on nm.candidate_id = candidate_id
-  join_one: rc is candidate_reach on rc.candidate_id = candidate_id
-  join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
-  join_one: orr is candidate_outcome_reason on orr.candidate_id = candidate_id
-  join_one: pr is candidate_prediction on pr.candidate_id = candidate_id
-  join_one: vr is candidate_version on vr.candidate_id = candidate_id
   // A latency change's confirm replay and the base it was compared with: the stored facts confirm_run_id and baseline_run_id.
   join_one: lc is measurement_counted on lc.run_id = confirm_run_id
   join_one: lb is measurement_counted on lb.run_id = baseline_run_id
-  join_one: w is run_running on w.workflow_run_id = workflow_run_id
+  join_one: wf is workflow on wf.workflow_run_id = workflow_run_id
   dimension:
     #(doc) Its number in its workflow run, as text.
     n is stored_n::string
-    #(doc) What the app calls it, with its own title: "Latency change 2: store checklists".
-    title is nm.full_title
+    #(doc) What the app calls it, with its own title: "Latency change 2: store checklists" (its stored kind_n, decide_rules.kind_numbers).
+    title is concat(pick 'Latency change ' when kind = 'latency' else 'Quality change ', kind_n::string,
+      pick concat(': ', stored_title) when (stored_title ?? '') != '' else '')
     #(doc) It has a title of its own.
     titled is (stored_title ?? '') != ''
-    #(doc) Its newest outcome's reason code (decide_rules.REASONS).
-    reason is orr.outcome_reason
-    #(doc) The reason in words (decide_rules.REASON_WORDS).
-    reason_words is
-      pick null when orr.outcome_reason is null
-      pick 'the working questions did not pass more often with it: net was 0 or less' when orr.outcome_reason = 'score_rises'
-      pick 'a held-out question that passed every try before failed with it' when orr.outcome_reason = 'no_held_out_question_broke'
-      pick 'fewer than two runs of the candidate' when orr.outcome_reason = 'twice'
-      pick 'the runs did not answer both working and holdout questions' when orr.outcome_reason = 'both_splits'
-      pick 'something besides the model changed between the runs' when orr.outcome_reason = 'one_change'
-      pick 'the replay returned different rows' when orr.outcome_reason = 'rows_held'
-      pick 'the agent running the loop judged that it only traded which questions pass' when orr.outcome_reason = 'trade'
-      pick 'kept at search but its answer check lost a question that passed before' when orr.outcome_reason = 'lost_at_confirm'
-      pick 'kept at search for what search gained and its answer check lost no question' when orr.outcome_reason = 'search_gain_held'
-      pick 'its targets passed and the working questions passed more often with it and no rule failed' when orr.outcome_reason = 'keep_rule_held'
-      pick 'kept at the search check: at least one question got a better search outcome and none got a worse one' when orr.outcome_reason = 'search_rule_held'
-      pick 'with every kept edit the score rose on every question and no held-out question broke' when orr.outcome_reason = 'confirm_held'
-      pick 'its answer check also measured edits kept at search and lost a question that passed before: nothing tells which edit lost it' when orr.outcome_reason = 'lost_with_search_edits'
-      pick 'a held-out question that passed every try before failed with the edits and had too few tries before to say it always passed' when orr.outcome_reason = 'held_out_short'
-      pick 'a held-out question that passed every try before got no verdict on any try with the edits' when orr.outcome_reason = 'held_out_unmeasured'
-      pick 'the confirm check could not read whether the score rose' when orr.outcome_reason = 'score_unread'
-      pick 'more tries are needed before the keep rule can say' when orr.outcome_reason = 'more_runs'
-      pick 'its targets had too few tries' when orr.outcome_reason = 'targets_tried'
-      pick 'nothing it aimed at could be compared: each was set aside or held for repair and no other rule failed' when orr.outcome_reason = 'aimed_not_compared'
-      pick 'an aimed-at question could not be measured: it had no verdict on any try with the edit so more runs were not asked and an agent reads why each was void' when orr.outcome_reason = 'aimed_unmeasured'
-      pick 'a question that passed every try before was not measured enough to tell' when orr.outcome_reason = 'regressions'
-      pick 'the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided' when orr.outcome_reason = 'doubted_golden'
-      pick 'a trigger asked for a written reason and nobody was there to write it' when orr.outcome_reason = 'needs_reason'
-      pick 'a measurement it was decided on was not valid' when orr.outcome_reason = 'check_invalid'
-      pick 'the acceptance check could not read its runs' when orr.outcome_reason = 'cannot_check'
-      pick 'not measured: the golden audit found a call that names a place a held-out golden is kept' when orr.outcome_reason = 'golden_read'
-      pick 'nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml' when orr.outcome_reason = 'reruns_not_served'
-      pick 'the run ended before it was decided' when orr.outcome_reason = 'run_ended'
-      pick 'search could not judge a question on both sides' when orr.outcome_reason = 'every_item_judged'
-      pick 'no question got a better search outcome' when orr.outcome_reason = 'a_question_got_better'
-      pick 'search did not get better for the questions it was aimed at' when orr.outcome_reason = 'aimed_items_improve'
-      pick 'a question got its fields from search later than before or not at all' when orr.outcome_reason = 'no_question_got_worse'
-      pick 'the search check could not decide it' when orr.outcome_reason = 'search_undecided'
-      pick 'a call returned other rows with its tables' when orr.outcome_reason = 'rows_changed'
-      pick 'a call that answered before failed with its tables' when orr.outcome_reason = 'query_failed'
-      pick 'a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise' when orr.outcome_reason = 'slower'
-      pick 'no table serves the calls' when orr.outcome_reason = 'no_table_serves'
-      pick 'the replay was slower than predicted' when orr.outcome_reason = 'worse_than_predicted'
-      pick 'it stores a table where the [performance] serving setting does not allow' when orr.outcome_reason = 'serving_rule'
-      pick 'it broke a constraint' when orr.outcome_reason = 'constraint'
-      pick 'an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared' when orr.outcome_reason = 'answers_unchecked'
-      pick 'no call ran in both replays with the same text' when orr.outcome_reason = 'nothing_compared'
-      pick 'the data under a call it was aimed at moved since the baseline' when orr.outcome_reason = 'data_moved'
-      pick 'most calls of its After replay failed' when orr.outcome_reason = 'aborted'
-      pick 'no stored table answered the calls it was aimed at' when orr.outcome_reason = 'none_from_storage'
-      pick 'the server did not say what answered the calls it was aimed at' when orr.outcome_reason = 'answerer_unknown'
-      pick 'a call it was aimed at was not measured in both replays so nothing shows how it answered or moved' when orr.outcome_reason = 'aim_not_measured'
-      pick 'its After replay ran under simulated materialization which builds no table' when orr.outcome_reason = 'simulated'
-      pick 'there was no comparison with its baseline replay to read' when orr.outcome_reason = 'compare_unreadable'
-      pick 'a stored table answered the calls it was aimed at and every answer held and nothing got slower but no call it was aimed at got faster beyond the band and the floor and its own measured noise' when orr.outcome_reason = 'no_measured_gain'
-      pick 'a stored table answered the calls it was aimed at and every answer held and a call it was aimed at got faster and no call the change could touch got slower: each beyond the band and the floor and its own measured noise' when orr.outcome_reason = 'latency_rule_held'
-      pick 'another reason (see the pull request or notes)' when orr.outcome_reason = 'other'
-      else orr.outcome_reason
-    predicted_metric is pr.predicted_metric
-    predicted_before is pr.predicted_before
-    predicted_after is pr.predicted_after
-    predicted_basis is pr.predicted_basis
-    pr_number is rc.pr_number
-    pr_url is rc.pr_url
-    version is vr.version
-    #(doc) When it last moved: its newest event, or its reopening.
-    last_event_at is greatest(rc.last_at, ro.reopened_at ?? rc.last_at)
+    #(doc) Its newest outcome's reason code (decide_rules.REASONS; the stored outcome_reason, decide_rules.candidate_life). The app says it in words (rules.json reasons).
+    reason is outcome_reason
+    #(doc) Why its run stopped, as the code its last workflow step was ended with (the stored workflow.stop_reason). The app says it in words.
+    stop_reason is wf.stop_reason
     #(doc) The most questions either side was asked.
     out_of is greatest(baseline_out_of ?? candidate_out_of, candidate_out_of ?? baseline_out_of)
     #(doc) How much more an answer took in tokens with the edit, as a share.
@@ -180,51 +65,6 @@ source: candidate_status is candidate_as_stored extend {
     baseline_total_ms is lb.total_ms
     baseline_p50_ms is lb.p50_ms
     baseline_p95_ms is lb.p95_ms
-    #(doc) Still open though its run is no longer running: the run stopped before the keep rule decided it.
-    undecided is status = 'open' and not (w.running ?? false)
-    #(doc) Why its run stopped, in words, when it stopped before the keep rule decided it.
-    stop_reason_label is pick null when not undecided
-      pick null when (w.stop_reason ?? '') = ''
-      pick concat('its command failed (', w.stop_reason, ')') when w.stop_reason ~ 'exit %'
-      pick 'the logs could not be read' when w.stop_reason = 'logs_unreadable'
-      pick 'there were no questions to work on' when w.stop_reason = 'no_questions'
-      pick 'the budget was reached' when w.stop_reason = 'budget_reached'
-      pick 'the turn limit was reached' when w.stop_reason = 'turn_limit'
-      pick 'a command refused to run' when w.stop_reason = 'refused'
-      pick 'the check came out invalid' when w.stop_reason = 'check_invalid'
-      pick 'there was nothing to do' when w.stop_reason = 'nothing_to_do'
-      pick 'it was blocked and needs a person' when w.stop_reason = 'blocked'
-      pick 'incomplete: a question needs a person' when w.stop_reason = 'needs_person'
-      pick 'the golden audit found a call that names a place a held-out golden is kept' when w.stop_reason = 'golden_read'
-      pick 'no transcript to audit, so nobody checked the held-out goldens' when w.stop_reason = 'golden_audit_skipped'
-      else replace(w.stop_reason, '_', ' ')
-    #(doc) Its status in words (record.STATUS_LABEL).
-    status_words is
-      pick 'done' when status = 'done'
-      pick 'stopped' when status = 'stopped'
-      pick 'skipped' when status = 'skipped'
-      pick 'running' when status = 'running'
-      pick 'failed once, then passed when it was run again' when status = 'retried'
-      pick 'no end recorded' when status = 'lost'
-      pick 'open' when status = 'open'
-      pick 'reopened' when status = 'reopened'
-      pick 'proposed, with its prediction' when status = 'predicted'
-      pick 'PR open' when status = 'pr_opened'
-      pick 'merged' when status = 'merged'
-      pick 'published' when status = 'published'
-      pick 'kept' when status = 'kept'
-      pick 'tried, not kept' when status = 'dropped'
-      pick 'undecided' when status = 'undecided'
-      else status
-    #(doc) Where it got to in words: its status, a dropped or undecided one's reason, "stopped before it was decided".
-    status_label is
-      pick 'stopped before it was decided' when undecided
-      pick concat(status_words, ': ', reason_words) when (status = 'dropped' | 'undecided') and reason is not null
-      pick 'kept, built and checked' when kind = 'latency' and status = 'kept' and confirm_run_id is not null
-      else status_words
-    #(doc) Its kind in words (record.KIND_LABEL).
-    kind_label is pick 'Improve quality' when kind = 'quality' pick 'Improve latency' when kind = 'latency'
-      else concat('improve_', kind)
     #(doc) Which measurement the effect is read from: the confirm check of the kept edits, a confirm, or the candidate's own.
     effect_from is
       pick 'confirm_check' when effect_kind = 'measured' and kept_confirms > 0
@@ -262,9 +102,8 @@ source: kept_change_rows is candidate_status extend {
     title is pick stored_title when stored_title != '' else null
     candidate_name is title
     status
-    // candidate_status's status_label, for a kept change: never undecided, dropped or stopped
-    status_label is pick 'kept, built and checked' when kind = 'latency' and status = 'kept' and confirm_run_id is not null
-      else status_words
+    // the app says the status in words (candidateWords): a latency change kept with a confirm reads "kept, built and checked"
+    confirm_run_id
     tried_at is tried_at ?? kept_at
     measured_at is fm.measured_at ?? kept_at
     measured_run_id is pick confirm_run_id ?? fm.first_run_id when kind = 'latency' else fm.first_run_id
@@ -276,7 +115,7 @@ source: kept_changes is kept_change_rows extend {
   #(doc) Every kept change, oldest first: the markers on the quality and latency charts. kind says which chart (quality or latency).
   view: markers is {
     select: change_n, candidate_id, kind, title, candidate_name, workflow_run_id, tried_at, measured_at, kept_at,
-      measured_run_id, status, status_label
+      measured_run_id, status, confirm_run_id
     order_by: change_n
     limit: 1000
   }
@@ -446,14 +285,18 @@ source: quality_history is quality_states extend {
 
 #(doc) Each usable latency replay (complete, timed, not voided), with whether it replayed the model people use and which kept change's model it is (the stored in_use and change_n: decide_rules.measured_change).
 source: latency_state_rows is measurement_counted extend {
-  join_one: s is candidate_status on s.candidate_id = candidate_id
+  join_one: s is candidate_named on s.candidate_id = candidate_id
 } -> {
   where: kind = 'latency' and usable_replay
   group_by: run_id, target, workflow_run_id, started_at, role, label, p50_ms, p95_ms, total_ms, queries,
     share_instant, share_slow, in_use
     candidate_id is pick candidate_id when candidate_id != '' else null
-    candidate_name is pick s.title when s.candidate_id is not null else null
-    candidate_status_label is pick s.status_label when s.candidate_id is not null else null
+    candidate_name is pick s.full_title when s.candidate_id is not null else null
+    #(doc) Its change's status code, reason code and confirm: the app says them in words (candidateWords).
+    candidate_status is s.status
+    candidate_reason is s.outcome_reason
+    candidate_undecided is s.undecided
+    candidate_confirm_run_id is s.confirm_run_id
     state_n is pick change_n when in_use else null
 }
 
@@ -493,7 +336,7 @@ source: replay_line is measurement_counted extend {
 #(doc) Each usable replay with which model it measured (`state_n`), placed on the model's line.
 source: latency_states is latency_state_rows -> {
   group_by: run_id, target, workflow_run_id, started_at, role, label, p50_ms, p95_ms, total_ms, queries,
-    share_instant, share_slow, in_use, candidate_id, candidate_name, candidate_status_label, state_n
+    share_instant, share_slow, in_use, candidate_id, candidate_name, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id, state_n
   calculate:
     nth is row_number() { partition_by: target, in_use; order_by: started_at asc, run_id asc }
     nth_desc is row_number() { partition_by: target, in_use; order_by: started_at desc, run_id desc }
@@ -542,7 +385,7 @@ source: latency_history is latency_states extend {
   #(doc) Replays of a change that was not kept: never a point on the model's line. A chart may mark them as tries that were not kept.
   view: not_kept is {
     where: not in_use
-    select: run_id, started_at, workflow_run_id, candidate_id, candidate_name, candidate_status_label, state_label,
+    select: run_id, started_at, workflow_run_id, candidate_id, candidate_name, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id, state_label,
       p50_ms, p95_ms, total_ms, queries, open_run_id
     order_by: started_at
     limit: 5000
@@ -622,14 +465,13 @@ source: candidates is candidate_listed extend {
       target_qids, status, summary, gates, why, run_caveat, edit_kind, attested_source, overfit, overfit_siblings,
       overfit_why, routes_written,
       candidate_status.title, candidate_status.titled, candidate_status.n,
-      candidate_status.undecided, candidate_status.stop_reason_label,
+      candidate_status.undecided, candidate_status.stop_reason,
       candidate_status.base_a, candidate_status.base_b, candidate_status.cand_a, candidate_status.cand_b,
       candidate_status.base_right_every, candidate_status.base_right_some,
       candidate_status.cand_right_every, candidate_status.cand_right_some,
-      candidate_status.out_of, candidate_status.screened_on_focus,
-      candidate_status.status_label, candidate_status.kind_label, candidate_status.pr_number,
+      candidate_status.out_of, candidate_status.screened_on_focus, candidate_status.pr_number,
       candidate_status.pr_url, candidate_status.version, candidate_status.reason,
-      candidate_status.reason_words, candidate_status.last_event_at, candidate_status.tried_at,
+      candidate_status.last_event_at, candidate_status.tried_at,
       candidate_status.predicted_basis, candidate_status.predicted_metric,
       candidate_status.effect_kind, candidate_status.effect_from, candidate_status.effect_unit,
       candidate_status.effect_before, candidate_status.effect_before_of,

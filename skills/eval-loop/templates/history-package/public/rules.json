@@ -212,6 +212,7 @@
   "source_missing": "a define edit that names no attested source, flagged for a person",
   "unkept_model": "a base replay of a model other than the one this run keeps"
  },
+ "kept_replayed": "kept, built and checked",
  "kept_words": {
   "latency": "a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise"
  },
@@ -732,6 +733,36 @@
     "words": "the search failed, its response was not recorded, nobody has written how to answer the question on this model, or a field came back only on a source where the way to answer it could not be run"
    }
   }
+ },
+ "status_words": {
+  "done": "done",
+  "dropped": "tried, not kept",
+  "kept": "kept",
+  "lost": "no end recorded",
+  "merged": "merged",
+  "open": "open",
+  "pr_opened": "PR open",
+  "predicted": "proposed, with its prediction",
+  "published": "published",
+  "reopened": "reopened",
+  "retried": "failed once, then passed when it was run again",
+  "running": "running",
+  "skipped": "skipped",
+  "stopped": "stopped",
+  "undecided": "undecided"
+ },
+ "stop_reasons": {
+  "blocked": "it was blocked and needs a person",
+  "budget_reached": "the budget was reached",
+  "check_invalid": "the check came out invalid",
+  "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens",
+  "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
+  "logs_unreadable": "the logs could not be read",
+  "needs_person": "incomplete: a question needs a person",
+  "no_questions": "there were no questions to work on",
+  "nothing_to_do": "there was nothing to do",
+  "refused": "a command refused to run",
+  "turn_limit": "the turn limit was reached"
  },
  "triggers": {
   "critical_lost": "it lost a question tagged critical",

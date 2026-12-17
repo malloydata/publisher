@@ -74,7 +74,13 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
            "decide_rules.tries_side_by_side", decide_rules.SIDE_BY_SIDE_VERSION) for c in decide_rules.SIDE_BY_SIDE],
         ("confirm_run_id", "varchar", "decide_rules.latest_confirm", decide_rules.LATEST_CONFIRM_VERSION),
         ("baseline_run_id", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION),
-        ("baseline_basis", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION)],
+        ("baseline_basis", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION),
+        *[(c, t, "decide_rules.candidate_life", decide_rules.CANDIDATE_LIFE_VERSION) for c, t in (
+            ("outcome_reason", "varchar"), ("predicted_metric", "varchar"), ("predicted_before", "double"),
+            ("predicted_after", "double"), ("predicted_basis", "varchar"), ("pr_number", "integer"),
+            ("pr_url", "varchar"), ("version", "varchar"), ("last_event_at", "timestamp"))],
+        ("kind_n", "integer", "decide_rules.kind_numbers", decide_rules.KIND_NUMBER_VERSION),
+        ("undecided", "boolean", "decide_rules.left_undecided", decide_rules.CANDIDATE_LIFE_VERSION)],
     "model_edit": [("undone_by", "varchar", "propose_rules.undone_by", propose_rules.UNDONE_BY_VERSION)],
     "option": [
         ("candidate_id", "varchar", "propose_rules.option_writers", propose_rules.OPTION_WRITER_VERSION),
@@ -84,6 +90,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
     "workflow": [
         ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.RUN_ENDED_VERSION),
         ("facts_pending", "boolean", "facts.CROSS_RUN", 1),
+        ("stop_reason", "varchar", "loop_rules.run_stop_reason", loop_rules.RUN_STOP_VERSION),
         *[(c, "varchar" if c == "latency_run_id" else "double" if c.endswith("_ms") else "integer",
            "loop_rules.run_numbers", loop_rules.RUN_NUMBERS_VERSION)
           for c in ("quality_right_every", "quality_right_some", "quality_low", "quality_high", "quality_out_of",
@@ -98,7 +105,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
 # run, so there they are left as stored and the run's row says so (`facts_pending`), never written wrong. They are
 # filled by fill_facts.py over the whole record.
 CROSS_RUN: dict[str, tuple[str, ...]] = {
-    "candidate": ("change_n", "kept_at"),
+    "candidate": ("change_n", "kept_at", "kind_n"),
     "measurement": ("change_n", "search_current", "search_first_compared", "search_latest_compared"),
     "check": ("recent_n", "recent_passed", "recent_low", "recent_high"),
     "option": ("candidate_id", "candidates", "shown"),
@@ -230,6 +237,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         mine = [e for cid, es in events.items() for e in es if (cands.get(cid) or {}).get("target", "") == target]
         kept_by_target[target] = decide_rules.kept_changes(mine)
     kept = {k["candidate_id"]: k for ks in kept_by_target.values() for k in ks}
+    running = {wf: sum(1 for x in loop_rules.step_readings(rows, now).values() if x == "running")
+               for wf, rows in steps.items()}
     for cid, c in cands.items():
         es = events.get(cid) or []
         k = kept.get(cid) or {}
@@ -237,7 +246,15 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         newest = decide_rules.newest_event(es)
         put("candidate", (cid,), status=status, kept=status in decide_rules.KEPT_STATES,
             last_event=newest and newest["event"], last_reason=(newest and newest.get("reason")) or None,
-            tried_at=str(es[0]["at"]) if es else None, kept_at=k.get("kept_at"), change_n=k.get("change_n"))
+            tried_at=str(es[0]["at"]) if es else None, kept_at=k.get("kept_at"), change_n=k.get("change_n"),
+            undecided=decide_rules.left_undecided(status, running.get(c.get("workflow_run_id") or "", 0)),
+            **decide_rules.candidate_life(es))
+    # Each change's number among its target's changes of its kind: only the changes the history shows (a box's
+    # candidate, which names its base Subject, once a run of it is linked).
+    linked = {cr["candidate_id"] for cr in read("candidate_run")}
+    shown = [c for c in cands.values() if not (c.get("base_subject_id") or "") or c["candidate_id"] in linked]
+    for cid, n in decide_rules.kind_numbers(shown).items():
+        put("candidate", (cid,), kind_n=n)
 
     # Whether each measurement measured the model people use (its role, and whether its change was kept): a
     # fact of every row, voided or not. Which kept change's model it was: the loop's own measurements only.
@@ -455,5 +472,6 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         numbers = loop_rules.run_numbers([c for c in checks.get(wf, []) if not c["voided"]],
                                          [x for r, x in replay.items() if x["usable"] and by_run[r].get("workflow_run_id") == wf
                                           and r in own], steps.get(wf, []))
-        put("workflow", (wf,), ended_at=ended.get(wf), facts_pending=False, **numbers)
+        put("workflow", (wf,), ended_at=ended.get(wf), facts_pending=False,
+            stop_reason=loop_rules.run_stop_reason(steps.get(wf, [])), **numbers)
     return out

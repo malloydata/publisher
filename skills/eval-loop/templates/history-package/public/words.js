@@ -878,6 +878,29 @@ export function runOutcome(w, change = {}) {
   return `${tried && !changed && !w.steps_running ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !w.steps_running ? x.toLowerCase() : x))}.${tail}`
 }
 
+// ---- A change's status in words ----
+/**
+ * The words a change's row reads, from its stored codes (R5: the model stores codes, the app says them): `status`,
+ * `reason` (its newest outcome's reason, decide_rules.REASONS), `kind`, `undecided` (still open though its run
+ * stopped), `stop_reason` (the code its run's last workflow step ended with) and `confirm_run_id`. Returns
+ * `status_words`, `reason_words`, `status_label`, `kind_label` and `stop_reason_label`, in rules.json's words.
+ */
+export function candidateWords(c) {
+  const code = c?.status ?? null
+  const status_words = code === null ? null : RULES?.status_words?.[code] ?? code
+  const reason_words = c?.reason ? reasonWords(c.reason) ?? c.reason : null
+  const undecided = isTrue(c?.undecided)
+  const status_label = undecided ? 'stopped before it was decided'
+    : (code === 'dropped' || code === 'undecided') && reason_words ? `${status_words}: ${reason_words}`
+      : c?.kind === 'latency' && code === 'kept' && c?.confirm_run_id ? RULES?.kept_replayed ?? status_words
+        : status_words
+  const kind_label = c?.kind === 'quality' ? 'Improve quality' : c?.kind === 'latency' ? 'Improve latency' : c?.kind ? `improve_${c.kind}` : null
+  const stop = c?.stop_reason || ''
+  const stop_reason_label = !undecided || !stop ? null : /^exit /.test(stop) ? `its command failed (${stop})`
+    : RULES?.stop_reasons?.[stop] ?? stop.replace(/_/g, ' ')
+  return { status_words, reason_words, status_label, kind_label, stop_reason_label }
+}
+
 // ---- Why a candidate was dropped, from the keep rule's evidence ----
 /**
  * One sentence for a dropped candidate. `c` carries its stored reason code (`reason`) and its words from the model

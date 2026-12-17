@@ -842,6 +842,14 @@ class Ruled:
     def query(self, target: str, entries: list[str], d: dict, ra: list | None = None, rb: list | None = None) -> bool:
         if self.ids and not (ra is not None and rb is not None and self.only_ids(ra, rb)):
             return False
+        nested = [c for c in self.removed + self.added if "." in c]
+        if nested and ra is not None and rb is not None:
+            # A column of a nested list (`candidates.status_label`) is set aside on both sides, and what is left
+            # must be the same but for what the ruling allows.
+            ra, rb = strip_columns(ra, nested), strip_columns(rb, nested)
+            cols_a, cols_b = ({c for r in rows if isinstance(r, dict) for c in r} for rows in (ra, rb))
+            d = {**d, "columns_only_in_a": sorted(cols_a - cols_b), "columns_only_in_b": sorted(cols_b - cols_a),
+                 "columns_that_differ_row_by_row": sorted(differing(ra, rb))}
         named = (bool(entries) and all(any(re.fullmatch(q, e) for q in self.queries) for e in entries)) or (
             not entries and any(re.fullmatch(t, d.get("text") or "") for t in self.texts))
         return ((target == self.target or self.target == "*") and named
@@ -852,8 +860,8 @@ class Ruled:
 
     def only_one_side(self, target: str, text: str) -> bool:
         """A query sent on one side only, because the ruled fact names what it asks for (a check's run, a
-        model version)."""
-        return target == self.target and any(re.fullmatch(m, text) for m in self.moved)
+        model version), or because a document's example changed with the columns it reads."""
+        return (target == self.target or self.target == "*") and any(re.fullmatch(m, text) for m in self.moved)
 
     def page(self, target: str, page: str, lines: list[str]) -> bool:
         return (target == self.target and any(re.fullmatch(p, page) for p in self.pages)
@@ -916,6 +924,28 @@ RULED = RULED + (
 )
 
 
+DOC_EXAMPLE_5 = (r"run: candidate_status -> \{\s*where: target = '[^']*'\s*select: title, status(_label, reason_words|, "
+                 r"reason), tried_at\s*order_by: tried_at\s*\}")
+CANDIDATE_WORDS = ("status_label", "kind_label", "reason_words", "stop_reason_label")
+RULED = RULED + (
+    Ruled(ruling=8, facts=(), target="*", queries=CANDIDATE_VIEWS, texts=RUN_ROW_DOC,
+          removed=CANDIDATE_WORDS + tuple(f"candidates.{c}" for c in CANDIDATE_WORDS),
+          added=("stop_reason", "candidates.stop_reason"),
+          why="A change's status, reason, kind and why its run stopped are said in words by the app from the stored "
+              "codes (words.js candidateWords, rules.json): the model's second copy of decide_rules.REASON_WORDS, "
+              "record.STATUS_LABEL and record.STEP_REASON_LABEL is gone. The row carries the run's stop code."),
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.keptChanges",), removed=("status_label",),
+          added=("confirm_run_id",),
+          why="A kept change's marker carries its confirm; the app says its status (candidateWords)."),
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.latencyHistory", r"Q\.latencyNotKept"), removed=("candidate_status_label",),
+          added=("candidate_status", "candidate_reason", "candidate_undecided", "candidate_confirm_run_id"),
+          why="A replay's change is named by its status codes; the app says them (candidateWords)."),
+    Ruled(ruling=8, facts=(), target="*", texts=(DOC_EXAMPLE_5,), removed=("status_label", "reason_words"),
+          added=("status", "reason"), moved=(DOC_EXAMPLE_5,),
+          why="querying-the-record.md example 5 reads the status and reason codes (rules.json says them)."),
+)
+
+
 # Ruling 5 (step S3, the coordinator's): a script's read of a stored table as stored (`run: stored_<table> ->
 # { ... select: * ... }`, the resume reader) may gain the fact columns boxes/facts.py lists for that table, and
 # `fact_rules`, once the model stops leaving them out. The yardstick was frozen while they were left out, and a
@@ -940,6 +970,24 @@ def fact_columns_added(said: dict, q: dict, ra: list, rb: list) -> bool:
         if any(x[c] != y[c] for c in x):
             return False
     return True
+
+
+def strip_columns(rows: list, paths: list[str]) -> list:
+    """`rows` without the columns `paths` name, a dotted path naming a column of a nested list of rows."""
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            out.append(r)
+            continue
+        r = dict(r)
+        for p in paths:
+            head, _, rest = p.partition(".")
+            if not rest:
+                r.pop(head, None)
+            elif isinstance(r.get(head), list):
+                r[head] = strip_columns(r[head], [rest])
+        out.append(r)
+    return out
 
 
 def differing(ra: list, rb: list, prefix: str = "") -> set[str]:

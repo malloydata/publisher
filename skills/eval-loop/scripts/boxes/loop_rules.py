@@ -512,6 +512,22 @@ def run_ended_at(rows: Iterable[dict[str, Any]]) -> str | None:
 
 
 # ---- A run's numbers ----
+RUN_STOP_VERSION = 1
+
+
+def run_stop_reason(steps: Iterable[dict[str, Any]]) -> str | None:
+    """Why a workflow run stopped: the reason code its last workflow step (not a command) was ended with
+    (`R end --reason`). A command's own exit is not that. None when that step stored no reason. `steps`: the
+    run's stored `step` rows (started, ended and voided rows of each step)."""
+    rows = list(steps)
+    command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
+    own = sorted({int(r["seq"]) for r in rows} - command)
+    if not own:
+        return None
+    reasons = [str(r.get("reason") or "") for r in rows if int(r["seq"]) == own[-1] and r.get("event") == "ended"]
+    return max(reasons, default="") or None
+
+
 RUN_NUMBERS_VERSION = 1
 
 

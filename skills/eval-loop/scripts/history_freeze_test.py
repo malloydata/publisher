@@ -43,7 +43,7 @@ import history_freeze as hf  # noqa: E402
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
     "stored_tables": 64,
-    "stored_columns": 1191,           # S3 stored candidate.kept; main (#2626) added subject_field.joins_read
+    "stored_columns": 1203,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
     "sources": 268,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
     "joins": 225,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain

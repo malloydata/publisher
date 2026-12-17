@@ -76,11 +76,12 @@ of `<target>` and a run's id in place of `<run>`.
          order_by: run_id, status
        }
 
-5. Every change the loop tried, oldest first, and what became of it:
+5. Every change the loop tried, oldest first, and what became of it (its
+   status and its reason are codes; rules.json says each in words):
 
        run: candidate_status -> {
          where: target = '<target>'
-         select: title, status_label, reason_words, tried_at
+         select: title, status, reason, tried_at
          order_by: tried_at
        }
 

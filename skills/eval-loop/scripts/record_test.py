@@ -9487,22 +9487,23 @@ class CandidateOutcomeTest(unittest.TestCase):
                 record.write(d, "candidate_event", f"{cid}_{i}", [{
                     "candidate_id": cid, "workflow_run_id": "t_2612040721", "target": "t",
                     "at": f"2026-12-04T{at}:00+00:00", "event": ev, "reason": reason}])
-        (c,) = history_server.model_rows(d, "run: candidate_status -> { select: status, status_label }")
-        return c["status"], c["status_label"]
+        # The model holds the codes; the app says them (words.js candidateWords, tested in words.test.mjs).
+        (c,) = history_server.model_rows(d, "run: candidate_status -> { select: status, reason }")
+        return c["status"], c["reason"]
 
     def test_a_later_confirm_replaces_an_earlier_refusal(self):
         got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("dropped", "07:46", "rows_changed"),
                            ("kept", "08:37", "")])
-        self.assertEqual(got, ("kept", "kept"))
+        self.assertEqual(got, ("kept", "rows_changed"))
 
     def test_a_later_refusal_replaces_an_earlier_confirm(self):
         got = self.status([("open", "07:23", ""), ("kept", "07:46", ""), ("dropped", "08:37", "rows_changed")])
-        self.assertEqual(got, ("dropped", "tried, not kept: a call returned other rows with its tables"))
+        self.assertEqual(got, ("dropped", "rows_changed"))
 
     def test_a_later_undecided_replay_replaces_an_earlier_outcome(self):
         got = self.status([("open", "07:23", ""), ("dropped", "07:46", "rows_changed"),
                            ("undecided", "08:37", "none_from_storage")])
-        self.assertEqual(got, ("undecided", "undecided: no stored table answered the calls it was aimed at"))
+        self.assertEqual(got, ("undecided", "none_from_storage"))
 
     def test_the_lifecycle_ranks_without_an_outcome(self):
         self.assertEqual(self.status([("open", "07:23", ""), ("predicted", "07:24", ""),
@@ -10755,8 +10756,9 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("join_one: facts is run_facts on facts.workflow_run_id = workflow_run_id", model)
         self.assertIn("group_by: workflow_run_id, check_n, cause, owner",
                       self.view_body(model, "flips", "by_class"))
-        # Decide's three results are statuses, with their words.
-        self.assertIn("pick 'tried, not kept' when status = 'dropped'", model)
+        # Decide's three results are statuses, with their words, which the app says from rules.json (R5).
+        rules = json.loads((HERE.parent / "templates" / "history-package" / "public" / "rules.json").read_text())
+        self.assertEqual(rules["status_words"]["dropped"], "tried, not kept")
 
     def test_the_app_appends_nested_nodes_not_their_text(self):
         """A list of links in one cell printed each link's full URL: h() must flatten fully."""

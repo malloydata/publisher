@@ -860,6 +860,7 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
     return {
         "outcomes": {k: OUTCOME_WORDS[k] for k in OUTCOMES},
         "kept_words": dict(KEPT_WORDS),
+        "kept_replayed": KEPT_REPLAYED_WORDS,
         "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
         "triggers": dict(TRIGGER_WORDS),
         "unstable_at_base": UNSTABLE_WORDS,
@@ -870,6 +871,8 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
         "gates": _gate_words(),
         "check_tests": _record_words("TEST_LABEL"),
         "flip_classes": _record_words("FLIP_LABEL"),
+        "status_words": _record_words("STATUS_LABEL"),
+        "stop_reasons": _record_words("STEP_REASON_LABEL"),
         "kinds": _kinds(),
         "score_line": _score_line(),
         "search": _search_rules(),
@@ -929,6 +932,59 @@ def standing(events: Iterable[str]) -> str:
     for e in events:
         now = standing_after(now, e)
     return now
+
+
+CANDIDATE_LIFE_VERSION = 1
+
+
+def candidate_life(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What a change's events say beside where it stands, read from the events that still stand: every event
+    since its last reopening, and its `open`. `outcome_reason`: the reason code of its newest outcome that names
+    one. `predicted_*`: its newest prediction (metric, before, after, basis). `pr_number` and `pr_url`: its pull
+    request. `version`: its newest event that names one. `last_event_at`: when it last moved (its newest event,
+    a reopening included). Events, any order: `event`, `at`, and the event's own columns."""
+    es = sorted(events, key=lambda e: str(e.get("at") or ""))
+    reopened = max((str(e.get("at") or "") for e in es if e.get("event") == "reopened"), default="")
+    stand = [e for e in es if e.get("event") != "reopened"
+             and (not reopened or str(e.get("at") or "") >= reopened or e.get("event") == "open")]
+    newest = lambda keep: next((e for e in reversed(stand) if keep(e)), None)  # noqa: E731
+    out = newest(lambda e: e.get("event") in OUTCOMES and (e.get("reason") or "") != "")
+    said = newest(lambda e: e.get("event") == "predicted")
+    ver = newest(lambda e: (e.get("version") or "") != "")
+    prs = [int(e["pr_number"]) for e in stand if e.get("pr_number") not in (None, "")]
+    urls = [str(e["pr_url"]) for e in stand if (e.get("pr_url") or "") != ""]
+    num = lambda v: None if v in (None, "") else float(v)  # noqa: E731
+    last = max([str(e.get("at") or "") for e in stand] + ([reopened] if reopened else []), default="")
+    return {"outcome_reason": out["reason"] if out else None,
+            "predicted_metric": said.get("metric") if said else None,
+            "predicted_before": num(said.get("before")) if said else None,
+            "predicted_after": num(said.get("after")) if said else None,
+            "predicted_basis": said.get("basis") if said else None,
+            "pr_number": max(prs) if prs else None, "pr_url": max(urls) if urls else None,
+            "version": ver["version"] if ver else None, "last_event_at": last or None}
+
+
+def left_undecided(status: str | None, running_steps: int) -> bool:
+    """A change still open though its run is no longer running: the run stopped before the keep rule decided
+    it. `running_steps`: how many of its run's steps read as running (loop_rules.step_readings)."""
+    return status == "open" and not running_steps
+
+
+KIND_NUMBER_VERSION = 1
+
+
+def kind_numbers(candidates: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Each change's place among its target's changes of its kind, in the order they were tried (a candidate id
+    starts with its run's start time): the 2 of "Quality change 2". Numbered within the target, so two runs'
+    first changes have different numbers. The caller passes only the changes the history shows. Each:
+    `candidate_id`, `target`, `kind`."""
+    out: dict[str, int] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for c in sorted(candidates, key=lambda c: str(c["candidate_id"])):
+        k = (str(c.get("target") or ""), str(c.get("kind") or ""))
+        seen[k] = seen.get(k, 0) + 1
+        out[c["candidate_id"]] = seen[k]
+    return out
 
 
 # ---- A latency change's confirm: which base it was compared with ----

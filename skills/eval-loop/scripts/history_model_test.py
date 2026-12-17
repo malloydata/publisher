@@ -626,10 +626,13 @@ class WordsInTheModel(unittest.TestCase):
     def test_every_code_reads_as_its_home_says(self):
         from boxes.decide_rules import REASON_WORDS
         q = lambda x: "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"  # noqa: E731
-        lists = [("changes.malloy", "orr.outcome_reason", REASON_WORDS),
-                 ("changes.malloy", "status", record.STATUS_LABEL),
-                 ("changes.malloy", "w.stop_reason", record.STEP_REASON_LABEL),
-                 ("steps.malloy", "reason", record.STEP_REASON_LABEL),
+        # A change's status, reason and why its run stopped are said by the app (words.js candidateWords) from
+        # rules.json, which carries record.py's lists whole.
+        rules = json.loads((history_model.TEMPLATE / "rules.json").read_text())
+        self.assertEqual(rules["status_words"], record.STATUS_LABEL)
+        self.assertEqual(rules["stop_reasons"], record.STEP_REASON_LABEL)
+        self.assertNotIn("orr.outcome_reason", (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())
+        lists = [("steps.malloy", "reason", record.STEP_REASON_LABEL),
                  ("steps.malloy", "kind", record.KIND_LABEL),
                  ("measured.malloy", "selection", record.SELECTION_LABEL),
                  ("measured.malloy", "selection_reason", record.FALLBACK_LABEL)]
@@ -640,12 +643,12 @@ class WordsInTheModel(unittest.TestCase):
         steps = (history_model.PACKAGE_TEMPLATE / "steps.malloy").read_text()
         for code in ("done", "stopped", "skipped", "running", "retried", "lost"):
             self.assertIn(f"pick {q(record.STATUS_LABEL[code])} when status = {q(code)}", steps)
-        for name, prefix in (("measured.malloy", "measure_"), ("changes.malloy", "improve_")):
+        for name, prefix in (("measured.malloy", "measure_"),):
             text = (history_model.PACKAGE_TEMPLATE / name).read_text()
             for kind in ("quality", "latency"):
                 self.assertIn(f"pick {q(record.KIND_LABEL[prefix + kind])} when kind = {q(kind)}", text)
         from boxes.decide_rules import KEPT_REPLAYED_WORDS
-        self.assertIn(q(KEPT_REPLAYED_WORDS), (history_model.PACKAGE_TEMPLATE / "changes.malloy").read_text())
+        self.assertEqual(rules["kept_replayed"], KEPT_REPLAYED_WORDS)
         # runs.malloy: a run's title, a kind's status and reason, a candidate event, and why a check failed
         runs = (history_model.PACKAGE_TEMPLATE / "runs.malloy").read_text()
         for col, words in (("task", record.TASK_LABEL), ("event", record.STATUS_LABEL),

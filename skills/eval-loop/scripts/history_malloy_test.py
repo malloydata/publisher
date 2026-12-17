@@ -1523,8 +1523,7 @@ class PageMore(Served):
     def test_a_change_is_placed_in_time_by_when_it_was_tried_and_says_what_it_states(self):
         (c,) = self.run_view("page_more", "candidates", "candidate_row", "candidate_id = 'w1_c1'", "t")
         self.assertEqual((c["tried_at"][:16], c["last_event_at"][:16]), ("2026-12-11T03:00", "2026-12-11T05:00"))
-        self.assertEqual((c["status"], c["reason"], c["reason_words"]),
-                         ("kept", "search_gain_held", record.decide_rules.REASON_WORDS["search_gain_held"]))
+        self.assertEqual((c["status"], c["reason"]), ("kept", "search_gain_held"))
         # A define edit with no attested source: flagged by the gate its row stores, with the reason given.
         self.assertEqual((c["edit_kind"], c["attested_source"] or "", c["gates"], c["why"]),
                          ("define", "", "source_missing", "the owner is away"))
@@ -2152,10 +2151,11 @@ class LatencyFamily(Served):
     def test_a_latency_change_kept_from_a_replay_with_its_tables_says_so(self):
         """A kept latency change whose result came from a replay a stored table answered was built and checked,
         as against one kept with no replay."""
-        got = [(r["candidate_id"], r["status"], r["status_label"]) for r in self.status("latency_kept3", "status, status_label")]
-        self.assertEqual(got, [
-            (f"{LWF}_c1", "dropped", "tried, not kept: " + record.decide_rules.REASON_WORDS["slower"]),
-            (f"{LWF}_c2", "kept", "kept, built and checked"), (f"{LWF}_c3", "kept", "kept")])
+        # The codes the app says it from (words.js candidateWords): a kept latency change with a confirm replay.
+        got = [(r["candidate_id"], r["status"], r["reason"], r["confirm_run_id"] is not None)
+               for r in self.status("latency_kept3", "status, reason, confirm_run_id")]
+        self.assertEqual(got, [(f"{LWF}_c1", "dropped", "slower", False), (f"{LWF}_c2", "kept", None, True),
+                               (f"{LWF}_c3", "kept", None, False)])
 
     def test_a_rejected_replay_is_never_on_the_models_line(self):
         """audit N-7: the 242 ms replay of a change that was not kept was a point on the line, and could be
