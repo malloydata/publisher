@@ -8290,9 +8290,19 @@ export class Environment {
             refreshSchemas: true,
             ...(options.inputs ? { inputs: options.inputs } : {}),
          },
-      ).catch((error: unknown) => {
-         // The location served a tree with no publisher.json: its fault (400), not a server copy gone (404, which a router places again).
+      ).catch(async (error: unknown) => {
          if (error instanceof PackageNotFoundError) {
+            // The staging folder itself is gone: this server's own failure (500).
+            const staged = await fs.promises.access(treePath).then(
+               () => true,
+               () => false,
+            );
+            if (!staged) {
+               throw new Error(`The staged tree of ${packageName} is gone`, {
+                  cause: error,
+               });
+            }
+            // The location served a tree with no publisher.json: its fault (400), not a server copy gone (404, which a router places again).
             throw new BadRequestError(error.message, { cause: error });
          }
          throw error;
@@ -9164,12 +9174,10 @@ export class Environment {
          (scope.prereads.has(location) ||
             scope.fetches.has(location) ||
             scope.named.has(location));
-      const last = this.lastBoundManifests.get(
-         versionKey(packageName, versionId ?? ""),
-      );
-      return !named && last?.manifest.credentialed && last.uri === location
-         ? Promise.resolve(last.manifest)
-         : fetch();
+      const recorded = named
+         ? undefined
+         : this.credentialedRecord(packageName, versionId, location);
+      return recorded ? Promise.resolve(recorded) : fetch();
    }
 
    /**
@@ -9663,7 +9671,11 @@ export class Environment {
          typeof error === "object" &&
          error !== null &&
          this.credentialedReadFailures.has(error) &&
-         !this.credentialedRecord(pkg, manifestLocation)
+         !this.credentialedRecord(
+            packageName,
+            pkg.getVersionId(),
+            manifestLocation,
+         )
       ) {
          this.transientRetries.forget(key);
          this.bindRetryAttempts.delete(key);
@@ -9872,13 +9884,14 @@ export class Environment {
       }
    }
 
-   /** The record of a read `pkg` made with a credential at `location`, if one is kept. */
+   /** The record of a read the package (or version) made with a credential at `location`, if one is kept. */
    private credentialedRecord(
-      pkg: Package,
+      packageName: string,
+      versionId: string | undefined,
       location: string,
    ): FetchedManifest | undefined {
       const last = this.lastBoundManifests.get(
-         versionKey(pkg.getPackageName(), pkg.getVersionId() ?? ""),
+         versionKey(packageName, versionId ?? ""),
       );
       return last?.manifest.credentialed && last.uri === location
          ? last.manifest
@@ -9905,7 +9918,11 @@ export class Environment {
       location: string,
       error: unknown,
    ): Promise<FetchedManifest> | undefined {
-      const recorded = this.credentialedRecord(pkg, location);
+      const recorded = this.credentialedRecord(
+         pkg.getPackageName(),
+         pkg.getVersionId(),
+         location,
+      );
       if (!recorded) return undefined;
       return Promise.resolve(this.asLastBoundFallback(recorded, error));
    }

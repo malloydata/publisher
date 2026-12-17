@@ -3,7 +3,7 @@
 
 /**
  * A tree an install stages with no publisher.json is the location's fault, a
- * 400; a resident package that lost its own manifest is the server's copy
+ * 400, and a staging folder that is gone is this server's, a 500; a resident package that lost its own manifest is the server's copy
  * gone, a 404 a router places again.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -64,6 +64,26 @@ describe("a package with no publisher.json", () => {
          ).reason,
       ).toBeUndefined();
       expect((error as Error).message).not.toContain(rootDir);
+   });
+
+   it("is a 500, this server's own failure, when the staging folder is gone before the load, and still a 400 for a tree with no manifest", async () => {
+      const dryRun = (downloader: (staging: string) => Promise<void>) =>
+         env
+            .dryRunInstall("other", downloader, {
+               readVersion: false,
+               describe: () => undefined,
+            })
+            .catch((e: unknown) => e as Error);
+      // The downloader leaves nothing where it was to write.
+      const gone = await dryRun(async () => undefined);
+      expect(gone).not.toBeInstanceOf(BadRequestError);
+      expect(
+         internalErrorToHttpError(gone as Error, { log: false }).status,
+      ).toBe(500);
+      const noManifest = await dryRun(async (staging) => {
+         await fs.mkdir(staging, { recursive: true });
+      });
+      expect(noManifest).toBeInstanceOf(BadRequestError);
    });
 
    it("keeps its old 404 when a resident package's own manifest is gone", async () => {
