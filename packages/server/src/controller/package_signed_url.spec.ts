@@ -633,7 +633,14 @@ describe("a package published from a signed https .zip", () => {
          .getLoaded(PKG, "1.0.0")
          .catch((err: unknown) => err);
 
-      expect(error).toBeInstanceOf(VersionFilesMissingError);
+      // The reload's own condition and answer: one reason for both.
+      expect(error).toBeInstanceOf(PackageReloadUnavailableError);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }),
+      ).toMatchObject({
+         status: 424,
+         json: { reason: "PACKAGE_RELOAD_UNAVAILABLE" },
+      });
       expect((error as Error).message).toContain(
          "installed from an https URL: publish it again",
       );

@@ -356,7 +356,7 @@ fresh link.** What the server does meanwhile is a fallback, not part of the cont
 refuse it instead (for example, once installs record that they were signed). Today a lazy load reads the bare
 recorded URL: a host that needs the signature refuses it and the version serves live, and one that does not
 binds what the URL serves. A package installed from a signed `.zip` is refused a reload or a restore that
-would fetch it again ("publish it again": `424` `PACKAGE_RELOAD_UNAVAILABLE` on a reload). An Azure SAS link's
+would fetch it again ("publish it again": `424` `PACKAGE_RELOAD_UNAVAILABLE`, on a reload and on a restore alike). An Azure SAS link's
 recorded location is the bare blob URL, so a restore reads it through the server's Azure identity when it has one
 with access, and answers the files-missing `424` (no `reason`) when the fetch fails; a manifest read with no
 identity answers `500`, as a `gs://` or `s3://` one does with no credentials.

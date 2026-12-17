@@ -14,6 +14,7 @@ import {
    PackageAdmissionRefusedError,
    PackageLoadTimeoutError,
    PackageNotFoundError,
+   PackageReloadUnavailableError,
    PackageVersionError,
    refuseVersionDelete,
    VersionFilesMissingError,
@@ -2641,7 +2642,7 @@ export class VersionService<P = unknown> {
          row.sourceLocation !== null &&
          isHttpsArchiveURL(row.sourceLocation)
       ) {
-         throw new VersionFilesMissingError(
+         throw new PackageReloadUnavailableError(
             `The files of version ${versionId} of package ${packageName} are missing, and it was installed from an https URL: publish it again.`,
          );
       }
