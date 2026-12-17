@@ -203,8 +203,14 @@ def bar(a: dict[str, Any] | None, kept: bool) -> dict[str, Any]:
             "loop_lost": len(a["lost"]), "bar_reached": bool(a["gain_reached"])}
 
 
-def account_lines(a: dict[str, Any]) -> list[str]:
+def account_lines(a: dict[str, Any], ended: str = "") -> list[str]:
+    """The search loop's account in lines. `ended` is why the run's search phase ended, "" while it is
+    open: once it ended, the loop's own next step is said as its rule's, never as the run's next step
+    (local run 1: "next: go on: try candidate 1" printed beside "phase: answer (stalled ...)")."""
     b, f = a["before"], a["after"]
+    last = (f"next: {NEXT_WORDS[a['next']]}: {a['why']}" if not ended else
+            f"the search loop's own rule would {NEXT_WORDS[a['next']]} ({a['why']}); not the next step: the "
+            f"search phase ended ({ended})")
     return [
         f"search loop on {a['base_scorecard_id']}: {a['tried']} candidate(s) tried of up to "
         f"{a['settings']['max_candidates']} ({a['kept']} kept, {a['dropped']} dropped, {a['undecided']} undecided); "
@@ -216,7 +222,7 @@ def account_lines(a: dict[str, Any]) -> list[str]:
         + (f" ({', '.join(a['gained'])})" if a["gained"] else "") + f", lost {len(a['lost'])}"
         + (f" ({', '.join(a['lost'])})" if a["lost"] else ""),
         f"gain {'reached' if a['gain_reached'] else 'not reached'}",
-        f"next: {NEXT_WORDS[a['next']]}: {a['why']}"]
+        last]
 
 
 def report(a: dict[str, Any], final: values.Scorecard, findings: list[values.Finding],

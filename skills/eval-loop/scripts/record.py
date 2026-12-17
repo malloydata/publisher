@@ -2533,7 +2533,8 @@ def search_show(a, st: State, splits: dict[str, str], phase: dict | None = None)
         return []
     from boxes import diagnose_rules, search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
-    out = list(search_loop.account_lines(acc))
+    ended = (phase or {}).get("why", "") if (phase or {}).get("phase") not in ("search", "", None) else ""
+    out = list(search_loop.account_lines(acc, ended))
     # The search measure on the loop's current Scorecard: the one sentence per stored try, then the
     # questions that needed a listing, never got a field, or needed a second search, and those with no
     # field to search for (score_search.report_lines). A held-out question is counted, never named.
@@ -4675,9 +4676,16 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     now = right(*current_check(st)) if st.get("baseline_check") else None
     if acc is None:
         acc = search_account(a, st, closed=True)
+    # Edits kept after the newest search check that had none of their own (a describe edit that changed no
+    # field): "now" is then the search of a model before them, and the headline names them.
+    cands = sorted(((int(n), c) for n, c in st.cands().items() if c.get("kind", "quality") == "quality"),
+                   key=lambda x: x[0])
+    searched = max((n for n, c in cands if c.get("search")), default=0)
+    unsearched = [c["id"] for n, c in cands if n > searched and c.get("last") == "kept" and not c.get("search")]
     search = None if not acc else {
         "start": {"found": acc["before"]["found"], "of": acc["before"]["items"], "scorecard": acc["base_scorecard_id"]},
-        "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"]}}
+        "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"],
+                **({"before": unsearched} if unsearched else {})}}
     if not (start or now or search):
         return None
     return {"answers": {"start": start, "now": now}, "search": search}
@@ -4701,7 +4709,9 @@ def headline_lines(h: dict | None) -> list[str]:
         out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}")
     sr = h.get("search")
     if sr:
-        w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']})"  # noqa: E731
+        w = lambda x: (f"{x['found']} of {x['of']} ({x['scorecard']}"  # noqa: E731
+                       + (f", before {', '.join(x['before'])}, kept since with no search check" if x.get("before")
+                          else "") + ")")
         out.append(f"found by the first search on every stored try, working questions that have a route: "
                    f"{said(w(sr['start']), w(sr['now']))}")
     return out
@@ -7972,9 +7982,9 @@ def measure_search(a, st: State) -> int:
     st.save()
     acc = search_account(a, st)
     print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}. {MOVES_WORDS}", file=sys.stderr)
-    for line in search_loop.account_lines(acc):
-        print(f"# {line}", file=sys.stderr)
     ph = loop_phase(a, st)
+    for line in search_loop.account_lines(acc, ph["why"] if ph["phase"] != "search" else ""):
+        print(f"# {line}", file=sys.stderr)
     print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + ". Next: "
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)

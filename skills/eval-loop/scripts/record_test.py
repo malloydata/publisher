@@ -4837,6 +4837,12 @@ class SearchFirstTest(Base):
         self.baseline()
         with mock.patch.object(diagnose_rules, "search_fixable", lambda cause, owner=None: "the agent's to fix"):
             self.R("measure", "--search")
+            # The search loop's own rule would go on (nothing was tried yet), but the phase has ended: R show
+            # does not call that the next step beside "phase: answer".
+            shown = self.R("show")[1]
+            self.assertNotIn("next: go on", shown)
+            self.assertIn("the search loop's own rule would go on", shown)
+            self.assertIn("not the next step: the search phase ended (stalled", shown)
             self.assertEqual(self.phase()["phase"], "answer")
             self.R("candidate", "--targets", "q3", "--title", "define the city", "--edit-kind", "define",
                    "--attested-by", "the finance handbook, s3", "--target-ok", "q3", "--why", "the city is asked for")
@@ -4920,6 +4926,15 @@ class SearchFirstTest(Base):
                                                      "now": {"found": 9, "of": 10, "scorecard": sc1}})
         self.assertEqual(rep["headline"]["answers"]["start"], {"check": 1, "right": 10, "of": 10})
         self.assertIn(f"6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.R("show")[1])
+        # Local run 1: an edit kept later with no search check of its own (a describe edit that changed no
+        # field) left "now" naming an older model's check, and nothing said so.
+        st = self.state()
+        st["candidates"]["2"] = {"id": f"{st['workflow']}_c2", "kind": "quality", "last": "kept", "targets": ["q3"]}
+        (self.out / "state.json").write_text(json.dumps(st))
+        self.assertIn(f"9 of 10 ({sc1}, before {st['workflow']}_c2, kept since with no search check) now",
+                      self.R("show")[1])
+        del st["candidates"]["2"]
+        (self.out / "state.json").write_text(json.dumps(st))
         # R end says both numbers again, at the end of the run.
         self.R("reject", "--reason", "other", "--note", "n") if self.state().get("open") else None
         self.R("end", "--status", "stopped", "--reason", "turn_limit")
