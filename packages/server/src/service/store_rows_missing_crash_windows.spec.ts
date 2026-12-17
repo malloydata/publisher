@@ -308,4 +308,43 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
 
       await expectNextBootServes();
    }, 60_000);
+
+   it("a package delete whose rows' delete failed puts the folder back", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      await expect(
+         environment.deletePackage("sales", {
+            removeRecords: () =>
+               Promise.reject(new Error("the store did not answer")),
+         }),
+      ).rejects.toThrow("the store did not answer");
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
+         true,
+      );
+
+      await expectNextBootServes();
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
+         true,
+      );
+   }, 60_000);
+
+   it("a package delete cut before its rows went is put back at boot", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      // The crash: the rows' delete never returns.
+      void environment.deletePackage("sales", {
+         removeRecords: () => new Promise(() => {}),
+      });
+      const versionDir = path.join(environmentDir(), "sales", "1.0.0");
+      for (let i = 0; i < 200 && fs.existsSync(versionDir); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(versionDir)).toBe(false);
+      // Its location is gone, so a refetch could not bring it back.
+      fs.rmSync(path.join(root, "sources"), { recursive: true, force: true });
+
+      await expectNextBootServes();
+      // Its rows were never deleted, so its folder is put back.
+      expect(fs.existsSync(path.join(versionDir, "publisher.json"))).toBe(true);
+   }, 60_000);
 });

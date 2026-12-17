@@ -2959,6 +2959,49 @@ export class Environment {
       }
    }
 
+   /**
+    * At boot, before {@link sweepStaleInstallDirs}: each package folder a
+    * delete moved to `.retired/<pkg>-<uuid>` whose package still has rows
+    * (the process stopped before the rows' delete, #2345) is put back at
+    * `<pkg>/`, unless something is there already. The rest are swept.
+    */
+   public static async putBackRetiredPackages(
+      environmentPath: string,
+      packagesWithRows: ReadonlySet<string>,
+   ): Promise<void> {
+      assertSafeEnvironmentPath(environmentPath);
+      const retiredRoot = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
+      const entries = await fs.promises
+         .readdir(retiredRoot, { withFileTypes: true })
+         .catch(() => [] as fs.Dirent[]);
+      for (const entry of entries) {
+         if (!entry.isDirectory()) continue;
+         // `<pkg>-<uuid>`: a UUID is 36 characters.
+         const packageName = entry.name.slice(0, -37);
+         if (!packageName || !packagesWithRows.has(packageName)) continue;
+         const from = safeJoinUnderRoot(retiredRoot, entry.name);
+         // A deleted DuckDB file's pending move is not a package.
+         if (await pathExists(safeJoinUnderRoot(from, PENDING_DUCKDB_MOVE))) {
+            continue;
+         }
+         try {
+            assertSafePackageName(packageName);
+            const to = safeJoinUnderRoot(environmentPath, packageName);
+            if (await pathExists(to)) continue;
+            await fs.promises.rename(from, to);
+            logger.warn(
+               "Put back a package directory whose delete did not finish",
+               { packageName },
+            );
+         } catch (err) {
+            logger.error("Could not put back a package directory", {
+               packageName,
+               error: err,
+            });
+         }
+      }
+   }
+
    /** The `.retired/` entries that still record a deleted DuckDB file's move. */
    private static async pendingDuckDBMoveEntries(
       retiredRoot: string,
@@ -11935,4 +11978,12 @@ function decodesAsContract(stored: string): boolean {
 /** The key a version's input verdicts and re-checks are kept under, per environment. */
 function versionInputsKey(packageName: string, versionId: string): string {
    return JSON.stringify([packageName, versionId]);
+}
+
+/** Whether anything, a dangling link included, is at `target`. */
+async function pathExists(target: string): Promise<boolean> {
+   return fs.promises
+      .lstat(target)
+      .then(() => true)
+      .catch(() => false);
 }

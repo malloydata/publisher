@@ -1412,6 +1412,16 @@ export class EnvironmentStore
             );
          }
 
+         // A package delete the process stopped part way: its folder went
+         // aside and its rows stayed, so the folder comes back (#2345).
+         await Environment.putBackRetiredPackages(
+            dbEnvironment.path,
+            new Set(
+               (await repository.listPackages(dbEnvironment.id)).map(
+                  (row) => row.name,
+               ),
+            ),
+         );
          const environmentInstance = await Environment.create(
             dbEnvironment.name,
             dbEnvironment.path,
