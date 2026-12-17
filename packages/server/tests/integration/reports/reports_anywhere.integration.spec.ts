@@ -257,7 +257,6 @@ describe("Reports anywhere in a package (E2E)", () => {
          ).toBe(true);
       });
 
-
       it("serves a package's own public/dashboards/ file again", async () => {
          const res = await fetch(
             `${baseUrl}/${ENV_NAME}/${PKG}/dashboards/export.csv`,
