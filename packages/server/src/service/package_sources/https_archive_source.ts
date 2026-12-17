@@ -26,7 +26,7 @@ const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
 /** A non-GitHub `https://` location, bar an Azure Blob URL read as the server's Azure identity (one with a SAS query is a signed archive), whose path, query ignored, ends in `.zip`; read from the text, so one the parser rejects still fails as a download. */
 export function isHttpsArchiveURL(location: string): boolean {
    return (
-      location.startsWith("https://") &&
+      /^https:\/\//i.test(location) &&
       !isGitHubURL(location) &&
       !isAzureIdentityURL(location) &&
       location

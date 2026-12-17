@@ -721,6 +721,7 @@ describe("an https .zip location", () => {
          "https://acct.blob.core.windows.net/packages/pkg.zip",
          "https://acct.blob.core.windows.net:443/packages/pkg.zip",
          "https://acct.blob.core.windows.net./packages/pkg.zip",
+         "HTTPS://acct.blob.core.windows.net/packages/pkg.zip",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(false);
       }
@@ -731,6 +732,9 @@ describe("an https .zip location", () => {
          "https://acct.blob.core.windows.net/packages/pkg.zip?sv=2024&sig=x",
          "https://acct.blob.core.windows.net:443/packages/pkg.zip?sig=x",
          "https://acct.blob.core.windows.net./packages/pkg.zip?sig=x",
+         // The scheme is case-insensitive, as the manifest path reads it.
+         "HTTPS://acct.blob.core.windows.net/packages/pkg.zip?sig=x",
+         "HTTPS://h.example.test/p.zip",
       ]) {
          expect(isHttpsArchiveURL(location), location).toBe(true);
       }
@@ -950,5 +954,21 @@ describe("a package fetched from a remote location may not name an https manifes
          target,
       );
       expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
+   });
+});
+
+describe("an Azure SAS link to something other than a .zip", () => {
+   it("is refused with the reason a SAS link to a package must be a .zip, not that it carries a query", async () => {
+      const error = await failure(
+         sources().fetchForPublish(
+            "env",
+            "p",
+            "https://acct.blob.core.windows.net/c/folder/blob?sv=1&sig=x",
+            path.join(root, "t"),
+         ),
+      );
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect(error.message).toContain(".zip");
+      expect(error.message).not.toContain("sig=x");
    });
 });

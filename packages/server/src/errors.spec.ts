@@ -33,6 +33,7 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PackageVersionError,
+   ManifestBindFailedError,
    PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
@@ -405,6 +406,19 @@ describe("internalErrorToHttpError", () => {
       expect(
          JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
       ).not.toContain("raise the limit");
+   });
+
+   it("answers 500 for a manifest read of an Azure location when the server has no Azure identity, as a gs:// or s3:// read does with no credentials", async () => {
+      const { CredentialUnavailableError } = await import("@azure/identity");
+      const error = new ManifestBindFailedError(
+         "https://acct.blob.core.windows.net/c/m.json",
+         new CredentialUnavailableError("no identity"),
+         false,
+      );
+      expect(internalErrorToHttpError(error, { log: false })).toMatchObject({
+         status: 500,
+         json: { reason: "MANIFEST_UNAVAILABLE" },
+      });
    });
 
    it("sends Retry-After with a package location's 502, as a manifest's 503 does, and none with the 424", () => {

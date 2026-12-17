@@ -3536,8 +3536,7 @@ export class EnvironmentStore
       packageNames: string[],
       mountErrors: Map<string, string>,
    ): void {
-      // Without a query or fragment, where a token would be (an Azure SAS
-      // token, which the fetch refuses, arrives here as written).
+      // Redacted: a signed link's userinfo, query and fragment are credentials.
       logger.error(
          `Failed to download or mount location "${redactLocation(location)}"`,
          extractErrorDataFromError(error),

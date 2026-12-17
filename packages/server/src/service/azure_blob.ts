@@ -92,7 +92,7 @@ export const AZURE_LOCATION_FORMS =
 export function parseAzureBlobLocation(location: string): AzureBlobLocation {
    if (/[?#]/.test(location)) {
       throw new BadRequestError(
-         "An Azure location carries no query or fragment (such as a SAS token): Publisher reads it as its own Azure identity, which needs Storage Blob Data Reader on the container.",
+         "An Azure location read as the server's own Azure identity (which needs Storage Blob Data Reader on the container) carries no query or fragment. A package may also be a SAS link, but only to a .zip blob: its path must end in .zip.",
       );
    }
    if (location.startsWith("abfss://")) {
