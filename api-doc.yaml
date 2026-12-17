@@ -6059,6 +6059,15 @@ components:
             This server's release version, for example "0.8.2". Use it to tell
             which build answered, for instance to rule out an old copy served
             from the npx cache.
+        bootId:
+          type: string
+          readOnly: true
+          description: >-
+            One UUID per process start, drawn once when the server starts and
+            fixed until it exits. A different value on a later read means the
+            server restarted, even on the same host and pid; compare it across
+            reads to tell a restarted worker from a live one. The same value
+            names the process in a run's lease.
         versionPromotion:
           type: string
           enum: ["on-publish", "explicit"]
