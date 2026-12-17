@@ -161,7 +161,7 @@ export const DEPRECATIONS = [
                to: "0.28.0",
                date: "2026-12-17",
                reason:
-                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0",
+                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0 (Kyle approved option A on 2026-12-17; the plan had targeted removal in 0.27.0)",
                approvedBy: "Kyle Nesbit",
             },
          ],
@@ -311,7 +311,7 @@ export const DEPRECATIONS = [
          "`ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored",
       replacement: "the declaration's own freshness",
       stage: "ignored",
-      deprecatedIn: "0.25.0",
+      deprecatedIn: "0.25.1",
       removeIn: "0.27.0",
       waitsOn: {
          party: SERVICE,
@@ -441,7 +441,7 @@ export const DEPRECATIONS = [
       oldForm: "`#(filter)`, and a query's `filterParams` and `bypassFilters`",
       replacement: "`given:`",
       stage: "warns",
-      deprecatedIn: "0.15.0",
+      deprecatedIn: "0.0.201",
       removeIn: "1.0.0",
       waitsOn: {
          party: SERVICE,
@@ -570,7 +570,7 @@ export const DEPRECATIONS = [
       oldForm: "`explores` and `queryableSources` in publisher.json",
       replacement: "`index.malloy`",
       stage: "warns",
-      deprecatedIn: "0.17.1",
+      deprecatedIn: "0.7.0",
       removeIn: "1.0.0",
       uses: [
          {
@@ -591,7 +591,7 @@ export const DEPRECATIONS = [
       oldForm: "`.malloynb` notebooks",
       replacement: '`.malloy` with `## artifact { layout="linear" }`',
       stage: "warns",
-      deprecatedIn: "0.9.8",
+      deprecatedIn: "0.9.7",
       removeIn: "1.0.0",
       uses: [
          {
