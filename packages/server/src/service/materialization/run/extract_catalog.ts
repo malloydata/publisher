@@ -386,7 +386,7 @@ export async function claimGeneration(
    // A head without its one row was written by hand: refuse rather than build over it.
    if (Number(claimed[0]?.Count) !== 1) {
       throw new ExtractBuildRefusedError(
-         `the head table of ${address} does not hold its one row: with no build of it running, drop ${head} with the admin API's table DELETE on an admin-only process (servingApiEnabled: false), which a serving process refuses with SCHEMA_IS_DESTINATION, and the next build recreates it`,
+         `the head table of ${address} does not hold its one row: with no build of it running, drop ${head} with the admin API's table DELETE on an admin-only process (role: admin), which a serving process refuses with SCHEMA_IS_DESTINATION, and the next build recreates it`,
       );
    }
    await session.runSQL(ownedTableMarkStatement(site, head, writer.owner));
