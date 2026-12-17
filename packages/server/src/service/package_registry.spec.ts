@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P1 (docs/design/server-domain.md §1.1, §1.2, §5.2): the registry keys and
- * the package registry. Both codecs keep the name as spelled in 0.27.0 (Q1,
- * Q2); a package has one node while it is registered, updated in place, and
- * a node that leaves is dead for good. Its `scope` stays unset until K-D5
- * (Q3).
+ * SD-P1 (docs/design/server-domain.md §1.1, §1.2, §5.2): the registry keys and
+ * the package registry. Both codecs keep the name as spelled in 0.27.0 (SD-Q1,
+ * SD-Q2); a package has one node while it is registered, updated in place, and
+ * a node that leaves is dead for good. Its `scope` stays unset until SD-K-D5
+ * (SD-Q3).
  */
 
 import fs from "fs";
@@ -135,7 +135,7 @@ describe("an environment's package nodes", () => {
 
    // Follows today's registration (package_lifecycle.ts): an unversioned
    // unload unregisters the package, so its node dies, and the read that
-   // loads it again registers a new one. Q9: revisited with P3's Slot state.
+   // loads it again registers a new one. SD-Q9: revisited with SD-P3's VersionSlot state.
    it("let an unversioned unload end the node, as it ends the registration", async () => {
       server = await bootDomainServer([{ name: "dev", packages: ["a"] }], {
          PUBLISHER_WATCH: "dev",

@@ -2,20 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P0 characterization (design-server-domain §5.2): which of today's locks
+ * SD-P0 characterization (docs/design/server-domain.md §5.2): which of today's locks
  * each environment, package and version operation takes, and in what
- * nesting, pinned by a golden. P1 (one object per identity) and P2a (locks as
- * fields) must leave this golden unchanged except where a phase says it
+ * nesting, pinned by a golden. SD-P1 (one object per identity) and SD-P2a (locks
+ * as fields) must leave this golden unchanged except where a phase says it
  * changes it. The entries labelled below are pinned as 0.26.1's point fixes
- * (F8, F9(i), F13) left them.
+ * (SD-F8, SD-F9(i), SD-F13) left them.
  *
  * Each step runs alone on a settled server through the controllers (or the
  * store, for environments), and the recorder (test_helpers/domain_harness)
- * notes every grant and release of L0 (the environment's), L1 (its
- * connections'), L2 (a package's), L3 (a version's, the future `slot`), L3'
- * (a version folder's, the future `slotFiles`, rank 45), L4 (a package's table lock) and L5 (the owned-name lock). A
- * step's entry is each grant with the locks held at that moment before it,
- * `L2(sales) > L3(sales@1.0.0)`, deduplicated. Runs (L4, L5) are pinned by
+ * notes every grant and release of SD-L0 (the environment's), SD-L1 (its
+ * connections'), SD-L2 (a package's), SD-L3 (a version's, the future
+ * `versionSlot`), SD-L3' (a version folder's, the future `versionSlotFiles`,
+ * rank 45), SD-L4 (a package's table lock) and SD-L5 (the owned-name lock),
+ * recorded without the prefix (`L2`). A step's entry is each grant with the locks held at that moment before it,
+ * `L2(sales) > L3(sales@1.0.0)`, deduplicated. Runs (SD-L4, SD-L5) are pinned by
  * materialization/run/run_characterization.spec.ts, not here.
  *
  * Regenerate after an intended change:
@@ -210,7 +211,7 @@ describe("the locks each operation takes", () => {
       expect(trace).toEqual(JSON.parse(fs.readFileSync(GOLDEN, "utf8")));
    });
 
-   it("an environment reload holds L0, and takes L1 and each package's L2 under it, never L1 then L2", () => {
+   it("an environment reload holds SD-L0, and takes SD-L1 and each package's SD-L2 under it, never SD-L1 then SD-L2", () => {
       expect(trace["environment reload"]).toEqual([
          "L0(dev)",
          "L0(dev) > L1(dev)",
@@ -218,10 +219,10 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // F8 (0.26.1, da7a97929a): create, PATCH and delete take the
-   // environment's L0, keyed by its folded name; a PATCH and a create take L1
+   // SD-F8 (0.26.1, #2632): create, PATCH and delete take the
+   // environment's SD-L0, keyed by its folded name; a PATCH and a create take SD-L1
    // under it.
-   it("an environment create, PATCH and delete take L0, and a create or PATCH takes L1 under it", () => {
+   it("an environment create, PATCH and delete take SD-L0, and a create or PATCH takes SD-L1 under it", () => {
       expect(trace["environment PATCH, readme only"]).toEqual([
          "L0(org)",
          "L0(org) > L1(org)",
@@ -233,23 +234,23 @@ describe("the locks each operation takes", () => {
       expect(trace["environment delete"]).toEqual(["L0(fresh)"]);
    });
 
-   // F9(i) (0.26.1, 7074ab147c): moving latest holds the package's L2.
+   // SD-F9(i) (0.26.1, #2632): moving latest holds the package's SD-L2.
    // Composite 7's version locks (package -> slot(old), slot(new)) are not
    // taken yet.
-   it("moving latest takes the package's L2 alone", () => {
+   it("moving latest takes the package's SD-L2 alone", () => {
       expect(trace["set latest"]).toEqual(["L2(sales)"]);
    });
 
-   // F13 (0.26.1, d3d7a7782a): the delete takes every version's L3 under the
-   // package's L2 before it removes anything.
-   it("a versioned package's delete takes each remaining version's L3 under L2", () => {
+   // SD-F13 (0.26.1, #2632): the delete takes every version's SD-L3 under the
+   // package's SD-L2 before it removes anything.
+   it("a versioned package's delete takes each remaining version's SD-L3 under SD-L2", () => {
       expect(trace["versioned package delete"]).toEqual([
          "L2(sales)",
          "L2(sales) > L3(sales@1.0.0)",
       ]);
    });
 
-   it("a first publish takes L2 then the version's L3, then its folder's L3'; a later publish takes no L2", () => {
+   it("a first publish takes SD-L2 then the version's SD-L3, then its folder's SD-L3'; a later publish takes no SD-L2", () => {
       expect(trace["first publish"]).toEqual([
          "L2(sales)",
          "L2(sales) > L3(sales@1.0.0)",
@@ -261,9 +262,10 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // characterizes current behaviour; P2c changes this (the load, compile
-   // and fetch move out of `slot`, and `slotFiles` folds into it).
-   it("a manifest PUT on a cold version holds L3 across the load, which takes L3'", () => {
+   // characterizes current behaviour; SD-P2c changes this (the load, compile
+   // and fetch move out of `versionSlot`, and `versionSlotFiles` folds into
+   // it).
+   it("a manifest PUT on a cold version holds SD-L3 across the load, which takes SD-L3'", () => {
       expect(trace["manifest bind on a cold version"]).toEqual([
          "L3(sales@1.1.0)",
          "L3(sales@1.1.0) > L3'(sales@1.1.0)",
@@ -271,8 +273,8 @@ describe("the locks each operation takes", () => {
    });
 
    // Composite 3 (environment -> connections -> package) is a legal nest; the
-   // reverse, L1 under L2, never happens.
-   it("no operation takes L1 while holding L2", () => {
+   // reverse, SD-L1 under SD-L2, never happens.
+   it("no operation takes SD-L1 while holding SD-L2", () => {
       for (const entries of Object.values(trace)) {
          for (const entry of entries) {
             expect(entry).not.toMatch(/L2\([^)]*\).*> L1\(/);

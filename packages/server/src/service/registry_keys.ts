@@ -3,14 +3,14 @@
 
 /**
  * The keys of the domain registries (docs/design/server-domain.md §1.2,
- * K-D2): the server's environments and each environment's packages. Each is
+ * SD-K-D2): the server's environments and each environment's packages. Each is
  * a branded string made only by its codec, so a registry cannot be read or
  * written with a name that skipped it.
  *
  * Both codecs keep the name as spelled in 0.27.0. Environments are not folded
  * because config deliberately loads case-variant environments (config.ts,
  * warnOnCaseVariantEnvironments); that is revisited with the 0.28.0 breaking
- * set. Packages are not folded until A6 adds the case-variant refusal, which
+ * set. Packages are not folded until SD-A6 adds the case-variant refusal, which
  * switches {@link packageKeyOf} alone. Hashed names never read a key: they
  * keep the spelled name (rule 7).
  */
@@ -28,7 +28,7 @@ export function environmentKeyOf(name: string): EnvironmentKey {
    return name as EnvironmentKey;
 }
 
-/** The registry key of a package named `name`: the name as spelled (A6 folds it). */
+/** The registry key of a package named `name`: the name as spelled (SD-A6 folds it). */
 export function packageKeyOf(name: string): PackageKey {
    return name as PackageKey;
 }

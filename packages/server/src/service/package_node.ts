@@ -4,29 +4,29 @@
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 
 /**
- * Where an aggregate is in its life (docs/design/server-domain.md §1.2). P1
- * uses `live` and `dead`; `creating` and `deleting` come with P2a's create
+ * Where an aggregate is in its life (docs/design/server-domain.md §1.2).
+ * SD-P1 uses `live` and `dead`; `creating` and `deleting` come with SD-P2a's create
  * and delete protocol.
  */
 export type Life = "creating" | "live" | "deleting" | "dead";
 
-/** A package's materialization scope (K-D5). */
+/** A package's materialization scope (SD-K-D5). */
 export type PackageScope = "package" | "version";
 
 /**
- * The package aggregate (§1.1, A8): one object per package in an
+ * The package aggregate (§1.1, SD-A8): one object per package in an
  * environment, for as long as the package is registered there, updated in
  * place and never replaced. Distinct from the `Package` class, which is one
  * compiled copy of it.
  *
- * P1 gives it its identity and its attributes; state moves onto it in later
- * phases. `scope` stays unset until K-D5, which sets it at publish and
+ * SD-P1 gives it its identity and its attributes; state moves onto it in later
+ * phases. `scope` stays unset until SD-K-D5, which sets it at publish and
  * refuses a publish that changes it: until then each copy reads its own
  * publisher.json (materialization_scope.ts, ownedVersionOf).
  */
 export class PackageNode {
    private lifeNow: Life = "live";
-   /** The package's materialization scope; unset until K-D5. */
+   /** The package's materialization scope; unset until SD-K-D5. */
    scope: PackageScope | undefined = undefined;
 
    constructor(

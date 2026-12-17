@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P0 characterization (design-server-domain §1.2, §2.1): today's registries
+ * SD-P0 characterization (docs/design/server-domain.md §1.2, §2.1): today's registries
  * and lock maps, their keys (case folding included), which of them outlive
  * what they key, and where an identity's object is replaced rather than
- * updated in place. P1 (one object per identity) and P2a (locks as fields)
+ * updated in place. SD-P1 (one object per identity) and SD-P2a (locks as
+ * fields)
  * restructure all of this; each test labelled "characterizes current
  * behaviour" pins what a named phase or point fix changes on purpose.
  */
@@ -71,7 +72,7 @@ describe("the environment registry", () => {
       expect(server.store.peekEnvironment("Org")).toBeUndefined();
    });
 
-   // F8 (0.26.1, da7a97929a): a create holds the environment's L0, keyed by
+   // SD-F8 (0.26.1, #2632): a create holds the environment's SD-L0, keyed by
    // the folded name, so the second of two concurrent case-variant creates
    // meets the first one's environment and is refused, as it is in turn.
    it("refuses the second of two concurrent case-variant creates", async () => {
@@ -111,7 +112,7 @@ describe("the environment registry", () => {
       expect(after).toBe(before);
    });
 
-   // characterizes current behaviour; P1 changes this (a delete marks the
+   // characterizes current behaviour; SD-P1 changes this (a delete marks the
    // object dead; a create of the name is a new object, and the old one
    // answers Gone).
    it("a delete and a create of one name leave two objects over one directory, the old one unmarked", async () => {
@@ -157,7 +158,7 @@ describe("the environment registry", () => {
       expect(await versions.isVersioned("sales")).toBe(false);
    });
 
-   it("drops an environment's L0 mutex once nobody holds or waits for it", async () => {
+   it("drops an environment's SD-L0 mutex once nobody holds or waits for it", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await server.store.getEnvironment(parseEnvironmentName("org"), true);
       await Promise.resolve();
@@ -166,7 +167,7 @@ describe("the environment registry", () => {
 });
 
 describe("the version rules' object", () => {
-   // characterizes current behaviour; P1 changes this (bindVersions swapping
+   // characterizes current behaviour; SD-P1 changes this (bindVersions swapping
    // the VersionService when the row id changes is an object replacement).
    it("is replaced when the environment is bound to another row id, and kept for the same id", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
@@ -186,9 +187,9 @@ describe("the version rules' object", () => {
 });
 
 describe("the package and version lock keys", () => {
-   // F12 (0.26.1, 303305ccab): the package part of L2, L3 and L3' is folded
+   // SD-F12 (0.26.1, #2632): the package part of SD-L2, SD-L3 and SD-L3' is folded
    // (lockKeyOf).
-   it("L2 is keyed by the folded package name: Sales and sales serialize", async () => {
+   it("SD-L2 is keyed by the folded package name: Sales and sales serialize", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       expect(
@@ -206,7 +207,7 @@ describe("the package and version lock keys", () => {
       expect(lockMapKeys(org, "packageMutexes")).not.toContain("Sales");
    });
 
-   it("L3 folds the package name and the version's spelling", async () => {
+   it("SD-L3 folds the package name and the version's spelling", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const versions = await server.versionService("org");
       const lock = (pkg: string, v: string) => (fn: () => Promise<void>) =>
@@ -220,7 +221,7 @@ describe("the package and version lock keys", () => {
       expect(
          await serializes(lock("sales", "01.0.0"), lock("sales", "1.0.0")),
       ).toBe(true);
-      // F12 (303305ccab).
+      // SD-F12 (#2632).
       expect(
          await serializes(lock("Sales", "1.0.0"), lock("sales", "1.0.0")),
       ).toBe(true);
@@ -251,7 +252,7 @@ describe("the package and version lock keys", () => {
       ]);
    });
 
-   it("L4 (the package's table lock) is keyed by environment id and package name as spelled", async () => {
+   it("SD-L4 (the package's table lock) is keyed by environment id and package name as spelled", async () => {
       const claims = new TableClaims(() => {
          throw new Error("no store is read under the lock alone");
       });
@@ -260,8 +261,8 @@ describe("the package and version lock keys", () => {
       expect(await serializes(lock("e1", "sales"), lock("e1", "sales"))).toBe(
          true,
       );
-      // characterizes current behaviour; P2a/P4 change this (one TableSet per
-      // PackageNode, whose key is folded).
+      // characterizes current behaviour; SD-P2a/SD-P4 change this (one
+      // TableSet per PackageNode, whose key is folded).
       expect(await serializes(lock("e1", "Sales"), lock("e1", "sales"))).toBe(
          false,
       );
@@ -270,9 +271,9 @@ describe("the package and version lock keys", () => {
       );
    });
 
-   // characterizes current behaviour; B5 step 2 (P9) changes this (an exact
-   // TableLocation claim).
-   it("L5 (the owned-name lock) is keyed by the folded leaf alone: one leaf in two schemas serializes", async () => {
+   // characterizes current behaviour; SD-B5 step 2 (SD-P9) changes this (an
+   // exact TableLocation claim).
+   it("SD-L5 (the owned-name lock) is keyed by the folded leaf alone: one leaf in two schemas serializes", async () => {
       const lock = (name: string) => (fn: () => Promise<void>) =>
          withOwnedNameLock(name, fn);
       expect(await serializes(lock("a.Orders"), lock("b.orders"))).toBe(true);
@@ -281,9 +282,9 @@ describe("the package and version lock keys", () => {
 });
 
 describe("the lock maps' lifetimes", () => {
-   // characterizes current behaviour; P2a changes this (every lock is a field
+   // characterizes current behaviour; SD-P2a changes this (every lock is a field
    // of its aggregate, so no map outlives what it keys).
-   it("L2 keeps a mutex for every package name ever locked, after its delete", async () => {
+   it("SD-L2 keeps a mutex for every package name ever locked, after its delete", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await server.packages.addPackage("org", {
          name: "sales",
@@ -301,8 +302,8 @@ describe("the lock maps' lifetimes", () => {
       );
    });
 
-   // characterizes current behaviour; P2a changes this.
-   it("L3 and L3' keep a deleted version's mutexes", async () => {
+   // characterizes current behaviour; SD-P2a changes this.
+   it("SD-L3 and SD-L3' keep a deleted version's mutexes", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const sales = (v: string) =>
          server!.packages.addPackage("org", {
@@ -320,7 +321,7 @@ describe("the lock maps' lifetimes", () => {
       expect(lockMapKeys(versions, "filesLocks")).toContain("sales@1.0.0");
    });
 
-   it("L4 and L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {
+   it("SD-L4 and SD-L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {
       const keyed = new KeyedLock();
       await keyed.withLock("k", async () => {
          expect(keyed.size).toBe(1);

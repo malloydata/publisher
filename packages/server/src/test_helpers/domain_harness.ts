@@ -179,7 +179,8 @@ export async function settlesWithin(
 // ---------------------------------------------------------------------------
 
 /**
- * Today's lock names (design §2.1): L0 the environment's (per name, on the
+ * Today's lock names (docs/design/server-domain.md §2.1, SD-L0 to SD-L5,
+ * recorded without the prefix): L0 the environment's (per name, on the
  * store), L1 the connections', L2 the package's, L3 a version's, L3' a
  * version folder's, L4 the package's table lock, L5 the owned-name lock.
  */

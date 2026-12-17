@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P0 characterization (design-server-domain §1.4, §1.5): who owns a version
+ * SD-P0 characterization (docs/design/server-domain.md §1.4, §1.5): who owns a version
  * today, and where the binding's facts live. Today "host-owned" is answered
  * by four homes ORed together (Environment.isHostOwned: a bound manifest, the
  * copy's own mark, the environment's in-memory key set; and the row's
  * `hostOwned`, read at load), so ownership is inferred from binding state.
- * P3's H1 makes `ownerPolicy(slot.owner)` the one reader and H2 persists one
+ * SD-P3's SD-H1 makes `ownerPolicy(versionSlot.owner)` the one reader and SD-H2
+ * persists one
  * `owner`; the rows labelled below are what those phases change on purpose.
  *
  * One row per way a version reaches a state, each read through the same four
@@ -94,7 +95,7 @@ describe("the owner matrix", () => {
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
-   // characterizes current behaviour; H4 changes this (a bind on a
+   // characterizes current behaviour; SD-H4 changes this (a bind on a
    // standalone slot no longer adopts it). Until then it is the implicit
    // adopt, as host:legacy.
    it("a publish that binds a manifest makes the version host-owned in all four homes", async () => {
@@ -109,7 +110,7 @@ describe("the owner matrix", () => {
       });
    });
 
-   // characterizes current behaviour; H4 changes this.
+   // characterizes current behaviour; SD-H4 changes this.
    it("a manifest put on a standalone version adopts it, and a clear keeps it host-owned, serving live", async () => {
       await boot();
       await publish("1.0.0");
@@ -186,8 +187,8 @@ describe("the owner matrix", () => {
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
-   // characterizes current behaviour; P3-B(ii) changes this (H1's one reader
-   // where row and memory disagree). It answers N5's question: the
+   // characterizes current behaviour; SD-P3-B(ii) changes this (SD-H1's one
+   // reader where row and memory disagree). It answers SD-N5's question: the
    // memory-only state is reachable today, through a bind whose row write
    // fails (it is written again by the next bind, not before).
    it("a bind whose host-owned row write fails leaves the version host-owned in memory only", async () => {
@@ -254,8 +255,8 @@ describe("the owner matrix", () => {
 });
 
 describe("the binding's facts, per copy", () => {
-   // characterizes current behaviour; P6 (K-D3) changes this (the binding
-   // belongs to the Slot; a Copy holds only the snapshot it compiled over).
+   // characterizes current behaviour; SD-P6 (SD-K-D3) changes this (the
+   // binding belongs to the VersionSlot; a Copy holds only the snapshot it compiled over).
    it("a re-check replaces the resident copy, and the new copy carries the binding again", async () => {
       await boot();
       await publish("1.0.0", manifestFile());

@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P0 characterization G1 (design-server-domain §5.2): what `/status` and the
+ * SD-P0 characterization SD-G1 (docs/design/server-domain.md §5.2): what `/status` and the
  * version listing answer after each lifecycle transition of today's
  * aggregates (create, load, reload, stale reload, failed install, unload,
  * delete; publish, promote, set latest, archive, unarchive, a read that
  * loads, a manifest put and clear, a re-check beside the served copy, an
  * eviction, a version delete, a package delete and its republish, an
  * environment delete and recreate, a restart), DuckDB only, pinned by one
- * golden. P1 and P3 move these states onto PackageNode and Slot objects; the
+ * golden. SD-P1 and SD-P3 move these states onto PackageNode and VersionSlot objects; the
  * golden must not move.
  *
  * Each step's entry is `/status` (includeLoading) without what differs

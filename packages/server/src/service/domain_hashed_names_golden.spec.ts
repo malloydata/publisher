@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P0 characterization (design-server-domain §1.2, rule 7: no identity change
- * moves a hashed name): the names Publisher derives from an environment's and
+ * SD-P0 characterization (docs/design/server-domain.md §2.3, rule 7: no
+ * identity change moves a hashed name): the names Publisher derives from an environment's and
  * a package's names, pinned by a golden over identities spelled in every
- * case the registries see. P1 folds the registry keys (K-D2) but keeps the
+ * case the registries see. SD-P1 folds the registry keys (SD-K-D2) but keeps the
  * name as spelled as the input to every hashed name; if a phase feeds a
  * folded name or an `EnvironmentId` in instead, this golden moves and the
  * phase is not behaviour-neutral.
