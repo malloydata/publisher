@@ -1846,7 +1846,7 @@ malloy-pub delete materialization <id> --environment <env> --package <pkg>
 
 The `schedule` commands share the server's publish-gate validation: an invalid cron or an illegal scope/freshness combination is rejected, so a rejection means the change was unsafe.
 
-> **Deleting a run is record-only: it never drops a table.** Deleting a run re-derives the package's serve bindings from the latest remaining ready run (or clears them, so queries compute live), so a delete does not break queries, and it leaves every table the run built where it is. A request that sends `dropTables=true` is refused with 400 and deletes nothing; `dropTables=false`, which older clients send, is accepted and changes nothing.
+> **Deleting a run is record-only: it never drops a table.** Deleting a run re-derives the package's serve bindings from the latest remaining ready run (or clears them, so queries compute live), so a delete does not break queries, and it leaves every table the run built where it is. A request that sends `dropTables`, in any value, is refused with 400 and deletes nothing; `dropTables=false`, which older clients sent, was accepted and ignored until 0.27.0.
 
 <a id="dropping-a-runs-tables"></a>
 

@@ -238,27 +238,6 @@ export const DEPRECATIONS = [
       docs: "docs/freshness.md",
    },
    {
-      id: "drop-tables-false",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`dropTables=false` on a materialization delete, accepted",
-      replacement: "omit it: a delete is record-only",
-      stage: "ignored",
-      deprecatedIn: "0.15.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "18 e2e tests send it",
-      },
-      uses: [
-         {
-            feature: "drop_tables_false",
-            countedAt: "each delete that sends it (route_params.ts)",
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
       id: "package-inline-fields",
       kind: "deprecation",
       surface: "setting",

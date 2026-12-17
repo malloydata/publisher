@@ -42,7 +42,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 
 | Removed in | Entries |
 |---|---|
-| 0.27.0 | [`drop-tables-false`](#drop-tables-false), [`package-inline-fields`](#package-inline-fields), [`watch-mode-routes`](#watch-mode-routes), [`agent-hidden-field`](#agent-hidden-field) |
+| 0.27.0 | [`package-inline-fields`](#package-inline-fields), [`watch-mode-routes`](#watch-mode-routes), [`agent-hidden-field`](#agent-hidden-field) |
 | 0.28.0 | [`storage-rewrite`](#storage-rewrite), [`persist-origin`](#persist-origin), [`preaggregate-origin`](#preaggregate-origin), [`stale-ok`](#stale-ok), [`extract-generation`](#extract-generation), [`build-instruction-destination`](#build-instruction-destination), [`entry-freshness-fields`](#entry-freshness-fields), [`persist-directive`](#persist-directive), [`freshness-check-warnings`](#freshness-check-warnings) |
 | 1.0.0 | [`filter-annotation`](#filter-annotation), [`package-patch`](#package-patch), [`combined-package-name`](#combined-package-name), [`setting-aliases`](#setting-aliases), [`retired-settings`](#retired-settings), [`explores-keys`](#explores-keys), [`malloynb`](#malloynb), [`agents-and-skills-dir`](#agents-and-skills-dir), [`agent-hidden-and-filters-annotations`](#agent-hidden-and-filters-annotations), [`old-report-forms`](#old-report-forms), [`fail-tombstones`](#fail-tombstones), [`frozen-config-and-environments-block`](#frozen-config-and-environments-block), [`preaggregate-annotation`](#preaggregate-annotation), [`permanent-guards`](#permanent-guards) |
 | v0-retirement | [`projects-routes`](#projects-routes) |
@@ -52,7 +52,7 @@ minor removes does not turn `main` red before that release is cut. To change an 
 | Status | Entries | Meaning |
 |---|---|---|
 | due | 1 | due: removed in the release named |
-| waits-on-service | 5 | waits on a host: removed in the release named once the host has moved, or slipped |
+| waits-on-service | 4 | waits on a host: removed in the release named once the host has moved, or slipped |
 | slipped | 7 | slipped: moved to a later release by a dated slip |
 | kept | 13 | kept until 1.0.0 or the v0 retirement |
 | guard | 2 | a guard: refused permanently, never removed |
@@ -62,7 +62,6 @@ minor removes does not turn `main` red before that release is cut. To change an 
 | Entry | Old form | Replacement | Kind | Today | Deprecated in | Removed in | Waits on | Counted |
 |---|---|---|---|---|---|---|---|---|
 | <a id="agent-hidden-field"></a>`agent-hidden-field` | `SourceEntities.agentHidden`, always false | `index.malloy` curation ([discovery-and-access.md](discovery-and-access.md)) | deprecation | accepted | 0.23.0 | 0.27.0 | service: the service spec copy and PublisherEntitiesTranslator.java:155 | not counted: a response field: the server cannot see whether a client reads it |
-| <a id="drop-tables-false"></a>`drop-tables-false` | `dropTables=false` on a materialization delete, accepted | omit it: a delete is record-only ([materialization.md](materialization.md)) | deprecation | ignored | 0.15.0 | 0.27.0 | service: 18 e2e tests send it | `drop_tables_false`: each delete that sends it (route_params.ts) |
 | <a id="package-inline-fields"></a>`package-inline-fields` | `PUBLISHER_PACKAGE_INLINE_FIELDS=on` and the deprecated `Package` fields it keeps inline | `GET …/status`, `…/build-plan`, `…/entities`, `…/embedding-index`, `…/classification` ([configuration.md](configuration.md)) | deprecation | accepted | 0.12.1 | 0.27.0 | service: DraftCheckpointService.java reads `Package.secureGivens`; WorkerPool.java reads `manifestBindingStatus` | `package_inline_fields`: each single-package response served with the fields inline (controller/package.controller.ts) |
 | <a id="watch-mode-routes"></a>`watch-mode-routes` | `/api/v0/watch-mode/{status,start,stop}` | the admin API's watch-mode routes ([configuration.md](configuration.md)) | deprecation | accepted | 0.10.1 | 0.27.0 | service: dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read | `watch_mode_routes`: each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved |
 | <a id="build-instruction-destination"></a>`build-instruction-destination` | `BuildInstruction.destination` on a managed connection's stored table, ignored | omit it ([materialization.md](materialization.md)) | deprecation | warns | 0.26.0 | 0.28.0 | service: the counter is the evidence; no send was found in CreateRequests.java. slipped 0.27.0 → 0.28.0 on 2026-12-17 (waits on service; Kyle Nesbit) | `build_instruction_destination`: each such build instruction, at the run's create, logs `deprecated-build-instruction-destination` |

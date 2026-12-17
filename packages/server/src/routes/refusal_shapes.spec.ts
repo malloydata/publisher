@@ -97,10 +97,13 @@ describe("dropTables=true on a materialization delete answers { code, message }"
    );
 });
 
-describe("a malformed dropTables answers a fix that omits it", () => {
+describe("any other dropTables, false included, answers a fix that omits it", () => {
    it.each([
       [`${PKG}/materializations/m1`, "1"],
       [`${LEGACY_PKG}/materializations/m1`, "yes"],
+      // Accepted and ignored until 0.27.0.
+      [`${PKG}/materializations/m1`, "false"],
+      [`${LEGACY_PKG}/materializations/m1`, "false"],
    ])("DELETE %s?dropTables=%s", async (path, value) => {
       const res = await request(app).delete(`${path}?dropTables=${value}`);
       expect(res.status).toBe(400);
@@ -109,7 +112,7 @@ describe("a malformed dropTables answers a fix that omits it", () => {
          message:
             `Invalid dropTables value "${value}": a materialization delete ` +
             `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
-            `(omit dropTables, or send dropTables=false).`,
+            `(omit dropTables).`,
       });
    });
 });

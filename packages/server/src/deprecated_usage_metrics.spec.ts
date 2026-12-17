@@ -22,7 +22,6 @@ import {
 } from "./deprecations/notes";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "./errors";
 import { recoverVersionFromName } from "./legacy_package_name";
-import { assertNoDropTables } from "./route_params";
 import {
    recordDeprecatedFilterUsage,
    setFilterDeprecationHeaders,
@@ -272,17 +271,6 @@ describe("publisher_deprecated_usage_total", () => {
             expect(res.headers["deprecation"]).toBe("true");
          }
          expect(await used("watch_mode_routes")).toBe(2);
-      });
-
-      it("counts dropTables=false, and not an absent dropTables", async () => {
-         const req = (query: Record<string, string>) => ({
-            query,
-            path: "/x",
-            method: "DELETE",
-         });
-         assertNoDropTables(req({ dropTables: "false" }) as never);
-         assertNoDropTables(req({}) as never);
-         expect(await used("drop_tables_false")).toBe(1);
       });
 
       it("counts a combined package name read as a package and version", async () => {

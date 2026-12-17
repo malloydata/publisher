@@ -5043,9 +5043,9 @@ paths:
         checks that no remaining run, of any version, names a table with that
         name in any place; a table built before 0.16.0 carries no ownership
         mark, so drop it first, passing this run's id, then delete the run.
-        `dropTables=true` is refused with 400 and deletes nothing, as is any
-        value other than `true` or `false` (the fix is to omit it);
-        `dropTables=false`, which older clients send, is accepted and ignored.
+        `dropTables` is refused with 400 in any value, and deletes nothing:
+        `true`, and anything else, `false` included (accepted and ignored
+        until 0.27.0); the fix is to omit it.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
