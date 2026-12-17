@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { noteDeprecated } from "../deprecations/notes";
 import { compileFacts } from "./compile_facts";
 import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";
@@ -739,14 +740,20 @@ export class Model {
 
       // One-time `#(filter)` deprecation notice per Model instance.
       if (this.filterMap.size > 0) {
-         logger.warn(
-            `Model "${this.packageName}/${this.modelPath}" uses deprecated #(filter) annotations. Migrate to given: — see ${GIVENS_DOCS_URL}`,
-            {
+         // Counted per package load (service/deprecated/lints.ts).
+         noteDeprecated("filter_annotation", {
+            count: 0,
+            fields: {
                packageName: this.packageName,
                modelPath: this.modelPath,
                filterSourceCount: this.filterMap.size,
             },
-         );
+            vars: {
+               packageName: this.packageName,
+               modelPath: this.modelPath,
+               docs: GIVENS_DOCS_URL,
+            },
+         });
       }
    }
 
@@ -4238,6 +4245,7 @@ export class Model {
          packageName: this.packageName,
          path: this.modelPath,
          // Deprecated alias of `path`, not in the spec.
+         // deprecation:model-path-field
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),

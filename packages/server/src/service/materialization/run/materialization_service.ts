@@ -62,10 +62,7 @@ import type {
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import { isManagedCatalog } from "./managed_build";
 import type { ApiConnection } from "../../model";
-import {
-   firstDeprecationLog,
-   recordDeprecatedUsage,
-} from "../../../deprecated_usage_metrics";
+import { noteDeprecated } from "../../../deprecations/notes";
 import {
    BuildInstruction,
    BuildPlan,
@@ -299,19 +296,11 @@ export type RunDeprecationCode =
    | "deprecated-extract-generation-alias";
 
 /**
- * Each deprecation's log line: fixed text, its subject in the fields. The
- * run's metadata carries the full message, which names caller input.
- */
-const RUN_DEPRECATION_LOG: Readonly<Record<RunDeprecationCode, string>> = {
-   "deprecated-build-instruction-destination":
-      "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
-   "deprecated-extract-generation-alias":
-      "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
-};
-
-/**
  * Log `deprecations` once per lineage (environment, package, source and
- * code) and count every use (`publisher_deprecated_usage_total`).
+ * code) and count every use (`publisher_deprecated_usage_total`), from the
+ * deprecation register. The log line is fixed text, its subject in the
+ * fields; the run's metadata carries the full message, which names caller
+ * input.
  */
 function noteRunDeprecations(
    environmentId: string,
@@ -319,26 +308,15 @@ function noteRunDeprecations(
    deprecations: readonly RunDeprecation[],
 ): void {
    for (const d of deprecations) {
-      recordDeprecatedUsage(
+      noteDeprecated(
          d.code === "deprecated-build-instruction-destination"
             ? "build_instruction_destination"
             : "extract_generation",
+         {
+            lineage: [environmentId, packageName, d.sourceEntityId],
+            fields: { packageName, sourceEntityId: d.sourceEntityId },
+         },
       );
-      if (
-         !firstDeprecationLog([
-            d.code,
-            environmentId,
-            packageName,
-            d.sourceEntityId,
-         ])
-      ) {
-         continue;
-      }
-      logger.warn(RUN_DEPRECATION_LOG[d.code], {
-         code: d.code,
-         packageName,
-         sourceEntityId: d.sourceEntityId,
-      });
    }
 }
 

@@ -32,7 +32,11 @@ import {
    isPackageInlineFieldsEnabled,
 } from "../config";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
-import type { HeaderSetter } from "../filter_deprecation";
+import {
+   noteDeprecated,
+   setDeprecationHeaders,
+   type HeaderSetter,
+} from "../deprecations/notes";
 import {
    InputsRefusedError,
    BadRequestError,
@@ -144,10 +148,12 @@ export function warnPackagePatchDeprecated(
    environmentName: string,
    packageName: string,
 ): void {
-   logger.warn(
-      `PATCH .../packages/${packageName} is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/${packageName}/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.`,
-      { environmentName, packageName },
-   );
+   // Counted per request in updatePackage, so not again here.
+   noteDeprecated("package_patch", {
+      count: 0,
+      fields: { environmentName, packageName },
+      vars: { packageName },
+   });
 }
 
 /**
@@ -155,11 +161,7 @@ export function warnPackagePatchDeprecated(
  * version routes that replace it, as the `#(filter)` fields are marked.
  */
 export function setPackagePatchDeprecationHeaders(res: HeaderSetter): void {
-   res.setHeader("Deprecation", "true");
-   res.setHeader(
-      "Link",
-      '<https://github.com/malloydata/publisher/blob/main/docs/package-versions.md>; rel="deprecation"; type="text/markdown"',
-   );
+   setDeprecationHeaders(res, "package_patch");
 }
 
 /**
@@ -296,6 +298,7 @@ export class PackageController {
       // carries them too. Classification only on this single-package read: a
       // listing and the `/status` poll never walk fields.
       const inline = isPackageInlineFieldsEnabled();
+      if (inline) recordDeprecatedUsage("package_inline_fields");
       const embeddingIndex = inline
          ? await this.embeddingIndexStatus(
               environmentName,
