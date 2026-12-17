@@ -398,6 +398,74 @@ describe("extractZipInto logs a refused archive by a code, never the library's t
    });
 });
 
+describe("extractZipInto answers a disk that fails under an entry as the disk's failure", () => {
+   let dir: string;
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-disk-"));
+   });
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   it.each([
+      [
+         "a stored entry over 64 KB",
+         () => storedZip([{ name: "big.bin", content: "x".repeat(300_000) }]),
+      ],
+      [
+         "a deflated entry",
+         () =>
+            deflatedZip(deflateRawSync(Buffer.alloc(300_000, 0x62)), 300_000),
+      ],
+   ])(
+      "reads ENOSPC under %s as a 500 with its code, not as an unreadable archive",
+      async (_label, build) => {
+         const archive = path.join(dir, "a.zip");
+         fs.writeFileSync(archive, build());
+         const create = fs.createWriteStream;
+         const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+            ...args: Parameters<typeof fs.createWriteStream>
+         ) => {
+            const out = create(...args);
+            const write = out.write.bind(out) as (...a: unknown[]) => boolean;
+            out.write = ((chunk: Buffer, ...rest: unknown[]) => {
+               // The disk fills after the first chunk, with the rest of the entry still to read.
+               process.nextTick(() =>
+                  out.destroy(
+                     Object.assign(
+                        new Error("ENOSPC: no space left on device"),
+                        {
+                           code: "ENOSPC",
+                           syscall: "write",
+                        },
+                     ),
+                  ),
+               );
+               return write(chunk, ...rest);
+            }) as typeof out.write;
+            return out;
+         }) as never);
+         try {
+            const error = await extractZipInto(
+               archive,
+               path.join(dir, "out"),
+            ).then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+            expect(error).not.toBeInstanceOf(PackageArchiveInvalidError);
+            expect((error as NodeJS.ErrnoException).code).toBe("ENOSPC");
+            expect(
+               internalErrorToHttpError(error as Error, { log: false }).status,
+            ).toBe(500);
+            expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
+         } finally {
+            spy.mockRestore();
+         }
+      },
+   );
+});
+
 describe("extractZipInto stops when its signal aborts", () => {
    let dir: string;
    beforeEach(() => {

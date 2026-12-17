@@ -375,12 +375,8 @@ async function extractEntry(
          (error, stream) => (error ? reject(error) : resolve(stream)),
       ),
    );
-   const inflate = zlib.createInflateRaw();
-   const source: Readable = deflated ? inflate : raw;
-   if (deflated) {
-      raw.on("error", (error) => inflate.destroy(error));
-      raw.pipe(inflate);
-   }
+   const inflate = deflated ? zlib.createInflateRaw() : undefined;
+   const source: Readable = inflate ?? raw;
    let entryBytes = 0;
    const counted = new Transform({
       transform(chunk: Buffer, _encoding, done) {
@@ -413,12 +409,18 @@ async function extractEntry(
    // destroyed mid-entry may never do, so an entry that fails would hang the extract.
    await new Promise<void>((resolve, reject) => {
       let finished = false;
+      let failed = false;
       const fail = (error: unknown) => {
+         // Rejected before the streams are destroyed: destroying a stored
+         // entry's source (the zip file's own read stream) emits an error of
+         // its own, which must not take the place of this one.
+         if (failed) return;
+         failed = true;
+         reject(error);
          raw.destroy();
          source.destroy();
          counted.destroy();
          out.destroy();
-         reject(error);
       };
       const abort = () => fail(signal?.reason);
       source.on("error", fail);
@@ -429,7 +431,13 @@ async function extractEntry(
          signal?.removeEventListener("abort", abort);
          if (finished) resolve();
       });
+      if (inflate) {
+         raw.on("error", (error) => inflate.destroy(error));
+         raw.pipe(inflate);
+      }
       signal?.addEventListener("abort", abort, { once: true });
+      // An abort that came during the awaits above.
+      if (signal?.aborted) return abort();
       source.pipe(counted).pipe(out);
    });
 }
