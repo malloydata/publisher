@@ -113,6 +113,7 @@ const INVENTORY: Record<string, string> = {
    "service/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
    "service/materialization/binding_lifecycle.ts": `${ROUTE} (a bind's column reads, through observedDatabaseColumns)`,
    "service/materialization/index.ts": `${ROUTE} (re-exports readUpstreamSchemas, which routes)`,
+   "service/compile_source.ts": `${ROUTE} (hands the load pool readUpstreamSchemas and readTargetContainers, through the materialization facade; each routes itself)`,
    "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
    "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
    "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
@@ -273,10 +274,58 @@ function topLevelStatement(text: string, start: number): string {
    return out.join("\n");
 }
 
+/**
+ * The catalog names each facade re-exports (`export { … } from`, `export *
+ * from`), followed through facades of facades: an import of one through a
+ * facade reads the catalog as an import from its home does.
+ */
+function facades(texts: Map<string, string>): Map<string, readonly string[]> {
+   const listed = new Map<string, readonly string[]>([
+      ...Object.entries(CATALOG_SQL_HELPERS),
+      ...Object.entries(CATALOG_READ_FUNCTIONS),
+   ]);
+   const out = new Map<string, readonly string[]>();
+   for (let changed = true; changed; ) {
+      changed = false;
+      for (const [file, text] of texts) {
+         const reexports = importsOf(
+            file,
+            [
+               ...text.matchAll(
+                  /^export\s+(?:type\s+)?[^;]*?\s+from\s+"[^"]+"/gm,
+               ),
+            ]
+               .map((m) => m[0])
+               .join(";\n"),
+         );
+         const names = new Set(out.get(file) ?? []);
+         const before = names.size;
+         for (const [module, exported] of reexports) {
+            const home = listed.get(module) ?? out.get(module);
+            if (!home) continue;
+            for (const n of home) {
+               if (exported.has(ALL) || exported.has(n)) names.add(n);
+            }
+         }
+         if (names.size > before) {
+            out.set(file, [...names]);
+            changed = true;
+         }
+      }
+   }
+   return out;
+}
+
 function readsOfTheCatalog(): Map<string, string> {
    const found = new Map<string, string>();
-   for (const file of sourceFiles()) {
-      const text = fs.readFileSync(path.join(SRC, file), "utf8");
+   const texts = new Map(
+      sourceFiles().map((file) => [
+         file,
+         fs.readFileSync(path.join(SRC, file), "utf8"),
+      ]),
+   );
+   const facade = facades(texts);
+   for (const [file, text] of texts) {
       if (CATALOG_SQL.test(code(text))) {
          found.set(file, "writes catalog SQL");
       }
@@ -285,6 +334,7 @@ function readsOfTheCatalog(): Map<string, string> {
          for (const listed of [
             CATALOG_SQL_HELPERS[module],
             CATALOG_READ_FUNCTIONS[module],
+            facade.get(module),
          ]) {
             if (!listed) continue;
             const used = names.has(ALL)
