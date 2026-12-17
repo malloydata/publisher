@@ -7,28 +7,43 @@ SPDX-License-Identifier: MIT
 
 0.27.0 is a breaking minor. This guide lists every change by who has to act:
 
-3. [API clients and hosts](#3-api-clients-and-hosts): statuses and refusals.
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
+3. [Operators](#3-operators): settings, startup, logs and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
 
-## 3. API clients and hosts
+## 1. Package authors (models)
 
-### Package names that differ only in letter case (SD-A6)
+| Situation | 0.26.x | 0.27.0 | What to do |
+| --------- | ------ | ------ | ---------- |
 
-A package is identified by its name in any letter case, and display keeps the case. A package's
-folder is named after it, and on macOS and Windows `Sales` and `sales` are one folder.
+## 2. API clients and hosts
 
-| Request                                                                                                                              | 0.26.x                                                                                                 | 0.27.0                                                              | What to do                                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Publish (`POST …/packages`) a name that differs only in case from a package the environment holds, or from a folder in its directory | Accepted: a second package, sharing the first's folder on a case-insensitive disk                      | 409 `PACKAGE_NAME_CASE_CONFLICT`, on every OS; nothing is published | Publish under the existing spelling, or a name that differs in more than case |
-| An environment create whose `packages` name two such packages                                                                        | Accepted                                                                                               | 409 `PACKAGE_NAME_CASE_CONFLICT`                                    | Keep one of them                                                              |
-| A package route naming a package in another case than it was registered under (`…/packages/SALES` for `sales`)                       | Could find a loaded copy, or load its folder again under the other spelling on a case-insensitive disk | 404; the message names the registered spelling                      | Send the registered spelling                                                  |
+| Field                                                                                                                                       | 0.26.x                                                                                                 | 0.27.0                                                              | What to do                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Publish (`POST …/packages`) a name that differs only in letter case from a package the environment holds, or from a folder in its directory | Accepted: a second package, sharing the first's folder on a case-insensitive disk                      | 409 `PACKAGE_NAME_CASE_CONFLICT`, on every OS; nothing is published | Publish under the existing spelling, or a name that differs in more than case |
+| An environment create whose `packages` name two packages that differ only in case                                                           | Accepted                                                                                               | 409 `PACKAGE_NAME_CASE_CONFLICT`                                    | Keep one of them                                                              |
+| A package route naming a package in another case than it was registered under (`…/packages/SALES` for `sales`)                              | Could find a loaded copy, or load its folder again under the other spelling on a case-insensitive disk | 404; the message names the registered spelling                      | Send the registered spelling                                                  |
+
+## 3. Operators
+
+### Behavior
+
+| Configured                                                                                                         | 0.26.x                                                     | 0.27.0                                                                                                                                                                       | What to do                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Two packages in one environment whose names differ only in letter case, in `publisher.config.json` or in the store | Both served, sharing one folder on a case-insensitive disk | Startup refused: `PUBLISHER_INIT_FAILED` names the environment, both spellings and the fix, and changes no package row or file (a store is migrated first, as on every boot) | Delete one, or publish it again under a name that differs in more than case and delete the old one; remove one from the config |
+
+### Metrics
+
+| Metric | 0.27.0 | What to do |
+| ------ | ------ | ---------- |
 
 ## 4. Check before you upgrade
 
-| Check                                                                                                                                                              | Why                                                                                                                                                                         | What to do                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Two packages in one environment whose names differ only in case, in `publisher.config.json` or in the store (`GET /api/v0/environments/{env}/packages` lists both) | 0.27.0 refuses to start: `PUBLISHER_INIT_FAILED` names the environment and both spellings, and changes no package row or file (a store is migrated first, as on every boot) | Before the upgrade, delete one (`DELETE …/packages/{name}`), or publish it again under a name that differs in more than case and delete the old one; remove one from the config |
-| Clients that address a package in another case than its registered spelling                                                                                        | They answer 404                                                                                                                                                             | Use the spelling `GET …/packages` lists                                                                                                                                         |
+| Check                                                                                                                                                                  | Why                     | What to do                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Two packages in one environment whose names differ only in case (`GET /api/v0/environments/{env}/packages` lists both), or two such entries in `publisher.config.json` | 0.27.0 refuses to start | Before the upgrade, delete one (`DELETE …/packages/{name}`), or publish it again under a name that differs in more than case and delete the old one; remove one from the config |
+| Clients that address a package in another case than its registered spelling                                                                                            | They answer 404         | Use the spelling `GET …/packages` lists                                                                                                                                         |
