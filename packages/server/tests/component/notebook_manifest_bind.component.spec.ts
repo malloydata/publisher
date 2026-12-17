@@ -571,7 +571,7 @@ describe("a manifest that cannot be fetched", () => {
 });
 
 describe("a refused PUT to a version that was not loaded", () => {
-   it("leaves the copy it loaded serving a request that joined the load", async () => {
+   it("leaves serving the copy a request loaded beside it, and releases its own", async () => {
       await publishLive();
       versions().cache.evict(PKG, "1.0.0");
       const retired = (
@@ -591,8 +591,10 @@ describe("a refused PUT to a version that was not loaded", () => {
          const put = versions()
             .setManifest(PKG, "1.0.0", "gs://unreachable/manifest.json")
             .catch((error: unknown) => error);
-         // The PUT's load is reading the manifest: a query arrives and
-         // joins that load.
+         // The PUT's load, ahead of the version's lock, is reading the
+         // manifest: a query arrives and loads the version itself, under the
+         // row the PUT has not written yet (docs/design/server-domain.md
+         // §2.3, rule 3).
          while (fetches.mock.calls.length === 0) await Bun.sleep(5);
          const joined = env.getPackage(parsePackageName(PKG), false, {
             versionId: VersionRef.parse("1.0.0"),
@@ -601,9 +603,10 @@ describe("a refused PUT to a version that was not loaded", () => {
          expect(await put).toBeInstanceOf(ManifestBindFailedError);
          const pkg = await joined;
 
-         // Still the copy served, never released, and on the row put back:
-         // nothing bound, live.
-         expect(retired.size).toBe(retiredBefore);
+         // The query's copy serves, never released, on the row put back:
+         // nothing bound, live. The PUT's own copy, which never served, is
+         // released.
+         expect(retired.size).toBe(retiredBefore + 1);
          expect(versions().cache.peek(PKG, "1.0.0")).toBe(pkg);
          expect(pkg.getManifestLocation() ?? null).toBeNull();
          expect(pkg.materialization().binding.bindingState()).toMatchObject({
