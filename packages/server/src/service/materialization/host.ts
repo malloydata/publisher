@@ -16,7 +16,7 @@ import type {
 } from "../../storage/DatabaseInterface";
 import type { EnvironmentName, PackageName, VersionRef } from "../identity";
 import type { ApiConnection } from "../model";
-import type { ServingReader } from "../versions/materialization_scope";
+import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
