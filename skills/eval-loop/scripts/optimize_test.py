@@ -1226,8 +1226,10 @@ class GitOptimizeTest(OptimizeBase):
         (self.set / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n')
         record.serve_model = self._serve
         # No model server here: nothing to reload, check or wait for.
-        self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index)
+        self._server = (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
+                        record.served_load)
         record.reload_target = lambda a, st: None
+        record.served_load = lambda a, st: None
         record.watch_guard = lambda a: None
         record.served_guards = lambda *a, **k: None
         record.wait_for_index = lambda *a, **k: None
@@ -1239,7 +1241,8 @@ class GitOptimizeTest(OptimizeBase):
 
     def tearDown(self):
         del type(self.fake).serving
-        (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index) = self._server
+        (record.reload_target, record.watch_guard, record.served_guards, record.wait_for_index,
+         record.served_load) = self._server
         super().tearDown()
 
     def agent(self, words):

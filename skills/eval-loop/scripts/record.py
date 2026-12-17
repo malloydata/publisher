@@ -1360,7 +1360,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # route names it (check_findable.join_sources). Empty for a field of the source itself, and for a
         # join that reads no named source. Score reads it to say a field on that source's own card was
         # within reach (score_rules.joins_of).
-        ("joined_source", "varchar", V)]),
+        ("joined_source", "varchar", V),
+        # Whether Pin could read that route when it stored this row. False, or empty on a row stored
+        # before this column, says nothing was read: an empty `joined_source` is then not "reads no named
+        # source", and Score says the model's joins were not known.
+        ("joins_read", "boolean", V)]),
     # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
     # and the question: what it entered and read, as the served model reports it (`known` False when the
     # server sent no report), whether it failed and its error, and whether it is the final query, whose
@@ -2472,8 +2476,9 @@ def cmd_show(a) -> int:
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
-        # The search index the newest measurement ran on, as the server reported its build (index_whole).
-        out.append(f"the newest measurement ran on: {st['index']['line']}"
+        # The search index as R read it before the last measurement it started (index_whole). A measurement
+        # refused after that read never ran, so this is not said as the index a measurement ran on.
+        out.append(f"read before the last measurement started: {st['index']['line']}"
                    + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
@@ -4258,8 +4263,8 @@ def settle_open_change(a, st: State) -> None:
     """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
     ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
     for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
-    served after the run is one the run decided. A run that was found void has already recorded its changes
-    undecided."""
+    served after the run is one the run decided. Files changed after the edit was measured are not written
+    over. A run that was found void has already recorded its changes undecided."""
     oc = st.open_candidate()
     if not oc:
         return
@@ -4281,6 +4286,18 @@ def settle_open_change(a, st: State) -> None:
     served = c.get("serving") == "candidate" or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
+        return
+    # R served the edit, and the files have been changed since: they hold no model this run recorded (no
+    # change's edit and no model a change started from). Writing the model before the edit over them would
+    # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
+    # stand. With a serve command the files are not what is served, and the command is asked as before.
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a):
+        print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
+              f"they were changed after the edit was measured. They are left as they are, and nothing is put "
+              f"back. They stand at git tree {on_disk[:12]} of the model's repository; the change's stored "
+              f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
+              f"open what the files hold as a new change", file=sys.stderr)
         return
     try:
         back = serve_before(a, st, c)
@@ -5795,8 +5812,15 @@ def index_whole(a, st: State) -> None:
     whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
     measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
     answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
-    A server whose index cannot be read is not refused here."""
+    A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
+    out: it is not this measurement's, and the runner then reads the index itself."""
     from boxes import pin_rules
+    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+
+    def none_kept() -> None:
+        st.pop("index", None)
+        f.unlink(missing_ok=True)
+        st.save()
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -5804,14 +5828,10 @@ def index_whole(a, st: State) -> None:
         target = st.get("target") or cfg.get("model", "package")
         index = index_state(base, env, target)
     except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
-        return
-    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+        return none_kept()
     kept = pin_rules.index_record(index)
     if kept is None:
-        st.pop("index", None)
-        f.unlink(missing_ok=True)
-        st.save()
-        return
+        return none_kept()
     as_is = (getattr(a, "index_as_is", "") or "").strip()
     mode = st.get("pinned_search_mode")
     why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
@@ -8229,8 +8249,7 @@ def keep_edit_routes(a, st: State, store, base, s, fields: list | None, cand: di
     try:
         if not store.rows("subject", subject_id=s.id):
             store.write_subject(s)
-        if fields and store.subject_fields(s.id) is None:
-            store.write_subject_fields(s.id, fields)
+        store.keep_subject_fields(s.id, fields)
         keep_routes(a, store, s)
     except (pin.PinRefused, OSError, ValueError) as exc:
         print(f"# the edit's routes were not kept in the record: {str(exc).splitlines()[0]}", file=sys.stderr)
@@ -11247,9 +11266,7 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         rc, _ = call(["sh", "-c", cmd.format(side="candidate", candidate=under, tree=tree or "")], a.env_file)
         ok = rc == 0
     else:
-        ok = bool(tree) and write_tree(a, tree)
-        if ok:
-            reload_target(a, st)
+        ok = bool(tree) and write_and_reload(a, st, tree)
     if ok:
         c["serving"] = "baseline"
         st.save()
@@ -11410,11 +11427,38 @@ def write_tree(a, tree: str) -> bool:
     return True
 
 
-def reload_target(a, st: State) -> None:
+# How long R waits for a watching server to take up files R wrote, and between two looks.
+WATCH_ADOPT_S = 60.0
+WATCH_ADOPT_PAUSE_S = 0.25
+
+
+def served_load(a, st: State) -> dict | None:
+    """What the model server says it serves now (publisher_rest.package_identity: the content hash, and
+    the id of the load, which is new on every load whatever changed), or None when eval.toml names no
+    server or it does not answer. Read before R writes a tree, so reload_target can tell when a watching
+    server has taken the files up."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        if not cfg.path:
+            return None
+        return publisher_rest.package_identity(cfg.model_publisher(), cfg.get("model", "environment"),
+                                               st.get("target")) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def reload_target(a, st: State, was: dict | None = None) -> None:
     """Make the model server read the target's files again, once. A server that watches the environment
     recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
     build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
-    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index."""
+    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+
+    A watching server takes the files up a moment after they are saved, and serves the load it had until
+    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
+    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
+    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
+    measurement's own guards refuse a stale package."""
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -11426,11 +11470,35 @@ def reload_target(a, st: State) -> None:
         except (OSError, ValueError):
             watch = None
         if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
+            if was:
+                deadline = time.monotonic() + WATCH_ADOPT_S
+                while True:
+                    now = publisher_rest.package_identity(base, env, st.get("target"))
+                    if now and now != was:
+                        return
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(WATCH_ADOPT_PAUSE_S)
+                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
+                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
+                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
+                      file=sys.stderr)
             return
         publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
     except Exception as exc:  # noqa: BLE001
         print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
               file=sys.stderr)
+
+
+def write_and_reload(a, st: State, tree: str) -> bool:
+    """Make the model's files those of `tree` (write_tree) and have the model server read them
+    (reload_target, which waits for a watching server to take them up when a file changed). False when
+    the files could not be written."""
+    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    if not write_tree(a, tree):
+        return False
+    reload_target(a, st, was) if was else reload_target(a, st)
+    return True
 
 
 def serve_command(a) -> str | None:
@@ -11490,10 +11558,7 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
         return rc == 0
-    if tree and write_tree(a, tree):
-        reload_target(a, st)
-        return True
-    return False
+    return bool(tree) and write_and_reload(a, st, tree)
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:

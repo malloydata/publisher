@@ -1452,20 +1452,18 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
       // Routes that rest on the judges: taken from a right answer, value not checked by a script. Listed so a person can look.
       const attested = h('div', { 'data-search-attested': now.run_id })
       const version = arr(sentences).find((x) => x.check_run === now.run_id)?.model_version
-      if (version) kitQuery(Q.attestedRoutes(version)).then((routes) => {
+      // The working questions' routes are listed and the held-out ones counted. Each is asked for by itself: with
+      // only held-out questions holding such a route the list is empty, and the count is still said.
+      if (version) Promise.all([kitQuery(Q.attestedRoutes(version)).catch(() => []), kitQuery(Q.attestedHeldOut(version)).catch(() => [])]).then(([routes, held]) => {
         const list = arr(routes)
-        if (!list.length) return
+        const k = Number(arr(held)[0]?.questions) || 0
+        if (!list.length && !k) return
         put(attested, part(`Routes ${attestedLabel()} (${list.length})`, [
           h('p', { class: 'lead2__say', text: 'The judges called the answer right, and no script could find the golden’s value in its query’s rows. So each of these routes rests on the judges. Search reads it like any other route; a person may want to look.' }),
-          plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Source', cell: (r) => r.source },
+          list.length ? plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Source', cell: (r) => r.source },
             { label: 'Fields its final query read', cell: (r) => { try { return JSON.parse(r.fields_json || '[]').join(', ') } catch { return r.fields_json } } },
-            { label: 'From the answer run', cell: (r) => r.origin_from || '' }], { open: (r) => ['question', r.qid] }),
-          h('p', { class: 'asked', 'data-attested-held-out': '', hidden: true })]))
-        kitQuery(Q.attestedHeldOut(version)).then(([n]) => {
-          const line = attested.querySelector('[data-attested-held-out]')
-          const k = Number(n?.questions) || 0
-          if (line && k) { line.hidden = false; line.dataset.attestedHeldOut = String(k); line.textContent = heldOutRoutesRestWords(k) }
-        }, () => {})
+            { label: 'From the answer run', cell: (r) => r.origin_from || '' }], { open: (r) => ['question', r.qid] }) : null,
+          k ? h('p', { class: 'asked', 'data-attested-held-out': String(k), text: heldOutRoutesRestWords(k, list.length) }) : null]))
       }, () => {})
       put(body, searchSentences(arr(sentences).filter((x) => x.check_run === now.run_id)).slice(1).map((t) => h('p', { class: 'lead2__say', 'data-search-sentence': now.run_id, text: t })),
         h('p', { class: 'lead2__say', text: searchCountLine(now) }), h('p', { class: 'lead2__say', text: SEARCH_NOT_A_LIMIT }), h('p', { class: 'lead2__say' }, `From the search check of ${when(now.started_at)}, `, isTrue(now.is_base) ? 'on the model before any change' : ['with ', link('candidate', now.candidate_id, candidateName(now.candidate_id))], ', in ', link('run', now.workflow_run_id, runName(now.workflow_run_id)), '.'),

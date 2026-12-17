@@ -78,6 +78,7 @@ class TheCommand(unittest.TestCase):
                                       {"run/w1": {"text": "", "errors": ["not read: Timeout 180000ms exceeded"]}})
         self.assertEqual(code, 1)
         self.assertIn("run/w1 did not draw: not read: Timeout 180000ms exceeded", err)
+        self.assertEqual(out, "")
 
     def test_a_page_read_before_it_finished_loading_is_printed_and_said(self):
         code, out, err, _ = self.main(["--app", APP, "--page", "run/w1"],
@@ -85,6 +86,23 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("half a page", out)
         self.assertIn("run/w1 had not finished loading when it was read", err)
+
+    def test_a_page_with_a_part_that_failed_is_printed_and_the_exit_code_is_1(self):
+        """The app draws a part whose query failed as "Could not load", says its own check failed, and is
+        ready all the same. Read as a page that drew, the command exited 0 on it."""
+        failed = "a part did not load: “Each run” Could not load: HTTP 400"
+        code, out, err, _ = self.main(["--app", APP, "--page", "runs", "--page", "quality"],
+                                      {"runs": {"text": "the rest of the page", "errors": [failed], "queries": [],
+                                                "ready": True}})
+        self.assertEqual(code, 1)
+        self.assertIn(f"runs did not draw whole: {failed}", err)
+        self.assertEqual(out, "==== runs\nthe rest of the page\n\n==== quality\ntext of quality\n\n")
+
+    def test_the_browser_reads_the_app_s_own_check_and_each_part_that_failed(self):
+        js = read_pages.READ_PAGES
+        self.assertIn("document.body.dataset.check === 'fail'", js)
+        self.assertIn("#main .state--error", js)
+        self.assertIn("errors.push(...failed)", js)
 
     def test_no_browser_is_a_refusal_that_says_how_to_get_one(self):
         def none():

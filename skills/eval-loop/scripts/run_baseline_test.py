@@ -2276,6 +2276,48 @@ class TheIndexARunAnswersOn(unittest.TestCase):
             self.assertEqual(rb.index_for_run(a, "http://p", self.where), kept)
 
 
+    def test_a_named_file_that_cannot_be_read_stops_the_run(self):
+        """A caller that names the file means the run to keep that reading. A path that holds no such file
+        read as "no index" before: the run then answered with no index kept and none checked."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "not_json.json").write_text("the search index is ready")
+        (d / "a_list.json").write_text("[1]")
+        for name, said in (("serach_index.json", "No such file"), ("not_json.json", "Expecting value"),
+                           ("a_list.json", "not a JSON object")):
+            a = argparse.Namespace(target="local", search_index_file=d / name)
+            with mock.patch.object(self.rules, "index_state", side_effect=AssertionError("not read in its place")), \
+                    self.assertRaises(SystemExit) as e:
+                rb.index_for_run(a, "http://p", self.where)
+            self.assertIn(f"Invalid --search-index-file {d / name}: expected the search index's state as R "
+                          f"wrote it (search_index.json), got ", str(e.exception))
+            self.assertIn(said, str(e.exception))
+            self.assertIn("Fix: name the file R wrote, or drop the flag and the run reads the index itself.",
+                          str(e.exception))
+
+    def test_a_re_score_keeps_the_index_its_answers_ran_on(self):
+        """`--rebuild`, `--rejudge` and `--from` answer nothing, so the gate that reads the index does not run,
+        and run.json is written again whole. The index pin was dropped from it. It is the answers' pin, as the
+        package version is: carried from the run the answers came from, never read from today's server."""
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        then, today = self.rules.index_record(self.built()), self.rules.index_record(self.built(ms=99))
+        for name, pins in (("ran", {"searchIndex": then}), ("older", {})):
+            (d / name).mkdir()
+            (d / name / "run.json").write_text(json.dumps(pins))
+        ns = argparse.Namespace
+        self.assertEqual(rb.index_pin(ns(out=d / "ran", from_run=None, search_index=None), True), then)
+        self.assertEqual(rb.index_pin(ns(out=d / "new", from_run=d / "ran", search_index=None), True), then)
+        # A run from before the pin has none, and today's index is not put in its place.
+        self.assertIsNone(rb.index_pin(ns(out=d / "older", from_run=None, search_index=today), True))
+        # A run that answers keeps the index it read at its gate.
+        self.assertEqual(rb.index_pin(ns(out=d / "ran", from_run=None, search_index=today), False), today)
+        self.assertIsNone(rb.index_pin(ns(out=d / "new", from_run=None), False))
+        # The one writer of run.json takes the pin from there.
+        src = pathlib.Path(rb.__file__).read_text()
+        self.assertIn('{"searchIndex": index_pin(a, answers_exist)}', src)
+
+
 class TheRunSaysWhyItStopped(unittest.TestCase):
     """Paid run 10: the CLI refused every answer (the account's spend limit) and the run's log said only "4
     answers in a row failed". The line that stops the run says what the failed answers themselves said."""

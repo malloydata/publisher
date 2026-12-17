@@ -194,7 +194,7 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         # Every question written again is whole: it is another index, and the check says its counts.
         self.assertIsNone(P.index_not_whole(built(questions={"written": 68, "reused": 0}), "semantic+model"))
         # A server with no model and no embeddings builds neither: that is its mode, not a partial index.
-        plain = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0, "skipped": "no LLM is configured"},
+        plain = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 68, "skipped": "no LLM is configured"},
                       vectors={"rows": 0, "dims": 0, "skipped": "no embedding provider"})
         self.assertIsNone(P.index_not_whole({**plain, "status": "lexical"}, "lexical"))
         # An object with no engine report at all (an older server) cannot be judged, and is not refused.
@@ -207,7 +207,7 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         missing = built(questions={"written": 9, "reused": 0, "missing": 59},
                         vectors={"rows": 131, "deleted": 150})
         self.assertEqual(P.index_not_whole(missing, "semantic+model"), "59 of its 68 fields have no question written")
-        bare = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0, "skipped": "no LLM is configured"},
+        bare = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 68, "skipped": "no LLM is configured"},
                      docParts={"byModel": 0, "byRules": 12, "skipped": "no LLM is configured: split by rules"},
                      vectors={"rows": 77, "embedded": 0, "reused": 0, "dims": 0, "skipped": "no embedding provider"})
         why = P.index_not_whole(bare, "semantic+model")
@@ -224,6 +224,34 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         self.assertEqual(P.index_not_whole(engine, "semantic"), "its build failed: boom")
         self.assertEqual(P.index_not_whole({"status": "ready", "fcj": {"status": "indexing"}}, "semantic"),
                          "its build has not finished")
+
+    def test_a_question_step_the_build_skipped_is_not_a_field_with_no_question(self):
+        """The server counts every field as `missing` when it skips the question step whole
+        (index_build.ts: `missing: questionNodes.length` beside `skipped`), with a model or without. That
+        is a step not run, not a build that stopped part way: read as missing fields it refused every
+        measurement on a server with embeddings and no model, and `--index-as-is` never passed it."""
+        from boxes import pin_rules as P
+        off = {"nodes": 68, "written": 0, "reused": 0, "missing": 68}
+        # A server with no model: that is its mode.
+        no_model = built(questions={**off, "skipped": "no LLM is configured"},
+                         docParts={"byModel": 0, "byRules": 12, "skipped": "no LLM is configured: split by rules"})
+        self.assertIsNone(P.index_not_whole(no_model, "semantic"))
+        self.assertEqual(P.index_faults(no_model, "semantic"), {"broken": [], "skipped": []})
+        # A server with a model, set to write no questions: a person's reason passes it.
+        set_off = built(questions={**off, "skipped": "retrieval.fcj.questions is false"})
+        self.assertEqual(P.index_not_whole(set_off, "semantic+model"),
+                         "no question was written, and this run's server has a model (retrieval.fcj.questions is false)")
+        self.assertIsNone(P.index_not_whole(set_off, "semantic+model", reason_given=True))
+        # A step that ran and stopped part way is still broken, whatever it says of why, and no reason passes it.
+        capped = built(questions={"nodes": 68, "written": 9, "reused": 0, "missing": 59,
+                                  "skipped": "the per-sync LLM call limit ran out"})
+        for mode in ("semantic", "semantic+model"):
+            self.assertEqual(P.index_not_whole(capped, mode, reason_given=True),
+                             "59 of its 68 fields have no question written")
+        # So is one that ran out of calls before its first question: it wrote nothing, and it did run.
+        stopped = built(questions={**off, "skipped": P.QUESTIONS_CAPPED})
+        self.assertEqual(P.index_not_whole(stopped, "semantic+model", reason_given=True),
+                         "68 of its 68 fields have no question written")
 
     def test_an_engine_still_building_reads_as_indexing(self):
         from boxes import pin_rules as P

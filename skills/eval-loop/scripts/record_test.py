@@ -1719,6 +1719,34 @@ class ModelChangeTest(ModelRepoBase):
         # Nothing is left open, and a run with no open change ends as before.
         self.assertIsNone(record.State.load(self.out).open_candidate())
 
+    def test_files_changed_after_the_edit_was_measured_are_left_when_the_run_ends(self):
+        """R served the edit it recorded, and somebody changed the model's files after that. The run ends
+        with the change still open. R put "its edit" back because it had last served it, and wrote the
+        model before the edit over files that no recorded tree and no stored diff holds. It now puts the
+        edit back only when the files are a model this run recorded, and says where the others stand."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        a = argparse.Namespace(out=self.out, set_dir=self.set)
+        st = self.state()
+        st["candidates"]["1"].update(cand_tree=record.snapshot_tree(a), serving="candidate")
+        (self.out / "state.json").write_text(json.dumps(st))
+        later = "source: s is t\n-- written after the check\n"
+        model.write_text(later)
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        wf = self.state()["workflow"]
+        self.assertEqual(model.read_text(), later, "the files nobody recorded are left as they are")
+        self.assertIn(f"{wf}_c1: the model's files hold neither its recorded edit nor a model this run "
+                      f"recorded", self.err)
+        self.assertIn(f"git tree {record.snapshot_tree(a)[:12]}", self.err)
+        self.assertNotIn("its edit is put back", self.err)
+        # The change is settled all the same, with the diff of the edit that was measured.
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertIn("\n--- a comment\n", row["diff"])
+        self.assertNotIn("written after the check", row["diff"])
+
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
         self.git("switch", "-qc", "edit")
@@ -7700,14 +7728,20 @@ class ServedGuardTest(Base):
 
     watch = {"enabled": True, "environmentName": "box"}
     index = [{"status": "ready"}]  # what embedding-index answers, one per read; the last repeats
+    loads: list = []  # what the package's status answers (its served load), one per read; the last repeats
 
     def http(self, base, path, timeout=30):
         if path.endswith("watch-mode/status"):
             if isinstance(self.watch, Exception):
                 raise self.watch
             return self.watch
+        if path.endswith(f"/packages/{TARGET}/status") and self.loads:
+            return self.loads.pop(0) if len(self.loads) > 1 else self.loads[0]
         if path.endswith("/embedding-index"):
-            return self.index.pop(0) if len(self.index) > 1 else self.index[0]
+            got = self.index.pop(0) if len(self.index) > 1 else self.index[0]
+            if isinstance(got, Exception):
+                raise got
+            return got
         pkgs = self.served if base == "http://box" else self.published
         parts = path.split("/")
         if path.endswith("/packages"):
@@ -7758,7 +7792,7 @@ class ServedGuardTest(Base):
         self.assertIn("embedding-index", msg)
         self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
         # A step the build skipped for want of a model, on a server with one, needs a person's reason.
-        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0,
+        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 68,
                                                       "skipped": "retrieval.fcj.questions is false"})]
         with mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
             msg = self.refused("measure")
@@ -7780,8 +7814,29 @@ class ServedGuardTest(Base):
         self.assertEqual((kept["report"], kept["line"]), (raw, line))
         (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
         self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
-        self.R("show")
-        self.assertIn(f"the newest measurement ran on: {line}", self.err + self.R("show")[1])
+        # R show says what it holds: the index as R read it before a measurement started. A measurement refused
+        # after that read (the budget, say) never ran, so the line does not say one ran on it.
+        shown = self.R("show")[1] + self.err
+        self.assertIn(f"read before the last measurement started: {line}", shown)
+        self.assertNotIn("measurement ran on", shown)
+
+    def test_an_index_that_cannot_be_read_is_not_kept_from_the_measurement_before(self):
+        """R read the index before one measurement, and the server did not answer the read before the next.
+        The earlier report is not the next measurement's: it is taken out of the state and of the file the
+        runner is handed, so the runner reads the index itself and no run keeps another run's report."""
+        from boxes import pin_rules, pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        kept = self.out / pin_rules.INDEX_FILE
+        self.assertTrue(kept.is_file())
+        self.assertIn("--search-index-file", [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1])
+        self.index = [OSError("timed out")]
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertNotIn("index", self.state())
+        self.assertFalse(kept.exists())
+        self.assertNotIn("--search-index-file", [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1])
+        self.assertNotIn("the search index is ready", self.R("show")[1] + self.err)
 
     def test_a_server_that_watches_is_not_asked_to_reload_as_well(self):
         """A saved file makes a watching server recompile and build its index. Asking it to reload too started a
@@ -7806,6 +7861,44 @@ class ServedGuardTest(Base):
             self.assertEqual(len([p for p in asked if "reload=true" in p]), 1)
         finally:
             record.publisher_rest.get_json = http
+
+    def test_r_waits_for_a_watching_server_to_take_up_the_files_it_wrote(self):
+        """A watching server takes up a saved file by itself, a moment after the save (0.3 s on a small package,
+        longer with a larger model). Until then it serves the load it had. R wrote the files, sent no reload,
+        and said the model was served at once, so a measurement could start on the model before. R now waits
+        until the server serves another load than it did before the write, for a bounded time."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old = {"sourceContentSha": "c1", "servedRevision": "r1"}
+        self.loads = [old]
+        self.assertEqual(record.served_load(a, st), old)
+        # Two reads still answer the load from before the write; the third answers the new one.
+        self.loads = [old, old, {"sourceContentSha": "c2", "servedRevision": "r2"}]
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st, old)
+        self.assertEqual(slept.call_count, 2)
+        # A file that changes no model content (a guide) gives a new load of the same content: taken up.
+        self.loads = [old, {"sourceContentSha": "c1", "servedRevision": "r9"}]
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st, old)
+        self.assertEqual(slept.call_count, 1)
+        # Never taken up: R says so after the bound and goes on; the measurement's own guards read the server.
+        self.loads = [old]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            said = self.err_of(lambda: record.reload_target(a, st, old))
+        self.assertIn(f"{TARGET}: the watching server still serves the load it had before its files were "
+                      f"written", said)
+        # Nothing was written (no load was read before): no wait at all, as before.
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st)
+        self.assertEqual(slept.call_count, 0)
+
+    def err_of(self, f) -> str:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            f()
+        return err.getvalue()
 
     def test_a_measure_waits_for_the_retrieval_index_a_reload_started(self):
         self.index = [{"status": "indexing", "embeddedRows": 10, "totalRows": 40},
@@ -11791,11 +11884,12 @@ class KeptUnservedFilesTest(unittest.TestCase):
                    "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
                                   "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
         st.save()
-        self._reload = record.reload_target
+        self._reload = record.reload_target, record.served_load
         record.reload_target = lambda *_: None
+        record.served_load = lambda *_: None  # no model server here: nothing to ask what it serves
 
     def tearDown(self):
-        record.reload_target = self._reload
+        record.reload_target, record.served_load = self._reload
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def guard(self):

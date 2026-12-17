@@ -112,8 +112,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
     st.write_subject(s)
     # The served model's fields, for Diagnose: whether each has a description and is indexed.
     fields, warning = pin.fields(server)
-    if fields:
-        st.write_subject_fields(s.id, fields)
+    st.keep_subject_fields(s.id, fields)
     # Golden's routes and needs for this model version, as the set's routes files hold them.
     r = pin.routes(a.set, w, s)
     if r.items:

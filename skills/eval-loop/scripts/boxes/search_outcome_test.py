@@ -407,8 +407,22 @@ class AFieldOnAJoinedSourcesOwnCard(unittest.TestCase):
                   {"source": "observations", "name": "inline.x", "kind": "dimension", "joined_source": ""},
                   {"source": "observations", "name": "birds_counted", "kind": "measure"}]
         self.assertEqual(R.joins_of(fields), {"observations": {"species": "species", "bird": "taxa"}})
-        self.assertEqual(R.joins_of([]), {})
         self.assertIsNone(R.joins_of(None), "no stored fields: nothing is known of the model's joins")
+
+    def test_fields_stored_without_the_model_s_joins_say_nothing_of_them(self):
+        """Fields can be stored with no word on the joins: Pin could not read the entities route that day, or
+        the rows were stored before a row said which source a join reads. Read as "the model has no join",
+        Score would say it knew the joins, and a later pin that did read them would show a gain no edit made."""
+        own = {"source": "observations", "name": "birds_counted", "kind": "measure"}
+        through = {"source": "observations", "name": "species.common_name", "kind": "dimension"}
+        # Not read (`joins_read` false or absent, as rows stored before it are): not known.
+        self.assertIsNone(R.joins_of([own, through]))
+        self.assertIsNone(R.joins_of([{**own, "joins_read": False}, {**through, "joined_source": "", "joins_read": False}]))
+        self.assertIsNone(R.joins_of([]))
+        # Read, and no join reads a named source: known, and empty.
+        self.assertEqual(R.joins_of([{**own, "joins_read": True}, {**through, "joined_source": "", "joins_read": True}]), {})
+        # A row that names a joined source was read from the route, whether or not it says so.
+        self.assertEqual(R.joins_of([own, {**through, "joined_source": "species"}]), {"observations": {"species": "species"}})
 
 
 class WhichCallDeliveredAField(unittest.TestCase):

@@ -133,29 +133,33 @@ if sha:
 
 # On a server that watches the model's files: no reload. The watching server recompiles a saved file by
 # itself and builds its search index; a reload on top of that starts a second build over the first. The
-# helper waits until the served content differs from what it printed last time (kept beside it), up to a
-# minute, and prints what is served.
+# helper waits until the served content differs from what it saw last (kept beside it: what was served
+# before the agent started, then what each call printed), and prints what is served. The wait is one
+# deadline, WATCH_WAIT_S from the helper's start: every request and every pause is cut to what is left of
+# it, so a server that answers slowly cannot stretch it.
+WATCH_WAIT_S = 60
 WATCH_WAIT = """# the watching server recompiles a saved file by itself: no reload is asked for
 python3 -c '
 import json, pathlib, time, urllib.request
 base = "{rest_url}/api/v0"
 seen = pathlib.Path("{seen}")
+deadline = time.monotonic() + {wait}
 def sha():
     try:
-        with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=30) as r:
+        left = max(1, min(30, deadline - time.monotonic()))
+        with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=left) as r:
             return json.load(r).get("sourceContentSha")
     except Exception:
         return None
 before = seen.read_text().strip() if seen.is_file() else None
-now = sha()
-for _ in range(30):
-    if now and now != before:
-        break
-    time.sleep(2)
+now = last = sha()
+while not (now and now != before) and time.monotonic() < deadline:
+    time.sleep(min(2, max(0, deadline - time.monotonic())))
     now = sha()
-if now:
-    seen.write_text(now)
-    print("\\"sourceContentSha\\":\\"%s\\"" % now)
+    last = now or last
+if last:
+    seen.write_text(last)
+    print("\\"sourceContentSha\\":\\"%s\\"" % last)
 '"""
 
 SYNC_SCRIPT = """#!/bin/bash
@@ -207,6 +211,19 @@ STORAGE_RULE = {
     "either": "\nWHERE A TABLE MAY LIVE\n\nIn the source's own warehouse or as an `#(extract)`, picked "
               "by the rule in eval-loop's `reference/latency-concepts.md`. " + NEVER,
 }
+
+
+def served_sha(rest_url: str | None, environment: str, package: str) -> str | None:
+    """The content hash the model server serves for this package now (`sourceContentSha` of its serving
+    state), or None when the server cannot be asked."""
+    if not rest_url:
+        return None
+    url = f"{rest_url.rstrip('/')}/api/v0/environments/{environment}/packages/{package}/status"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return json.load(r).get("sourceContentSha") or None
+    except Exception:
+        return None
 
 
 def served_version(rest_url: str | None, environment: str,
@@ -591,8 +608,16 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             set_dir=shlex.quote(str(a.set_dir.resolve())),
             model_dir=shlex.quote(str(a.model_dir.resolve())))
     elif a.watch_mode:
+        seen = (d / "served_sha.txt").resolve()
         reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
-                                       package=a.package, seen=str((d / "served_sha.txt").resolve()))
+                                       package=a.package, seen=str(seen), wait=WATCH_WAIT_S)
+        # What is served before the agent edits anything: the helper's first call waits for another content
+        # than this. With nothing kept, the content from before the edit would pass at once.
+        before = served_sha(a.rest_url, a.environment, a.package)
+        if before:
+            seen.write_text(before)
+        else:
+            seen.unlink(missing_ok=True)
     else:
         served = (a.server_root / "publisher_data" / a.environment / a.package
                   if a.server_root else None)

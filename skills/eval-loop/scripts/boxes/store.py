@@ -265,12 +265,25 @@ class Store:
         self.put("subject_field", subject_id, [{"subject_id": subject_id, "target": self.target, **f}
                                                for f in fields])
 
+    def keep_subject_fields(self, subject_id: str, fields: list[dict[str, Any]] | None) -> None:
+        """Store the fields Pin read for a Subject when it has none yet. Fields stored with no word on the
+        model's joins (score_rules.joins_of: the entities route was not read that day, or the rows are from
+        before a row said) are replaced by a reading that has it, and never the other way."""
+        from boxes import score_rules
+        if not fields:
+            return
+        stored = self.subject_fields(subject_id)
+        if stored is None or (score_rules.joins_of(stored) is None and score_rules.joins_of(fields) is not None):
+            self.write_subject_fields(subject_id, fields)
+
     def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
         """The fields Pin stored for a Subject, or None when it stored none."""
         return [{**{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")},
                  # Its doc and the sentences the server's word list files as rules, when Pin read them. For a
-                 # field reached through a join, the source its first join reads (score_rules.joins_of).
-                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words", "joined_source") if r.get(k)}}
+                 # field reached through a join, the source its first join reads, and on every field whether
+                 # Pin could read the joins at all (score_rules.joins_of).
+                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words", "joined_source", "joins_read")
+                    if r.get(k)}}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
 
     def fields_of_version(self, subject_id: str, content_hash: str | None = None) -> list[dict[str, Any]] | None:

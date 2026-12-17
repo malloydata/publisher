@@ -25,7 +25,8 @@ HISTORY_PLAYWRIGHT) and a headless browser (Playwright's cache, or
 HISTORY_BROWSER). The page tests (history_malloy_test.EveryPage) draw their
 pages with the same browser script.
 
-Exit codes: 0 every page read; 1 a page did not draw; 2 refused, or usage.
+Exit codes: 0 every page read; 1 a page did not draw, a part of one failed to load, or one had not
+finished loading; 2 refused, or usage.
 """
 from __future__ import annotations
 
@@ -62,7 +63,9 @@ BROWSER_FIX = ("bun install, then `bunx playwright install chromium-headless-she
 # drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which
 # moves line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each
 # query the page sent, in the order sent, and `ready` is false for a page still loading when the check gave
-# up on it, or one whose words never settled.
+# up on it, or one whose words never settled. `errors` holds what kept the page from drawing whole: a script
+# error, each part whose query failed (the app draws it as "Could not load" and is ready all the same), and
+# what the app's own check found wrong with the page's words. A part the viewer may not see is not an error.
 READ_PAGES = r"""
 const [playwright, exe, base, words, names] = process.argv.slice(2)
 const { chromium } = await import(playwright)
@@ -95,6 +98,14 @@ async function read(hash) {
       text = now
     }
     text = text ?? await page.evaluate(() => document.querySelector('#main').innerText)
+    const failed = await page.evaluate(() => {
+      const parts = [...document.querySelectorAll('#main .state--error')].map((e) => `a part did not load: ${e.closest('.block')?.querySelector('.kicker')?.textContent ?? ''} ${e.textContent}`.replace(/\s+/g, ' '))
+      // The check's own lines, less the ones said another way: a part that failed (above), a part this viewer may
+      // not see (no failure), and a page that had not finished loading (`ready`).
+      const said = document.body.dataset.check === 'fail' ? (document.querySelector('pre.self-check')?.textContent ?? '').split('\n').slice(1) : []
+      return [...parts, ...said.filter((l) => l && !/” failed: |is not available to this viewer$|did not finish loading/.test(l)).map((l) => `the app’s own check: ${l}`)]
+    })
+    errors.push(...failed)
     out[hash || '(how it works)'] = { text, errors, queries, ready: same >= 3 && await page.evaluate(() => document.body.dataset.ready === 'true') }
   } catch (e) {
     out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`], queries, ready: false }
@@ -203,9 +214,12 @@ def main(argv: list[str] | None = None, draw: Callable[..., dict] = draw,
     for name, p in pages.items():
         if p.get("errors"):
             failed += 1
-            print(f"{name} did not draw: {'; '.join(p['errors'])}", file=sys.stderr)
-            continue
-        if p.get("ready") is False:
+            # With no text nothing was read. With some, the page drew and a part of it failed: its text is
+            # still printed, and the reader is told what is wrong with it.
+            print(f"{name} did not draw{' whole' if p.get('text') else ''}: {'; '.join(p['errors'])}", file=sys.stderr)
+            if not p.get("text"):
+                continue
+        elif p.get("ready") is False:
             # Its text is printed, and the reader is told it may be short: the page was still loading.
             failed += 1
             print(f"{name} had not finished loading when it was read: a part of it may be missing. Fix: read "
