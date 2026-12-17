@@ -2338,6 +2338,7 @@ export class MaterializationService {
    ): MechanismBuilder {
       const { environment } = target;
       const builder = extractBuilder(derived.extracts, {
+         owner: packageOwner(run.environmentName, run.packageName),
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2640,6 +2641,7 @@ export class MaterializationService {
          entries,
          failures,
          carried,
+         startedAt,
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in
