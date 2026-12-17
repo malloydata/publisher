@@ -218,11 +218,15 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
    it("an environment create cut after its packages were mounted, before its row", async () => {
       const s = await emptyBoot();
       // The crash: the row write never returns, and nothing cleans up.
+      let cut = false;
       spy(
          spyOn(
             EnvironmentRepository.prototype,
             "createEnvironment",
-         ).mockImplementation(() => new Promise(() => {})),
+         ).mockImplementation(() => {
+            cut = true;
+            return new Promise(() => {});
+         }),
       );
       void s.addEnvironment({
          name: ENV,
@@ -237,10 +241,13 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
                recursive: true,
             })
             .some((entry) => String(entry).endsWith("model.malloy"));
-      for (let i = 0; i < 200 && !mounted(); i++) {
+      // And until the create reaches the cut, so the reboot below cannot
+      // overtake it.
+      for (let i = 0; i < 200 && !(mounted() && cut); i++) {
          await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(mounted()).toBe(true);
+      expect(cut).toBe(true);
 
       await expectNextBootServes();
    }, 60_000);
