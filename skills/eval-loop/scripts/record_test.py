@@ -8132,6 +8132,65 @@ class ServedGuardTest(Base):
         self.assertNotIn("unconfirmed_write", st)
         self.assertEqual(record.served_shas(st)["t2"], "c2")
 
+    def reload_server(self, reloads):
+        http = self.http
+
+        def server(base, path, timeout=30):
+            if path.endswith(f"/packages/{TARGET}?reload=true"):
+                reloads.append(path)
+                if isinstance(self.reload_answer, Exception):
+                    raise self.reload_answer
+                return self.reload_answer
+            return http(base, path, timeout)
+        record.publisher_rest.get_json = server
+
+    def test_kept_edits_on_disk_are_read_from_the_server_before_the_block_is_cleared(self):
+        """The kept edits were not served again, and the files held them. With no content hash known for
+        them and nothing to write, the watching server's wait returned at once without a read, so the block
+        was cleared while the server served the model before. R now has the server read the files."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        st.update({"kept_unserved": "w_c1", "base_candidate": "w_c1",
+                   "candidates": {"1": {"id": "w_c1", "base_tree": "tb", "cand_tree": "tk", "last": "kept"}}})
+        st.save()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        self.loads = [{"sourceContentSha": "cb", "servedRevision": "r1"}]  # the model before the kept edits
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = ValueError("HTTP 424: the save does not compile")
+        with mock.patch.object(record, "snapshot_tree", return_value="tk"), \
+                mock.patch.object(record, "write_tree", return_value=True), \
+                mock.patch.object(record, "serve_command", return_value=None), \
+                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused):
+                record.serve_kept_again(a, record.State.load(self.out))
+            self.assertEqual(len(reloads), 1, "R asks the server to read the files")
+            self.assertEqual(record.State.load(self.out)["kept_unserved"], "w_c1")
+            self.reload_answer = {"sourceContentSha": "ck"}
+            with contextlib.redirect_stderr(io.StringIO()):
+                record.serve_kept_again(a, record.State.load(self.out))
+        st = record.State.load(self.out)
+        self.assertNotIn("kept_unserved", st)
+        self.assertEqual(record.served_shas(st)["tk"], "ck")
+
+    def test_a_write_over_a_server_that_did_not_say_what_it_served_is_read_back(self):
+        """R wrote a model while the server said nothing of what it served, before or after. With no load
+        from before and no content hash known, the wait returned at once and the model was taken as served.
+        R now sends a reload of its own, which says what the server read."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        self.loads = [{}]
+        reloads = []
+        self.reload_server(reloads)
+        self.reload_answer = ValueError("HTTP 503")
+        with mock.patch.object(record, "snapshot_tree", return_value="t1"), \
+                mock.patch.object(record, "write_tree", return_value=True), mock.patch("time.sleep"):
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+        self.assertEqual(len(reloads), 1)
+        self.assertIn("not served: the reload of", said)
+        self.assertEqual(st["unconfirmed_write"], {"tree": "t2"})
+
     def test_a_new_load_is_taken_only_after_looks_in_a_row_see_it(self):
         """A new load seen once, then an answer R could not read, then the same load again was taken at once:
         the hold counted across the gap. Now an unreadable or other answer starts the hold again."""

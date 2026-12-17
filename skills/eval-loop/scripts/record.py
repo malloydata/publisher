@@ -4925,7 +4925,12 @@ def serve_kept_again(a, st: State) -> None:
                       f"will not write over them.",
                       "make the model's files the kept edits again (put aside any edit made since), then "
                       "measure again")
-    elif not kept or not serve_model(a, st, kept, "candidate"):
+    if kept and now_tree and now_tree == kept.get("cand_tree"):
+        # The files hold the kept edits, and they were not seen served: a write R could not confirm, which
+        # makes R read what the server serves (write_and_reload) rather than take matching files as served.
+        st["unconfirmed_write"] = {"tree": now_tree}
+        st.save()
+    if not kept or not serve_model(a, st, kept, "candidate"):
         raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
                       f"question was answered on the model before them, so a measurement now would "
                       f"measure the wrong model.",
@@ -11914,7 +11919,10 @@ def write_and_reload(a, st: State, tree: str) -> bool:
               f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "
               f"server answers, then serve it again", file=sys.stderr)
         return False
-    why = reload_target(a, st, tree, was, unconfirmed and not wrote)
+    # A reload of R's own reads the files and says what it read: for a write R could not see served (asked
+    # again with the files matching it), and for a write over a server that did not say what it served
+    # before, which has no load from before the write to wait past.
+    why = reload_target(a, st, tree, was, (unconfirmed and not wrote) or (wrote and was is None))
     if why:
         print(f"# {st.get('target')}: not served: {why}", file=sys.stderr)
         return False
