@@ -25,6 +25,7 @@ import {
    UNCHECKED_HITS_PER_TARGET,
    unjudged,
    UNJUDGED_HITS,
+   unjudgedCutWarnings,
 } from "./rerank";
 
 let f: FcjIndexFixture;
@@ -570,21 +571,32 @@ describe("rerank (box 5)", () => {
       });
       // Each target whose search matches were cut says so, with the counts.
       const cut = out.warnings.map((w) =>
-         /^No ranking model checked these results, so only the top (\d+) of (\d+) search matches for the (\w+) target "(.*)" were considered, by search rank\. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept\.$/
+         /^No ranking model checked these results, so only the top (\d+) of (\d+) search matches for the (\w+) target "(.*)" were considered, by search rank\. A search scoped to one source is cut the same way\. If a field you need is missing, list the source's fields instead: call get_context with `scopes` set to the source and a `(\w+)` target with no `search_text`, which returns every (\w+) of that source\.$/
             .exec(w)
             ?.slice(1),
       );
       expect(cut.length).toBeGreaterThan(0);
       for (const m of cut) {
          expect(m).toBeDefined();
-         const [kept, offered, type] = m!;
+         const [kept, offered, type, , listed, every] = m!;
          expect(Number(kept)).toBe(UNJUDGED_HITS[type]);
          expect(Number(offered)).toBeGreaterThan(Number(kept));
+         // The advice lists the target's own kind.
+         expect([listed, every]).toEqual([type, type]);
       }
       expect(out.sources).toEqual(unjudged(g, TARGETS));
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source),
       );
+   });
+
+   it("names a value target's kind as dimension, the kind a listing takes", () => {
+      const [w] = unjudgedCutWarnings([
+         { target: t(0, "dimensional_value", "Denver"), kept: 3, offered: 9 },
+      ]);
+      expect(w).toContain('for the dimension target "Denver"');
+      expect(w).toContain("a `dimension` target with no `search_text`");
+      expect(w).not.toContain("dimensional_value");
    });
 
    it("answers the degraded way, warned and marked, when the LLM is configured but its client could not be built", async () => {

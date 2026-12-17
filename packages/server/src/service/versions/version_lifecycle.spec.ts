@@ -97,6 +97,11 @@ function host(): VersionHost<Loaded> {
          if (throwOnArchive) throw new Error("reclaim could not start");
          log.push(`reclaim ${versionId}`);
       },
+      recheckUnarchived: async (packageName, versionId) => {
+         // Whether the row still says archived: the re-check comes first.
+         const row = await repo.getVersion(ENV_ID, packageName, versionId);
+         log.push(`recheck ${versionId}${row?.archivedAt ? " archived" : ""}`);
+      },
       onVersionDeleted: (packageName, versionId) => {
          log.push(`cleanup ${versionId}`);
          // Whether the row is still there says the cleanup came after it went.
@@ -363,10 +368,17 @@ describe("archive and unarchive", () => {
       await publish(svc, "1.0.0");
       await publish(svc, "2.0.0");
       await svc.setArchived(PKG, "1.0.0", true);
+      log = [];
       const back = await svc.setArchived(PKG, "1.0.0", false);
       expect(back.archived).toBe(false);
       expect(back.archivedAt).toBeNull();
+      // Its destination tables are re-checked before it is back in service.
+      expect(log).toEqual(["recheck 1.0.0 archived"]);
       expect(svc.cache.isLoaded(PKG, "1.0.0")).toBe(false);
+      // Unarchiving a version in service re-checks nothing.
+      log = [];
+      await svc.setArchived(PKG, "1.0.0", false);
+      expect(log).toEqual([]);
       expect((await svc.getLoaded(PKG, "1.0.0"))!.loaded.versionId).toBe(
          "1.0.0",
       );
@@ -531,6 +543,25 @@ describe("delete", () => {
       const deleted = await svc.deleteVersion(PKG, "1.0.0");
       expect(deleted.packageRemoved).toBe(true);
       expect(purged).toBe(1);
+      expect(told).toEqual([false]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
+   it("tells a host that offers no purge on the row's transaction (a Postgres catalog) to clean up after the last version's delete", async () => {
+      const told: (boolean | undefined)[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: undefined,
+            packageRemoved: (_pkg, purgeAttempted) => told.push(purgeAttempted),
+         },
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(true);
       expect(told).toEqual([false]);
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
    });
@@ -759,6 +790,39 @@ describe("moving latest", () => {
          "served 1.0.0",
          "served 1.0.0 latest",
       ]);
+   });
+
+   it("reports the copy that serves when it moves, not one a re-check replaced while it waited", async () => {
+      const h = host();
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         h,
+      );
+      await publish(svc, "1.0.0");
+      await publish(svc, "2.0.0");
+      const replacement: Loaded = { versionId: "1.0.0", manifest: "swapped" };
+      const reported: Loaded[] = [];
+      h.onVersionLoaded = (_pkg, loaded, isLatest) => {
+         if (isLatest) reported.push(loaded);
+      };
+      // A re-check holding the package lock swaps a fresh copy in before
+      // the move gets the lock.
+      const lock = h.withPackageLock;
+      let swap = true;
+      h.withPackageLock = (packageName, fn) => {
+         if (swap) {
+            swap = false;
+            svc.cache.evict(PKG, "1.0.0");
+            svc.cache.put(PKG, "1.0.0", replacement);
+         }
+         return lock(packageName, fn);
+      };
+
+      await svc.setLatest(PKG, "1.0.0");
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBe(replacement);
    });
 
    it("leaves latest where it was when the target cannot load", async () => {

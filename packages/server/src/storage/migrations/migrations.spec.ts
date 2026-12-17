@@ -252,12 +252,15 @@ describe("upgrading a store from each release before the ledger", () => {
                continue;
             }
             expect(now).toHaveLength(rows.length);
-            // Every column the release had keeps its value.
+            // Every column the release had keeps its value, but the ones
+            // cleared by design: environment and package rows carry no
+            // API-shaped JSON (migration 0024).
             for (const [column, value] of Object.entries(rows[0] ?? {})) {
+               const cleared = ["environments.metadata", "packages.metadata"];
                expect([table, column, now[0][column]]).toEqual([
                   table,
                   column,
-                  value,
+                  cleared.includes(`${table}.${column}`) ? null : value,
                ]);
             }
          }
@@ -560,7 +563,7 @@ describe("--init", () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(
-         `INSERT INTO environments VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
+         `INSERT INTO environments (id, name, path, description, metadata, created_at, updated_at) VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
       );
       await db.run(
          `INSERT INTO catalog_edges VALUES ('e', 'p', 'k', 'a', 'b', '/')`,
@@ -646,9 +649,18 @@ describe("a migration rewritten after it shipped", () => {
       await db.run(
          `UPDATE ${LEDGER_TABLE} SET checksum = 'edited-elsewhere' WHERE version = 2`,
       );
-      await expect(
-         migrate(db, MIGRATIONS, migrationChecksum, earlierOf2),
-      ).rejects.toBeInstanceOf(StoreMigrationChangedError);
+      const refused = await migrate(
+         db,
+         MIGRATIONS,
+         migrationChecksum,
+         earlierOf2,
+      ).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(StoreMigrationChangedError);
+      // The repair it names is the original, what every store records, not
+      // the rewritten copy's checksum.
+      expect((refused as Error).message).toContain(
+         `this release records ${EARLIER}`,
+      );
    });
 
    it("accepts an earlier checksum only for the migration that lists it", async () => {

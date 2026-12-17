@@ -29,11 +29,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
-  Windows Defender, `D:` profile and time-zone handling it needs: `Platform: (<os>) SDK, Console,
-  skills, examples, scripts, CLI`, one job per OS, and `Platform: (<os>) server (N/M)`, four
-  shards on Windows and two on macOS, each running its shard of the unit, component and
-  integration suites side by side. A roll-up, `Platform: (macOS, Windows)`, needs all eight and
-  fails unless every one passed; `release-gates.yml`
+  Windows Defender, `D:` profile and time-zone handling it needs, in seven jobs of one matrix:
+  `Platform: (<os>) server (N/M)`, four shards on Windows and two on macOS, each running its shard
+  of the unit, component and integration suites side by side, and the client suites (SDK, Console,
+  skills, examples, scripts, CLI), in a job of their own on Windows and in the first server shard
+  on macOS, `Platform: (macos-latest) server (1/2), SDK, Console, skills, examples, scripts, CLI`,
+  the shard that finishes sooner. A roll-up, `Platform: (macOS, Windows)`, needs all seven
+  and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
@@ -43,7 +45,8 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets three jobs to Windows' five. The Windows shards are the long pole; the unit and
+  macOS gets two jobs to Windows' five. In a gate run that cancellation is retried, never passed:
+  `rerun-preempted.yml` reruns it (see *Publishing*). The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
@@ -272,8 +275,10 @@ timeout-minutes: 30
 The organization variable `CREDIBLE_RUNNERS` is the kill switch: set it to `false` and every such job
 goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Linux job of
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
-`image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check, and
-`hammer-nightly.yml`. `docker_smoke_test` reads a registry layer cache there and writes it only from
+`image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check,
+`hammer-nightly.yml`, and every job of `connection-integration-tests.yml` except `connections`, which
+reads secrets.
+`docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
 **Keep off them:** any job that uses a repository or organization secret, holds `id-token: write`
@@ -329,7 +334,15 @@ it is the merge base and not the tag.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
-  `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
+  `publisher/main-thread` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
+  runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
+  cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
+  failed. **`rerun-preempted.yml`** reruns a run whose every job that did not pass lost its runner,
+  up to twice (one shortage on 2026-12-15 outlasted the first rerun), and only while no other gate
+  run on the branch is queued or running: that run tests a newer commit, and the rerun would wait in
+  the same group and could push it out. The rerun's `mark` then marks the commit. A run with any
+  other failure or cancellation in it is never rerun. It runs on a push to
   `main` that ships something or changes a test it runs (its `paths-ignore` is
   `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
@@ -435,7 +448,9 @@ them with `GITHUB_TOKEN`.
 The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
 whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
 success only when both `Platform:` jobs ran and passed. To take a platform out of the gate, drop its
-job name from that list.
+job name from that list. A gate whose every job that did not pass, beside the roll-up, was cancelled because GitHub found
+no runner for it gets no mark rather than a failure: the commit was not tested, and the rerun marks
+it. Any other cancellation marks the gate failed.
 
 | Context | Posted by | Means |
 |---|---|---|

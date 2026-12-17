@@ -132,18 +132,39 @@ async function environmentOf(name: string): Promise<Environment> {
    return store!.getEnvironment(parseEnvironmentName(name), false);
 }
 
-/** The body without what differs between any two calls (the clock). */
+/**
+ * The body without what differs between any two calls: the clock, and
+ * `duckdbMemoryOvercommit`'s process-wide counts (overcommitInstances).
+ */
 function comparable(body: unknown): unknown {
    const parsed = JSON.parse(JSON.stringify(body)) as {
       timestamp?: number;
       environments: Array<{ name?: string }>;
+      duckdbMemoryOvercommit?: { instances?: number; committedBytes?: number };
    };
    delete parsed.timestamp;
+   if (parsed.duckdbMemoryOvercommit) {
+      delete parsed.duckdbMemoryOvercommit.instances;
+      delete parsed.duckdbMemoryOvercommit.committedBytes;
+   }
    // The old computation pushes environments as their listings settle.
    parsed.environments.sort((a, b) =>
       (a.name ?? "").localeCompare(b.name ?? ""),
    );
    return parsed;
+}
+
+/**
+ * `duckdbMemoryOvercommit.instances`. It counts every DuckDB instance open in
+ * the process when the body is built, so an instance another spec opens or
+ * closes between the snapshot's read and the listing's changes it though
+ * neither body is wrong (a macOS gate saw 13 against 11 at boot). What this
+ * store adds to it, its package copies whose sandbox is not yet open, is
+ * compared on its own.
+ */
+function overcommitInstances(body: unknown): number | undefined {
+   return (body as { duckdbMemoryOvercommit?: { instances: number } })
+      .duckdbMemoryOvercommit?.instances;
 }
 
 function misses(): number {
@@ -196,6 +217,8 @@ async function expectSnapshotEqualsFresh(
    await settleDuckDBReleases();
    for (const includeLoading of [false, true]) {
       const before = misses();
+      const unopenedAtSnapshot =
+         store!.loadedPackageCopiesWithUnopenedSandbox();
       const snapshot = await store!.getStatus({ includeLoading });
       expect({ step, includeLoading, misses: misses() - before }).toEqual({
          step,
@@ -203,11 +226,27 @@ async function expectSnapshotEqualsFresh(
          misses: 0,
       });
       const fresh = await store!.computeStatusFromListings({ includeLoading });
+      const unopenedAtFresh = store!.loadedPackageCopiesWithUnopenedSandbox();
       expect({ step, includeLoading, body: comparable(snapshot) }).toEqual({
          step,
          includeLoading,
          body: comparable(fresh),
       });
+      expect({ step, includeLoading, unopened: unopenedAtSnapshot }).toEqual({
+         step,
+         includeLoading,
+         unopened: unopenedAtFresh,
+      });
+      for (const instances of [
+         overcommitInstances(snapshot),
+         overcommitInstances(fresh),
+      ]) {
+         // Absent without REPORT_OVERCOMMIT's ceiling; `comparable` keeps
+         // the block's other fields, so both bodies agree on that.
+         if (instances === undefined) continue;
+         // This store's unopened sandboxes, plus the metadata store.
+         expect(instances).toBeGreaterThanOrEqual(unopenedAtFresh + 1);
+      }
    }
 }
 
@@ -567,7 +606,12 @@ describe("/status snapshot version rows", () => {
    });
 
    it("primes a new environment's version rows without reading any", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {});
+      // REPORT_OVERCOMMIT keeps the overcommit block present in both reads:
+      // without its ceiling, the block's presence turns on the process-wide
+      // DuckDB instance count, which another spec can move between them.
+      await boot([{ name: "org", packages: ["anchor"] }], {
+         ...REPORT_OVERCOMMIT,
+      });
       const repository = (
          store as unknown as {
             storageManager: {
@@ -675,5 +719,17 @@ describe("StatusSnapshot", () => {
          versions: [version("1.0.0")],
       }));
       expect(snapshot.dirtyPackages()).toEqual([]);
+   });
+
+   it("keeps a package dirty when an older read lands after a newer one failed", async () => {
+      const snapshot = new StatusSnapshot("env");
+      const slow = gate<StatusVersionRecords>();
+      const older = snapshot.refreshVersionRecords("p", () => slow.promise);
+      await snapshot.refreshVersionRecords("p", async () => {
+         throw new Error("busy");
+      });
+      slow.open({ latest: null, versions: [version("1.0.0")] });
+      expect(await older).toBe(true);
+      expect(snapshot.dirtyPackages()).toEqual(["p"]);
    });
 });

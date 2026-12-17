@@ -41,7 +41,11 @@ import { isDuckDBOutOfMemory, isMissingFile } from "../driver_errors";
 import { isDuckDBSpillRefusal } from "./duckdb_spill";
 import { redactSecrets } from "../redaction";
 import { settings } from "../settings";
-import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
+import {
+   duckDBKillerOf,
+   fatalLogFields,
+   withheldFatalMessage,
+} from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
@@ -431,11 +435,11 @@ interface RunErrorContext {
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
-   // runtime.ts); keep it in step with environment.ts, or these degrade to
-   // the generic 400 and /compile silently omits `sql`.
+   // runtime.ts) and read by governance/givens.ts; keep them in step, or
+   // these degrade to the generic 400 and /compile silently omits `sql`.
    if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
-         environmentName: ctx.packageName,
+         packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          error: err instanceof Error ? err.message : String(err),
       });
@@ -515,9 +519,17 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    }
 
    ctx.logFailure(errorMessage, err);
-   // Driver text in a 4xx body names no storage path.
+   // A DuckDB INTERNAL or FATAL error the instance survived (the hard close's
+   // probe found it alive, or it ran with invalidation off) is never marked a
+   // killer, so it gets here: its text can quote a value or a server path the
+   // caller did not write, and the 400 carries fixed words in its place
+   // (#2379). Any other driver error keeps its text, which tells the caller
+   // what to fix, and names no storage path.
+   const withheld = withheldFatalMessage(err);
    throw new BadRequestError(
-      redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
+      withheld !== undefined
+         ? `${ctx.failurePrefix}: ${withheld}`
+         : redactSecrets(`${ctx.failurePrefix}: ${errorMessage}`),
    );
 }
 

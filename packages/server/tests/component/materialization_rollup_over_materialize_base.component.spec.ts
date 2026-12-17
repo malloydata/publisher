@@ -28,6 +28,7 @@
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import {
    afterEach,
    beforeEach,
@@ -163,10 +164,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       ));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]

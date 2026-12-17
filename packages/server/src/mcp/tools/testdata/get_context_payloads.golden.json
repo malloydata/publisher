@@ -356,8 +356,8 @@
     ],
     "unresolved_targets": [],
     "warnings": [
-      "No ranking model checked these results, so only the top 3 of 7 search matches for the measure target \"number of flights\" were considered, by search rank. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept.",
-      "No ranking model checked these results, so only the top 5 of 28 search matches for the dimension target \"start date\" were considered, by search rank. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept."
+      "No ranking model checked these results, so only the top 3 of 7 search matches for the measure target \"number of flights\" were considered, by search rank. A search scoped to one source is cut the same way. If a field you need is missing, list the source's fields instead: call get_context with `scopes` set to the source and a `measure` target with no `search_text`, which returns every measure of that source.",
+      "No ranking model checked these results, so only the top 5 of 28 search matches for the dimension target \"start date\" were considered, by search rank. A search scoped to one source is cut the same way. If a field you need is missing, list the source's fields instead: call get_context with `scopes` set to the source and a `dimension` target with no `search_text`, which returns every dimension of that source."
     ]
   },
   "ranked/indexing": {

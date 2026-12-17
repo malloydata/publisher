@@ -253,10 +253,12 @@ function unjudgedCut(
 export function unjudgedCutWarnings(
    cut: ReadonlyArray<{ target: Target; kept: number; offered: number }>,
 ): string[] {
-   return cut.map(
-      ({ target, kept, offered }) =>
-         `No ranking model checked these results, so only the top ${kept} of ${offered} search matches for the ${target.type} target ${JSON.stringify(target.text)} were considered, by search rank. If a field you need is missing, call get_context again with \`scopes\` set to its source and one target per missing concept.`,
-   );
+   return cut.map(({ target, kept, offered }) => {
+      // A value target's fields are dimensions; the caller lists dimensions.
+      const kind =
+         target.type === "dimensional_value" ? "dimension" : target.type;
+      return `No ranking model checked these results, so only the top ${kept} of ${offered} search matches for the ${kind} target ${JSON.stringify(target.text)} were considered, by search rank. A search scoped to one source is cut the same way. If a field you need is missing, list the source's fields instead: call get_context with \`scopes\` set to the source and a \`${kind}\` target with no \`search_text\`, which returns every ${kind} of that source.`;
+   });
 }
 
 /**

@@ -251,7 +251,7 @@ describe("a manifest bound to a version holding empty and markdown-only notebook
 
       const bound = await versions().setManifest(PKG, "1.0.0", host);
       expect(bound).toBe(pkg);
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
       });
@@ -301,7 +301,7 @@ describe("a manifest whose bind fails", () => {
          host,
       );
       expect(pkg.getManifestLocation()).toBe(host);
-      expect(mz.bindingState()).toMatchObject({
+      expect(mz.binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
       });
@@ -323,7 +323,7 @@ describe("a manifest whose bind fails", () => {
       expect((await versions().getVersion(PKG, "1.0.0")).manifestPath).toBe(
          null,
       );
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "unbound",
          boundManifestUri: null,
       });
@@ -373,7 +373,7 @@ describe("an unversioned package's manifest PATCH", () => {
             name: "plain",
             manifestLocation: host,
          });
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });
@@ -389,7 +389,7 @@ describe("an unversioned package's manifest PATCH", () => {
             manifestLocation: gone,
          });
          expect(patched.manifestLocation).toBe(gone);
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: gone,
          });
@@ -444,7 +444,7 @@ describe("an unversioned package's manifest PATCH", () => {
          expect(pkg.getPackageMetadata().description).not.toBe(
             "changed with it",
          );
-         expect(mz.bindingState()).toMatchObject({
+         expect(mz.binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });
@@ -484,7 +484,7 @@ describe("an unversioned package's manifest PATCH", () => {
             expect(pkg.getPackageMetadata()).toMatchObject({
                manifestLocation: host,
             });
-            expect(pkg.materialization().bindingState()).toMatchObject({
+            expect(pkg.materialization().binding.bindingState()).toMatchObject({
                manifestBindingStatus: "bound",
                boundManifestUri: host,
             });
@@ -546,9 +546,9 @@ describe("a manifest that cannot be fetched", () => {
          fetches.mockRestore();
       }
       // A publish reports the failure and serves live.
-      expect(pkg.materialization().bindingState().manifestBindingStatus).toBe(
-         "bind_failed",
-      );
+      expect(
+         pkg.materialization().binding.bindingState().manifestBindingStatus,
+      ).toBe("bind_failed");
    });
 
    it("is fetched again by the next request", async () => {
@@ -603,7 +603,7 @@ describe("a refused PUT to a version that was not loaded", () => {
          expect(retired.size).toBe(retiredBefore);
          expect(versions().cache.peek(PKG, "1.0.0")).toBe(pkg);
          expect(pkg.getManifestLocation() ?? null).toBeNull();
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "unbound",
             boundManifestUri: null,
          });
@@ -641,7 +641,7 @@ describe("a manifest PUT naming a location that holds no usable manifest", () =>
             host,
          );
          expect(pkg.getManifestLocation()).toBe(host);
-         expect(pkg.materialization().bindingState()).toMatchObject({
+         expect(pkg.materialization().binding.bindingState()).toMatchObject({
             manifestBindingStatus: "bound",
             boundManifestUri: host,
          });

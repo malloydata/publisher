@@ -628,7 +628,9 @@ source: regions is duckdb.sql("""
                ]),
             ),
          });
-         expect(pkg.materialization().hasBoundTableNameManifest()).toBe(true);
+         expect(pkg.materialization().binding.hasBoundTableNameManifest()).toBe(
+            true,
+         );
          expect(
             await run(
                pkg,

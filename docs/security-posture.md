@@ -122,7 +122,8 @@ stands in front of Publisher and does all of the following:
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
 changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a
 rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
-`#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
+`#(authorize)` and `#(access_filter)` on a query. A compile check, and every MCP tool, ignores it.
+Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
@@ -634,7 +635,8 @@ What it does not cover, so a multi-tenant deployment still has to:
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` and `PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN` restrict
+  which connections may use the S3 and Azure chains at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read

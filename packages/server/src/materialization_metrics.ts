@@ -129,6 +129,8 @@ export const ANNOTATION_FINDING_CODES = [
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",
+   // A model file's `## freshness`, no longer read (freshness v1).
+   "freshness-key-unknown",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
@@ -356,7 +358,8 @@ export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
  * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
- * table a readable name replaced, an archived or deleted version's tables);
+ * table a readable name replaced, an archived or deleted version's tables,
+ * a superseded extract generation);
  * `caller`, a caller dropped a package's materialized table
  * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
  * extract's generation), after Publisher's checks passed.
@@ -440,7 +443,7 @@ const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
    'Refreshes of a source declared refresh="incremental". Labels: step ' +
       "('delta'|'seed'|'skip'), reason ('none' on a delta; for seed/skip a " +
-      "bounded reason code, IncrementalStepReasonCode). A 'seed' is a full rebuild the delta path " +
+      "bounded reason code, IncrementalStepReason). A 'seed' is a full rebuild the delta path " +
       "declined, so a rising seed rate means the feature is not engaging — and " +
       "the reason label says why without a log dive.",
 );
@@ -477,7 +480,8 @@ const servedCopyBindCounter = lazyCounter(
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
       "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
-      "table was built on another connection than its sources read). The " +
+      "table was built on another connection than its sources read; " +
+      "'address_moved' when its entry's builtAddress is not its key). The " +
       "served copy's own outcomes " +
       "are publisher_served_copy_outcome_total.",
 );
@@ -532,7 +536,7 @@ const dropTablesCounter = lazyCounter(
       "extract's generation, or a table an older release recorded there), " +
       "occasion ('reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
-      "or deleted version's tables; 'caller' when a caller dropped a " +
+      "or deleted version's tables, a superseded extract generation; 'caller' when a caller dropped a " +
       "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );
@@ -666,13 +670,14 @@ export function recordScheduledFire(
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `refused`, the 409s; `expired` is
- * retired: an extract past its bound answers `SOURCE_REFUSED`), what
+ * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
+ * extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
+   "expired",
    "refused",
    "refinement",
    "timezone",

@@ -30,7 +30,7 @@ import {
    PackageVersionError,
    QueryTimeoutError,
    ResultTruncatedError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 
 // Capture the handler registerExecuteQueryTool passes to McpServer.registerTool, so it
@@ -81,10 +81,12 @@ function captureTool(
    const fakeServer = {
       registerTool: (
          _name: string,
-         { inputSchema: s }: { inputSchema: Record<string, unknown> },
+         {
+            inputSchema: s,
+         }: { inputSchema: { shape: Record<string, unknown> } },
          h: Handler,
       ) => {
-         shape = s;
+         shape = s.shape;
          handler = h;
       },
    };
@@ -123,7 +125,7 @@ function parse(result: { content: Array<{ resource?: { text: string } }> }) {
  * `environment.assertCanAdmitQuery()`, which runs outside it, so a test that
  * trips that path passes even with the catch's classifyToolError call reverted.
  * Failing at runQuery puts the error where QuerySlots.tryAcquire's
- * ServiceUnavailableError lands, which is the case that was reported.
+ * AdmissionRefusedError lands, which is the case that was reported.
  */
 function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
    return {
@@ -257,13 +259,13 @@ describe("execute_query error classification", () => {
 
    it("tells an at-capacity caller to retry, not to check its Malloy", async () => {
       // The reported bug. The slot is taken inside the tool's try, so at
-      // the concurrency cap its ServiceUnavailableError landed in a catch that
+      // the concurrency cap its AdmissionRefusedError landed in a catch that
       // funnelled everything through the Malloy helper: a 503 told the agent to
       // go verify its syntax. This is the assertion that fails if the catch
       // stops routing through classifyToolError.
       const handler = captureHandler(
          storeWhoseQueryThrows(
-            new ServiceUnavailableError("Memory limit reached"),
+            new AdmissionRefusedError("Memory limit reached"),
          ),
       );
       const parsed = parse(await handler(args));

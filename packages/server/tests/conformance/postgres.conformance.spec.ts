@@ -43,16 +43,19 @@ import {
 import { POSTGRES_COLLATION } from "../../src/service/materialization/serve/collation/postgres";
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
 import {
-   relationProbeSql,
    tableCommentSql,
    transactionalSwapSql,
    ownedTableProbeSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+import { sqlOf } from "../../src/service/dialects/sql";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 setDefaultTimeout(120_000);
 
 import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const CAN = CAPABILITIES.postgres;
 
@@ -454,6 +457,22 @@ describe.skipIf(!url)("Postgres conformance", () => {
       );
       expect(eq).toEqual({ d: false, c: false, n: true });
       expect(CAN.stringCollation).toBe("column");
+   });
+
+   it("caseSensitiveCollationNames: two collation names that differ only by case are two collations", async () => {
+      await run(
+         `CREATE COLLATION "${schema}"."Ci_Case" (provider = icu, locale = 'und')`,
+      );
+      const [named] = await rows(
+         `SELECT count(*)::int AS n FROM pg_collation c JOIN pg_namespace s ON s.oid = c.collnamespace WHERE s.nspname = '${schema}' AND lower(c.collname) = 'ci_case'`,
+      );
+      expect(named).toEqual({ n: 1 });
+      // The lower-cased name is another collation, which does not exist.
+      await expect(
+         run(`SELECT 'a' COLLATE "${schema}"."ci_case"`),
+      ).rejects.toThrow();
+      await run(`SELECT 'a' COLLATE "${schema}"."Ci_Case"`);
+      expect(CAN.caseSensitiveCollationNames).toBe(true);
    });
 
    it("the collation reader judges columns under C, an ICU nondeterministic collation and the default", async () => {

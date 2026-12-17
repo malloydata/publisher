@@ -8,7 +8,7 @@
  * Three states (docs/inputs.md, §5, "Expiry is a contract break"): `fresh`
  * up to the window, `stale` from the window to the bound, and `expired`
  * past the bound, where the bound is `freshness.max`, or twice the window
- * when no max is given (docs/freshness.md, Decision 12). A `fresh` or
+ * when no max is given (docs/freshness.md). A `fresh` or
  * `stale` table serves (a stale one marked so); an `expired` one has lost
  * its binding, and the source answers per its fallback.
  *
@@ -22,7 +22,7 @@
  * Pure: the caller passes the instant.
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
- * rollup table, database or `storage=`, built by a standalone run or a host,
+ * rollup table or an extract's, built by a standalone run or a host,
  * is held to the facts its declarations give ({@link declaredFreshnessFacts}),
  * and they mean the same thing. The declaration alone decides them: a
  * manifest carries a table's `dataAsOf` and nothing else about its
@@ -47,9 +47,8 @@ interface FreshnessFacts {
     */
    freshnessMaxSeconds?: number;
    /**
-    * What the table's source answers past its bound: under `refuse` (or the
-    * retired `stale_ok`) a table whose age cannot be read is expired, never
-    * fresh.
+    * What the table's source answers past its bound (`live` or `refuse`);
+    * carried for the caller, never read by {@link freshnessOf}.
     */
    freshnessFallback?: string;
 }
@@ -99,7 +98,8 @@ export function withDeclaredFreshness<
 
 /**
  * The bound of a table with `facts`, in seconds: its declared
- * `freshness.max`, or twice its window when it has none (docs/freshness.md, Decision 12). Undefined with neither.
+ * `freshness.max`, or twice its window when it has none (docs/freshness.md).
+ * Undefined with neither.
  */
 export function freshnessBoundSeconds(
    facts: Pick<
@@ -113,26 +113,30 @@ export function freshnessBoundSeconds(
 }
 
 /**
+ * The anchor a table's age is read from, in epoch milliseconds: its
+ * `dataAsOf`, or undefined when it has none or it does not parse. A table
+ * whose age cannot be read is expired under any bound, however long: its
+ * source answers per its fallback (live, or refused), and a host that sends
+ * no `dataAsOf` never serves a stored table as fresh.
+ */
+function anchorMs(facts: Pick<FreshnessFacts, "dataAsOf">): number | undefined {
+   if (facts.dataAsOf == null) return undefined;
+   const ms = Date.parse(facts.dataAsOf);
+   return Number.isNaN(ms) ? undefined : ms;
+}
+
+/**
  * Evaluate a table's facts at `at`. No declared window or max is never
- * stale. A window without an anchor, or an anchor that does not parse, is
- * fresh (a control plane that sends none must not trip every query), except
- * under a fallback that refuses live (`refuse`), where it is expired. Age equal to the window is
+ * stale. A window or max with a missing or unparseable `dataAsOf` is
+ * expired, whatever the bound ({@link anchorMs}). Age equal to the window is
  * still fresh, and age equal to the bound still stale.
  */
 export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
    const bound = freshnessBoundSeconds(facts);
    if (bound === undefined) return "fresh";
-   // A table whose age cannot be read: fresh, unless its source refuses a
-   // live answer, when an unknown age must never pass for a fresh one.
-   const unknown: Freshness = refusesPastBound(
-      facts.freshnessFallback as FreshnessFallback | undefined,
-   )
-      ? "expired"
-      : "fresh";
-   if (facts.dataAsOf == null) return unknown;
-   const dataAsOfMs = Date.parse(facts.dataAsOf);
-   if (Number.isNaN(dataAsOfMs)) return unknown;
-   const ageSeconds = (at.getTime() - dataAsOfMs) / 1000;
+   const anchor = anchorMs(facts);
+   if (anchor === undefined) return "expired";
+   const ageSeconds = (at.getTime() - anchor) / 1000;
    if (ageSeconds > bound) return "expired";
    const window = facts.freshnessWindowSeconds;
    return window === undefined || ageSeconds <= window ? "fresh" : "stale";
@@ -141,14 +145,16 @@ export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
 /**
  * The instant, in epoch milliseconds, a table with `facts` expires
  * ({@link freshnessOf} turns `expired`): the first moment its age exceeds
- * its bound. Undefined when it never does (no bound or no anchor).
+ * its bound, aged from the same anchor ({@link anchorMs}). A table with no
+ * readable `dataAsOf` has always been expired: the epoch (0). Undefined
+ * when it never expires (no bound).
  */
 export function expiresAt(facts: FreshnessFacts): number | undefined {
    const bound = freshnessBoundSeconds(facts);
-   if (bound === undefined || facts.dataAsOf == null) return undefined;
-   const dataAsOfMs = Date.parse(facts.dataAsOf);
-   if (Number.isNaN(dataAsOfMs)) return undefined;
-   return dataAsOfMs + bound * 1000 + 1;
+   if (bound === undefined) return undefined;
+   const anchor = anchorMs(facts);
+   if (anchor === undefined) return 0;
+   return anchor + bound * 1000 + 1;
 }
 
 /**
@@ -335,63 +341,42 @@ export interface DeclaredFreshness {
 export interface DeclaredFreshnessFacts {
    freshnessWindowSeconds?: number;
    freshnessFallback?: FreshnessFallback;
-   /** The narrowest declared `freshness.max`, in seconds. */
+   /** The declared `freshness.max`, in seconds. */
    freshnessMaxSeconds?: number;
 }
 
 /**
- * The manifest facts the declarations of one table's sources stamp, or
- * undefined when none declares a window or a fallback. Several sources can
- * share one table (one content address): the narrowest window wins, so no
- * source's table is served past its own window or bound, and the strictest
- * fallback wins: `refuse` when any source on the table refuses past the
- * bound, `live` otherwise when any declares one. The
- * retired `stale_ok` votes as `refuse`, and is stamped as `refuse`. A window
- * that does not read as a duration stamps none.
+ * The manifest facts one table's declaration stamps, or undefined when it
+ * declares no window, fallback or max. One stored table has one freshness
+ * (docs/freshness.md, §3.4): nothing folds the declarations of several
+ * sources on one table together. The retired `stale_ok` is stamped as
+ * `refuse`. A window or max that does not read as a duration stamps none.
  */
 export function declaredFreshnessFacts(
-   declarations: readonly (DeclaredFreshness | null | undefined)[],
+   declaration: DeclaredFreshness | null | undefined,
 ): DeclaredFreshnessFacts | undefined {
-   let window: number | undefined;
-   const bounds: { windowSeconds?: number; maxSeconds?: number }[] = [];
-   let declared = false;
-   let live = false;
-   let refuse = false;
-   for (const d of declarations) {
-      const maxSeconds =
-         d?.max === undefined ? undefined : freshnessWindowSeconds(d.max);
-      if (maxSeconds !== undefined) declared = true;
-      const windowSeconds =
-         d?.window === undefined ? undefined : freshnessWindowSeconds(d.window);
-      bounds.push({
-         ...(windowSeconds !== undefined ? { windowSeconds } : {}),
-         ...(maxSeconds !== undefined ? { maxSeconds } : {}),
-      });
-      // A source with no fallback of its own answers live past the bound.
-      if (d?.fallback === undefined) live = true;
-      if (!d) continue;
-      if (d.window !== undefined) {
-         declared = true;
-         const seconds = freshnessWindowSeconds(d.window);
-         if (seconds !== undefined) {
-            window = window === undefined ? seconds : Math.min(window, seconds);
-         }
-      }
-      if (d.fallback !== undefined) {
-         declared = true;
-         if (refusesPastBound(d.fallback)) refuse = true;
-         else live = true;
-      }
+   if (!declaration) return undefined;
+   const window =
+      declaration.window === undefined
+         ? undefined
+         : freshnessWindowSeconds(declaration.window);
+   const max =
+      declaration.max === undefined
+         ? undefined
+         : freshnessWindowSeconds(declaration.max);
+   const fallback: FreshnessFallback | undefined =
+      declaration.fallback === undefined
+         ? undefined
+         : refusesPastBound(declaration.fallback)
+           ? "refuse"
+           : "live";
+   if (
+      declaration.window === undefined &&
+      declaration.max === undefined &&
+      fallback === undefined
+   ) {
+      return undefined;
    }
-   if (!declared) return undefined;
-   const max = sharedFreshnessMax(bounds);
-   // The strictest wins: one source that refuses a
-   // live answer refuses for every source on the table.
-   const fallback: FreshnessFallback | undefined = refuse
-      ? "refuse"
-      : live && declarations.some((d) => d?.fallback !== undefined)
-        ? "live"
-        : undefined;
    return {
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),
@@ -400,81 +385,12 @@ export function declaredFreshnessFacts(
 }
 
 /**
- * The `freshness.max`, in seconds, of a table several sources share: the
- * smallest of each source's own bound, its declared max, else twice its
- * window, so no source's table serves past the bound it alone would have.
- * Undefined when none declares a max: the default bound, twice the
- * narrowest window, is then already the smallest.
- */
-export function sharedFreshnessMax(
-   sources: readonly { windowSeconds?: number; maxSeconds?: number }[],
-): number | undefined {
-   if (!sources.some((s) => s.maxSeconds !== undefined)) return undefined;
-   return Math.min(
-      ...sources.flatMap((s) =>
-         s.maxSeconds !== undefined
-            ? [s.maxSeconds]
-            : s.windowSeconds !== undefined
-              ? [s.windowSeconds * 2]
-              : [],
-      ),
-   );
-}
-
-/**
- * The one declaration that stamps what `declarations` stamp together
- * ({@link declaredFreshnessFacts}): the narrowest window that reads as a
- * duration (else the first window written), and the fallback that rule
- * picks. Null when none declares anything. A table's sources fold into it,
- * so a reader of one declaration per table stamps what the rule stamps for
- * all of them.
- */
-export function narrowestFreshness(
-   declarations: readonly (DeclaredFreshness | null | undefined)[],
-): DeclaredFreshness | null {
-   let window: { text: string; seconds?: number } | undefined;
-   for (const d of declarations) {
-      if (d?.window === undefined) continue;
-      const seconds = freshnessWindowSeconds(d.window);
-      if (
-         window === undefined ||
-         (seconds !== undefined &&
-            (window.seconds === undefined || seconds < window.seconds))
-      ) {
-         window = {
-            text: d.window,
-            ...(seconds !== undefined ? { seconds } : {}),
-         };
-      }
-   }
-   const facts = declaredFreshnessFacts(declarations);
-   const fallback = facts?.freshnessFallback;
-   // The narrowest max, as written.
-   const max = declarations
-      .map((d) => d?.max)
-      .filter(
-         (m): m is string =>
-            m !== undefined &&
-            freshnessWindowSeconds(m) === facts?.freshnessMaxSeconds,
-      )[0];
-   if (window === undefined && fallback === undefined && max === undefined) {
-      return null;
-   }
-   return {
-      ...(window !== undefined ? { window: window.text } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-      ...(max !== undefined ? { max } : {}),
-   };
-}
-
-/**
  * What a stored answer does when its store fails at run time: `live`, retry
  * it on the warehouse; `base`, fall to the base source (a rollup, which only
- * accelerates: Decision 6, "a rollup falls to its base source"); `refuse`,
- * never answer from the warehouse; undefined, return the error. One rule,
- * resolved where a binding's freshness is: a `refuse` (or retired
- * `stale_ok`) fallback refuses whatever the kind (materialization
- * architecture, divergence 11).
+ * accelerates, so it falls to its base source); `refuse`, never answer from
+ * the warehouse; undefined, return the error. One rule, resolved where a
+ * binding's freshness is: a `refuse` (or retired `stale_ok`) fallback
+ * refuses whatever the kind.
  */
 export type StoreFailureFallback = "live" | "base" | "refuse";
 

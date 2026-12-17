@@ -30,8 +30,8 @@
           "regions@<hammer>/jt/jt.malloy": []
         },
         "order": [
-          "orders@<hammer>/jt/jt.malloy",
-          "regions@<hammer>/jt/jt.malloy"
+          "regions@<hammer>/jt/jt.malloy",
+          "orders@<hammer>/jt/jt.malloy"
         ]
       }
     ],
@@ -57,6 +57,26 @@
             "column": "region_id",
             "computed": false,
             "dimension": "region_id"
+          }
+        ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 5
+                },
+                "start": {
+                  "character": 8,
+                  "line": 3
+                }
+              },
+              "url": "<hammer>/jt/jt.malloy"
+            },
+            "sourceID": "regions@<hammer>/jt/jt.malloy",
+            "sourceName": "regions"
           }
         ],
         "persist": {
@@ -139,11 +159,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "orders@<hammer>/jt/jt.malloy"
+              "sourceID": "regions@<hammer>/jt/jt.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/jt/jt.malloy"
+              "sourceID": "orders@<hammer>/jt/jt.malloy"
             }
           ]
         ]

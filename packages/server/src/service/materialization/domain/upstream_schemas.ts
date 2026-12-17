@@ -25,6 +25,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { spelledNative } from "./native_type";
 import { isFailedRead, type UnreadReason } from "./types";
 
 /** One table's columns as its warehouse's catalog names their types. */
@@ -59,6 +60,14 @@ export type UpstreamSchemaReading =
          * into an address.
          */
         detail?: string;
+        /**
+         * With a failed read: this server's session broker turned it away
+         * (`sessionBrokerRefusal`), so it says nothing of the table, and the
+         * sources that read it are left out of the plan as
+         * `upstream_check_incomplete` rather than refused. Never folded into
+         * an address.
+         */
+        brokerRefused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
@@ -238,18 +247,6 @@ export function upstreamTableKey(table: UpstreamTable): string {
 }
 
 /**
- * A native type spelled one way whatever the catalog's spacing and case:
- * `numeric(12, 4)` and `NUMERIC(12,4)` are one type.
- */
-function canonicalType(nativeType: string): string {
-   return nativeType
-      .replace(/\s+/g, " ")
-      .replace(/\s*([(),])\s*/g, "$1")
-      .trim()
-      .toUpperCase();
-}
-
-/**
  * Whether `sql` names the column `name`: as a word, case-blind, quoted or
  * not. Over-inclusive on purpose (a string literal or an alias of that name
  * counts too): a column it misses would leave a retype of it unseen.
@@ -287,7 +284,7 @@ export function upstreamSchemaFold(
             ? foldedUnread(reading.unread)
             : reading.columns
                  .filter((c) => namesColumn(sql, c.name))
-                 .map((c) => [c.name, canonicalType(c.nativeType)])
+                 .map((c) => [c.name, spelledNative(c.nativeType)])
                  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       ]);
    }
@@ -361,4 +358,13 @@ export type UpstreamSchemaReader = (args: {
    digestsRead?: Map<string, string>;
    /** Filled with each table whose read failed, by `upstreamTableKey`. */
    failures?: Map<string, { transient: boolean; detail?: string }>;
+   /**
+    * When the load the read serves must end (epoch ms), for a caller outside
+    * that load's async context (the package-load pool answering its worker):
+    * a read the session broker turns away is retried until then, less one
+    * read's bound (`readUpstreamSchemas`).
+    */
+   deadline?: number;
+   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

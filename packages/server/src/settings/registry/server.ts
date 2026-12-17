@@ -67,7 +67,7 @@ export const server = [
       type: integer({ min: 0 }),
       default: 0,
       description: "Requests per minute per client; 0 is unlimited.",
-      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429` with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*` and `/metrics` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
+      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429`, `reason: RATE_LIMITED`, with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*`, `/metrics` and `/api/v0/status` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
       defaultText: "`0` (no limit)",
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
    }),
@@ -100,23 +100,24 @@ export const server = [
       type: list({
          ordered: false,
          item: {
-            // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
-            // `gs://bucket/`, written so) and a key of non-empty segments, an
-            // absolute path other than `/`, or a Windows drive path other than
-            // the drive alone (`C:\contracts`, either separator); no `..` or
-            // `.` segment, no empty one, no percent-encoding, `?`, `#` or
-            // control character, and a backslash only in a drive path.
+            // A gs:// or s3:// bucket, or an Azure account's container (either
+            // form), with a `/` after it (the whole bucket is `gs://bucket/`,
+            // written so) and a key of non-empty segments, an absolute path
+            // other than `/`, or a Windows drive path other than the drive
+            // alone (`C:\contracts`, either separator); no `..` or `.`
+            // segment, no empty one, no percent-encoding, `?`, `#` or control
+            // character, and a backslash only in a drive path.
             pattern:
                // eslint-disable-next-line no-control-regex
-               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
+               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*|https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9])\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
             expected:
-               "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
+               "gs://bucket/prefix, s3://bucket/prefix, Azure Blob Storage (https://<account>.blob.core.windows.net/<container>/prefix) or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
          },
       }),
       default: [],
       description:
          "Where a version's `contractLocation` may be, besides the environment's package storage.",
-      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix`, an Azure Blob Storage `https://<account>.blob.core.windows.net/<container>/prefix`, or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",
@@ -169,6 +170,14 @@ export const server = [
       // The design gives modelPage no flag.
       noFlag: true,
       aliases: { env: ["PUBLISHER_MODEL_PAGE"] },
+   }),
+   setting({
+      key: "rest.includeHiddenFilesAndSources",
+      type: boolean(),
+      default: false,
+      description:
+         "Accept includeHiddenFilesAndSources on the REST API, for an editor or authoring tool reading what a package hides.",
+      notes: "Whether the REST API accepts `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` and `POST …/models/{path}/query`. With it a caller lists, reads and queries the files and sources a package's `index.malloy` hides, so turn it on only for an authoring server (a scaffolded workspace's `npm start` passes `--rest-include-hidden-files-and-sources`) or where a gateway in front lets just the package's editors send it. Off (the default), a request that sends `true` answers 400 naming this setting; `false` or no value passes. `/status` reports it as `includeHiddenFilesAndSources`, and the Console offers a hidden file's Code view only when it is on. MCP has its own switch, {mcp.includeHiddenFilesAndSources}.",
    }),
    setting({
       key: "theme",

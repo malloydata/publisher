@@ -15,33 +15,6 @@ SELECT
    base."is_open" as "is_open"
 FROM public.frp_deals as base
 
--- ==== source w
--- sourceID: w@<hammer>/frp/frp.malloy
--- connection: orders_pg
--- sourceEntityId: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2
--- compiler key: cf4461896a5a940f45f0c599155081dacaa0ffd03f1f54e78e9b2c8d7548daa2 (the sourceEntityId)
--- build SQL:
-WITH __stage0 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."deal_id" as "deal_id",
-     base."is_deleted" as "is_deleted",
-     base."is_open" as "is_open"
-  FROM public.frp_deals as base
-)
-, __stage1 AS (
-  SELECT 
-     base."amount" as "amount",
-     base."deal_id" as "deal_id",
-     base."is_deleted" as "is_deleted",
-     base."is_open" as "is_open"
-  FROM __stage0 as base
-  WHERE COALESCE(NOT base."is_deleted",TRUE)
-)
-SELECT 
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM __stage1 as base
-
 -- ==== source x
 -- sourceID: x@<hammer>/frp/frp.malloy
 -- connection: orders_pg
@@ -72,6 +45,7 @@ AND (base."is_open")
 -- ==== source y
 -- sourceID: y@<hammer>/frp/frp.malloy
 -- connection: orders_pg
+-- reads: deals@<hammer>/frp/frp.malloy
 -- sourceEntityId: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71
 -- compiler key: d256b2d677d1669f14fabbc68e182911b847491cc66693b57dc1ea147546bd71 (the sourceEntityId)
 -- build SQL:
@@ -134,7 +108,6 @@ source: deals is t -> { select: * } extend {
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
 
                        
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
@@ -144,9 +117,6 @@ source: y is deals_alias -> { aggregate: total is amount.sum() }
 
                        
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
-
-                       
-source: w is deals_wide -> { aggregate: total is amount.sum() }
 
 -- ==== <hammer>/frp/frp.malloy.0.materialize-build.malloy
 ##! experimental.persistence
@@ -159,7 +129,6 @@ source: deals is deals__mat
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
 
                        
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
@@ -170,19 +139,12 @@ source: y is deals_alias -> { aggregate: total is amount.sum() }
                        
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-                       
-source: w is deals_wide -> { aggregate: total is amount.sum() }
-
 -- ==== <hammer>/frp/frp.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { deals__mat__base is deals } from 'frp.malloy'
-import { w__mat__base is w } from 'frp.malloy'
 
 #@ persist name="frp_deals_t"
 source: deals__mat is deals__mat__base
-
-#@ persist name="frp_w"
-source: w__mat is w__mat__base
 
 -- ==== <hammer>/frp/frp.malloy.1.materialize-build.malloy
 ##! experimental.persistence
@@ -195,7 +157,6 @@ source: deals is deals__mat
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
 
                        
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
@@ -205,9 +166,6 @@ source: y is deals_alias -> { aggregate: total is amount.sum() }
 
                        
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
-
-                       
-source: w is deals_wide -> { aggregate: total is amount.sum() }
 
 -- ==== <hammer>/frp/frp.malloy.1.materialize-level.malloy
 ##! experimental.persistence
@@ -235,7 +193,6 @@ source: deals is deals__mat
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
 
                        
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
@@ -246,10 +203,7 @@ source: y is deals_alias -> { aggregate: total is amount.sum() }
                        
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-                       
-source: w is deals_wide -> { aggregate: total is amount.sum() }
-
 -- ==== <hammer>/frp/frp.malloy.materialize.malloy
 ##! experimental.persistence
-import { deals__mat, w__mat } from 'frp.malloy.0.materialize-level.malloy'
+import { deals__mat } from 'frp.malloy.0.materialize-level.malloy'
 import { x__mat, y__mat, z__mat } from 'frp.malloy.1.materialize-level.malloy'

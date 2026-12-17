@@ -48,6 +48,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/identity";
+import { NO_MODEL_READ_PARTS } from "../service/model";
 
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
@@ -300,9 +301,9 @@ export class ReportController {
          false,
       );
       // A package installed from a location is fetched again from it on
-      // reload, which replaces its files: a report written here would be lost.
-      // Interim, until package storage keeps API writes apart from the fetched
-      // copy (#1560).
+      // reload, which replaces its files: a report written here would be lost,
+      // since package storage does not keep API writes apart from the fetched
+      // copy.
       const installedFrom = target.getPackageMetadata().location;
       if (installedFrom) {
          throw new InstalledFromLocationError(
@@ -376,7 +377,8 @@ export class ReportController {
                throw new WriteVerifyError(
                   `\`${modelPath}\` is not in the reloaded package`,
                );
-            await written.getModel().catch((cause) => {
+            // Only whether it compiled: no larger part of the read is built.
+            await written.getModel(NO_MODEL_READ_PARTS).catch((cause) => {
                throw new WriteVerifyError(
                   `\`${modelPath}\` did not compile once the package reloaded`,
                   { cause },

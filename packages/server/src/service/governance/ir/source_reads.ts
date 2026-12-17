@@ -117,8 +117,12 @@ function relationReads(
    out: TableRead[],
    depth: number,
    handles: HandleBindings | undefined,
+   stops?: (def: Obj) => boolean,
 ): void {
    if (depth > MAX_DEPTH || !isObj(def)) throw new Unknown("unreadable");
+   // A relation the caller reads as a table of its own (a stored source):
+   // its rows are that table's, not the warehouse's.
+   if (stops?.(def)) return;
    switch (def.type) {
       case "table":
          if (
@@ -144,14 +148,14 @@ function relationReads(
          return;
       }
       case "query_source":
-         queryReads(def.query, out, depth + 1, handles);
+         queryReads(def.query, out, depth + 1, handles, stops);
          return;
       case "composite":
          // The build reads the member a query resolves to; a composite seen
          // here unresolved may read any of them.
          if (!Array.isArray(def.sources)) throw new Unknown("composite");
          for (const member of def.sources) {
-            relationReads(member, out, depth + 1, handles);
+            relationReads(member, out, depth + 1, handles, stops);
          }
          return;
       default:
@@ -166,12 +170,13 @@ function queryReads(
    out: TableRead[],
    depth: number,
    handles: HandleBindings | undefined,
+   stops?: (def: Obj) => boolean,
 ): void {
    if (!isObj(query)) throw new Unknown("query");
    const input = query.compositeResolvedSourceDef ?? query.structRef;
    // A string structRef names a model source this definition does not hold.
    if (!isObj(input)) throw new Unknown("unresolved structRef");
-   relationReads(input, out, depth + 1, handles);
+   relationReads(input, out, depth + 1, handles, stops);
    const pipeline = Array.isArray(query.pipeline) ? query.pipeline : [];
    pipeline.forEach((segment, index) => {
       if (!isObj(segment)) throw new Unknown("segment");
@@ -189,7 +194,9 @@ function queryReads(
            })
          : // No usage recorded: every join the stage could reach.
            roots.flatMap(allJoins);
-      for (const join of joins) relationReads(join, out, depth + 1, handles);
+      for (const join of joins) {
+         relationReads(join, out, depth + 1, handles, stops);
+      }
    });
 }
 
@@ -218,6 +225,35 @@ export function sourceReads(
       return [...distinct.entries()]
          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
          .map(([, r]) => r);
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * The warehouse tables the build of `source` reads itself, rather than
+ * through a stored source: {@link sourceReads}, except that a relation
+ * `isStored` names (by its `sourceID`, or the source it `extends`) is not
+ * walked, since its rows come from that source's table. The root's own
+ * `sourceID` is never a stop; the source it extends is. Undefined when that
+ * cannot be known, by the same rule as {@link sourceReads}.
+ */
+export function directTableReads(
+   source: { _sourceDef: unknown },
+   isStored: (sourceID: string) => boolean,
+): TableRead[] | undefined {
+   try {
+      const def: unknown = sourceDefOf(source);
+      if (holdsRawSqlExpression(def)) return undefined;
+      const named = (value: unknown) =>
+         typeof value === "string" && isStored(value);
+      const stops = (node: Obj) =>
+         node === def
+            ? named(node.extends)
+            : named(node.sourceID) || named(node.extends);
+      const out: TableRead[] = [];
+      relationReads(def, out, 0, undefined, stops);
+      return out;
    } catch {
       return undefined;
    }

@@ -67,6 +67,7 @@ on:
       - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
+      - "packages/server/src/service/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -88,6 +89,7 @@ on:
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
       - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
       - "packages/server/tests/component/database_query_filter_collation_alter.component.spec.ts"
@@ -127,8 +129,9 @@ on:
       - "packages/server/package.json"
       - "bun.lock"
       - ".github/workflows/connection-integration-tests.yml"
+  # Any base, not only main: a pull request stacked on another one (its base is
+  # that one's branch) runs these jobs too.
   pull_request:
-    branches: [main]
     paths:
       - "packages/server/src/service/connection.ts"
       - "packages/server/src/service/connection.spec.ts"
@@ -190,6 +193,7 @@ on:
       - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
+      - "packages/server/src/service/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -211,6 +215,7 @@ on:
       # out of these paths or of every Postgres job below).
       - "packages/server/src/controller/connection.controller.metadata.spec.ts"
       - "packages/server/src/service/*_postgres.spec.ts"
+      - "packages/server/src/storage/**"
       - "packages/server/tests/component/chained_build_upstream_drift.component.spec.ts"
       - "packages/server/tests/component/current_time_access_reads_runs.component.spec.ts"
       - "packages/server/tests/component/database_query_filter_collation_alter.component.spec.ts"
@@ -281,13 +286,15 @@ jobs:
 
   connections:
     name: Connections and warehouses
+    # Stays on GitHub's runners: it reads repository secrets, which the donated
+    # runners are kept away from. The Postgres-only jobs below run on them.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Every connection spec that needs a real Postgres, MySQL, Trino or BigQuery,
     # except the admin catalogs and the other Postgres-gated specs, which have
     # jobs of their own below.
     # Skip on fork PRs: pull_request runs from a fork don't have access
-    # to repo secrets, so the BQ_PRESTO_TRINO_KEY / BIGQUERY_PUBLIC_DATA_SA
+    # to repo secrets, so the BIGQUERY_PUBLIC_DATA_SA
     # `if [ -z ... ]; then exit 1; fi` checks below would hard-fail with
     # a confusing red CI for an external contributor whose change had
     # nothing to do with credentials. Push to main and same-repo PRs
@@ -296,9 +303,13 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
 
+    # Images come from mirrors, not Docker Hub: this job runs on GitHub's
+    # runners, whose shared IPs Docker Hub rate-limits. postgres and mysql from
+    # AWS's public mirror of the official images; trino, which is not there,
+    # from Google's Docker Hub mirror.
     services:
       postgres:
-        image: postgres:15
+        image: public.ecr.aws/docker/library/postgres:15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -311,7 +322,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: mysql
         options: >-
@@ -325,7 +336,7 @@ jobs:
       # ships the health check. Bounded: about three minutes, then the job
       # fails rather than waits.
       trino:
-        image: trinodb/trino:476
+        image: mirror.gcr.io/trinodb/trino:476
         options: >-
           --health-cmd /usr/lib/trino/bin/health-check
           --health-interval 5s
@@ -347,37 +358,11 @@ jobs:
       - name: Install dependencies
         run: scripts/ci-install-with-retry.sh bun install
 
-      - name: Setup BigQuery credentials
-        env:
-          BQ_PRESTO_TRINO_KEY: ${{ secrets.BQ_PRESTO_TRINO_KEY }}
-        run: |
-          if [ -z "$BQ_PRESTO_TRINO_KEY" ]; then
-            echo "BQ_PRESTO_TRINO_KEY is not set"
-            exit 1
-          fi
-          # Detect base64 vs JSON
-          if echo "$BQ_PRESTO_TRINO_KEY" | grep -qE '^\s*eyJ'; then
-            echo "Detected Base64 credentials. Decoding..."
-            echo "$BQ_PRESTO_TRINO_KEY" | base64 --decode > /tmp/bq-credentials.json
-          else
-            echo "Detected raw JSON credentials."
-            echo "$BQ_PRESTO_TRINO_KEY" > /tmp/bq-credentials.json
-          fi
-          # Validate JSON
-          jq . /tmp/bq-credentials.json > /dev/null
-          # Export for rest of job
-          echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/bq-credentials.json" >> $GITHUB_ENV
-          echo "BIGQUERY_TEST_PROJECT_ID=$(jq -r '.project_id' /tmp/bq-credentials.json)" >> $GITHUB_ENV
-          echo "BigQuery credentials file written to /tmp/bq-credentials.json"
-
-      # Separate from BQ_PRESTO_TRINO_KEY above. The new
-      # BIGQUERY_PUBLIC_DATA_SA service account has read-only access to
-      # `bigquery-public-data` and is what the
-      # `BigQuery direct connection (public-data)` describe block in
-      # connection.spec.ts uses to round-trip a real query against
-      # `bigquery-public-data.samples.shakespeare`. Kept on its own env
-      # vars (`BIGQUERY_PUBLIC_DATA_*`) so the existing BQ tests against
-      # the org-internal SA continue to pass without interference.
+      # The BIGQUERY_PUBLIC_DATA_SA service account reads `bigquery-public-data`
+      # and runs jobs in its own project. Every BigQuery spec in this job reads
+      # it through `BIGQUERY_PUBLIC_DATA_CREDENTIALS` (the key file) and
+      # `BIGQUERY_PUBLIC_DATA_PROJECT_ID` (its project), never through
+      # GOOGLE_APPLICATION_CREDENTIALS.
       - name: Setup BigQuery public-data credentials
         env:
           BIGQUERY_PUBLIC_DATA_SA: ${{ secrets.BIGQUERY_PUBLIC_DATA_SA }}
@@ -386,9 +371,7 @@ jobs:
             echo "BIGQUERY_PUBLIC_DATA_SA is not set on the publisher repo"
             exit 1
           fi
-          # Detect base64 vs raw JSON (mirrors the BQ_PRESTO_TRINO_KEY
-          # handling above; this SA is uploaded as raw JSON but stay
-          # symmetric with the existing pattern).
+          # Detect base64 vs raw JSON (the SA is uploaded as raw JSON today).
           if echo "$BIGQUERY_PUBLIC_DATA_SA" | grep -qE '^\s*eyJ'; then
             echo "Detected Base64 credentials. Decoding..."
             echo "$BIGQUERY_PUBLIC_DATA_SA" | base64 --decode > /tmp/bq-public-data-credentials.json
@@ -408,8 +391,6 @@ jobs:
           POSTGRES_TEST_USER: postgres
           POSTGRES_TEST_PASSWORD: postgres
           POSTGRES_TEST_DATABASE: malloy_test
-          BIGQUERY_TEST_DATASET: ${{ secrets.BIGQUERY_TEST_DATASET }}
-          BIGQUERY_TEST_TABLE: ${{ secrets.BIGQUERY_TEST_TABLE }}
         run: |
           cd packages/server
           bun test --timeout 100000 ./src/service/connection.spec.ts
@@ -473,6 +454,30 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 600000 ./tests/integration/postgres_session_budget
+
+      # The catalog on Postgres (store.postgresUrl): the driver, migrations and the
+      # shape check, the repositories' records, and readiness through a boot
+      # during an outage and an outage while running. Each spec makes and
+      # drops a database of its own.
+      - name: Run catalog on Postgres tests
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./src/storage/postgres ./src/service/environment_store_unusable.spec.ts
+
+      # The storage suite again with the catalog on this job's Postgres: the
+      # repository specs open their catalog through test_helpers/spec_catalog,
+      # which PUBLISHER_TEST_CATALOG=postgres points at a fresh schema each.
+      # The specs of the embedded file itself (its WAL, damage, and upgrades
+      # from a release's publisher.db) run on DuckDB as in the unit job.
+      - name: Run the storage suite on a Postgres catalog
+        env:
+          PUBLISHER_TEST_CATALOG: postgres
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
+        run: |
+          cd packages/server
+          bun test --timeout 300000 ./src/storage
 
       # Raw SQL on a Postgres connection (POST .../sqlQuery) returns the rows
       # the database returned, on this job's Postgres.
@@ -569,9 +574,8 @@ jobs:
           bun test --timeout 100000 ./tests/component/storage_build_bigquery.component.spec.ts
 
       # A cancelled storage= build over BigQuery cancels its BigQuery job, not
-      # only DuckDB's wait for it (F-22). Uses the BQ_PRESTO_TRINO_KEY service
-      # account set up above (GOOGLE_APPLICATION_CREDENTIALS and
-      # BIGQUERY_TEST_PROJECT_ID); the read is compute-only, so 0 bytes billed.
+      # only DuckDB's wait for it (F-22). Uses the public-data SA set up above;
+      # the read is compute-only, so 0 bytes billed.
       - name: Run storage= build BigQuery cancel test
         run: |
           cd packages/server
@@ -583,7 +587,7 @@ jobs:
   # (sqlserver_sessions.spec.ts). Needs no secret, so it runs on fork PRs too.
   sqlserver-sessions:
     name: SQL Server sessions
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     services:
       sqlserver:
@@ -619,7 +623,7 @@ jobs:
 
   admin-catalogs:
     name: Admin catalogs
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The admin API catalog specs, on a Postgres of their own.
     # Gated like the connections job, so a fork PR skips the whole suite.
@@ -666,7 +670,7 @@ jobs:
 
   materialization:
     name: Postgres-gated materialization
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The materialization specs that skip unless a Postgres is reachable, on a
     # Postgres of their own.
@@ -725,7 +729,7 @@ jobs:
 
   postgres-gated-components:
     name: Postgres-gated components
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The other component and unit specs that skip unless a Postgres is
     # reachable, on a Postgres of their own: chained and incremental builds,
@@ -773,11 +777,11 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:gated-ci-x7kq@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./src/controller/connection.controller.metadata.spec.ts ./src/service/ducklake_inlining_postgres.spec.ts ./src/service/managed_catalog_scope_postgres.spec.ts ./src/service/materialization/run/table_metadata_read.spec.ts ./src/service/pg_attach_credentials_postgres.spec.ts ./src/service/stored_table_connection_guard_postgres.spec.ts ./src/service/stored_upstream_connection_guard_postgres.spec.ts ./src/service/sessions/postgres_sessions.spec.ts ./src/package_load/package_load_postgres_cancel.spec.ts ./src/service/sessions/build_attach_postgres.spec.ts ./src/service/ducklake_catalog_sessions_postgres.spec.ts ./tests/component/chained_build_upstream_drift.component.spec.ts ./tests/component/current_time_access_reads_runs.component.spec.ts ./tests/component/database_query_filter_collation_alter.component.spec.ts ./tests/component/database_result_collation_alter.component.spec.ts ./tests/component/database_rollup_query_shaped_base.component.spec.ts ./tests/component/database_scope_collation_alter.component.spec.ts ./tests/component/downstream_reads_upstream_table.component.spec.ts ./tests/component/drop_materialized_table.component.spec.ts ./tests/component/extension_chain_left_out_terms.component.spec.ts ./tests/component/extension_chain_pair_parent.component.spec.ts ./tests/component/extension_chains_incremental.component.spec.ts ./tests/component/incremental_held_across_named_runs.component.spec.ts ./tests/component/incremental_ledger_unheld.component.spec.ts ./tests/component/inline_composite_key_tiers.component.spec.ts ./tests/component/joined_shared_name_collation.component.spec.ts ./tests/component/materialization_cancel_postgres_statement.component.spec.ts ./tests/component/materialization_incremental_widened_upstream.component.spec.ts ./tests/component/mixed_version_manifest.component.spec.ts ./tests/component/pair_table_view_over_stored.component.spec.ts ./tests/component/r4/rollup_stage_zone_postgres.component.spec.ts ./tests/component/r4/served_copy_rerooted_join_scope.component.spec.ts ./tests/component/r4/stored_computed_dimension_filter.component.spec.ts ./tests/component/r4/stored_null_test_scope.component.spec.ts ./tests/component/r4/stored_rolling_window_collation.component.spec.ts ./tests/component/r4/stored_stage_output_scope.component.spec.ts ./tests/component/row_scope_join_key_collation.component.spec.ts ./tests/component/simulation_metrics.component.spec.ts ./tests/component/simulation_pair_leaf.component.spec.ts ./tests/component/simulation.component.spec.ts ./tests/component/transient_connection_errors.component.spec.ts ./tests/component/upstream_table_dropped_rebind.component.spec.ts ./src/service/duckdb_open_transaction_close_postgres.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./src/controller/connection.controller.metadata.spec.ts ./src/service/ducklake_inlining_postgres.spec.ts ./src/service/managed_catalog_scope_postgres.spec.ts ./src/service/implicit_metadata_schema_postgres.spec.ts ./src/service/materialization/run/table_metadata_read.spec.ts ./src/service/pg_attach_credentials_postgres.spec.ts ./src/service/stored_table_connection_guard_postgres.spec.ts ./src/service/stored_upstream_connection_guard_postgres.spec.ts ./src/service/sessions/postgres_sessions.spec.ts ./src/package_load/package_load_postgres_cancel.spec.ts ./src/service/sessions/build_attach_postgres.spec.ts ./src/service/ducklake_catalog_sessions_postgres.spec.ts ./tests/component/chained_build_upstream_drift.component.spec.ts ./tests/component/current_time_access_reads_runs.component.spec.ts ./tests/component/database_query_filter_collation_alter.component.spec.ts ./tests/component/database_result_collation_alter.component.spec.ts ./tests/component/database_rollup_query_shaped_base.component.spec.ts ./tests/component/database_scope_collation_alter.component.spec.ts ./tests/component/downstream_reads_upstream_table.component.spec.ts ./tests/component/drop_materialized_table.component.spec.ts ./tests/component/extension_chain_left_out_terms.component.spec.ts ./tests/component/extension_chain_pair_parent.component.spec.ts ./tests/component/extension_chains_incremental.component.spec.ts ./tests/component/incremental_held_across_named_runs.component.spec.ts ./tests/component/incremental_ledger_unheld.component.spec.ts ./tests/component/inline_composite_key_tiers.component.spec.ts ./tests/component/joined_shared_name_collation.component.spec.ts ./tests/component/materialization_cancel_postgres_statement.component.spec.ts ./tests/component/materialization_incremental_widened_upstream.component.spec.ts ./tests/component/mixed_version_manifest.component.spec.ts ./tests/component/pair_table_view_over_stored.component.spec.ts ./tests/component/r4/rollup_stage_zone_postgres.component.spec.ts ./tests/component/r4/served_copy_rerooted_join_scope.component.spec.ts ./tests/component/r4/stored_computed_dimension_filter.component.spec.ts ./tests/component/r4/stored_null_test_scope.component.spec.ts ./tests/component/r4/stored_rolling_window_collation.component.spec.ts ./tests/component/r4/stored_stage_output_scope.component.spec.ts ./tests/component/row_scope_join_key_collation.component.spec.ts ./tests/component/simulation_metrics.component.spec.ts ./tests/component/simulation_pair_leaf.component.spec.ts ./tests/component/simulation.component.spec.ts ./tests/component/transient_connection_errors.component.spec.ts ./tests/component/upstream_table_dropped_rebind.component.spec.ts ./src/service/duckdb_open_transaction_close_postgres.spec.ts
 
   postgres-gated-extract-conformance:
     name: Postgres-gated extract conformance
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The conformance fixture's extract variant
     # (tests/component/r4/extract_conformance.component.spec.ts): every shape
@@ -824,7 +828,7 @@ jobs:
 
   postgres-gated-integration:
     name: Postgres-gated integration
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     # The other integration specs that skip unless a Postgres is reachable, on
     # a Postgres of their own: extracts on a real server, DuckDB hard-close
@@ -890,7 +894,7 @@ jobs:
   # pass it, as the single job did.
   connection-integration-tests:
     name: Connection Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     needs:
       - connections

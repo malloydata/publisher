@@ -133,4 +133,52 @@ describe("GcsPackageSource cancellation", () => {
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
+
+   it("answers one file's failure without waiting for a sibling still downloading", async () => {
+      const failure = new Error("object read failed");
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
+      const file = (name: string, download: () => Promise<Buffer[]>) => ({
+         name,
+         download,
+      });
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [
+                     // A transfer that never ends, on a client with no signal.
+                     file("pkg/slow.malloy", () => {
+                        slowStarted();
+                        return new Promise(() => {});
+                     }),
+                     // Fails only once the slow transfer is in flight.
+                     file("pkg/bad.malloy", async () => {
+                        await slowInFlight;
+                        throw failure;
+                     }),
+                  ],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         // No load signal: a configured mount's fetch carries none.
+         const fetching = new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkg",
+            path.join(dir, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         const outcome = await Promise.race([
+            fetching.then(
+               () => "resolved",
+               (error: unknown) => error,
+            ),
+            new Promise((r) => setTimeout(() => r("still waiting"), 1_000)),
+         ]);
+         expect(outcome).toBe(failure);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
 });

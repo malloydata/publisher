@@ -291,6 +291,29 @@ describe("observedDatabaseColumns: batched, bounded, timed out", () => {
       expect(r.maxInFlight()).toBe(4);
    });
 
+   it("redacts the configuration's secret from a connection that does not open", async () => {
+      const observed = await observedDatabaseColumns({
+         entries: { t: { tableName: "sch.t" } },
+         connectionNameOf: () => "pg",
+         connection: async () => {
+            throw new Error(
+               "could not attach the catalog: key zq7-Ourkey-55 refused",
+            );
+         },
+         connectionConfig: () => ({
+            name: "pg",
+            postgresConnection: { password: "zq7-Ourkey-55" },
+         }),
+      });
+      const read = observed.get("t") as unknown as {
+         unread: string;
+         detail?: string;
+      };
+      expect(read.unread).toBe("connection_failed");
+      expect(read.detail).not.toContain("zq7-Ourkey-55");
+      expect(read.detail).toContain("could not attach the catalog");
+   });
+
    it("redacts a connection's secret from the detail the log reads", async () => {
       const failing = {
          dialectName: "postgres",
@@ -554,6 +577,7 @@ describe("movedSinceBuild on DuckDB", () => {
 describe("observedDatabaseColumns reads each table's collations beside its columns", () => {
    let connection: DuckDBConnection;
    let failCollations = false;
+   let slowCollations = false;
    beforeAll(async () => {
       connection = new DuckDBConnection(
          "observed_collations",
@@ -572,6 +596,9 @@ describe("observedDatabaseColumns reads each table's collations beside its colum
       spied.runDuckDBQuery = (sql: string) => {
          if (failCollations && sql.includes("duckdb_tables()")) {
             return Promise.reject(new Error("injected: catalog read failed"));
+         }
+         if (slowCollations && sql.includes("duckdb_tables()")) {
+            return new Promise((r) => setTimeout(r, 400)).then(() => run(sql));
          }
          return run(sql);
       };
@@ -604,8 +631,29 @@ describe("observedDatabaseColumns reads each table's collations beside its colum
          expect(observed.get("t")).toMatchObject({
             unread: "catalog_query_failed",
          });
+         // A failure of the read's own: read again once, then given up.
+         expect(observed.get("t")).not.toHaveProperty("transient");
       } finally {
          failCollations = false;
+      }
+   });
+
+   it("reads a table whose collation read timed out as transiently unread, so the bind keeps reading it", async () => {
+      slowCollations = true;
+      try {
+         const observed = await observedDatabaseColumns({
+            entries: { t: { tableName: "t" } },
+            connectionNameOf: () => "duckdb",
+            connection: async () => connection,
+            timeoutMs: 150,
+         });
+         expect(observed.get("t")).toMatchObject({
+            unread: "catalog_query_failed",
+            transient: true,
+         });
+         expect(observed.get("t")).not.toHaveProperty("brokerRefused");
+      } finally {
+         slowCollations = false;
       }
    });
 });

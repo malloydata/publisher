@@ -4,6 +4,7 @@
 import { FCJ_MAX_CHARS } from "../../constants";
 import { jsonResource } from "../tool_response";
 import { largest, wireChars } from "../reply_budget";
+import type { RequestExtra } from "../request_extra";
 
 /** What `get_workflow` and `get_skill_set` both say about installing a set's files: the rule that keeps a `SKILL.md` served as written from granting what its frontmatter asks for. */
 export const INSTALL_RULE = `## Installing a skill set
@@ -42,7 +43,7 @@ export interface ListShape {
  */
 export function withAvailable<T>(
    uri: string,
-   id: string | number | undefined,
+   extra: RequestExtra | undefined,
    list: ListShape,
    available: T[],
    payload: Payload,
@@ -65,7 +66,7 @@ export function withAvailable<T>(
    };
    let emptyChars = 0;
    const listed = largest((n) => {
-      const chars = wireChars(uri, answer(n), id);
+      const chars = wireChars(uri, answer(n), extra);
       if (n === 0) emptyChars = chars;
       return chars <= FCJ_MAX_CHARS;
    }, available.length);
@@ -105,7 +106,7 @@ export const tooLarge = (prior: {
  */
 export function sendLadder<T>(
    uri: string,
-   id: string | number | undefined,
+   extra: RequestExtra | undefined,
    list: ListShape,
    available: T[],
    rungs: Rung[],
@@ -117,7 +118,13 @@ export function sendLadder<T>(
          prior = { view: rung.view, chars: rung.floor, atLeast: true };
          continue;
       }
-      const sent = withAvailable(uri, id, list, available, rung.build(prior));
+      const sent = withAvailable(
+         uri,
+         extra,
+         list,
+         available,
+         rung.build(prior),
+      );
       if (sent.fits || last) return jsonResource(uri, sent.payload);
       prior = { view: rung.view, chars: sent.sentChars, atLeast: false };
    }

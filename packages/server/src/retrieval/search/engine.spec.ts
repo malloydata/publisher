@@ -58,7 +58,10 @@ import type {
 import type { Environment } from "../../service/environment";
 import type { IndexValueFetcher } from "../index/values_index";
 import type { Package } from "../../service/package";
-import type { ChatModel } from "../llm/types";
+import type { ChatModel, EmbeddingModel } from "../llm/types";
+import { syncVectors, type VectorRow } from "../index/vectors";
+import { generateCached } from "../llm/llm_cache";
+import { SyncRequestBudget } from "../llm/llm_calls";
 
 let harness: SemanticHarness;
 beforeAll(async () => {
@@ -910,6 +913,415 @@ describe("a package removed while its index builds", () => {
    });
 });
 
+describe("a package replaced while its index builds", () => {
+   // Reads an earlier spec stored would be reused, not read.
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+
+   /** Rows per engine table for the fixture package. */
+   async function rowCounts(): Promise<Record<string, number>> {
+      const out: Record<string, number> = {};
+      for (const table of ENGINE_TABLES) {
+         const rows = await harness.db.all(
+            `SELECT 1 FROM ${table} WHERE environment_name = 'env' AND package_name = 'fixture'`,
+         );
+         out[table] = rows.length;
+      }
+      return out;
+   }
+
+   it("leaves the stored rows the replacement shares, and the replacement reuses them", async () => {
+      const first = await compileFcjFixture();
+      const second = await compileFcjFixture();
+      // The replacement that finally builds changes one field's doc, so a
+      // kept row must be refused where its input changed.
+      const edited = FCJ_FILES["reports.malloy"]!.replace(
+         "#(doc) Number of races.",
+         "#(doc) Number of races run.",
+      );
+      expect(edited).not.toBe(FCJ_FILES["reports.malloy"]);
+      const third = await compileFcjFixture({
+         ...FCJ_FILES,
+         "reports.malloy": edited,
+      });
+      let served: unknown = first.pkg;
+      const environment = {
+         getPackage: async () => served,
+         peekPackage: () => served,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+      };
+      const store: PackageLookup & EnvironmentPeek = {
+         getEnvironment: async () => environment as unknown as Environment,
+         peekEnvironment: () => environment as unknown as Environment,
+      };
+      const kick = (pkg: unknown) =>
+         kickFcjBuild({
+            registry: harness.registry,
+            environmentStore: store,
+            catalog: { getDuckDbConnection: () => harness.db },
+            environmentName: "env",
+            packageName: "fixture",
+            pkg: pkg as Package,
+         });
+      const ready = (pkg: unknown) =>
+         pollUntil(
+            () =>
+               fcjStateOf(harness.registry, pkg as Package)?.status === "ready",
+            10_000,
+         );
+
+      // A first build stores the package's rows.
+      kick(first.pkg);
+      expect(await ready(first.pkg)).toBe(true);
+      const stored = await rowCounts();
+      expect(stored.catalog_embeddings).toBeGreaterThan(0);
+
+      // A save replaces the package while the next build reads values: the
+      // same package name, a new package object. Forget one stored read so
+      // the build reads it again, which is where it is replaced; the other
+      // read must survive.
+      expect(stored.dimension_value_reads).toBeGreaterThan(1);
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture' AND dimension_key LIKE '%cities%'",
+      );
+      const before = await rowCounts();
+      expect(before.dimension_value_reads).toBe(
+         stored.dimension_value_reads - 1,
+      );
+      served = second.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = third.pkg;
+         return fcjValueFetcher(req);
+      };
+      kick(second.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, second.pkg as Package) ===
+               undefined,
+            10_000,
+         ),
+      ).toBe(true);
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      // Every stored row is still there: the stopped build deleted none.
+      expect(await rowCounts()).toEqual(before);
+
+      // The replacement's build embeds again only the rows whose text the
+      // edited doc changed, and reuses every other stored vector.
+      const hashes = async () =>
+         new Map(
+            (
+               await harness.db.all<{
+                  node_key: string;
+                  facet: string;
+                  content_hash: string;
+               }>(
+                  "SELECT node_key, facet, content_hash FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'fixture'",
+               )
+            ).map((r) => [`${r.node_key} ${r.facet}`, r.content_hash]),
+         );
+      const old = await hashes();
+      kick(third.pkg);
+      expect(await ready(third.pkg)).toBe(true);
+      const state = fcjStateOf(harness.registry, third.pkg as Package);
+      const report = state?.status === "ready" ? state.index.report : undefined;
+      const now = await hashes();
+      const changed = [...now.keys()].filter((k) => old.get(k) !== now.get(k));
+      expect(changed.length).toBeGreaterThan(0);
+      expect(changed.every((k) => k.includes("race_count"))).toBe(true);
+      expect(report?.vectors.embedded).toBe(changed.length);
+      expect(report?.vectors.reused).toBe(now.size - changed.length);
+   });
+});
+
+describe("a versioned package republished while its index builds", () => {
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+
+   it("keeps the stored rows while the package has a latest version, even one not loaded yet", async () => {
+      const first = await compileFcjFixture();
+      const second = await compileFcjFixture();
+      let served: unknown = first.pkg;
+      let latest: string | null = "1.0.0";
+      const environment = {
+         getPackage: async () => served,
+         peekPackage: () => served,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+         getVersionService: () => ({ latestOf: async () => latest }),
+      };
+      const store: PackageLookup & EnvironmentPeek = {
+         getEnvironment: async () => environment as unknown as Environment,
+         peekEnvironment: () => environment as unknown as Environment,
+      };
+      const kick = (pkg: unknown) =>
+         kickFcjBuild({
+            registry: harness.registry,
+            environmentStore: store,
+            catalog: { getDuckDbConnection: () => harness.db },
+            environmentName: "env",
+            packageName: "fixture",
+            pkg: pkg as Package,
+         });
+      const count = async () =>
+         (
+            await harness.db.all(
+               "SELECT 1 FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'fixture'",
+            )
+         ).length;
+      const dropped = (pkg: unknown) =>
+         pollUntil(
+            () => fcjStateOf(harness.registry, pkg as Package) === undefined,
+            10_000,
+         );
+
+      kick(first.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, first.pkg as Package)?.status ===
+               "ready",
+            10_000,
+         ),
+      ).toBe(true);
+      const stored = await count();
+      expect(stored).toBeGreaterThan(0);
+
+      // Version 2.0.0 is published while the next build reads values: the
+      // registry names it latest, but it is not loaded yet.
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      served = second.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = undefined;
+         latest = "2.0.0";
+         return fcjValueFetcher(req);
+      };
+      kick(second.pkg);
+      expect(await dropped(second.pkg)).toBe(true);
+      expect(await count()).toBe(stored);
+
+      // With no latest left, the package is gone: its rows go with it.
+      served = first.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = undefined;
+         latest = null;
+         return fcjValueFetcher(req);
+      };
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      harness.registry.engineStates.delete(first.pkg as Package);
+      kick(first.pkg);
+      expect(await dropped(first.pkg)).toBe(true);
+      expect(await count()).toBe(0);
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
+   });
+});
+
+describe("a replaced build that finishes as its name is deleted", () => {
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+
+   /**
+    * Build once, then build a package that is replaced while it reads values,
+    * with `whileReading` describing the environment at that moment. Returns
+    * the stored embedding rows after the first build and after the second.
+    */
+   async function replacedBuild(
+      whileReading: (env: {
+         deleting: boolean;
+         latestOf: () => Promise<string | null>;
+      }) => void,
+   ): Promise<{ stored: number; after: number }> {
+      const first = await compileFcjFixture();
+      const second = await compileFcjFixture();
+      let served: unknown = first.pkg;
+      const env = {
+         deleting: false,
+         latestOf: async (): Promise<string | null> => "1.0.0",
+      };
+      const environment = {
+         getPackage: async () => served,
+         peekPackage: () => served,
+         isDeletingPackage: () => env.deleting,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+         getVersionService: () => ({ latestOf: () => env.latestOf() }),
+      };
+      const store: PackageLookup & EnvironmentPeek = {
+         getEnvironment: async () => environment as unknown as Environment,
+         peekEnvironment: () => environment as unknown as Environment,
+      };
+      const kick = (pkg: unknown) =>
+         kickFcjBuild({
+            registry: harness.registry,
+            environmentStore: store,
+            catalog: { getDuckDbConnection: () => harness.db },
+            environmentName: "env",
+            packageName: "fixture",
+            pkg: pkg as Package,
+         });
+      const count = async () =>
+         (
+            await harness.db.all(
+               "SELECT 1 FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'fixture'",
+            )
+         ).length;
+      kick(first.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, first.pkg as Package)?.status ===
+               "ready",
+            10_000,
+         ),
+      ).toBe(true);
+      const stored = await count();
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      served = second.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = undefined;
+         whileReading(env);
+         return fcjValueFetcher(req);
+      };
+      kick(second.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, second.pkg as Package) ===
+               undefined,
+            10_000,
+         ),
+      ).toBe(true);
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      return { stored, after: await count() };
+   }
+
+   it("deletes its rows while a delete of the name is under way, though a latest version is still listed", async () => {
+      const { stored, after } = await replacedBuild((env) => {
+         env.deleting = true;
+      });
+      expect(stored).toBeGreaterThan(0);
+      expect(after).toBe(0);
+   });
+
+   it("deletes its rows when the latest version cannot be read", async () => {
+      const { stored, after } = await replacedBuild((env) => {
+         env.latestOf = async () => {
+            throw new Error("the version registry is down");
+         };
+      });
+      expect(stored).toBeGreaterThan(0);
+      expect(after).toBe(0);
+   });
+});
+
+describe("a vector sync that stops", () => {
+   const provider = {
+      provider: "openai",
+      model: "stub",
+      dimensions: 3,
+      maxBatch: 16,
+      minSimilarity: 0,
+      queryPrefix: "",
+      documentPrefix: "",
+      embed: async (texts: string[]) => texts.map(() => [1, 0, 0]),
+      embedBatch: async (texts: string[]) => texts.map(() => [1, 0, 0]),
+   } as unknown as EmbeddingModel;
+   const sync = (rows: VectorRow[], shouldStop?: () => boolean) =>
+      syncVectors({
+         db: harness.db,
+         provider,
+         environmentName: "env",
+         packageName: "vector-stop",
+         rows,
+         ...(shouldStop ? { shouldStop } : {}),
+      });
+   const facets = async () =>
+      (
+         await harness.db.all<{ facet: string }>(
+            "SELECT facet FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'vector-stop' ORDER BY facet",
+         )
+      ).map((r) => r.facet);
+   afterAll(() => deleteEngineRows(harness.db, "env", "vector-stop"));
+
+   it("deletes no stored row it does not want, and a finished one does", async () => {
+      const derived = { node: "a", facet: "derived", text: "alpha" };
+      await sync([derived, { node: "a", facet: "q1", text: "what is alpha" }]);
+      expect(await facets()).toEqual(["derived", "q1"]);
+      // A stopped build lacked the questions: it must not delete their rows.
+      await sync([derived], () => true);
+      expect(await facets()).toEqual(["derived", "q1"]);
+      await sync([derived]);
+      expect(await facets()).toEqual(["derived"]);
+   });
+});
+
+describe("a cached index-time step that stops", () => {
+   // Answers every item of a batch with one question.
+   const chat = {
+      provider: "openai",
+      model: "stub",
+      completeJson: async <T>(req: {
+         prompt: string;
+         validate: (v: unknown) => T;
+      }) => {
+         const count = req.prompt
+            .split("\n")
+            .filter((l) => /^\d+\./.test(l)).length;
+         const results = Array.from({ length: count }, (_, i) => ({
+            index: i + 1,
+            questions: ["q"],
+         }));
+         return { value: req.validate({ results }) };
+      },
+   } as unknown as ChatModel;
+   const run = (keys: string[], shouldStop?: () => boolean) =>
+      generateCached<string[]>({
+         db: harness.db,
+         table: "node_questions",
+         environmentName: "env",
+         packageName: "cache-stop",
+         items: keys.map((k) => ({ key: k, inputHash: k, line: k })),
+         chat,
+         instructions: "i",
+         render: (lines) => lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
+         validate: (value, count) => {
+            const out = new Map<number, string[]>();
+            for (const r of (value as { results: { index: number }[] }).results)
+               if (r.index <= count) out.set(r.index, ["q"]);
+            return out;
+         },
+         batchSize: 10,
+         concurrency: 1,
+         maxTokensPerItem: 10,
+         budget: new SyncRequestBudget(10),
+         ...(shouldStop ? { shouldStop } : {}),
+      });
+   const keys = async () =>
+      (
+         await harness.db.all<{ item_key: string }>(
+            "SELECT item_key FROM node_questions WHERE environment_name = 'env' AND package_name = 'cache-stop' ORDER BY item_key",
+         )
+      ).map((r) => r.item_key);
+   afterAll(() => deleteEngineRows(harness.db, "env", "cache-stop"));
+
+   it("deletes no stored item it lacks, and a running one does", async () => {
+      await run(["a", "b"]);
+      expect(await keys()).toEqual(["a", "b"]);
+      // A stopping build with an older item set must not delete b.
+      await run(["a"], () => true);
+      expect(await keys()).toEqual(["a", "b"]);
+      await run(["a"]);
+      expect(await keys()).toEqual(["a"]);
+   });
+});
+
 describe("a bind that serves new data", () => {
    // Reads an earlier spec stored would be reused, not read.
    beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
@@ -987,6 +1399,39 @@ describe("a bind that serves new data", () => {
       refreshValuesAfterBind(args, () => true);
       expect(await landed()).toBe(true);
       expect(reads).toEqual({ cities: 2, flights: 1 });
+   });
+
+   it("re-reads a live-source dimension once its package window passes, on the next request (freshness v1)", async () => {
+      const { pkg, reads, args, landed } = await bound();
+      // `flights` reads no stored table: it refreshes on the package
+      // default window. `cities` follows its bound data, unchanged.
+      (pkg as Record<string, unknown>).getMaterializationConfig = () => ({
+         freshness: { window: "1h" },
+      });
+      // A frozen clock, so a slow runner cannot make the read due early.
+      const start = Date.now();
+      setSystemTime(new Date(start));
+      try {
+         await untilSemantic(harness.handlerFor(pkg), ask);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
+         const state = fcjStateOf(harness.registry, pkg as Package);
+         const dueAt =
+            state?.status === "ready" ? state.valuesDueAt : undefined;
+         expect(dueAt).toBe(start + 3_600_000);
+
+         // Not due yet: a request rebuilds nothing.
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
+
+         // Past the window: the next request reads the live dimension again.
+         setSystemTime(new Date(start + 3_600_000 + 1));
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 2 });
+      } finally {
+         setSystemTime();
+      }
    });
 
    it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {

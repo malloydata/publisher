@@ -18,6 +18,7 @@
  * names the on-disk model declares) through {@link CallerJoinContext}.
  */
 
+import { parseSourceID } from "./source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
    preparedQueryView,
@@ -151,6 +152,12 @@ export interface CallerJoinContext {
    modelQuerySource(name: string): string | undefined;
    /** The URLs of the on-disk model's own files: it and its imports. */
    authorUrls: ReadonlySet<string>;
+   /**
+    * Whether caller text can name the model source `name`: one on the
+    * published surface (surface_view.ts). A text chain ends at such a name;
+    * any other is the caller's own. Absent: every model source.
+    */
+   isCallerVisibleSource?(name: string): boolean;
 }
 
 /**
@@ -522,7 +529,9 @@ export function resolveCallerJoin(
       derivationTerminals(
          start,
          text.derivations(),
-         (name) => context.isModelSource(name),
+         (name) =>
+            context.isCallerVisibleSource?.(name) ??
+            context.isModelSource(name),
          undefined,
          (name) => context.modelQuerySource(name),
       );
@@ -575,6 +584,17 @@ export function resolveCallerJoin(
       );
    };
 
+   // The name a model source off the namespace is declared under, by its
+   // sourceID (`name@url`) in one of the model's own files.
+   const heldModelSource = (sourceID: string): string | undefined => {
+      const parsed = parseSourceID(sourceID);
+      return parsed &&
+         context.authorUrls.has(parsed.url) &&
+         context.isModelSource(parsed.name)
+         ? parsed.name
+         : undefined;
+   };
+
    const bySourceID = (
       sourceID: string,
       forBoundary: boolean,
@@ -586,7 +606,15 @@ export function resolveCallerJoin(
                (value as unknown as IrStruct).sourceID === sourceID,
          )
          .map(([key]) => key);
-      if (keys.length === 0) return fail(sourceID);
+      if (keys.length === 0) {
+         // A source of the model's own files that is off the namespace
+         // caller text compiles in (surface_view.ts): still the model's, and
+         // decided as the source it is.
+         const name = heldModelSource(sourceID);
+         if (!name) return fail(sourceID);
+         add(name, forBoundary);
+         return "model";
+      }
       let anchor: Anchor = "model";
       for (const key of keys) {
          const got = byContentsKey(key, forBoundary);
@@ -605,6 +633,7 @@ export function resolveCallerJoin(
             isSourceDef(value) &&
             (value as unknown as IrStruct).sourceID === sourceID,
       );
+      if (entries.length === 0) return !!heldModelSource(sourceID);
       return (
          entries.length > 0 &&
          entries.every(

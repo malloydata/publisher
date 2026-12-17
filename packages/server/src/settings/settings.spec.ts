@@ -42,6 +42,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    rateLimit: "PUBLISHER_RATE_LIMIT",
    contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
    refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   "rest.includeHiddenFilesAndSources":
+      "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
    strictPublish: "PUBLISHER_STRICT_PUBLISH",
    contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
@@ -83,6 +85,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "admin.storage.secret": "PUBLISHER_ADMIN_STORAGE_SECRET",
    "admin.storage.region": "PUBLISHER_ADMIN_STORAGE_REGION",
    "admin.storage.endpoint": "PUBLISHER_ADMIN_STORAGE_ENDPOINT",
+   "admin.storage.accountName": "PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME",
    "query.maxRows": "PUBLISHER_QUERY_MAX_ROWS",
    "query.maxResponseBytes": "PUBLISHER_QUERY_MAX_RESPONSE_BYTES",
    "query.defaultRowLimit": "PUBLISHER_QUERY_DEFAULT_ROW_LIMIT",
@@ -132,6 +135,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
+   "store.backend": "PUBLISHER_STORE_BACKEND",
+   "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
@@ -145,6 +150,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
+   "allow.azureCredentialChain": "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
    "authorize.bypassSecretPrevious":
       "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
@@ -182,6 +188,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
+   "retrieval.embedding.timeoutMs": "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS",
    "retrieval.embedding.credentialFile":
       "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
    "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",

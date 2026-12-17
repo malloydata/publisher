@@ -18,10 +18,8 @@ import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
    MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
-   PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    type AnnotationFinding,
    type PackageAnnotationFinding,
@@ -31,7 +29,8 @@ import {
    isPersistedResultSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { persistedResultNotBuiltCode } from "./persisted_view";
+import { resultOfBuildName } from "../domain/table_name";
+import { refusalCodesOf } from "./refusal";
 import {
    authorNameOf,
    describeMembers,
@@ -39,6 +38,14 @@ import {
    persistTableTarget,
 } from "./eligibility_collect";
 import type { IncrementalDeclaration } from "../domain/incremental";
+import type { FreshnessFacts } from "../domain/freshness_facts";
+import {
+   freshnessCheckFindings,
+   type CheckedMaterialization,
+   type FreshnessCheckFinding,
+   type IndexFreshnessFact,
+   type ScheduleGap,
+} from "./freshness_checks";
 import type {
    ModelGateLines,
    PersistedQueryName,
@@ -68,6 +75,8 @@ interface GatedPlan {
    persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
    /** The models' own lines, as the plan collected them from the files. */
    modelGateLines?: Partial<ModelGateLines>;
+   /** What the freshness checks read beside the plan. */
+   freshnessFacts?: FreshnessFacts;
 }
 
 /** How this deployment judges the plan. */
@@ -106,7 +115,7 @@ export interface PersistedResultNames {
 /**
  * The not-built code of a planned source: a `#(materialize)` source's
  * (`materialize`), a persisted view's or a query's in the spelling its
- * author declared it with ({@link persistedResultNotBuiltCode}), or a
+ * author declared it with ({@link refusalCodesOf}), or a
  * `#@ persist` source's.
  */
 export function refusalCodeOf(
@@ -115,22 +124,16 @@ export function refusalCodeOf(
    names: PersistedResultNames = {},
    materialize = false,
 ): string {
-   if (materialize) return MATERIALIZE_NOT_BUILT_CODE;
-   if (isPersistedResultSourceID(sourceID)) {
-      if (name.endsWith("__view")) {
-         return persistedResultNotBuiltCode(
-            "view",
-            names.persistedViews?.[sourceID]?.spelling,
-         );
-      }
-      if (name.endsWith("__query")) {
-         return persistedResultNotBuiltCode(
-            "query",
-            names.persistedQueries?.[sourceID]?.spelling,
-         );
-      }
-   }
-   return PERSIST_NOT_BUILT_CODE;
+   const leg = isPersistedResultSourceID(sourceID)
+      ? resultOfBuildName(name)?.leg
+      : undefined;
+   return refusalCodesOf(
+      materialize ? "materialize" : (leg ?? "persist"),
+      leg &&
+         names[leg === "view" ? "persistedViews" : "persistedQueries"]?.[
+            sourceID
+         ]?.spelling,
+   ).notBuilt;
 }
 
 /**
@@ -218,7 +221,10 @@ export function planCollisions(
       out.push({
          // Refused alone under the opt-out: a view's or a query's own
          // not-built code when every member is one, else a source's.
-         code: kinds.size === 1 ? [...kinds][0] : PERSIST_NOT_BUILT_CODE,
+         code:
+            kinds.size === 1
+               ? [...kinds][0]
+               : refusalCodesOf("persist").notBuilt,
          subject: colliding.map((m) => m.name).sort()[0],
          message:
             `${what}none is built or served from it and queries on them are ` +
@@ -335,6 +341,28 @@ export function collisionGateLines(
    return collisions.map((c) =>
       codedLine(c.enforced, MATERIALIZATION_TABLE_COLLISION_CODE),
    );
+}
+
+/**
+ * The freshness checks over a derived plan (plan/freshness_checks.ts): each
+ * a package warning for one release, beside {@link planCollisions}. When
+ * they fail the load, {@link loadGateText} takes the `enforceable` ones as
+ * lines, as it takes the collisions; a structural chain link stays a
+ * warning.
+ */
+export function freshnessGateFindings(
+   gated: Pick<GatedPlan, "plan" | "freshnessFacts">,
+   materialization: CheckedMaterialization | null | undefined,
+   indexes: readonly IndexFreshnessFact[] = [],
+   scheduleGap?: ScheduleGap,
+): FreshnessCheckFinding[] {
+   return freshnessCheckFindings({
+      ...(scheduleGap ? { scheduleGap } : {}),
+      plan: gated.plan,
+      ...(gated.freshnessFacts ? { facts: gated.freshnessFacts } : {}),
+      indexes,
+      materialization: materialization ?? null,
+   });
 }
 
 /**

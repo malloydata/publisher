@@ -11,7 +11,8 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
@@ -22,7 +23,7 @@ import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext, extractDataAsOf } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
@@ -579,23 +580,21 @@ describe("a commit whose reply was lost", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message")) tagged = true;
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(
-                  (s) => original.call(this, s, ...rest),
-                  () => original.call(this, sql, ...rest),
-               );
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message")) tagged = true;
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(
+               (s) => original.call(this, s, ...rest),
+               () => original.call(this, sql, ...rest),
+            );
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports the generation when its own commit landed", async () => {
@@ -670,10 +669,7 @@ describe("a commit whose reply was lost", () => {
    it("is extract-generation-unconfirmed when the catalog cannot be read back", async () => {
       const original = DuckDBConnection.prototype.runSQL;
       let lost = false;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -792,22 +788,20 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message") && sql.includes(address)) {
-               tagged = true;
-            }
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(() => original.call(this, sql, ...rest));
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message") && sql.includes(address)) {
+            tagged = true;
+         }
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(() => original.call(this, sql, ...rest));
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports a chained generation whose own commit landed though its reply was lost", async () => {
@@ -1093,5 +1087,26 @@ describe("a standalone run's extract orders", () => {
          table: `${ADDRESS}__g5`,
          base: undefined,
       });
+   });
+});
+
+describe("extractDataAsOf", () => {
+   const NOW = new Date("2026-12-14T00:00:00.000Z");
+   const now = () => NOW;
+   const OLD = "2026-12-01T00:00:00.000Z";
+   const MID = "2026-12-05T00:00:00.000Z";
+   const NEW = "2026-12-10T00:00:00.000Z";
+
+   it("is the oldest input of either kind, never younger than a stored table it reads", () => {
+      expect(extractDataAsOf([NEW], [OLD], now)).toBe(OLD);
+      expect(extractDataAsOf([OLD], [NEW], now)).toBe(OLD);
+      expect(extractDataAsOf([NEW, MID], [], now)).toBe(MID);
+      expect(extractDataAsOf([], [NEW, MID], now)).toBe(MID);
+   });
+
+   it("is the run's start from the origin, and undefined when an input does not parse", () => {
+      expect(extractDataAsOf([], [], now)).toBe(NOW.toISOString());
+      expect(extractDataAsOf([NEW], ["not a date"], now)).toBeUndefined();
+      expect(extractDataAsOf([""], [], now)).toBeUndefined();
    });
 });

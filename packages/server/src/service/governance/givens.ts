@@ -8,9 +8,8 @@
  * that would replace it (`Model.bindGivens(supplied)` answering
  * `{ok, bound}` or `{ok: false, problems}`), so that API is one swap here.
  *
- * Each check keeps the behaviour it had before it moved here. Where two
- * disagree (which codes count as a given failure), both are kept, each
- * marked, rather than merged: merging would change an answer.
+ * Where two checks disagree (which codes count as a given failure), both
+ * are kept, each marked, rather than merged: merging would change an answer.
  */
 
 import type { GivenValue } from "@malloydata/malloy";

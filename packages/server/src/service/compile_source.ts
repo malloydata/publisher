@@ -4,6 +4,7 @@
 import { compileFacts } from "./compile_facts";
 import { compiledSQL } from "./query_execution";
 import type { CheckedRunnable } from "./governance/governed_runnable";
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -46,6 +47,7 @@ import {
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
 import { redactSecrets } from "../redaction";
+import { withheldFatalText } from "./duckdb_fatal";
 import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
@@ -281,7 +283,7 @@ interface CompileContext extends CompileRequest {
    gateModel: Model | undefined;
    hasExactGateModel: boolean;
    boundManifestEntries: ReturnType<
-      PackageMaterialization["getBuildManifestEntries"]
+      PackageMaterialization["binding"]["getBuildManifestEntries"]
    >;
    runtime: Runtime;
    /** The text the compile reads at `url`, or undefined when it cannot. */
@@ -289,6 +291,8 @@ interface CompileContext extends CompileRequest {
    /** Append-scope text that may be a document, gated cell by cell. */
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
+   /** The surface append-scope text compiles against; undefined, the whole model. */
+   surfaceRule: SurfaceRule | undefined;
    tagProblems: (problems: LogMessage[]) => TaggedLogMessage[];
    /**
     * The extracts' view targets this compile's text reaches, each at the
@@ -350,11 +354,13 @@ async function compileSourceWork(
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
       // package-relative, never where this server keeps them.
-      const result = await withPackageRelativeErrors(ctx.packagePath, () => {
-         if (scope === "package") return compilePackageDryRun(ctx);
-         if (scope === "file") return compileFile(ctx);
-         return compileAppend(ctx);
-      });
+      const result = await withSurface(ctx.surfaceRule, () =>
+         withPackageRelativeErrors(ctx.packagePath, () => {
+            if (scope === "package") return compilePackageDryRun(ctx);
+            if (scope === "file") return compileFile(ctx);
+            return compileAppend(ctx);
+         }),
+      );
       return {
          ...result,
          problems: result.problems.map((problem) =>
@@ -411,7 +417,10 @@ async function withWhatIfExtracts<T>(
  * `problem` as a caller may read it: its message naming the package's files
  * package-relative, and its `at.url` a package file's path relative to the
  * package root, decoded (`sub dir/a b.malloy`, not `sub%20dir/…`), or
- * {@link OUTSIDE_PACKAGE} for a file outside the package.
+ * {@link OUTSIDE_PACKAGE} for a file outside the package. A DuckDB INTERNAL
+ * or FATAL error's text, which Malloy wraps in its own (`Invalid SQL, …`, a
+ * schema read failure) and which can quote a value or a server path, is
+ * fixed words, as a load records it (#2379).
  */
 function packageRelativeProblem(
    problem: TaggedLogMessage,
@@ -420,7 +429,10 @@ function packageRelativeProblem(
    const at = (problem as { at?: { url?: string } }).at;
    return {
       ...problem,
-      message: callerVisibleText(problem.message, packagePath),
+      message: callerVisibleText(
+         withheldFatalText(problem.message) ?? problem.message,
+         packagePath,
+      ),
       ...(at?.url !== undefined && {
          at: { ...at, url: callerVisibleUrl(at.url, packagePath) },
       }),
@@ -645,7 +657,15 @@ async function openCompileContext(
       (exceedsDocumentBudget(source)
          ? source.includes("artifact")
          : carriesArtifactTag(source));
-   const runEarlyGate = async (): Promise<void> => {
+   // Append-scope text is the caller's, and compiles against the published
+   // surface (surface_view.ts), as on the query route.
+   const surfaceRule =
+      scope === "append" && hasExactGateModel
+         ? gateModel?.surfaceRule()
+         : undefined;
+   const runEarlyGate = (): Promise<void> =>
+      withSurface(surfaceRule, () => earlyGate());
+   const earlyGate = async (): Promise<void> => {
       if (gateModel && hasExactGateModel && source !== undefined) {
          // Only the authorize gate (the *who* axis) applies to /compile, not
          // the query boundary (the *what* axis): gating the authoring loop
@@ -678,11 +698,13 @@ async function openCompileContext(
    // would show base-table SQL that diverges from what runs, or name a table
    // past its window that execution no longer reads. The package dry-run
    // keeps the bound entries, as the reload it mirrors does.
-   const boundManifestEntries = pkg.materialization().getBuildManifestEntries();
+   const boundManifestEntries = pkg
+      .materialization()
+      .binding.getBuildManifestEntries();
    // As Malloy reads them: each also under its compiler key.
    const freshManifestEntries = pkg
       .materialization()
-      .getFreshCompilerManifest();
+      .binding.getFreshCompilerManifest();
    const runtime = new Runtime({
       urlReader: interceptingReader,
       config: pkg.getMalloyConfig(),
@@ -753,6 +775,7 @@ async function openCompileContext(
       },
       documentCandidate,
       runEarlyGate,
+      surfaceRule,
       tagProblems,
    };
 }
@@ -783,8 +806,11 @@ async function appendToSavedModel(
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
    }
+   // The caller's text, on the lines it would take after the saved model's,
+   // so every problem sits where it would in the saved file with the text
+   // appended; the text extends the saved model rather than repeating it.
    const fullSource = modelContent
-      ? `${modelContent}\n${source}`
+      ? `${"\n".repeat(modelContent.split("\n").length)}${source}`
       : (source ?? "");
    // Checked again in context: a saved model ending in an open block note
    // re-lexes the caller's prose. Both checks are load-bearing.
@@ -836,7 +862,9 @@ async function resolveGateModel(
             modelName,
             pkg.getMalloyConfig(),
             {
-               buildManifest: pkg.materialization().getBuildManifestEntries(),
+               buildManifest: pkg
+                  .materialization()
+                  .binding.getBuildManifestEntries(),
                overlay: withTarget,
                // Built outside the Package to decide the text's gates; it
                // runs no query, and carries no Package curation.
@@ -869,7 +897,7 @@ async function resolveGateModel(
                {
                   buildManifest: pkg
                      .materialization()
-                     .getBuildManifestEntries(),
+                     .binding.getBuildManifestEntries(),
                   // Gates only, as for the overlay model above.
                   policy: ModelPolicy.standalone(),
                },
@@ -1065,6 +1093,12 @@ function loadVerdictProblems(
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
+         // The manifest the worker read and planned with, which a package
+         // compile may hold edited since the served package loaded.
+         materialization: outcome.packageMetadata.materialization ?? null,
+         // The `#(index)` dimensions of the models the worker compiled,
+         // which it walked as the load walks its models.
+         indexes: outcome.indexFreshness ?? [],
       },
    );
    return [
@@ -1100,7 +1134,15 @@ async function compileAppend(
    // query. "file" and "package" are NOT gated: there the source IS the model
    // file, and `import`/`connection.table(...)` are how a model declares what
    // it reads.
-   const { appendBase, baseModel } = await loadAppendBase(ctx);
+   const { appendBase: savedBase, baseModel: savedModel } =
+      await loadAppendBase(ctx);
+   // The caller's text extends the saved model as the query route's does:
+   // through its published surface, where a name off it names nothing. The
+   // fragment is judged against the same surface it compiles on, so a name
+   // the surface frees is not a declaration the judge skips.
+   const appendBase = await surfaceOf(savedBase, ctx.surfaceRule);
+   const baseModel =
+      appendBase === savedBase ? savedModel : await appendBase.getModel();
    // The fragment ALONE, against the compiled base model: passing the
    // concatenation would yield `Cannot redefine` for every source and abort
    // before the fragment is classified — a bypass. A continuation fragment
@@ -1123,12 +1165,9 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   // A notebook's virtual file holds only the caller's text, so it extends
-   // the notebook's model rather than loading as a model of its own.
-   return compileVirtualFile(
-      ctx,
-      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
-   );
+   // The virtual file holds only the caller's text, so it extends the
+   // saved model rather than loading as a model of its own.
+   return compileVirtualFile(ctx, appendBase);
 }
 
 /**
@@ -1183,7 +1222,11 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. Problems: ` +
-               error.problems.map((p) => p.message).join("; "),
+               // A DuckDB INTERNAL or FATAL error's text is fixed words here
+               // too, as in every scope's diagnostics (#2379).
+               error.problems
+                  .map((p) => withheldFatalText(p.message) ?? p.message)
+                  .join("; "),
          );
       }
       if (error instanceof ModelCompilationError) {
@@ -2036,8 +2079,10 @@ async function loadPackageInWorker(ctx: CompileContext) {
          defaultConnectionName: "duckdb",
          buildManifest: ctx.boundManifestEntries,
          collectProblems: true,
-         // The load's materialization verdict is read off this plan.
+         // The load's materialization verdict is read off this plan, with
+         // its `#(index)` freshness checks.
          computeBuildPlan: true,
+         withIndexFreshness: true,
          ...(ctx.pkg.getVersionId() !== undefined
             ? { publishedVersion: true }
             : {}),

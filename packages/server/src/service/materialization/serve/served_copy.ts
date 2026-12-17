@@ -1079,8 +1079,7 @@ export function rerootDeclaration(
    }
    // The inverse renames just after the include are refused by Malloy,
    // which would fail the whole served copy and send every source in the
-   // model live: refuse this source's re-root alone instead (known
-   // limitation 30). A pair table's renames go ahead of the include (above).
+   // model live: refuse this source's re-root alone instead. A pair table's renames go ahead of the include (above).
    if (ahead && renames !== "") return undefined;
    // A hidden cast column renamed back would need its private name read
    // past the block that defines it: left to its fallback.

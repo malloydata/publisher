@@ -38,7 +38,9 @@
         "dependsOn": {
           "counts@<hammer>/ujs/ujs.malloy": [],
           "daily@<hammer>/ujs/ujs.malloy": [],
-          "rollup@<hammer>/ujs/ujs.malloy": []
+          "rollup@<hammer>/ujs/ujs.malloy": [
+            "daily@<hammer>/ujs/ujs.malloy"
+          ]
         },
         "order": [
           "counts@<hammer>/ujs/ujs.malloy",
@@ -119,11 +121,49 @@
       },
       "rollup@<hammer>/ujs/ujs.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 14
+              },
+              "start": {
+                "character": 8,
+                "line": 11
+              }
+            },
+            "url": "<hammer>/ujs/ujs.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/ujs/ujs.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
             "computed": false,
             "dimension": "grand_total"
+          }
+        ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/ujs/ujs.malloy"
+            },
+            "sourceID": "counts@<hammer>/ujs/ujs.malloy",
+            "sourceName": "counts"
           }
         ],
         "persist": {
@@ -178,7 +218,9 @@
               "sourceID": "daily@<hammer>/ujs/ujs.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/ujs/ujs.malloy"
+              ],
               "sourceID": "rollup@<hammer>/ujs/ujs.malloy"
             }
           ]

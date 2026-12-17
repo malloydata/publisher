@@ -1,0 +1,388 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "counts.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xjs_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "counts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "daily.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xjs_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "rollup.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xjs_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "counts@<hammer>/xjs/counts.malloy": []
+        },
+        "order": [
+          "counts@<hammer>/xjs/counts.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/xjs/daily.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/xjs/daily.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/xjs/daily.malloy": [],
+          "rollup@<hammer>/xjs/rollup.malloy": [
+            "daily@<hammer>/xjs/daily.malloy",
+            "counts@<hammer>/xjs/counts.malloy"
+          ]
+        },
+        "order": [
+          "daily@<hammer>/xjs/daily.malloy",
+          "rollup@<hammer>/xjs/rollup.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "counts@<hammer>/xjs/counts.malloy": "materialize",
+      "daily@<hammer>/xjs/daily.malloy": "materialize",
+      "rollup@<hammer>/xjs/rollup.malloy": "materialize"
+    },
+    "materializePlans": {
+      "counts@<hammer>/xjs/counts.malloy": {
+        "buildSourceName": "counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "xjs_counts"
+        },
+        "persistSynonym": true,
+        "sourceID": "counts@<hammer>/xjs/counts.malloy",
+        "sourceName": "counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily@<hammer>/xjs/daily.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "crossFile": {
+              "modelFile": "<hammer>/xjs/counts.malloy"
+            },
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/xjs/counts.malloy"
+            },
+            "sourceID": "counts@<hammer>/xjs/counts.malloy",
+            "sourceName": "counts"
+          }
+        ],
+        "persist": {
+          "name": "xjs_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/xjs/daily.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/xjs/rollup.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/xjs/daily.malloy.materialize.malloy",
+            "modelFile": "<hammer>/xjs/daily.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 4
+              }
+            },
+            "url": "<hammer>/xjs/daily.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/xjs/daily.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          },
+          {
+            "column": "orders",
+            "computed": false,
+            "dimension": "orders"
+          }
+        ],
+        "persist": {
+          "name": "xjs_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/xjs/rollup.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "counts@<hammer>/xjs/counts.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "daily@<hammer>/xjs/daily.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/xjs/rollup.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "counts@<hammer>/xjs/counts.malloy": "counts.malloy",
+      "daily@<hammer>/xjs/daily.malloy": "daily.malloy",
+      "rollup@<hammer>/xjs/rollup.malloy": "rollup.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "counts@<hammer>/xjs/counts.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/xjs/daily.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/xjs/daily.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/xjs/daily.malloy",
+                "counts@<hammer>/xjs/counts.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/xjs/rollup.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "counts@<hammer>/xjs/counts.malloy": {
+        "annotationFields": {
+          "name": "xjs_counts"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_count",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "counts.malloy",
+        "name": "counts",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xjs_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "f7b1a760f9487d43ff93dd97f149d7a86638fe576a4b7a75b877eb164c3041c8",
+        "sourceID": "counts@<hammer>/xjs/counts.malloy",
+        "sql": "sha256:db282f2cba4b4cdb"
+      },
+      "daily@<hammer>/xjs/daily.malloy": {
+        "annotationFields": {
+          "name": "xjs_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "daily.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xjs_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "1dc9813a79b435e90b363ee6f0e6657119d123aa9ab780cd9125c1f93c98a927",
+        "sourceID": "daily@<hammer>/xjs/daily.malloy",
+        "sql": "sha256:77c2896eba182d64"
+      },
+      "rollup@<hammer>/xjs/rollup.malloy": {
+        "annotationFields": {
+          "name": "xjs_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          },
+          {
+            "name": "orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "rollup.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xjs_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "0fb5f1ebc1fa4d793fa0eb75166f6350561a3130dc6fbfcd8482ca7b30e7acdf",
+        "sourceID": "rollup@<hammer>/xjs/rollup.malloy",
+        "sql": "sha256:412cc55a0cc2d4c3"
+      }
+    }
+  }
+}
