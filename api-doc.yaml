@@ -6834,13 +6834,13 @@ components:
       description: >
         A dlt source with its settings and its write-only secrets, held by an
         environment. A sync is named by the schema it lands in; it does not
-        run on its own. A new sync needs `source` and `package`; an entry for
-        a stored sync may omit either, and the stored value is kept.
+        run on its own. A new sync needs `source` and `package` (a write
+        without either is a 400), so only `name` is required here: an entry
+        for a stored sync may omit anything else, and the stored value is
+        kept. `null` clears `settings`, `secrets` or one secret.
       additionalProperties: false
       required:
         - name
-        - source
-        - package
       properties:
         name:
           allOf:
@@ -6868,7 +6868,7 @@ components:
             The package that owns the sync; nothing reads it yet. Required on a new sync; an entry that leaves it out
             keeps the stored one. Not a secret, and returned on a read.
         settings:
-          type: object
+          type: ["object", "null"]
           additionalProperties: true
           description: >
             The source's non-secret settings (a start date, a list of
@@ -6879,12 +6879,13 @@ components:
             `password=…`, a bearer header); and a URL with a query string, userinfo or fragment.
             A number or a flag under such a key (`bypass_cache: true`) is allowed.
         secrets:
-          type: object
+          type: ["object", "null"]
           writeOnly: true
           additionalProperties:
-            type: string
+            type: ["string", "null"]
           description: >
-            The source's credentials, by the key the source reads (any name).
+            The source's credentials, by the key the source reads (any name
+            but `__proto__`, `constructor` and `prototype`, which are refused).
             Write-only: accepted on a write, never returned by a read, and
             never logged. On an update a key left out keeps its stored value, a
             key sent replaces it, and a key sent as an empty string or `null`

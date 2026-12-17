@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
+import { parse } from "yaml";
 import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 import { RESERVED_SYNC_NAMES } from "./sync_service";
 
@@ -76,5 +77,44 @@ describe("the sync name rule and the API specs'", () => {
       );
       expect(match).not.toBeNull();
       expect(match![1]).toBe(SYNC_NAME.source);
+   });
+});
+
+/** Environment is one schema for a read and a write, so Sync must let a typed client send what a write may: a bare `{name}`, and `null` to clear. */
+describe("the Sync schema in api-doc.yaml and what a write may send", () => {
+   const sync = (
+      parse(
+         readFileSync(
+            resolve(import.meta.dir, "../../../../api-doc.yaml"),
+            "utf8",
+         ),
+      ) as {
+         components: {
+            schemas: {
+               Sync: {
+                  required: string[];
+                  properties: Record<
+                     string,
+                     {
+                        type: string[];
+                        additionalProperties?: { type: string[] };
+                     }
+                  >;
+               };
+            };
+         };
+      }
+   ).components.schemas.Sync;
+
+   it("requires only the name, since an entry for a stored sync may omit the rest", () => {
+      expect(sync.required).toEqual(["name"]);
+   });
+
+   it("allows null for the settings, the secrets and a secret's value, which clear them", () => {
+      expect(sync.properties.settings.type).toContain("null");
+      expect(sync.properties.secrets.type).toContain("null");
+      expect(sync.properties.secrets.additionalProperties?.type).toContain(
+         "null",
+      );
    });
 });

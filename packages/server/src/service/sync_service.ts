@@ -374,6 +374,12 @@ function toSyncInput(sync: ApiSync): SyncInput {
       if (typeof value === "string" && value !== "") secrets[key] = value;
    }
    assertSecretsFit(sync.name, secrets);
+   // resolveEntries gave a new sync both; the schema leaves them optional for a stored one.
+   if (sync.source === undefined || sync.package === undefined) {
+      throw new BadRequestError(
+         `Sync "${sync.name}" needs a \`source\` and a \`package\`.`,
+      );
+   }
    return {
       name: sync.name,
       source: sync.source,
