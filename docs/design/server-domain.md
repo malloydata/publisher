@@ -567,7 +567,7 @@ locks.detach(fn: (free: Free) => Promise<void>): void;
 
 ### 2.3 Rules
 
-Status: the target rules. On `main`: rule 3's two named exceptions are still there (SD-P2c moves them). Rule 4
+Status: the target rules. On `main`: rule 3's two named exceptions are still there; SD-P2c moves them (a lazy restore fetches with no lock and takes `versionSlotFiles` only to place; `PUT …/manifest` fetches and loads a cold version before `versionSlot`, except a bind naming a `contractLocation`, which records it and loads under the lock). Rule 4
 holds for the version reclaim and the owed reclaim since SD-F5 (#2620, 0.26.0): their DROPs run under the version lock
 (SD-L3; SD-L2 then SD-L3 on the retry path, `retryVetoedReclaims` → `reclaimVersion`), with `tableSet` released by
 `TableClaims.withDropClaims`. It does not hold for four other paths, which drop under every lock they hold: the rename reclaim (`reclaimRenamedTables`) and the superseded-generation reclaim (`reclaimSupersededGenerations`) decide and drop under the run lock (SD-L3 then SD-L4 for a version; SD-L2 alone, with no `tableSet`, for an unversioned package), the swept-run reclaim

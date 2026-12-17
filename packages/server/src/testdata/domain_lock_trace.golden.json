@@ -67,8 +67,8 @@
       "L3(sales@1.1.0)"
    ],
    "manifest bind on a cold version whose folder is missing": [
-      "L3(sales@1.1.0)",
-      "L3(sales@1.1.0) > L3'(sales@1.1.0)"
+      "L3'(sales@1.1.0)",
+      "L3(sales@1.1.0)"
    ],
    "re-check a version's inputs": [
       "L2(sales)",

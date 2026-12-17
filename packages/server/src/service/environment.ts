@@ -4602,6 +4602,9 @@ export class Environment {
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
+            prefetchManifest: (location) => this.prefetchManifest(location),
+            forgetPrefetchedManifest: (location) =>
+               this.sharedManifestFetches.getStore()?.fetches.delete(location),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
             isVersionBuilding: (packageName, versionId) =>
                this.isVersionBuilding(packageName, versionId),
@@ -9762,6 +9765,18 @@ export class Environment {
          scope.open = false;
          scope.fetches.clear();
       }
+   }
+
+   /**
+    * Start fetching `location` in the shared fetches open now, so a bind
+    * later in the same scope reuses it (VersionHost.prefetchManifest).
+    * Outside a scope there is nothing to share it with, so nothing is
+    * fetched; its error is the bind's to report.
+    */
+   private prefetchManifest(location: string): void {
+      if (!this.sharedManifestFetches.getStore()?.open) return;
+      if (simulationActive()) return;
+      this.fetchManifestEntriesWithTimeout(location).catch(() => undefined);
    }
 
    /**

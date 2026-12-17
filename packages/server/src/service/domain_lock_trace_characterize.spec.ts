@@ -271,16 +271,17 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // SD-P2c: a load takes a version folder's SD-L3' only to place a folder
-   // it fetched again, and fetches it holding no lock. The bind still loads
-   // under SD-L3, so a restore's placement nests under it.
-   it("a manifest PUT on a cold version holds SD-L3 across the load, which takes SD-L3' only to place a missing folder", () => {
+   // SD-P2c: a manifest PUT loads a cold version before it takes the
+   // version's SD-L3, and a load takes the folder's SD-L3' only to place a
+   // folder it fetched again, fetching it holding no lock. So the bind's
+   // SD-L3 nests nothing, and a restore's SD-L3' is taken on its own.
+   it("a manifest PUT on a cold version loads it before SD-L3, which then nests nothing", () => {
       expect(trace["manifest bind on a cold version"]).toEqual([
          "L3(sales@1.1.0)",
       ]);
       expect(
          trace["manifest bind on a cold version whose folder is missing"],
-      ).toEqual(["L3(sales@1.1.0)", "L3(sales@1.1.0) > L3'(sales@1.1.0)"]);
+      ).toEqual(["L3'(sales@1.1.0)", "L3(sales@1.1.0)"]);
    });
 
    // Composite 3 (environment -> connections -> package) is a legal nest; the

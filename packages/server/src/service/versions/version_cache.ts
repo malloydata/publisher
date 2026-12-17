@@ -101,6 +101,29 @@ export class VersionCache<T> {
    }
 
    /**
+    * Record that a load of the version made off the cache, from
+    * `generation`, failed: why it is not loaded, as a failed load through
+    * {@link get} records it, unless a copy is held or an evict overtook it.
+    */
+   noteLoadFailed(
+      packageName: string,
+      versionId: string,
+      error: unknown,
+      generation: number,
+   ): void {
+      const k = key(packageName, versionId);
+      if (this.loaded.has(k)) return;
+      if ((this.generations.get(k) ?? 0) !== generation) return;
+      if (!(this.hooks.isVersionFault?.(error) ?? true)) return;
+      this.notLoaded.set(k, { kind: "load_failed", error });
+   }
+
+   /** Whether a load of the version is in flight now. */
+   isLoading(packageName: string, versionId: string): boolean {
+      return this.loading.has(key(packageName, versionId));
+   }
+
+   /**
     * The loaded version, loading it first if it is not. A load is shared by
     * every caller that asks while it runs, so it runs outside any caller's
     * package load (package_load_deadline.ts), under a deadline of its own:
