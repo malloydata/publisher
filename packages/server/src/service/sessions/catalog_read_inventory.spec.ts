@@ -34,7 +34,6 @@ const CATALOG_SQL_HELPERS: Record<string, readonly string[]> = {
       "nativeTypeCatalogBatches",
       "nativeTypeCatalogRead",
       "ownedTableProbeSql",
-      "relationProbeSql",
       "snowflakeCostSQL",
       "tableCommentSql",
       "targetColumnsProbeSql",
@@ -126,6 +125,28 @@ const INVENTORY: Record<string, string> = {
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
    "service/materialization/domain/collation.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/port.ts":
+      "stay: the dialect port; builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/bigquery.ts":
+      "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/mysql.ts":
+      "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/postgres.ts":
+      "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/snowflake.ts":
+      "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/dialects/sql/sqlserver.ts":
+      "stay: builds catalog SQL and runs none; each caller has its own verdict",
+   "service/extracts/extract_binding.ts":
+      "unbrokered: an extract destination's DuckLake catalog, on its DuckDB session",
+   "storage/duckdb/schema.ts":
+      "unbrokered: Publisher's own store, on its DuckDB client",
+   "storage/migrations/introspect.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's client",
+   "storage/migrations/runner.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's client",
+   "storage/postgres/postgres_shape.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's Postgres client",
    "service/materialization/run/managed_build.ts":
       "unbrokered: reads a managed DuckLake catalog's information_schema on its DuckDB session",
    "service/materialization/run/materialization_build_session.ts":
@@ -285,9 +306,10 @@ describe("the catalog-read inventory (k)", () => {
       for (const [module, listed] of Object.entries(CATALOG_SQL_HELPERS)) {
          const text = code(fs.readFileSync(path.join(SRC, module), "utf8"));
          for (const name of listed) {
+            // Defined here, or re-exported from the dialect port.
             expect(text).toMatch(
                new RegExp(
-                  `^export (?:async )?(?:function|const) ${name}\\b`,
+                  `^export (?:async )?(?:function|const) ${name}\\b|^export \\{[^}]*\\b${name}\\b[^}]*\\} from`,
                   "m",
                ),
             );
