@@ -21,6 +21,14 @@ const VALUE = "alice@example.com";
 const FATAL = `INTERNAL Error: Attempted to compare '${VALUE}'\nThis error signals an assertion failure within DuckDB.`;
 const MODEL = `source: base is duckdb.sql("select 1 as id")`;
 
+/** The object on `proto`'s chain that defines `name` itself. */
+function prototypeOwning(proto: object, name: string): object {
+   for (let p: object | null = proto; p; p = Object.getPrototypeOf(p)) {
+      if (Object.hasOwn(p, name)) return p;
+   }
+   throw new Error(`${name} is not on the prototype chain`);
+}
+
 describe("a compile diagnostic for a DuckDB error", () => {
    let rootDir: string;
    let env: Environment;
@@ -34,23 +42,26 @@ describe("a compile diagnostic for a DuckDB error", () => {
       await env.installPackage("pkg", async (stagingPath) =>
          writePackageFiles(stagingPath, { "m.malloy": MODEL }),
       );
-      const real = DuckDBConnection.prototype.fetchSchemaForSQLStruct;
-      fetch = spyOn(
+      // Spy on the prototype that owns the method: a spy on
+      // DuckDBConnection.prototype restores as an own property there, which
+      // duckdb_hard_close.spec's member audit then reads as a new member.
+      const owner = prototypeOwning(
          DuckDBConnection.prototype,
          "fetchSchemaForSQLStruct",
-      ).mockImplementation(function (
-         this: DuckDBConnection,
-         ...args: Parameters<typeof real>
-      ) {
-         const [sql] = args;
-         if (sql.selectStr.includes("fatal_marker"))
-            return Promise.resolve({ error: FATAL });
-         if (sql.selectStr.includes("catalog_marker"))
-            return Promise.resolve({
-               error: 'Catalog Error: Table with name "ordrs" does not exist!',
-            });
-         return real.apply(this, args);
-      });
+      ) as typeof DuckDBConnection.prototype;
+      const real = owner.fetchSchemaForSQLStruct;
+      fetch = spyOn(owner, "fetchSchemaForSQLStruct").mockImplementation(
+         function (this: DuckDBConnection, ...args: Parameters<typeof real>) {
+            const [sql] = args;
+            if (sql.selectStr.includes("fatal_marker"))
+               return Promise.resolve({ error: FATAL });
+            if (sql.selectStr.includes("catalog_marker"))
+               return Promise.resolve({
+                  error: 'Catalog Error: Table with name "ordrs" does not exist!',
+               });
+            return real.apply(this, args);
+         },
+      );
    });
 
    afterEach(async () => {
