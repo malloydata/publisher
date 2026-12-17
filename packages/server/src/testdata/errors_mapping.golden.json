@@ -3161,6 +3161,41 @@
       ]
     }
   },
+  "RoleNotServingError": {
+    "class": "RoleNotServingError",
+    "http": {
+      "status": 403,
+      "json": {
+        "code": 403,
+        "message": "GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
+        "reason": "ROLE_NOT_SERVING"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
+      "suggestions": [
+        "This is not transient: this process is a build process and serves no queries, so retrying fails the same way.",
+        "Send the request to a process started with role serve."
+      ],
+      "reason": "ROLE_NOT_SERVING",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: GET /api/v0/environments is refused: this process runs with role \"build\", which serves no queries and only the routes a host drives. Send it to a process with role \"serve\".",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "AccessDeniedError": {
     "class": "AccessDeniedError",
     "http": {

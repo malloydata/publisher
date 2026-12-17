@@ -112,15 +112,18 @@ def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     diffs = [f"{words} (base {getattr(base, f)!r}, candidate {getattr(cand, f)!r})"
              for f, words in MATCHED if getattr(base, f) != getattr(cand, f)
              and not (hashed and f == "workload_version")]
-    settings = [f"{name} (base {was!r}, candidate {now!r}: {why})" for name, was, now, why in
-                compare_rules.setting_differences(base.instrument, base.totals.get("settings"),
-                                                  cand.totals.get("settings"))] if not diffs else []
+    differ = compare_rules.setting_differences(base.instrument, base.totals.get("settings"),
+                                               cand.totals.get("settings")) if not diffs else []
+    settings = [f"{name} (base {was!r}, candidate {now!r}: {why})" for name, was, now, why in differ]
     if not diffs and not settings:
         return None
+    # A setting of the Scorer is fixed by scoring again; a setting of the Measurement by measuring again.
+    scored = bool(differ) and all(name in compare_rules.SCORER_SETTINGS for name, *_ in differ)
     return ("Refused: these scorecards were not measured the same way, so they are not compared: "
             + "; ".join(diffs + settings) + " differ."
-            + (" Fix: measure the candidate with the baseline's settings, or the baseline again with the "
-               "candidate's." if settings else ""))
+            + (" Fix: score both sides the same way (box.py redo --scorecard <id>, or score each again)." if scored
+               else " Fix: measure the candidate with the baseline's settings, or the baseline again with the "
+                    "candidate's." if settings else ""))
 
 
 def changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> str | None:

@@ -23,6 +23,7 @@ import {
 } from "../legacy_package_name";
 import { loggerMiddleware } from "../logger";
 import { rateLimitMiddleware } from "../rate_limit";
+import type { SettingValue } from "../settings";
 import { registerLegacyRoutes } from "../server-old";
 import { isOverlayRoute } from "../service/request_overlay";
 import type { AppServices } from "../app_services";
@@ -32,6 +33,7 @@ import {
    registerDataAppStaticRoutes,
 } from "./data_apps";
 import { unhandledErrorMiddleware } from "./json_route";
+import { buildRoleGuard } from "./role_guard";
 import { registerSpaFallback } from "./spa";
 
 export const API_PREFIX = "/api/v0";
@@ -41,6 +43,8 @@ const DEV_CONSOLE_ORIGIN = "http://localhost:5173";
 
 export interface MainAppOptions {
    controllers: AppServices;
+   /** What this process is; a `build` process answers only the routes a host drives. */
+   role: SettingValue<"role">;
    /** The `publisher.js` runtime data apps load. */
    dataAppRuntimePath: string;
    /**
@@ -67,6 +71,10 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // Ahead of every early-answering middleware (the rate limiter's 429
    // included), so the frame-ancestors policy is on every response.
    app.use(frameAncestorsMiddleware(options.frameAncestors));
+   // Before the build guard, which must judge the rewritten legacy request.
+   app.use(legacyPackageNameMiddleware());
+   // Ahead of the probes, so the one list of what a build process answers holds them too.
+   if (options.role === "build") app.use(buildRoleGuard);
    // Health probes come before every middleware they do not need, such as
    // static-file serving, which would stat the filesystem first.
    registerHealthEndpoints(app, {
@@ -76,9 +84,6 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // Mounted before every route; probes and /metrics are exempt inside it.
    app.use(rateLimitMiddleware(options.rateLimitPerMinute ?? 0));
 
-   // Before every package route, the data-app static routes included: a
-   // package version named in a combined package name (see legacy_package_name).
-   app.use(legacyPackageNameMiddleware());
    // Before the SPA catch-all and the dev-server proxy.
    registerDataAppStaticRoutes(
       app,

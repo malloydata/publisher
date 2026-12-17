@@ -703,6 +703,7 @@ jobs:
       current_version: ${{ needs.plan.outputs.publisher_version }}
       ref: ${{ needs.plan.outputs.sha }}
       stage_tag: stage-${{ needs.plan.outputs.publisher_version }}
+      update_description: true
 
   stage-draft:
     name: Stage the draft release

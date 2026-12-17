@@ -14346,6 +14346,9 @@ components:
                 declaration.
               * SKILL_SET_NOT_DECLARED (404): the skill set routes name a set
                 the manifest does not declare.
+              * ROLE_NOT_SERVING (403): the process runs with `role: build`,
+                which answers only the routes a host drives; send the request
+                to a process with `role: serve`.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
@@ -14372,7 +14375,8 @@ components:
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
             VERSION_REGISTRY_UNBOUND, DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
-            SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
+            SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
+            ROLE_NOT_SERVING.
         problems:
           type: array
           description: |
