@@ -92,6 +92,24 @@ describe("the package registry", () => {
       registry.settle(held);
       expect(held.life).toBe("dead");
    });
+   // SD-P2a review: a node still deleting (its lock held) that a publish of
+   // another spelling registers again takes that spelling, so the package is
+   // found under the name it was published as. A live node keeps its own.
+   it("gives a deleting node the spelling that registers it again", async () => {
+      const registry = new PackageRegistry();
+      const node = registry.ensure("Sales");
+      const held = await registry.acquire("Sales");
+      const release = await held.granted;
+      registry.remove("Sales");
+      expect(node.life).toBe("deleting");
+
+      expect(registry.ensure("sales")).toBe(node);
+      expect(node.life).toBe("live");
+      expect(node.name).toBe("sales");
+      expect(registry.ensure("SALES")).toBe(node);
+      expect(node.name).toBe("sales");
+      release();
+   });
 });
 
 describe("an environment's package nodes", () => {

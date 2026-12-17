@@ -118,11 +118,16 @@ export class PackageNode {
       return this.slots.size;
    }
 
-   /** Registered (from `creating`, or `deleting` again under its lock). */
+   /**
+    * Registered (from `creating`, or `deleting` again under its lock). A node
+    * that was not live takes the spelling that registers it, which may be
+    * another case than the one it was deleted under (SD-A6); a live node
+    * keeps its own.
+    */
    markLive(name: string): void {
       if (this.lifeNow === "dead")
          throw new Error("a dead node is never revived");
-      if (this.lifeNow === "creating") this.name = name;
+      if (this.lifeNow !== "live") this.name = name;
       this.lifeNow = "live";
    }
 
