@@ -2251,7 +2251,6 @@ the server, watched or not. A real build means restarting with `--no-materialize
 | --- | --- |
 | Create or stop a materialization | `POST …/packages/{pkg}/materializations`, the CLI, and the scheduler; `POST …/materializations/{id}?action=cancel` |
 | Delete a materialization; drop a materialized table | `DELETE …/materializations/{id}`; `DELETE …/connections/{conn}/materializedTables/{table}` |
-| A storage destination's file cleanup | `POST …/storageDestinations/{dest}/fileCleanups` |
 | Every admin catalog write | the admin API's catalog, schema, table, load and snapshot writes |
 | Delete or archive a version; delete a package that has versions, run records or incremental-ledger rows; delete an environment | `DELETE …/versions/{v}`, `PATCH …/versions/{v}` archiving it; `DELETE …/packages/{pkg}`; `DELETE /api/v0/environments/{env}` |
 | Publish a version whose id a deleted version left run records under | `POST …/environments/{env}/packages` |

@@ -11,7 +11,13 @@
 
 import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
-import { persistSourceDeclaredColumns } from "../stored_column_types";
+import {
+   castToDeclaredTypes,
+   isExactIntegerOverflow,
+   persistSourceDeclaredColumns,
+   wideIntegerColumns,
+} from "../stored_column_types";
+import { isDuckLakeTable } from "./database_column_read";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { logger } from "../../../logger";
@@ -20,7 +26,10 @@ import { errMessage } from "../../../utils";
 import { isTableNotFound } from "../../../relation_errors";
 import { TablePath } from "../../quoting";
 import { builtTableSchema } from "./database_schema_capture";
-import { capturedNativeSchema } from "./database_native_types";
+import {
+   capturedNativeSchema,
+   NATIVE_SCHEMA_ROW_LIMIT,
+} from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { markRule } from "../domain/watermark";
@@ -356,24 +365,95 @@ export class DatabaseTier {
    }
 }
 
-/** The staging CTAS, under the run's signal; its cost in bytes where the backend reports one. */
+/**
+ * The staging CTAS, under the run's signal; its cost in bytes where the
+ * backend reports one. Into a DuckLake catalog, each column the build SELECT
+ * computes as a 128-bit integer (DuckDB's sum of BIGINTs) is stored as
+ * DECIMAL(38,0), as an extract build stores it: DuckLake would write the
+ * 128-bit type to Parquet as a DOUBLE, losing every digit past 2^53, and the
+ * served copy would leave the column out. A value past 38 digits fails that
+ * cast, and the CTAS runs again uncast, as before.
+ */
 async function createStaging(
-   { connection, buildSQL, runOptions, signal }: DatabaseBuildRequest,
+   request: DatabaseBuildRequest,
    quotedStaging: string,
 ): Promise<number | undefined> {
+   const { connection, buildSQL, runOptions, signal, instruction } = request;
+   const stagingTableName = stagingNameOf(
+      instruction.physicalTableName,
+      instruction.sourceEntityId,
+   );
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
-   const ctas = await withCancelSignal(signal, () =>
-      connection.runSQL(
-         `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-         signal ? { ...runOptions, abortSignal: signal } : runOptions,
-      ),
-   );
+   const ctas = (selectSQL: string) =>
+      withCancelSignal(signal, () =>
+         connection.runSQL(
+            `CREATE TABLE ${quotedStaging} AS (${selectSQL})`,
+            signal ? { ...runOptions, abortSignal: signal } : runOptions,
+         ),
+      );
+   const exactIntegers = await ducklakeExactIntegers(request, stagingTableName);
+   let created: Awaited<ReturnType<typeof ctas>>;
+   if (exactIntegers.length === 0) {
+      created = await ctas(buildSQL);
+   } else {
+      try {
+         created = await ctas(
+            castToDeclaredTypes(buildSQL, [], { exactIntegers }),
+         );
+      } catch (err) {
+         if (!isExactIntegerOverflow(err) || signal?.aborted) throw err;
+         logger.warn(
+            "A computed 128-bit integer has more digits than DECIMAL(38,0) keeps; the table is built with the types the build computed",
+            { stagingTableName, code: errorCodeOf(err) },
+         );
+         await connection.runSQL(
+            `DROP TABLE IF EXISTS ${quotedStaging}`,
+            runOptions,
+         );
+         created = await ctas(buildSQL);
+      }
+   }
    // Cancelled while it read (a driver that ignores the signal): the
    // staging table is dropped and never swapped into place.
    if (signal?.aborted) throw new BuildCancelledError();
-   return ctas?.runStats?.queryCostBytes;
+   return created?.runStats?.queryCostBytes;
+}
+
+/**
+ * The columns of a DuckDB build into a DuckLake catalog that the build SELECT
+ * computes as a 128-bit integer ({@link wideIntegerColumns}); none for any
+ * other target. Read by describing the SELECT, which prepares it and runs
+ * nothing. A describe that fails casts nothing: the CTAS reports the error.
+ */
+async function ducklakeExactIntegers(
+   { connection, buildSQL, runOptions }: DatabaseBuildRequest,
+   stagingTableName: string,
+): Promise<string[]> {
+   // Only DuckDB's dialect names an attached catalog, so any other target
+   // answers false here without a read.
+   if (!(await isDuckLakeTable(connection, stagingTableName))) return [];
+   try {
+      // One row per column: bounded as a schema read is, never the
+      // driver's default of 10 rows.
+      const described = await connection.runSQL(`DESCRIBE (${buildSQL})`, {
+         ...runOptions,
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+      });
+      return wideIntegerColumns(
+         (described.rows as Record<string, unknown>[]).map((r) => ({
+            name: String(r.column_name ?? ""),
+            type: String(r.column_type ?? ""),
+         })),
+      );
+   } catch (err) {
+      logger.warn(
+         "Could not describe a DuckLake build's computed columns; storing its integers as computed",
+         { stagingTableName, code: errorCodeOf(err) },
+      );
+      return [];
+   }
 }
 
 /**

@@ -14,6 +14,7 @@ import {
    declaredColumnsOf,
    persistSourceDeclaredColumns,
    isCastConversionError,
+   isExactIntegerOverflow,
    keepsWarehouseType,
    serveTypePlan,
    storedColumnsOfOutput,
@@ -287,6 +288,32 @@ describe("isCastConversionError", () => {
          ),
       ).toBe(true);
       expect(isCastConversionError(new Error("Binder Error: x"))).toBe(false);
+   });
+});
+
+describe("isExactIntegerOverflow", () => {
+   it("recognizes only a value too wide for DECIMAL(38,0)", () => {
+      expect(
+         isExactIntegerOverflow(
+            new Error(
+               "Conversion Error: Could not cast value 150000000000000000000000000000000000001 to DECIMAL(38,0) when casting from source column s",
+            ),
+         ),
+      ).toBe(true);
+      expect(
+         isExactIntegerOverflow(
+            new Error(
+               "Conversion Error: Could not convert string 'x' to INT32",
+            ),
+         ),
+      ).toBe(false);
+      expect(
+         isExactIntegerOverflow(
+            new Error(
+               "Conversion Error: Could not cast value 1e40 to DECIMAL(18,3)",
+            ),
+         ),
+      ).toBe(false);
    });
 });
 
