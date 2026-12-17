@@ -630,9 +630,44 @@ jobs:
           path: staged-npm/
           if-no-files-found: error
 
+  # The deprecation expiry gate at the Publisher version being released,
+  # before anything is built: both stage jobs need it, so a failure stages no
+  # package and no image. An entry of the register at or past its removeIn
+  # fails it; the fix is the removal, or a dated slip in
+  # packages/server/src/deprecations/registry.ts. A resume (no fresh release)
+  # skips it with the stage jobs; a release with no Publisher version passes
+  # it. The spec reads only the register, so it needs no install, and it runs
+  # from the root so the server's test preload is not loaded.
+  deprecation-gate:
+    name: Deprecation expiry gate
+    needs: plan
+    if: needs.plan.outputs.action == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.publisher_version != ''
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        if: needs.plan.outputs.publisher_version != ''
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+
+      - name: Check the register at the release's version
+        if: needs.plan.outputs.publisher_version != ''
+        env:
+          PUBLISHER_RELEASE_VERSION: ${{ needs.plan.outputs.publisher_version }}
+        run: bun test ./packages/server/src/deprecations/expiry.spec.ts
+
   stage-npm:
     name: Stage npm packages
-    needs: plan
+    needs: [plan, deprecation-gate]
     if: needs.plan.outputs.action == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -692,7 +727,7 @@ jobs:
 
   stage-docker:
     name: Stage the image
-    needs: plan
+    needs: [plan, deprecation-gate]
     if: needs.plan.outputs.action == 'release' && needs.plan.outputs.publisher_version != ''
     permissions:
       contents: read

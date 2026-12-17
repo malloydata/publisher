@@ -25,6 +25,7 @@
  *
  * Pure: the caller passes the plan, the facts the planner recorded and the
  * package's materialization config.
+ * deprecation:freshness-check-warnings
  */
 
 import type { BuildPlan } from "../domain/types";
