@@ -223,6 +223,41 @@ export function surfaceModelDef(
 /** Per compile: it with the model's sources off the surface held. */
 const withHeld = new WeakMap<ModelDef, ModelDef>();
 
+/** What {@link withHiddenSourcesBack} reads from a full model. */
+interface FullModelIndex {
+   /** Each source in `contents` with a `sourceID`, and its own name. */
+   sources: { name: string; id: string; as: unknown; entry: unknown }[];
+   /** Every entry of `contents`. */
+   contents: [string, unknown][];
+}
+
+/**
+ * Per full model: its index, built once. The full model is the governor's,
+ * which lives as long as the loaded package, so this hits on every request.
+ */
+const fullIndexes = new WeakMap<ModelDef, FullModelIndex>();
+
+function fullModelIndex(full: ModelDef): FullModelIndex {
+   const known = fullIndexes.get(full);
+   if (known) return known;
+   const index: FullModelIndex = { sources: [], contents: [] };
+   for (const [name, entry] of Object.entries(full.contents)) {
+      if (!entry) continue;
+      index.contents.push([name, entry]);
+      if (!isSourceDef(entry as never)) continue;
+      const id = (entry as { sourceID?: unknown }).sourceID;
+      if (typeof id !== "string") continue;
+      index.sources.push({
+         name,
+         id,
+         as: (entry as { as?: unknown }).as,
+         entry,
+      });
+   }
+   fullIndexes.set(full, index);
+   return index;
+}
+
 /**
  * A compile of caller text (`compiled`), as the server's own checks read it:
  * every source the surface took out of its namespace put back, for a check
@@ -242,7 +277,8 @@ const withHeld = new WeakMap<ModelDef, ModelDef>();
  *   value (see {@link surfaceModelDef}), so a base only the extended file
  *   reaches comes back too.
  *
- * `compiled` itself with no rule in force. Built once per compile.
+ * `compiled` itself with no rule in force. Built once per compile; what it
+ * reads from `full` is built once per full model.
  */
 export function withHiddenSourcesBack(
    compiled: ModelDef,
@@ -251,6 +287,7 @@ export function withHiddenSourcesBack(
    if (!currentSurfaceRule() || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
+   const index = full ? fullModelIndex(full) : { sources: [], contents: [] };
    const registry: ModelDef["sourceRegistry"] = Object.assign(
       Object.create(null),
       compiled.sourceRegistry ?? {},
@@ -259,30 +296,36 @@ export function withHiddenSourcesBack(
       Object.create(null),
       compiled.contents,
    );
-   let added = false;
-   for (const [name, entry] of Object.entries(full?.contents ?? {})) {
-      if (!entry || Object.hasOwn(compiled.contents, name)) continue;
-      if (!isSourceDef(entry as never)) continue;
-      const id = (entry as { sourceID?: unknown }).sourceID;
-      if (typeof id !== "string" || Object.hasOwn(registry, id)) continue;
-      registry[id] = { entry: entry as never };
-      added = true;
-   }
-   const byName = new Map<string, unknown[]>();
+   // The registry's sources by name: the compile's own, then each of
+   // `full`'s it gains. A name the compile already holds is never restored,
+   // so it is not counted.
+   const byName = new Map<string, unknown>();
+   const note = (name: unknown, entry: unknown) => {
+      if (typeof name !== "string") return;
+      if (Object.hasOwn(compiled.contents, name)) return;
+      byName.set(name, byName.has(name) ? null : entry);
+   };
    for (const value of Object.values(registry)) {
       const entry = (value as { entry?: unknown } | undefined)?.entry;
-      const name = (entry as { as?: unknown } | undefined)?.as;
-      if (typeof name !== "string" || !isSourceDef(entry as never)) continue;
-      byName.set(name, [...(byName.get(name) ?? []), entry]);
+      if (isSourceDef(entry as never))
+         note((entry as { as?: unknown }).as, entry);
    }
-   for (const [name, entries] of byName) {
-      if (entries.length !== 1 || Object.hasOwn(contents, name)) continue;
-      contents[name] = entries[0] as never;
+   let added = false;
+   for (const { name, id, as, entry } of index.sources) {
+      if (Object.hasOwn(compiled.contents, name)) continue;
+      if (Object.hasOwn(registry, id)) continue;
+      registry[id] = { entry: entry as never };
+      note(as, entry);
       added = true;
    }
-   for (const [name, entry] of Object.entries(full?.contents ?? {})) {
-      if (!entry || Object.hasOwn(contents, name)) continue;
-      contents[name] = entry;
+   for (const [name, entry] of byName) {
+      if (entry === null || Object.hasOwn(contents, name)) continue;
+      contents[name] = entry as never;
+      added = true;
+   }
+   for (const [name, entry] of index.contents) {
+      if (Object.hasOwn(contents, name)) continue;
+      contents[name] = entry as never;
       added = true;
    }
    const result = added
