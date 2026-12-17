@@ -1099,6 +1099,7 @@ export class Environment {
    /**
     * The constructor's read of README.md into `metadata.readme`. `create`
     * waits on it, so the store never records a description it has not read.
+    * It never rejects: a missing or unreadable README reads as "".
     */
    private readonly metadataLoaded: Promise<ApiEnvironment>;
    // Owner of the RSS back-pressure flag; null makes the admission gates no-ops.
