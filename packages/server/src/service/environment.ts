@@ -3558,17 +3558,22 @@ export class Environment {
    ): Promise<T | undefined> {
       const versions = this.versionService;
       if (!versions) return undefined;
-      return versions.withVersionLock(packageName, versionId, async () => {
-         const pkg = versions.cache.peek(packageName, versionId);
-         if (!pkg) {
-            logger.debug(`Cannot ${what}: the version is not loaded`, {
-               packageName,
-               versionId,
-            });
-            return undefined;
-         }
-         return fn(pkg);
-      });
+      // A rebind of the copy served is a write of the version.
+      return versions.withVersionLockForWrite(
+         packageName,
+         versionId,
+         async () => {
+            const pkg = versions.cache.peek(packageName, versionId);
+            if (!pkg) {
+               logger.debug(`Cannot ${what}: the version is not loaded`, {
+                  packageName,
+                  versionId,
+               });
+               return undefined;
+            }
+            return fn(pkg);
+         },
+      );
    }
 
    /**
@@ -4973,7 +4978,7 @@ export class Environment {
       const started = performance.now();
       const key = versionInputsKey(packageName, versionId);
       const loaded = await this.withPackageLock(packageName, () =>
-         versions.withVersionLock(packageName, versionId, async () => {
+         versions.withVersionLockForWrite(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
             // A timed re-check whose copy unloaded, or was replaced, while
             // it waited for the locks: never load the version for it.
@@ -5484,46 +5489,52 @@ export class Environment {
             `Package ${packageName} has no published versions.`,
          );
       }
-      return versions.withVersionLock(packageName, versionId, async () => {
-         // A package delete takes the package's lock, not this one: one that
-         // forgets the package's records while the row is read here would
-         // otherwise see this push recreate them for a version now gone.
-         const retiredBefore = this.packageRecordsRetired.get(packageName) ?? 0;
-         const now = await versions.getVersion(packageName, versionId);
-         if (
-            (this.packageRecordsRetired.get(packageName) ?? 0) !== retiredBefore
-         ) {
-            throw new PackageVersionError(
-               "VERSION_NOT_FOUND",
-               `Version ${versionId} of package ${packageName} was deleted while the push waited; its binding record was not applied.`,
+      return versions.withVersionLockForWrite(
+         packageName,
+         versionId,
+         async () => {
+            // A package delete takes the package's lock, not this one: one that
+            // forgets the package's records while the row is read here would
+            // otherwise see this push recreate them for a version now gone.
+            const retiredBefore =
+               this.packageRecordsRetired.get(packageName) ?? 0;
+            const now = await versions.getVersion(packageName, versionId);
+            if (
+               (this.packageRecordsRetired.get(packageName) ?? 0) !==
+               retiredBefore
+            ) {
+               throw new PackageVersionError(
+                  "VERSION_NOT_FOUND",
+                  `Version ${versionId} of package ${packageName} was deleted while the push waited; its binding record was not applied.`,
+               );
+            }
+            if (now.archived) {
+               throw new PackageVersionError(
+                  "VERSION_ARCHIVED",
+                  `Version ${versionId} of package ${packageName} was archived; its binding record was not applied.`,
+               );
+            }
+            if (
+               resolved &&
+               (now.contentHash !== resolved.contentHash ||
+                  now.createdAt.getTime() !== resolved.createdAt.getTime())
+            ) {
+               throw new PackageVersionError(
+                  "VERSION_CONFLICT",
+                  `Version ${versionId} of package ${packageName} was published again while the push waited; push the record again.`,
+               );
+            }
+            this.applyBindingRecord(
+               packageName,
+               versionId,
+               record,
+               "push",
+               loaded,
+               now.contentHash,
             );
-         }
-         if (now.archived) {
-            throw new PackageVersionError(
-               "VERSION_ARCHIVED",
-               `Version ${versionId} of package ${packageName} was archived; its binding record was not applied.`,
-            );
-         }
-         if (
-            resolved &&
-            (now.contentHash !== resolved.contentHash ||
-               now.createdAt.getTime() !== resolved.createdAt.getTime())
-         ) {
-            throw new PackageVersionError(
-               "VERSION_CONFLICT",
-               `Version ${versionId} of package ${packageName} was published again while the push waited; push the record again.`,
-            );
-         }
-         this.applyBindingRecord(
-            packageName,
-            versionId,
-            record,
-            "push",
-            loaded,
-            now.contentHash,
-         );
-         return versions.cache.peek(packageName, versionId) ?? loaded;
-      });
+            return versions.cache.peek(packageName, versionId) ?? loaded;
+         },
+      );
    }
 
    /**
@@ -5930,7 +5941,11 @@ export class Environment {
       const locked = <T>(fn: () => Promise<T>): Promise<T> =>
          this.withPackageLock(packageName, () =>
             versions
-               ? versions.withVersionLock(packageName, version.versionId, fn)
+               ? versions.withVersionLockForWrite(
+                    packageName,
+                    version.versionId,
+                    fn,
+                 )
                : fn(),
          );
       return locked(async () => {
@@ -7307,7 +7322,7 @@ export class Environment {
       const versions = this.versionService;
       if (!versions) return;
       const markOwned = () =>
-         versions.withVersionLock(packageName, versionId, async () => {
+         versions.withVersionLockForWrite(packageName, versionId, async () => {
             this.hostOwnedVersionKeys.add(hostOwnedKey(packageName, versionId));
             const loaded = versions.cache.peek(packageName, versionId);
             // Strict: a run whose host mark is not on the row fails before
@@ -9087,7 +9102,7 @@ export class Environment {
          return this.trackPackageLoad(
             packageName,
             () =>
-               versions.withVersionLock(packageName, versionId, () =>
+               versions.withVersionLockForWrite(packageName, versionId, () =>
                   loadAndCommit(versions.cache.peek(packageName, versionId)),
                ),
             { versionId },

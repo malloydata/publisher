@@ -46,6 +46,8 @@ let loads: number;
 let copies: Loaded[];
 /** The locks each load's context held when it ran. */
 let heldDuringLoads: string[][];
+/** Runs inside every load, before it returns. */
+let duringEveryLoad: (() => Promise<void>) | undefined;
 /** Runs inside the next load, before it returns. */
 let duringNextLoad: (() => Promise<void>) | undefined;
 /** Every manifest fetch started ahead of a bind, in order. */
@@ -85,9 +87,14 @@ function host(): VersionHost<Loaded> {
             id: ++loads,
             contentHash: version.contentHash,
             manifest: version.manifestPath,
+            bytes:
+               version.manifestPath === null
+                  ? undefined
+                  : fetched(version.manifestPath),
             released: false,
          };
          copies.push(copy);
+         await duringEveryLoad?.();
          const fail = failNextLoad;
          failNextLoad = undefined;
          if (fail) throw fail;
@@ -200,6 +207,7 @@ beforeEach(async () => {
    copies = [];
    heldDuringLoads = [];
    duringNextLoad = undefined;
+   duringEveryLoad = undefined;
    prefetched = [];
    heldDuringPrefetch = [];
    bytesAt = new Map();
@@ -221,22 +229,26 @@ afterEach(async () => {
 });
 
 describe("a manifest bind loads and fetches before the version's lock", () => {
-   it("on a cold version: loads holding no lock, so a load that needs the version's lock does not deadlock", async () => {
+   it("on a cold version: loads once, holding no lock, so a load that needs the version's lock does not deadlock", async () => {
       const svc = await coldVersion();
-      let tookLock: unknown = "not reached";
-      duringNextLoad = async () => {
-         // Something the load does that takes the version's lock.
-         tookLock = await within(
-            svc.withVersionLock(PKG, "1.0.0", async () => "took it"),
+      const tookLock: unknown[] = [];
+      // Something every load does that takes the version's lock: a read
+      // under it, which is not a write of the version.
+      duringEveryLoad = async () => {
+         tookLock.push(
+            await within(
+               svc.withVersionLock(PKG, "1.0.0", async () => "took it"),
+            ),
          );
       };
       const bound = await within(svc.setManifest(PKG, "1.0.0", MANIFEST));
-      expect(tookLock).toBe("took it");
       expect(bound).not.toBe("still waiting");
+      expect(tookLock).toEqual(["took it"]);
       expect(heldDuringLoads).toEqual([[]]);
       // One load, under the manifest the bind names, served once its row
       // is written.
       expect(copies).toHaveLength(1);
+      expect(bound).toBe(copies[0]);
       expect(svc.cache.peek(PKG, "1.0.0")).toBe(copies[0]);
       expect(copies[0].manifest).toBe(MANIFEST);
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(MANIFEST);
@@ -342,5 +354,62 @@ describe("a manifest bind loads and fetches before the version's lock", () => {
          kind: "load_failed",
       });
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBeNull();
+   });
+
+   it("loads and fetches again under the lock when a run committed under the version's lock while it waited", async () => {
+      const svc = await coldVersion();
+      bytesAt.set(MANIFEST, "old bytes");
+      // A run's commit holds the version's lock as a write.
+      let commitEntered!: () => void;
+      const committing = new Promise<void>(
+         (resolve) => (commitEntered = resolve),
+      );
+      let finishCommit!: () => void;
+      const finishing = new Promise<void>(
+         (resolve) => (finishCommit = resolve),
+      );
+      const commit = svc.withVersionLockForWrite(PKG, "1.0.0", async () => {
+         commitEntered();
+         await finishing;
+      });
+      await committing;
+      // The bind fetches and loads ahead of the lock, then waits for it.
+      const bind = svc.setManifest(PKG, "1.0.0", MANIFEST);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(copies).toHaveLength(1);
+      bytesAt.set(MANIFEST, "new bytes");
+      finishCommit();
+      await commit;
+      const bound = await bind;
+      // The copy loaded ahead of the lock is released, and the bind loads
+      // and fetches again under it.
+      expect(copies[0].released).toBe(true);
+      expect(copies).toHaveLength(2);
+      expect(bound).toBe(copies[1]);
+      expect(bound.bytes).toBe("new bytes");
+      expect(svc.cache.peek(PKG, "1.0.0")).toBe(bound);
+   });
+
+   it("serves its own copy when only a read held the version's lock while it waited", async () => {
+      const svc = await coldVersion();
+      // A read under the version's lock (GET …/contract) holds it.
+      let readEntered!: () => void;
+      const reading = new Promise<void>((resolve) => (readEntered = resolve));
+      let finishRead!: () => void;
+      const finishing = new Promise<void>((resolve) => (finishRead = resolve));
+      const read = svc.withVersionLock(PKG, "1.0.0", async () => {
+         readEntered();
+         await finishing;
+      });
+      await reading;
+      const bind = svc.setManifest(PKG, "1.0.0", MANIFEST);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      finishRead();
+      await read;
+      const bound = await bind;
+      expect(copies).toHaveLength(1);
+      expect(bound).toBe(copies[0]);
+      expect(copies[0].released).toBe(false);
+      expect(svc.cache.peek(PKG, "1.0.0")).toBe(bound);
    });
 });

@@ -844,7 +844,12 @@ export class MaterializationService {
       }
       const versions = environment.getVersionService();
       if (!versions) return fn();
-      return versions.withVersionLock(packageName, versionId, () =>
+      // A write of the version: a manifest bind waiting on the lock then
+      // loads again rather than install a copy it loaded before this.
+      const lock = versions.withVersionLockForWrite
+         ? versions.withVersionLockForWrite.bind(versions)
+         : versions.withVersionLock.bind(versions);
+      return lock(packageName, versionId, () =>
          this.claims.withTableLock(environmentId, packageName, fn),
       );
    }

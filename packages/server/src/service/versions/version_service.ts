@@ -473,10 +473,13 @@ export class VersionService<P = unknown> {
     */
    private readonly pendingRebinds = new Map<string, Version>();
    /**
-    * How many writes under each version's lock have settled, by version: a
-    * manifest bind reads it before it fetches ahead of the lock, and a write
-    * since (another bind of a manifest rewritten in place, say) makes what
-    * it fetched stale, so it fetches again under the lock.
+    * How many writes of each version have settled, by version: a write
+    * under its lock (a bind, a run's commit, an archive, a rebind) or an
+    * install of a copy in place of the one served. A manifest bind reads it
+    * before it fetches ahead of the lock, and a write since (another bind of
+    * a manifest rewritten in place, say) makes what it fetched stale, so it
+    * fetches again under the lock. A read under the lock is not a write:
+    * it never makes a bind load again.
     */
    private readonly versionWrites = new Map<string, number>();
    /**
@@ -2569,6 +2572,32 @@ export class VersionService<P = unknown> {
    }
 
    /**
+    * Run `fn`, which writes one version or what it serves (a run's commit,
+    * a rebind), holding the version's lock, and count it as a write of the
+    * version once it settles: a manifest bind waiting on the lock then
+    * fetches and loads again rather than install what it fetched before.
+    */
+   async withVersionLockForWrite<T>(
+      packageName: string,
+      versionId: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      return this.withVersionLock(packageName, versionId, async () => {
+         try {
+            return await fn();
+         } finally {
+            this.noteVersionWritten(packageName, versionId);
+         }
+      });
+   }
+
+   /** Count a write of the version (see `versionWrites`). */
+   private noteVersionWritten(packageName: string, versionId: string): void {
+      const key = versionKeyOf(packageName, versionId);
+      this.versionWrites.set(key, (this.versionWrites.get(key) ?? 0) + 1);
+   }
+
+   /**
     * Run `fn`, which writes one version's rows, holding the version's lock.
     * The package's kept records are forgotten once it settles, whether it
     * wrote everything or failed partway, and before the lock is let go: what
@@ -2584,8 +2613,7 @@ export class VersionService<P = unknown> {
          try {
             return await fn();
          } finally {
-            const key = versionKeyOf(packageName, versionId);
-            this.versionWrites.set(key, (this.versionWrites.get(key) ?? 0) + 1);
+            this.noteVersionWritten(packageName, versionId);
             await this.recordsWritten(packageName);
          }
       });
@@ -2724,6 +2752,7 @@ export class VersionService<P = unknown> {
             );
          }
       }
+      this.noteVersionWritten(packageName, versionId);
       if (swap.previous !== undefined) retire(swap.previous);
       this.reportLoaded(packageName, versionId, fresh);
    }
