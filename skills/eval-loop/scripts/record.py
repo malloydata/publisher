@@ -4821,6 +4821,36 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
+def owe_serve(st: State, c: dict, when: str) -> None:
+    """R decided candidate c and could not serve the model the run goes on from (the line before says
+    why). Kept in the state, so served_guards serves it before the next measurement, or refuses."""
+    st["serve_owed"] = {"id": c["id"], "when": when}
+    st.save()
+    print(f"# {c['id']}: the model the run goes on from could not be served; R measures nothing until it is "
+          f"(R serves it again before the next measurement)", file=sys.stderr)
+
+
+def serve_owed_again(a, st: State) -> None:
+    """Serve the model a decision could not serve after it (owe_serve), or refuse. It is the model the next
+    candidate starts from: the kept edit, the edits kept at search it stood on, or the base again."""
+    owed = st.get("serve_owed")
+    if not owed:
+        return
+    c = next((x for x in st.cands().values() if x["id"] == owed.get("id")), None)
+    if c is None:
+        st.pop("serve_owed")
+        st.save()
+        return
+    ok = serve_model(a, st, c, "candidate") if c.get("last") == "kept" else serve_before(a, st, c)
+    if not ok:
+        raise Refused(f"the model the run goes on from after {c['id']} was decided is not served (the line above "
+                      f"says why), so a measurement now would measure another model.",
+                      "fix what the line above names (the serve command, git in the model's repository, or the "
+                      "model server), then measure again: R serves it first")
+    st.pop("serve_owed")
+    st.save()
+
+
 def serve_kept_again(a, st: State) -> None:
     """Serve the kept edits a question repair could not serve again
     (reanswer_base), or refuse. With the model's files in a repository, they
@@ -4845,8 +4875,9 @@ def serve_kept_again(a, st: State) -> None:
         raise Refused(f"the kept edits ({st['kept_unserved']}) were not served again after a reworded "
                       f"question was answered on the model before them, so a measurement now would "
                       f"measure the wrong model.",
-                      "fix what stopped R serving them (the serve command, or git in the model's "
-                      "repository), then measure again: R serves them first")
+                      "fix what stopped R serving them (the serve command, git in the model's repository, "
+                      "or the model server not taking them up: the line above says which), then measure "
+                      "again: R serves them first")
     st.pop("kept_unserved")
     st.save()
 
@@ -4867,6 +4898,7 @@ def served_guards(a, st: State, role: str) -> None:
     First of all, kept edits a repair could not serve again are served
     (reanswer_base); until they are, nothing is measured."""
     serve_kept_again(a, st)
+    serve_owed_again(a, st)
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -11247,9 +11279,11 @@ def cmd_decide(a) -> int:
         # base again.
         if c["last"] != "kept" and sd is not None and sd["result"] != "dropped":
             # The edits kept at search stand (kept, or not yet confirmed): the base is still them.
-            serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
+            ok = serve_tree(a, st, c, c.get("base_tree"), covered[-1]["id"])
         else:
-            serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+            ok = serve_model(a, st, c, "candidate" if c["last"] == "kept" else "baseline")
+        if not ok:
+            owe_serve(st, c, "next")
     after_decision(a, st, c, read_result(result))
     return 0
 
@@ -11496,6 +11530,9 @@ def write_tree(a, tree: str) -> bool:
 # How long R waits for a watching server to take up files R wrote, and between two looks.
 WATCH_ADOPT_S = 60.0
 WATCH_ADOPT_PAUSE_S = 0.25
+# A load R has not seen this tree served as before must hold this long before R takes it: a burst of saves
+# makes a watching server load twice, and the first load may have read the files half written.
+WATCH_SETTLE_S = 1.0
 
 
 def served_load(a, st: State) -> dict | None:
@@ -11514,56 +11551,125 @@ def served_load(a, st: State) -> dict | None:
         return None
 
 
-def reload_target(a, st: State, was: dict | None = None) -> None:
-    """Make the model server read the target's files again, once. A server that watches the environment
-    recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
-    build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
-    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+def served_shas(st: State) -> dict:
+    """The content hash (`sourceContentSha`) the server served each model tree as, once R saw it served.
+    The hash is a function of the bytes the server read, so a tree served again must come back with it."""
+    return st.setdefault("served_shas", {})
 
-    A watching server takes the files up a moment after they are saved, and serves the load it had until
-    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
-    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
-    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
-    measurement's own guards refuse a stale package."""
+
+def reload_target(a, st: State, tree: str | None = None, was: dict | None = None) -> str | None:
+    """Make the model server serve the target's files, which hold `tree`. None once the server is seen to
+    serve it, or when eval.toml names no server; otherwise why not, for the caller to refuse on.
+
+    A server that watches the environment recompiles a saved file by itself and builds its index: asking it
+    to reload as well starts a second build over the first (paid run 10: 22 builds on one server, five
+    within seconds). So the reload is sent only to a server that does not watch, or whose watch mode cannot
+    be read; its reply carries the content hash of what it read. A watching server is waited for instead
+    (adopted). Either way, a tree R saw served before must come back with the content hash it had then."""
+    target = st.get("target")
     try:
         import config
         cfg = config.load(a.set_dir)
         if not cfg.path:
-            return
+            return None
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
         try:
             watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
         except (OSError, ValueError):
             watch = None
         if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
-            if was:
-                deadline = time.monotonic() + WATCH_ADOPT_S
-                while True:
-                    now = publisher_rest.package_identity(base, env, st.get("target"))
-                    if now and now != was:
-                        return
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(WATCH_ADOPT_PAUSE_S)
-                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
-                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
-                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
-                      file=sys.stderr)
-            return
-        publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
+            return adopted(a, st, base, env, tree, was)
+        got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
+        sha = got.get("sourceContentSha") if isinstance(got, dict) else None
+        known = served_shas(st).get(tree) if tree else None
+        if known and sha and sha != known:
+            return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
+                    f"as {known[:12]}: the server did not read the files R wrote")
+        if tree and sha:
+            served_shas(st)[tree] = sha
+            st.save()
+        return None
     except Exception as exc:  # noqa: BLE001
-        print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
-              file=sys.stderr)
+        return f"the reload of {target} was not confirmed ({exc})"
+
+
+def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | None) -> str | None:
+    """Wait, up to WATCH_ADOPT_S, for a watching server to serve `tree`, which R just wrote over the load
+    `was` (None when R wrote nothing: the files held it already, so only a known content hash is checked).
+    None once it does; otherwise why not.
+
+    A watching server serves the load it had until it takes the files up a moment after the save. A new
+    load proves a load happened, not what it read, so R checks its content: a tree R saw served before must
+    come back with the content hash it had then, and a tree new to R may not come back as another tree's,
+    and must hold for WATCH_SETTLE_S. The content hash of a tree R has never seen served is not known
+    beforehand (the server hashes the files it serves, and no route says which), so that last check is the
+    one a first serve rests on."""
+    target = st.get("target")
+    shas = served_shas(st)
+    known = shas.get(tree) if tree else None
+    if was is None and not known:
+        return None  # nothing written, and nothing known to check what is served against
+    others = {v: k for k, v in shas.items() if k != tree}
+    deadline = time.monotonic() + WATCH_ADOPT_S
+    held = since = None
+    last = None
+    while True:
+        now = publisher_rest.package_identity(base, env, target) or None
+        last = now or last
+        sha = (now or {}).get("sourceContentSha")
+        if now and (was is None or now != was) and sha:
+            if known:
+                if sha == known:
+                    return None
+            elif sha not in others:
+                if now != held:
+                    held, since = now, time.monotonic()
+                if time.monotonic() - since >= WATCH_SETTLE_S:
+                    if tree:
+                        shas[tree] = sha
+                        st.save()
+                    return None
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(WATCH_ADOPT_PAUSE_S)
+    sha = (last or {}).get("sourceContentSha")
+    status = f"GET {base.rstrip('/')}/api/v0/status names a save that did not compile under loadErrors"
+    if not last:
+        return f"the watching server did not say what it serves for {target}"
+    if was is not None and last == was:
+        return (f"the watching server still serves the load it had before R wrote {target}'s files "
+                f"({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the earlier model. {status}")
+    if known:
+        return (f"the watching server serves {target} as content {(sha or '?')[:12]}, and model tree "
+                f"{(tree or '?')[:12]} was served as {known[:12]}: it does not hold the model R wrote "
+                f"({WATCH_ADOPT_S:.0f} s). {status}")
+    if sha in others:
+        return (f"the watching server serves {target} as content {sha[:12]}, which is model tree "
+                f"{others[sha][:12]}, not the one R wrote ({WATCH_ADOPT_S:.0f} s). {status}")
+    return (f"the watching server's load of {target} did not hold still for {WATCH_SETTLE_S:.0f} s "
+            f"within {WATCH_ADOPT_S:.0f} s")
 
 
 def write_and_reload(a, st: State, tree: str) -> bool:
-    """Make the model's files those of `tree` (write_tree) and have the model server read them
-    (reload_target, which waits for a watching server to take them up when a file changed). False when
-    the files could not be written."""
-    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    """Make the model's files those of `tree` (write_tree) and have the model server serve them
+    (reload_target). False, with the reason said, when the files could not be written or the server is
+    not seen to serve them: the caller must not take the model as served."""
+    wrote = snapshot_tree(a) != tree
+    was = served_load(a, st) if wrote else None
     if not write_tree(a, tree):
+        print(f"# the model's files could not be made model tree {tree[:12]} (git in the model's repository)",
+              file=sys.stderr)
         return False
-    reload_target(a, st, was) if was else reload_target(a, st)
+    if wrote and was is None and served_shas(st).get(tree) is None and served_load(a, st) is not None:
+        # The server answers now but did not before the write: R cannot tell its next load from the last.
+        print(f"# {st.get('target')}: not served: the model server did not say what it served before R wrote "
+              f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "
+              f"server answers, then serve it again", file=sys.stderr)
+        return False
+    why = reload_target(a, st, tree, was)
+    if why:
+        print(f"# {st.get('target')}: not served: {why}", file=sys.stderr)
+        return False
     return True
 
 
@@ -11672,6 +11778,11 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     if not top.get("cand_tree"):
         record_tree(a, st, top)  # the kept edits as they are now, to serve again afterwards: on its row too
     if not serve_for_confirm(a, st, "baseline", top):
+        # R may have written the model before the edits already: the kept edits are served again, or nothing
+        # is measured until they are.
+        if snapshot_tree(a) != top.get("cand_tree") and not serve_for_confirm(a, st, "candidate", top):
+            st["kept_unserved"] = top["id"]
+            st.save()
         return False
     print(f"# confirm check {cf['check']}: rerunning {len(want)} held-out question(s) on the model before the "
           f"edits, round {round_} of {MAX_RERUN_ROUNDS} ({len(plan)} run(s)); R serves each model.", file=sys.stderr)
@@ -11707,8 +11818,11 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
     finally:
         # Whatever happened, the model the run goes on from is the kept edits.
         if not serve_for_confirm(a, st, "candidate", top):
-            print(f"# R could not serve the kept edits again after the reruns: put {top['id']}'s edit back in the "
-                  f"model's files and reload before anything else is measured.", file=sys.stderr)
+            # served_guards serves them again before the next measurement, or refuses.
+            st["kept_unserved"] = top["id"]
+            st.save()
+            print(f"# R could not serve the kept edits again after the reruns: R measures nothing until "
+                  f"{top['id']}'s edit is served again.", file=sys.stderr)
     cf["rounds"] = round_
     st.save()
     return True
@@ -11728,6 +11842,11 @@ def fill_reruns(a, st: State, n: int, c: dict) -> bool:
             break
         side = nxt[0]
         if c.get("serving") != side and not serve_model(a, st, c, side):
+            if serve_command(a) or model_repo(a):
+                raise Refused(f"R could not serve the {side} of {c['id']} for its rerun (the line above says "
+                              f"why); nothing was measured.",
+                              "fix what the line above names (the serve command, git in the model's "
+                              "repository, or the model server), then R decide again")
             if nxt == ("candidate", 1) or nxt[1] == 1:
                 print("# R cannot serve each model itself here (no $R_SERVE, no [model] repo): "
                       "you serve each before its rerun.", file=sys.stderr)
@@ -14234,7 +14353,7 @@ def serve_origin_model(a, st: State) -> dict | None:
         if not serve_model(a, st, under, "candidate"):
             print(f"# the kept edits the baseline check measured ({under['id']}) could not be served: its runs "
                   f"answer the reworded question on the model served now", file=sys.stderr)
-            return None
+            return put_kept_back(a, st, kept)
         return kept
     if not first or not kept or not first.get("base_tree"):
         print("# the baseline check measured the model before the kept edits, and R cannot serve it here: "
@@ -14246,8 +14365,18 @@ def serve_origin_model(a, st: State) -> dict | None:
     if not serve_model(a, st, {"id": first["id"], "base_tree": first["base_tree"]}, "baseline"):
         print("# the model before the kept edits could not be served: the baseline check's runs answer the "
               "reworded question on the model served now", file=sys.stderr)
-        return None
+        return put_kept_back(a, st, kept)
     return kept
+
+
+def put_kept_back(a, st: State, kept: dict) -> None:
+    """After a model before the kept edits could not be served, R may have written its files already: the
+    kept edits are served again now, or, when they cannot be, nothing is measured until they are
+    (kept_unserved, which served_guards serves again or refuses on)."""
+    if snapshot_tree(a) != kept.get("cand_tree") and not serve_model(a, st, kept, "candidate"):
+        st["kept_unserved"] = kept["id"]
+        st.save()
+    return None
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:

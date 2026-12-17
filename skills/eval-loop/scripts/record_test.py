@@ -7804,24 +7804,68 @@ class ServedGuardTest(Base):
         self.assertEqual(record.served_load(a, st), old)
         # Two reads still answer the load from before the write; the third answers the new one.
         self.loads = [old, old, {"sourceContentSha": "c2", "servedRevision": "r2"}]
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st, old)
+        with mock.patch("time.sleep") as slept, mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t2", old))
         self.assertEqual(slept.call_count, 2)
         # A file that changes no model content (a guide) gives a new load of the same content: taken up.
         self.loads = [old, {"sourceContentSha": "c1", "servedRevision": "r9"}]
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st, old)
+        with mock.patch("time.sleep") as slept, mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t3", old))
         self.assertEqual(slept.call_count, 1)
-        # Never taken up: R says so after the bound and goes on; the measurement's own guards read the server.
+        # Nothing was written (no load was read before) and nothing is known of the tree: no wait at all.
+        with mock.patch("time.sleep") as slept:
+            self.assertIsNone(record.reload_target(a, st))
+        self.assertEqual(slept.call_count, 0)
+
+    def test_a_watching_server_that_never_takes_the_files_up_is_a_failure_the_caller_sees(self):
+        """R wrote the files and the watching server kept serving the load before, with its index ready. R
+        used to say so in a warning and go on, and the caller recorded the model as served, so a rerun
+        could start on the model before. Now the write is not served, and the caller is told why."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old = {"sourceContentSha": "c1", "servedRevision": "r1"}
         self.loads = [old]
         with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
-            said = self.err_of(lambda: record.reload_target(a, st, old))
-        self.assertIn(f"{TARGET}: the watching server still serves the load it had before its files were "
-                      f"written", said)
-        # Nothing was written (no load was read before): no wait at all, as before.
-        with mock.patch("time.sleep") as slept:
-            record.reload_target(a, st)
-        self.assertEqual(slept.call_count, 0)
+            why = record.reload_target(a, st, "t2", old)
+        self.assertIn(f"the watching server still serves the load it had before R wrote {TARGET}'s files", why)
+        # Through write_and_reload, as every caller serves a model: False, with the reason said.
+        with mock.patch.object(record, "snapshot_tree", return_value="t1"), \
+                mock.patch.object(record, "write_tree", return_value=True), \
+                mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            said = self.err_of(lambda: self.assertFalse(record.write_and_reload(a, st, "t2")))
+        self.assertIn(f"{TARGET}: not served: the watching server still serves the load it had before", said)
+
+    def test_a_new_load_that_does_not_hold_the_model_r_wrote_is_not_taken(self):
+        """A new load proves the server loaded something, not that it read the model R asked for. A tree R saw
+        served before must come back with the content hash it had then; a tree new to R may not come back
+        as another tree's content."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        base, cand = {"sourceContentSha": "c-base", "servedRevision": "r1"}, {"sourceContentSha": "c-cand",
+                                                                                 "servedRevision": "r2"}
+        # R serves the edit: the server's new load is learned as the edit's content.
+        self.loads = [base, cand]
+        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t-cand", base))
+        # And the base back: the server reloads, but the load still holds the edit (a second load of it).
+        self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r3"}]
+        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0), \
+                mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            why = record.reload_target(a, st, "t-base", cand)
+        self.assertIn("which is model tree t-cand, not the one R wrote", why)
+        # The base is taken once it is served; then the edit again must come back as its own content.
+        self.loads = [base]
+        with mock.patch("time.sleep"), mock.patch.object(record, "WATCH_SETTLE_S", 0):
+            self.assertIsNone(record.reload_target(a, st, "t-base", cand))
+        self.loads = [{"sourceContentSha": "c-other", "servedRevision": "r5"}]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            why = record.reload_target(a, st, "t-cand", base)
+        self.assertIn("and model tree t-cand was served as c-cand: it does not hold the model R wrote", why)
+        self.loads = [{"sourceContentSha": "c-cand", "servedRevision": "r6"}]
+        with mock.patch("time.sleep"):
+            self.assertIsNone(record.reload_target(a, st, "t-cand", base))
 
     def err_of(self, f) -> str:
         err = io.StringIO()
@@ -11737,7 +11781,7 @@ class BaseServedTest(unittest.TestCase):
         self.saved = record.write_tree, record.reload_target, record.serve_command, record.call
         self.wrote, self.ran = [], []
         record.write_tree = lambda a, tree: self.wrote.append(tree) or True
-        record.reload_target = lambda a, st: None
+        record.reload_target = lambda *_: None
         record.serve_command = lambda a: None
         record.call = lambda words, env_file, capture=False: self.ran.append(words[2]) or (0, "")
 
@@ -11841,6 +11885,26 @@ class KeptUnservedFilesTest(unittest.TestCase):
         self.assertEqual(self.m.read_text(), "origin\nconductor's new edit\n")
         self.assertIn("kept_unserved", record.State.load(self.out))
 
+
+    def test_a_model_a_decision_could_not_serve_is_served_before_the_next_measurement_or_refused(self):
+        """R decided a candidate and the server did not take up the model the run goes on from. It used to be
+        recorded as served all the same; now it is owed, and nothing is measured until it is served."""
+        st = record.State.load(self.out)
+        st.pop("kept_unserved")
+        st["candidates"]["1"]["last"] = "kept"
+        st["serve_owed"] = {"id": "w_c1", "when": "next"}
+        st.save()
+        self.m.write_text("origin\n")
+        record.reload_target = lambda *_: "the watching server still serves the load it had before"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(record.Refused) as stop:
+            record.serve_owed_again(self.a, record.State.load(self.out))
+        self.assertIn("after w_c1 was decided is not served", str(stop.exception))
+        self.assertIn("serve_owed", record.State.load(self.out))
+        record.reload_target = lambda *_: None
+        with contextlib.redirect_stderr(io.StringIO()):
+            record.serve_owed_again(self.a, record.State.load(self.out))
+        self.assertEqual(self.m.read_text(), "origin\nkept edit\n")
+        self.assertNotIn("serve_owed", record.State.load(self.out))
 
 class MeasurementRecordTest(Base):
     """What a measurement row says about itself: whether it is full, which
