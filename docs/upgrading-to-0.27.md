@@ -5,24 +5,42 @@ SPDX-License-Identifier: MIT
 
 # Upgrading to 0.27
 
-0.27.0 is a breaking minor. This guide lists every change by who has to act.
+0.27.0 is a breaking minor. This guide lists every change by who has to act:
 
-## 2. Operators
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
+3. [Operators](#3-operators): settings, startup, logs and metrics.
+4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+
+The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
+the full note for each change.
+
+## 1. Package authors (models)
+
+| Situation | 0.26.x | 0.27.0 | What to do |
+| --------- | ------ | ------ | ---------- |
+
+## 2. API clients and hosts
+
+| Field | 0.26.x | 0.27.0 | What to do |
+| ----- | ------ | ------ | ---------- |
+| `GET /api/v0/status` `loadErrors` entries with the code `store-rows-missing` | One per package whose rows a lost `.wal` took (0.26.2) | Never sent: that boot is refused ([section 3](#behavior)) | Stop matching the code; watch for the refused boot instead |
+
+## 3. Operators
 
 ### Behavior
 
 | Configured | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
+| ---------- | ------ | ------ | ---------- |
 | A `publisher.db` that lost rows its package folders under `publisher_data/` still name: its `.wal` missing or torn, as a copy or restore that took `publisher.db` alone after a crash leaves it (#2345) | Booted ready on the emptied store (0.26.2: logged `store_rows_missing`, listed each package in `/status` `loadErrors` with the code `store-rows-missing`, counted them in `PUBLISHER_READY`, and kept the folders) | Refused: logs `store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders and the fix, and exits with code 1 without serving, changing nothing under `publisher_data/`. Also refused: a store that lost everything while a configured package's folder holds versions published through the API, which the config's publish used to take over. Not refused: what a crash in an ordinary write leaves (a first publish before its commit, a create or delete of an environment or package part way), nor a check that could not read the store, which keeps the folders and logs `store_rows_check_failed` ([local-state.md](local-state.md#the-recovery-contract)) | Restore `publisher.db` with its `.wal` from the same backup; or move the named folders out of `publisher_data/`, start, create each missing environment and publish each package again from the moved copy; or start once with `--initialize-storage` to discard them, which wipes the store and every package copy. An orchestrator that restarts a failed process restarts into the same refusal: alert on `PUBLISHER_INIT_FAILED` or `store_rows_missing`, not only on readiness |
 
-## 3. API clients and hosts
+### Metrics
 
-| Field | 0.26.x | 0.27.0 | What to do |
-| --- | --- | --- | --- |
-| `GET /api/v0/status` `loadErrors` entries with the code `store-rows-missing` | One per package whose rows a lost `.wal` took (0.26.2) | Never sent: that boot is refused ([section 2](#behavior)) | Stop matching the code; watch for the refused boot instead |
+| Metric | 0.27.0 | What to do |
+| ------ | ------ | ---------- |
 
 ## 4. Check before you upgrade
 
 - A server whose 0.26.2 `/status` `loadErrors` lists an entry with the code `store-rows-missing`, or
   whose log has `store_rows_missing`, will not start on 0.27.0. Recover it first, as
-  [the row in section 2](#behavior) says.
+  [the row in section 3](#behavior) says.
