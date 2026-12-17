@@ -342,8 +342,14 @@ class Store:
         return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
                                             content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
 
-    # The tables that hold a run's Measurement under the run's label: the rows the run made again writes over.
-    REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run")
+    # The tables that hold what a run measured under the run's label: the rows the run made again writes over,
+    # so the first run's are copied under its new name. The label's other rows stay. A candidate_run, check_try_run
+    # or run_copy row names the label as the run of a check or a change, which the new run is. A person's or a
+    # check's judgement of the first run (answer_override, measurement_void, judge_check) cannot follow it, as a
+    # keyed row cannot be taken off the label: R refuses to measure such a label again (set_aside_unfinished).
+    REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run", "replay_call", "tool_call",
+                           "search_target", "search_hit", "search_candidate", "message", "host_build",
+                           "host_build_unit")
 
     def keep_replaced(self, label: str, measurement_id: str, started_at: str | None) -> str | None:
         """Before a run's label is recorded with the Measurement
@@ -364,7 +370,10 @@ class Store:
 
         The row keeps what was measured and how it ended. It drops the check
         and the try it was for: those are the label's. A Measurement already
-        stored under another name is not stored again."""
+        stored under another name is not stored again. R calls this before it
+        writes any row of the new run (record_measurement), since some of them
+        are written before the new Measurement exists; `measurement_id` is then
+        empty."""
         stored = self.rows("measurement")
         mine = [r for r in stored if r["run_id"] == label and r.get("measurement_id")]
         if not mine or mine[-1]["measurement_id"] in (measurement_id, label):

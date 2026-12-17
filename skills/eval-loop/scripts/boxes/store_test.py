@@ -250,8 +250,11 @@ class CutOff(unittest.TestCase):
             st.put("measurement", label, [{"run_id": label, "measurement_id": "ms-1", "target": "p", "kind": "quality",
                                            "instrument": "answer", "started_at": first, "status": "incomplete"}])
             st.put("measurement_item", label, [{"run_id": label, "qid": q, "target": "p"} for q in ("q1", "q2")])
+            st.put("replay_call", label, [{"run_id": label, "qid": "q1", "seq": 1, "target": "p"}])
             with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
                 st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00")
             self.assertEqual(st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00"), f"{label}-1")
             self.assertEqual({r["qid"] for r in record.read_rows(st.out, "measurement_item", run_id=f"{label}-1")},
                              {"q1", "q2"})
+            # A replay's calls are what it measured: they go with it too.
+            self.assertEqual([r["qid"] for r in record.read_rows(st.out, "replay_call", run_id=f"{label}-1")], ["q1"])

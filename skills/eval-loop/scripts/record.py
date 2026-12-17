@@ -2115,6 +2115,15 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     paid = stopped_after_paying(a, run, asked) if asked else None
     if paid:
         raise Refused(*paid)
+    # A judgement of this run is keyed on its label, and the run made again takes the label: it would read as a
+    # judgement of the new run's answers (Store.keep_replaced copies the run's own rows, not these).
+    judged = [t for t in ("answer_override", "measurement_void", "judge_check")
+              if read_rows(pathlib.Path(a.out), t, run_id=run.name)]
+    if judged:
+        raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
+                      f"{' and '.join(judged)} row(s) name it. They judged this run's answers, and would be read as "
+                      f"the new run's.",
+                      "R check --abandon drops this check; the next R measure measures under new labels")
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
     k = 1
@@ -5767,6 +5776,10 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "model_sha": meta.get("modelSha"),
         **dict(zip(("latency_band", "min_delta_ms"), replay_bounds(a, meta) if base else (None, None)))}
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
+    from boxes import store as box_store
+    # A label measured again: the first run's rows are copied under their own name before any of this run's are
+    # written, as the search rows below are written over before the Measurement is.
+    box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf).keep_replaced(rid, "", meta.get("started"))
     if kind == "quality":
         st["last_quality_run"] = rid
         import set_store

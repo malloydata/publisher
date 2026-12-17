@@ -7662,6 +7662,8 @@ class AbandonTest(Base):
         (first,) = record.read_rows(self.out, "measurement", run_id=label)
         cards = {r["scorecard_id"] for r in record.read_rows(self.out, "scorecard", measurement_id=first["measurement_id"])}
         self.assertTrue(cards)
+        first_rows = {t: record.read_rows(self.out, t, run_id=label) for t in ("tool_call", "message")}
+        self.assertTrue(all(first_rows.values()))
         self.fake.after_run = None
         # The run made again is another Measurement: it started later.
         self.fake.run_meta[label] = {"started": "2031-01-01T00:00:00+00:00"}
@@ -7677,6 +7679,9 @@ class AbandonTest(Base):
         self.assertEqual((aside["check_n"], aside["side"]), ("", ""))
         self.assertEqual({r["qid"] for r in record.read_rows(self.out, "measurement_item", run_id=f"{label}-1")},
                          {r["qid"] for r in record.read_rows(self.out, "measurement_item", run_id=label)})
+        # Its search rows too, though R writes the new run's before its Measurement.
+        for t in ("tool_call", "message"):
+            self.assertEqual(len(record.read_rows(self.out, t, run_id=f"{label}-1")), len(first_rows[t]), t)
         # Every Scorecard names a Measurement that has a row, and the new run's own is not the first run's.
         from boxes import store as box_store
         known = {r["measurement_id"] for r in rows.values()}
@@ -7699,6 +7704,30 @@ class AbandonTest(Base):
         self.assertIsNone(st.keep_replaced(label, "ms-recorded-again", later))
         self.assertEqual({r["run_id"] for r in record.read_rows(self.out, "measurement", workflow_run_id=wf)},
                          {label, f"{label}-1"})
+
+    def test_a_run_a_person_judged_is_not_measured_again_under_its_label(self):
+        # An override of the unfinished run is keyed on its label. Measured again, the label is the new run's,
+        # and the override would read as a judgement of the new run's answer: R refuses before it pays.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+
+        def incomplete():
+            for d in (self.work / "runs").iterdir():
+                m = json.loads((d / "run.json").read_text())
+                (d / "run.json").write_text(json.dumps({**m, "status": "incomplete"}))
+        self.fake.after_run = incomplete
+        self.assertEqual(self.R("measure")[0], 1)
+        self.fake.after_run = None
+        self.R("override", "--run", label, "--qid", "q1", "--outcome", "pass", "--reviewer", "a person",
+               "--why", "the golden rounds; the answer is right")
+        calls = len(self.fake.calls)
+        msg = self.refused("measure")
+        self.assertIn(f"{label} ended 'incomplete' and would be measured again under the same label, but "
+                      f"answer_override row(s) name it", msg)
+        self.assertIn("R check --abandon", msg)
+        self.assertEqual(len(self.fake.calls), calls)
+        self.assertTrue((self.work / "runs" / label / "run.json").is_file())
 
     def test_a_run_that_crashed_after_its_answers_were_paid_for_is_sent_to_the_free_rebuild(self):
         """Paid run 6, item 1: the run crashed writing its ledger, after every answer and verdict was paid
