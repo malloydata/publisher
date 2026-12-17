@@ -256,3 +256,47 @@ export function withHeldSources(
    withHeld.set(compiled, result);
    return result;
 }
+
+/**
+ * `compiled` with the names a surface view took out of its namespace put
+ * back, for the server's own proofs only: an inherited `where:` bound to the
+ * source that declares it, a `#(filter)` traced to its declaring source. A
+ * source the caller cannot name is still the model's, and such a proof finds
+ * a declaration by its name. Never for resolving a name the caller wrote.
+ *
+ * A removed source stays in the compile's `sourceRegistry` by value (see
+ * {@link surfaceModelDef}), so each comes back under its own name when no
+ * other registered source shares it; `full` (the model the request is
+ * governed by) fills in the rest. `compiled` itself with no rule in force.
+ */
+export function withWholeNamespace(
+   compiled: ModelDef | undefined,
+   full: ModelDef | undefined,
+): ModelDef | undefined {
+   if (!compiled || !currentSurfaceRule() || viewsOffForSpec) return compiled;
+   const contents: ModelDef["contents"] = Object.assign(
+      Object.create(null),
+      compiled.contents,
+   );
+   const byName = new Map<string, unknown[]>();
+   for (const value of Object.values(compiled.sourceRegistry ?? {})) {
+      const entry = (value as { entry?: unknown } | undefined)?.entry;
+      const name =
+         (entry as { as?: unknown; name?: unknown } | undefined)?.as ??
+         (entry as { name?: unknown } | undefined)?.name;
+      if (typeof name !== "string" || !isSourceDef(entry as never)) continue;
+      byName.set(name, [...(byName.get(name) ?? []), entry]);
+   }
+   let added = false;
+   for (const [name, entries] of byName) {
+      if (entries.length !== 1 || Object.hasOwn(contents, name)) continue;
+      contents[name] = entries[0] as never;
+      added = true;
+   }
+   for (const [name, entry] of Object.entries(full?.contents ?? {})) {
+      if (!entry || Object.hasOwn(contents, name)) continue;
+      contents[name] = entry;
+      added = true;
+   }
+   return added ? { ...compiled, contents } : compiled;
+}
