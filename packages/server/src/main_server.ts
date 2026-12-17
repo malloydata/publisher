@@ -24,7 +24,6 @@ import { PackageController } from "./controller/package.controller";
 import { QueryController } from "./controller/query.controller";
 import { ReportController } from "./controller/report.controller";
 import { SkillController } from "./controller/skill.controller";
-import { StorageDestinationController } from "./controller/storage_destination.controller";
 import { ThemeController } from "./controller/theme.controller";
 import { VersionController } from "./controller/version.controller";
 import { WatchModeController } from "./controller/watch-mode.controller";
@@ -99,6 +98,7 @@ import {
    simulationWatchRefusal,
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
+import { environmentKeyOf, type EnvironmentKey } from "./service/registry_keys";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import {
    flushDuckDBAllocator,
@@ -168,7 +168,7 @@ export interface RunningServers {
  */
 async function startSimulationWatch(
    watched: readonly string[],
-   environments: ReadonlyMap<string, Environment>,
+   environments: ReadonlyMap<EnvironmentKey, Environment>,
    watchModeController: WatchModeController,
 ): Promise<void> {
    let failure = simulationWatchRefusal(watched, [...environments.keys()]);
@@ -177,7 +177,7 @@ async function startSimulationWatch(
       try {
          await watchModeController.ensureWatching(
             first,
-            environments.get(first),
+            environments.get(environmentKeyOf(first)),
          );
       } catch (error) {
          failure = simulationWatchFailure(first, error);
@@ -526,9 +526,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          ),
       );
    });
-   const storageDestinationController = new StorageDestinationController(
-      environmentStore,
-   );
    const materializationController = new MaterializationController(
       materializationService,
       environmentStore,
@@ -634,7 +631,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       queryController,
       compileController,
       materializationController,
-      storageDestinationController,
       versionController,
       querySlots,
    };
@@ -855,6 +851,39 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             ),
          ),
       );
+      // A boot refused because publisher.db lost rows its package folders
+      // still name, or because an interrupted write left something it cannot
+      // settle safely (#2345), has printed PUBLISHER_INIT_FAILED; it ends the
+      // process, non-zero, through the shutdown that closes the store. The
+      // close matters: a refused boot that left a log behind would read to
+      // the next boot as a crash, whose cleanup may remove a lost package's
+      // only folder, instead of being refused again.
+      void Promise.all([
+         environmentStore.finishedInitialization,
+         whenListening([
+            mainServer,
+            ...(mcpServer ? [mcpServer] : []),
+            ...otherServers,
+         ]),
+      ]).then(() => {
+         if (
+            !environmentStore.storeRowsMissing &&
+            !environmentStore.recoveryUnsettled
+         ) {
+            return;
+         }
+         process.exitCode = 1;
+         void drainAndShutdown(
+            mainServer,
+            mcpServer ?? null,
+            // Nothing was served, so nothing to drain or wait out.
+            0,
+            0,
+            otherServers,
+            closableStore(environmentStore),
+            1,
+         );
+      });
       return {
          rest: mainServer,
          mcp: mcpServer ?? null,

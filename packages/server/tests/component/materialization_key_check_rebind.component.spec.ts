@@ -34,7 +34,7 @@ import { Environment } from "../../src/service/environment";
 import { parsePackageName, VersionRef } from "../../src/service/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
-import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
 import type {
    Materialization,
    ResourceRepository,

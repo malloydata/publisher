@@ -3,17 +3,15 @@
 
 /**
  * A model query whose client went away ends its response when the query then
- * fails, so the slot pool stops counting it as running: a response left open
- * would read to the memory governor as work in flight. Driven through the
- * registered handler with a response that reports the disconnect, since Bun's
- * server emits no `close` for one.
+ * fails, without answering it: nobody is reading, and a response left open
+ * holds its socket. Driven through the registered handler with a response
+ * that reports the disconnect, since Bun's server emits no `close` for one.
  */
 
 import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "events";
 import type express from "express";
 
-import { isQuerySlotGuard } from "../query_concurrency";
 import { buildRouteApp } from "../test_helpers/route_app";
 
 type Layer = {
@@ -33,8 +31,9 @@ function queryHandler(app: express.Express): express.RequestHandler {
          route.path.startsWith("/api/v0/environments/") &&
          route.path.endsWith("/models/*?/query"),
    );
-   return layer!.route!.stack.find(({ handle }) => isQuerySlotGuard(handle))!
-      .handle;
+   // The route's one handler: its slot is the query use case's.
+   expect(layer!.route!.stack).toHaveLength(1);
+   return layer!.route!.stack[0].handle;
 }
 
 describe("a model query whose client went away", () => {

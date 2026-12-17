@@ -86,9 +86,11 @@ function host(): VersionHost<Loaded> {
       },
       admit: () => {},
       withPackageLock: (_pkg, fn) => lock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},
+      notePackageScope: () => {},
       boundManifestOf: (loaded) => loaded.manifest,
       onVersionLoaded: (_pkg, loaded, isLatest) =>
          log.push(`served ${loaded.versionId}${isLatest ? " latest" : ""}`),

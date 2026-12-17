@@ -64,7 +64,6 @@ function reclaimer(runs: Materialization[]): Reclaimer {
          ({
             listMaterializations: async () => runs,
             listVersionsByEnvironment: async () => [],
-            deleteIncrementalLedgerEntry: async () => undefined,
          }) as never,
       host: {} as never,
       lifecycle: {} as never,

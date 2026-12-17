@@ -77,8 +77,10 @@ function host(): VersionHost<Loaded> {
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => watchMounted,
       holdingUnversionedReads: (_packageName, fn) => fn(),
+      notePackageScope: () => {},
       retireUnversioned: (packageName) =>
          log.push(`retire unversioned ${packageName}`),
    };

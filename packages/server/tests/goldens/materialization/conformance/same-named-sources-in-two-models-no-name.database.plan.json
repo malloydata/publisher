@@ -1,6 +1,51 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/a.malloy"
+        },
+        "code": "deprecated-persist",
+        "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "a.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "summary"
+      },
+      {
+        "at": {
+          "range": {
+            "end": {
+              "character": 11,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<pkg>/b.malloy"
+        },
+        "code": "deprecated-persist",
+        "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`)",
+        "model": "b.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "summary"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -109,7 +154,22 @@
       "summary@<pkg>/b.malloy": "b.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist",
+      "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "a.malloy",
+      "severity": "warn",
+      "subject": "summary"
+    },
+    {
+      "code": "deprecated-persist",
+      "message": "#@ persist source \"summary\": `#@ persist` on a source is deprecated: write `#(materialize)`, which Publisher reads it as, and which plans, builds and serves it the same way. 0.28.0 fails the load (`persist-retired`); write `#(materialize)` in place of the `#@ persist` line (`#@ -persist` stays valid). A query-shaped source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "b.malloy",
+      "severity": "warn",
+      "subject": "summary"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {
