@@ -14,8 +14,9 @@
  * What each transport decides for itself is an explicit option
  * ({@link QueryTransportOptions}): how a missing model is found and worded,
  * which result shape is built and byte-capped, whether the caller's
- * `#(authorize)` bypass is honored, and where the slot is taken. Shaping the
- * answer (the REST `QueryResult`, the MCP envelope) stays with the adapter.
+ * `#(authorize)` bypass is honored, and the label a refusal at the slot cap is
+ * counted under. Shaping the answer (the REST `QueryResult`, the MCP
+ * envelope) stays with the adapter.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
@@ -119,7 +120,8 @@ export interface QueryTransportOptions {
    honorBypassAuthorize: boolean;
    /**
     * Take the concurrency slot here, after the model resolves, under this
-    * rejection label. Absent: the caller already holds one (REST middleware).
+    * rejection label. Absent: no slot is taken here (a system query, or a
+    * caller that holds one).
     */
    querySlotLabel?: string;
    /** Debug message logged when a connection's query-metadata layers cannot be read. */
@@ -218,8 +220,6 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
    modelNotFound: ({ modelPath }) => modelNotQueryable(modelPath),
    // From the `x-publisher-bypass-authorize` header the route reads.
    honorBypassAuthorize: true,
-   // The route's QuerySlots middleware holds the slot for the whole request.
-   querySlotLabel: undefined,
    noLayersLogMessage: "No query-metadata layers for connection",
 };
 

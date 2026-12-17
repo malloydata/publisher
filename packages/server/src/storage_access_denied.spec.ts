@@ -317,20 +317,23 @@ describe("P6-21: the query route judges a refusal by the environment's data path
       try {
          await new QueryController(
             new QueryUseCase(store, new QuerySlots()),
-         ).getQuery({
-            environmentName: "env",
-            packageName: "pkg",
-            modelPath: "m.malloy",
-            sourceName: "",
-            queryName: "",
-            query: "run: trips -> { aggregate: n is count() }",
-            compactJson: true,
-            filterParams: {},
-            givens: undefined,
-            bypassAuthorize: false,
-            includeHiddenFilesAndSources: false,
-            identity: { caller: "test@example.com" },
-         });
+         ).getQuery(
+            {
+               environmentName: "env",
+               packageName: "pkg",
+               modelPath: "m.malloy",
+               sourceName: "",
+               queryName: "",
+               query: "run: trips -> { aggregate: n is count() }",
+               compactJson: true,
+               filterParams: {},
+               givens: undefined,
+               bypassAuthorize: false,
+               includeHiddenFilesAndSources: false,
+               identity: { caller: "test@example.com" },
+            },
+            { querySlotLabel: "spec" },
+         );
       } catch (error) {
          return error as StorageAccessDeniedError;
       } finally {

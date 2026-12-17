@@ -3,24 +3,34 @@
 
 /**
  * A query whose client goes away before the answer must still give back its
- * concurrency slot.
+ * concurrency slot, once the query it started has settled.
  *
- * This drives the real `/models/*?/query` route over a real socket, because the
- * failure is in what the runtime emits rather than in the route. On Bun 1.3.13 a
- * response whose client disconnected mid-request emits neither `close` nor
- * `finish` -- not at the disconnect, and not when the handler later writes its
- * answer to the dead socket. A slot released only on those events stayed held
- * until the process restarted, one per abandoned query, until the pod refused
- * every query at PUBLISHER_MAX_CONCURRENT_QUERIES.
+ * This drives the real `/models/*?/query` route, controller and query use case
+ * over a real socket, because the failure was in what the runtime emits rather
+ * than in the route. On Bun 1.3.13 a response whose client disconnected
+ * mid-request emits neither `close` nor `finish` -- not at the disconnect, and
+ * not when the handler later writes its answer to the dead socket. A slot
+ * released only on those events stayed held until the process restarted, one
+ * per abandoned query, until the pod refused every query at
+ * PUBLISHER_MAX_CONCURRENT_QUERIES. The slot is the query use case's now,
+ * released when the query settles, so it is held while a cancelled query is
+ * still running in the database and given back as soon as it is not.
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Server } from "http";
 import net, { type AddressInfo } from "net";
 
+import { QueryController } from "../../../src/controller/query.controller";
 import { QuerySlots } from "../../../src/query_concurrency";
+import type {
+   McpExposureReader,
+   PackageLookup,
+} from "../../../src/service/environment_ports";
 import { API_PREFIX, buildRouteApp } from "../../../src/test_helpers/route_app";
 import { installSettings } from "../../../src/test_helpers/settings_env";
+import { fakeOf } from "../../../src/test_helpers/store_fakes";
+import { QueryUseCase } from "../../../src/usecases/query";
 
 /** The pool the served routes take their slot from; fresh for each case. */
 let slots = new QuerySlots();
@@ -45,19 +55,11 @@ afterEach(() => {
    slots = new QuerySlots();
 });
 
-/** A promise plus the handles that settle it, so a query can be held open. */
-function deferred(): {
-   promise: Promise<void>;
-   resolve: () => void;
-   reject: (error: Error) => void;
-} {
+/** A promise plus the handle that settles it, so a query can be held open. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
    let resolve!: () => void;
-   let reject!: (error: Error) => void;
-   const promise = new Promise<void>((res, rej) => {
-      resolve = res;
-      reject = rej;
-   });
-   return { promise, resolve, reject };
+   const promise = new Promise<void>((res) => (resolve = res));
+   return { promise, resolve };
 }
 
 /** Polls until the slot count reaches `count`, or gives up after `ms`. */
@@ -70,19 +72,46 @@ async function slotsReach(count: number, ms = 2000): Promise<number> {
 }
 
 /**
+ * A store whose one model's query settles with `hold`, whatever its abort
+ * signal says: a driver call that runs on in the database after its cancel.
+ */
+function storeWithQueryOn(hold: Promise<void>) {
+   const model = {
+      carriesReportTag: () => false,
+      runQuery: async () => {
+         await hold;
+         throw new Error("SQL execution canceled");
+      },
+   };
+   const pkg = {
+      getModel: () => model,
+      getDeclaredQueryMetadata: () => null,
+      getVersionId: () => undefined,
+   };
+   const environment = {
+      assertCanAdmitQuery: () => {},
+      getPackage: async () => pkg,
+      getApiConnection: () => {
+         throw new Error("no such connection");
+      },
+   };
+   return fakeOf<PackageLookup & McpExposureReader>({
+      getEnvironment: async () => environment,
+      mcpIncludeHiddenFilesAndSources: false,
+   } as never);
+}
+
+/**
  * Serves the real route table with the query parked on `hold`, sends one query
- * over a raw socket, and drops the socket once the route holds its slot -- the
+ * over a raw socket, and drops the socket once the query holds its slot -- the
  * way a caller that hit its own timeout lets go.
  */
 async function abandonQuery(hold: Promise<void>): Promise<Server> {
+   const store = storeWithQueryOn(hold);
    const server = buildRouteApp({
       querySlots: slots,
-      queryController: {
-         getQuery: async () => {
-            await hold;
-            return { result: "[]" } as never;
-         },
-      },
+      environmentStore: store,
+      queryController: new QueryController(new QueryUseCase(store, slots)),
    }).listen(0);
    await new Promise((r) => server.once("listening", r));
 
@@ -110,19 +139,7 @@ async function abandonQuery(hold: Promise<void>): Promise<Server> {
 }
 
 describe("query concurrency slot after the client disconnects", () => {
-   it("is released when the query answers after the client left", async () => {
-      installCap("4");
-      const hold = deferred();
-      const server = await abandonQuery(hold.promise);
-      try {
-         hold.resolve();
-         expect(await slotsReach(0)).toBe(0);
-      } finally {
-         server.close();
-      }
-   });
-
-   it("is released when the query fails after the client left", async () => {
+   it("is held while the cancelled query still runs, and released once it settles", async () => {
       // The shape seen in production: the connection's own statement timeout
       // cancels the query after the caller has given up, the driver reports
       // it as an error, and the route answers that error to a socket nobody
@@ -131,8 +148,13 @@ describe("query concurrency slot after the client disconnects", () => {
       const hold = deferred();
       const server = await abandonQuery(hold.promise);
       try {
-         hold.reject(new Error("SQL execution canceled"));
+         expect(
+            slots.active,
+            "the query is still running in the database, so its slot is held",
+         ).toBe(1);
+         hold.resolve();
          expect(await slotsReach(0)).toBe(0);
+         expect(slots.running).toBe(0);
       } finally {
          server.close();
       }

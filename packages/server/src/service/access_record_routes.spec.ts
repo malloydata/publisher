@@ -122,21 +122,24 @@ function rest(
       signal?: AbortSignal;
    } = {},
 ) {
-   return new QueryController(new QueryUseCase(store, slots)).getQuery({
-      environmentName: "env",
-      packageName: "pkg",
-      modelPath: opts.modelPath ?? "m.malloy",
-      sourceName: "",
-      queryName: "",
-      query: opts.query ?? "run: open_src -> { aggregate: n }",
-      compactJson: true,
-      filterParams: {},
-      givens: opts.givens,
-      bypassAuthorize: false,
-      includeHiddenFilesAndSources: false,
-      clientSignal: opts.signal,
-      identity: { caller: "alice@example.com" },
-   });
+   return new QueryController(new QueryUseCase(store, slots)).getQuery(
+      {
+         environmentName: "env",
+         packageName: "pkg",
+         modelPath: opts.modelPath ?? "m.malloy",
+         sourceName: "",
+         queryName: "",
+         query: opts.query ?? "run: open_src -> { aggregate: n }",
+         compactJson: true,
+         filterParams: {},
+         givens: opts.givens,
+         bypassAuthorize: false,
+         includeHiddenFilesAndSources: false,
+         clientSignal: opts.signal,
+         identity: { caller: "alice@example.com" },
+      },
+      { querySlotLabel: "spec" },
+   );
 }
 
 describe("REST query writes exactly one record", () => {

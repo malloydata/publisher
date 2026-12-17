@@ -100,14 +100,17 @@ function controllerWith({
 
 /** getQuery with only the fields a case varies; the rest left default. */
 function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
-   return controller.getQuery({
-      environmentName: "env",
-      packageName: "pkg",
-      modelPath: "m.malloy",
-      query: "run: s -> { group_by: a }",
-      identity: {},
-      ...opts,
-   });
+   return controller.getQuery(
+      {
+         environmentName: "env",
+         packageName: "pkg",
+         modelPath: "m.malloy",
+         query: "run: s -> { group_by: a }",
+         identity: {},
+         ...opts,
+      },
+      { querySlotLabel: "spec" },
+   );
 }
 
 describe("QueryController.getQuery", () => {

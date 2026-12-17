@@ -178,15 +178,18 @@ describe("execute_query's servedFrom and path", () => {
       givens?: Record<string, never>,
       compactJson = true,
    ) {
-      return new QueryController(new QueryUseCase(store, slots)).getQuery({
-         environmentName: ENV,
-         packageName: PKG,
-         modelPath: "model.malloy",
-         query,
-         compactJson,
-         givens,
-         identity: {},
-      });
+      return new QueryController(new QueryUseCase(store, slots)).getQuery(
+         {
+            environmentName: ENV,
+            packageName: PKG,
+            modelPath: "model.malloy",
+            query,
+            compactJson,
+            givens,
+            identity: {},
+         },
+         { querySlotLabel: "spec" },
+      );
    }
 
    function envelopeOf(result: ToolResult) {
@@ -323,14 +326,17 @@ describe("execute_query over a simulated table", () => {
       const query = "run: orders_m -> { group_by: region; aggregate: total }";
       const full = await new QueryController(
          new QueryUseCase(store, slots),
-      ).getQuery({
-         environmentName: ENV,
-         packageName: PKG,
-         modelPath: "model.malloy",
-         query,
-         compactJson: false,
-         identity: {},
-      });
+      ).getQuery(
+         {
+            environmentName: ENV,
+            packageName: PKG,
+            modelPath: "model.malloy",
+            query,
+            compactJson: false,
+            identity: {},
+         },
+         { querySlotLabel: "spec" },
+      );
       expect(full.path?.servedBy.mode).toBe("simulated");
       expect(full.path?.servedBy.tableSql).toEqual(expect.any(String));
 
