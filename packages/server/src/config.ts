@@ -1186,6 +1186,14 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
+ * The Azure counterpart of {@link getS3CredentialChainPolicy}, from
+ * `allow.azureCredentialChain`: where a DuckLake catalog's Azure storage may
+ * sign as the host's own identity (an AKS pod's workload identity).
+ */
+export const getAzureCredentialChainPolicy = (): S3CredentialChainPolicy =>
+   settings.get("allow.azureCredentialChain");
+
+/**
  * Which origins may read a cross-origin response from the MCP endpoint, from
  * `MCP_CORS_ORIGINS` (comma-separated; `*` allows any).
  *
@@ -1770,7 +1778,8 @@ export const isPublisherConfigFrozen = (): boolean => {
  * The parameter runs what a package's index.malloy hides: an author testing
  * curation needs it, while an answering agent must stay on the curated
  * surface. Off removes it from the tool's schema, so an agent is never offered
- * it. REST's parameter of the same name is unaffected.
+ * it. REST's parameter of the same name has its own setting,
+ * `rest.includeHiddenFilesAndSources` ({@link isRestIncludeHiddenFilesAndSources}).
  */
 export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    const current = Settings.current();
@@ -1783,6 +1792,14 @@ export const isMcpIncludeHiddenFilesAndSources = (): boolean => {
    }
    return current.get("mcp.includeHiddenFilesAndSources");
 };
+
+/**
+ * Whether the REST API accepts `includeHiddenFilesAndSources=true`
+ * (`rest.includeHiddenFilesAndSources`, default false). Off, the routes refuse
+ * it with a 400; see `includeHiddenParam`.
+ */
+export const isRestIncludeHiddenFilesAndSources = (): boolean =>
+   settings.get("rest.includeHiddenFilesAndSources");
 
 export const convertConnectionsToApiConnections = (
    connections: Connection[],

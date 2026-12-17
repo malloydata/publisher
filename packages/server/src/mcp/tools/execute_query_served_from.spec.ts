@@ -9,6 +9,7 @@ import { QueryController } from "../../controller/query.controller";
 import { QuerySlots } from "../../query_concurrency";
 import type { PackageLookup } from "../../service/environment_ports";
 import { Environment } from "../../service/environment";
+import { parsePackageName } from "../../service/identity";
 import { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { ApiQueryPath } from "../../service/materialization/serve/query_path";
 import type {
@@ -345,5 +346,17 @@ describe("execute_query over a simulated table", () => {
       expect(envelope.path.servedBy.mode).toBe("simulated");
       expect(envelope.path.servedBy.kind).not.toBe("live");
       expectNoTableSql(envelope);
+   });
+
+   it("writes each simulated entry's builtAddress, the address it would be built at", async () => {
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const entries = Object.entries(
+         pkg.materialization().simulatedBuild()?.entries ?? {},
+      );
+      expect(entries.length).toBeGreaterThan(0);
+      for (const [address, entry] of entries) {
+         expect(entry.mode).toBe("simulated");
+         expect(entry.builtAddress).toBe(address);
+      }
    });
 });

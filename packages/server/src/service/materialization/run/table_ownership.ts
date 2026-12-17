@@ -147,6 +147,31 @@ export async function withOwnedNameLock<T>(
    });
 }
 
+/**
+ * {@link withOwnedNameLock}, refused at once rather than waited for:
+ * `busy()` is thrown when a build (or another drop) holds the lock on the
+ * name or waits for it. A caller drop takes it so, holding the package's
+ * locks: a wait there would stall the package's loads and run starts for the
+ * length of another package's build at the same name.
+ */
+export async function withOwnedNameLockOrRefuse<T>(
+   physicalTableName: string,
+   busy: () => Error,
+   fn: () => Promise<T>,
+): Promise<T> {
+   assertNoOwnedNameHeld("owned-name");
+   const acquired = OWNED_NAME_LOCK.tryAcquire(leafKey(physicalTableName));
+   if (!acquired) throw busy();
+   const release = await acquired;
+   const hold = { held: true };
+   try {
+      return await ownedNameHolds.run(hold, fn);
+   } finally {
+      hold.held = false;
+      release();
+   }
+}
+
 /** A lock taken out of the run's order (run/README.md); thrown under test. */
 export class LockOrderError extends Error {
    constructor(message: string) {

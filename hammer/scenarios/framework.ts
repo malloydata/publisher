@@ -165,9 +165,10 @@ export interface Scenario {
 export const ATTENTION_TAG = "needs-attention";
 
 /**
- * A scenario asserting a rule the Publisher does not meet yet. It is EXPECTED to
- * fail, so it does not fail the run — but a known-red that PASSES does, because
- * that means the rule now holds and the tag is a lie. See hammer/README.md.
+ * A scenario asserting a rule the Publisher does not meet yet. Its checks from
+ * steps marked `(known-red)` are EXPECTED to fail, so they do not fail the run;
+ * any other check in it does. A known-red whose marked checks all PASS fails the
+ * run too, because the rule now holds and the tag is a lie. See hammer/README.md.
  */
 export const KNOWN_RED_TAG = "known-red";
 
@@ -175,6 +176,11 @@ export interface Check {
    name: string;
    ok: boolean;
    detail?: string;
+   /**
+    * Recorded by a step marked `(known-red)` in a `known-red` scenario: this
+    * check may fail without failing the run. Every other check is enforced.
+    */
+   knownRed?: boolean;
 }
 
 /** Records named checks; never throws, so one failure doesn't abort the rest. */
@@ -235,6 +241,21 @@ export class Assert {
 
    fail(name: string, detail: string): void {
       this.push(name, false, detail);
+   }
+
+   /**
+    * Mark the checks recorded since `from` as known-red — those whose name
+    * contains `filter`, or all of them when it is `true`. An empty filter would
+    * match every check, so it is refused rather than read as `true`.
+    */
+   markKnownRed(from: number, filter: string | true): void {
+      if (filter === "")
+         throw new Error(
+            "markKnownRed: an empty filter would match every check",
+         );
+      for (const c of this.checks.slice(from)) {
+         if (filter === true || c.name.includes(filter)) c.knownRed = true;
+      }
    }
 
    get passed(): boolean {

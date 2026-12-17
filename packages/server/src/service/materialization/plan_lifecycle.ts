@@ -23,6 +23,7 @@ import {
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import { errMessage } from "../../utils";
+import { withheldFatalMessage } from "../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type {
    AsOfBuildSource,
@@ -56,6 +57,10 @@ import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 import { withExtractPlan } from "./plan/extract_plan";
+import {
+   noFreshnessFacts,
+   type FreshnessFacts,
+} from "./domain/freshness_facts";
 import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
@@ -128,6 +133,8 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.freshnessFacts. */
+   freshnessFacts: FreshnessFacts;
 }
 
 /** A record holding nothing: no plan, eligibility unknown. */
@@ -151,6 +158,7 @@ const EMPTY_RECORD: PlanRecord = {
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   freshnessFacts: noFreshnessFacts(),
 };
 
 /**
@@ -384,6 +392,10 @@ export class PlanLifecycle {
    get persistedQueries(): Record<string, PersistedQueryName> {
       return this.serving().persistedQueries;
    }
+   /** What the freshness checks read beside the plan (plan/freshness_facts.ts). */
+   get freshnessFacts(): FreshnessFacts {
+      return this.serving().freshnessFacts;
+   }
    /**
     * The readings of the tables the plan's sources read, as its load read
     * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
@@ -493,7 +505,10 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
-         this.lastFailure = errMessage(err);
+         // Served in the `materialization-plan-rederive-failed` warning: a
+         // DuckDB INTERNAL or FATAL error's text can quote a value or a server
+         // path, so it is recorded as fixed words.
+         this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
             packageName: this.owner.packageName(),
@@ -534,6 +549,7 @@ export class PlanLifecycle {
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
       };
    }
 
@@ -577,8 +593,9 @@ export class PlanLifecycle {
    }
 
    /**
-    * Why the last derivation failed, as its error said it (unredacted);
-    * undefined when it succeeded.
+    * Why the last derivation failed, as its error said it (unredacted, but
+    * fixed words for a DuckDB INTERNAL or FATAL error); undefined when it
+    * succeeded.
     */
    lastDerivationError(): string | undefined {
       return this.lastFailure;
@@ -604,6 +621,12 @@ export class PlanLifecycle {
     * was: a re-derivation nothing invalidated (a run's plan found a refusal
     * the warehouse no longer gives) improves on a plan that still holds, so
     * its failure must not make the package's plan unavailable.
+    *
+    * A plan a refresh derives is not checked against the string
+    * capabilities read on this thread, as a load's is: a connection edit's
+    * re-derivation runs in the load worker, which reads none, so it judges
+    * every unbound upstream unread until the next bind or load checks it
+    * again.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,

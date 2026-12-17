@@ -33,7 +33,7 @@ import {
    PackageNotFoundError,
    PayloadTooLargeError,
    ResponseUnserializableError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
    ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
    DuckLakeCatalogUnavailableError,
@@ -182,7 +182,7 @@ describe("classifyToolError", () => {
       const details = classifyToolError(
          "op",
          "env/pkg",
-         new ServiceUnavailableError("Memory limit reached"),
+         new AdmissionRefusedError("Memory limit reached"),
       );
       expect(details.message).toContain("Memory limit reached");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
@@ -468,7 +468,7 @@ describe("getModelForQuery setup failures", () => {
       ],
       [
          "back-pressure",
-         new ServiceUnavailableError("busy"),
+         new AdmissionRefusedError("busy"),
          {
             message: "busy",
             reason: "ADMISSION_REFUSED",

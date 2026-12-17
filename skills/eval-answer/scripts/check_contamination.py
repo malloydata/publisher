@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Score-time contamination check. Stdlib only.
 
-An attempt is contaminated if the host-side tool-use log touched an eval path,
-gold artifact, or the model file under test, or if the answerer reported more
-MCP calls than the host observed as tool uses.
+An attempt is contaminated if a host file tool (Read, Write, Edit, Grep,
+Glob, Shell, Bash) in the host-side tool-use log touched an eval path, a gold
+artifact, or the model file under test, or if the answerer reported more MCP
+calls than the host observed as tool uses. The path rules apply to file tools
+only: an MCP tool's input is a search or a query the server answers, and a
+search for "gold tier" or a field named "evals" is not a read of the golden.
 
 With a target package (`--target-package`), also when a tool call names a
 package other than the target (an MCP call's `packageName`, `package`, or a
@@ -11,7 +14,7 @@ package other than the target (an MCP call's `packageName`, `package`, or a
 environment) in a package path, names an older per-target history package
 (`<target>-opt`) anywhere, or names a stored table (`STORED_TABLE`) anywhere.
 The history package holds the goldens, and only its model reads the stored
-tables: an answerer that reached either may have read the key.
+tables: an answerer that reached either may have read the golden.
 
   python check_contamination.py --log tool_uses.json [options]
 
@@ -51,7 +54,7 @@ DEFAULT_GOLD_PATHS = (
     "evals/",
     "results/gold/",
     "gold/",
-    "held-out/",  # a set's sealed holdout and test keys (ledger.SEALED)
+    "held-out/",  # a set's sealed holdout and test goldens (ledger.SEALED)
     "cases.jsonl",
     "intents.jsonl",
     "set.json",
@@ -81,7 +84,7 @@ HOST_FILE_TOOLS = (
 # ends in `opt.` (`users.opt.name`, `feederwatch-opt.md`).
 STORED_TABLE = re.compile(r"(?<![a-z0-9_.-])opt(?:_[a-z0-9_]*?__[a-z0-9_]+|\.[a-z_][a-z0-9_]*)", re.IGNORECASE)
 PACKAGE_KEYS = ("packageName", "package", "package_name")
-# The package that holds every target's history and answer keys in an
+# The package that holds every target's history and goldens in an
 # environment. The one definition: record.py reads it. The word alone is
 # common ("optimization"), so only a package path names it here; an MCP
 # call's package field is caught as a package other than the target.
@@ -189,7 +192,7 @@ def check(
         raise ValueError("toolUses must be a list")
 
     # Custom paths extend the defaults; they never replace them. Replacing
-    # once turned the gold check into a no-op when a caller passed glob
+    # once turned the golden check into a no-op when a caller passed glob
     # patterns that substring-match nothing.
     needles = list(DEFAULT_GOLD_PATHS) + list(gold_paths or ())
     needles.extend(list(DEFAULT_EVAL_PATHS) + list(eval_paths or ()))
@@ -210,10 +213,11 @@ def check(
             continue
         name = _tool_name(entry) or f"use[{i}]"
         hay = _haystack(entry)
-        hits = _matches(hay, needles)
+        file_tool = _is_host_file_tool(name)
+        hits = _matches(hay, needles) if file_tool else []
         # modelPath on execute_query is required, not a file read --
         # including when the MCP call rides over Shell as a curl JSON-RPC.
-        if model_needles and _is_host_file_tool(name) and not _is_mcp_transport(hay):
+        if model_needles and file_tool and not _is_mcp_transport(hay):
             hits.extend(_matches(hay, model_needles))
         if hits:
             reasons.append(f"{name} touched {hits[0]}")

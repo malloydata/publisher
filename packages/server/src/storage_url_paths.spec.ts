@@ -77,6 +77,8 @@ describe("P6-21: no storage URL reaches a caller", () => {
       >;
       store.failedEnvironments = new Map([["env", URL_TEXT]]);
       store.environments = new Map();
+      // Built without the constructor: give every field addStatusProblems reads.
+      store.storeRowsMissing = [];
       const status: {
          environments: unknown[];
          loadErrors?: { message?: string }[];

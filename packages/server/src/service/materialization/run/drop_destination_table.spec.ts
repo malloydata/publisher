@@ -20,6 +20,7 @@ import {
 } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
+import { WRITES_TARGETS_KEY } from "../../versions/materialization_scope";
 import { stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 
@@ -27,6 +28,8 @@ const ENV_ID = "env-1";
 const PKG = "pa";
 const DEST = "lake";
 const TABLE = "orders__x0123456789abcdef__g3";
+/** The next generation's table, which a newer run records. */
+const NEXT = "orders__x0123456789abcdef__g4";
 
 function entry(
    physicalTableName: string,
@@ -71,9 +74,13 @@ function drop(
       materializationId?: string;
       table?: string;
       bound?: string[];
+      /** What the loaded package is bound to in a database. */
+      databaseBound?: string[];
       /** The loaded package's host lacks boundStorageTableNames (old types, plain JS). */
       unboundHost?: boolean;
       archived?: string[];
+      /** Versions a host owns (bound to a host manifest, or built by one). */
+      hostOwned?: string[];
       /** A destination the drop reaches; absent, none is configured. */
       lake?: FileLake;
    } = {},
@@ -82,8 +89,8 @@ function drop(
       ? { getPackageName: () => PKG }
       : {
            getPackageName: () => PKG,
-           boundStorageTableNames: (d?: string) =>
-              d === DEST || d === undefined ? (options.bound ?? []) : [],
+           boundStorageTableNames: () => options.bound ?? [],
+           boundTableNames: () => options.databaseBound ?? [],
         };
    const environment = {
       getEnvironmentName: () => "e1",
@@ -94,6 +101,12 @@ function drop(
          throw new Error("no destination in this harness");
       },
       getEnvironmentPath: () => options.lake?.environmentPath ?? "/tmp",
+      // No registered manifest (drop_registered_manifest.spec.ts has them).
+      registeredManifests: async () => [],
+      readRegisteredManifest: async () => ({
+         tableNameManifest: {},
+         extractEntries: {},
+      }),
    };
    const reclaimer = new Reclaimer({
       repository: () =>
@@ -106,6 +119,8 @@ function drop(
                   packageName: PKG,
                   versionId: v,
                   archivedAt: options.archived?.includes(v) ? new Date() : null,
+                  manifestPath: null,
+                  hostOwned: options.hostOwned?.includes(v) ?? false,
                })),
          }) as never,
       host: {} as never,
@@ -161,21 +176,69 @@ describe("drop-storage-materialized-table's guards", () => {
       expect((error as MaterializedTableDropRefusedError).reason).toBe(
          "TABLE_IN_USE",
       );
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         versionId: "1.0.0",
+         loaded: false,
+         via: "run",
+      });
    });
 
-   it("does not count the runs of an archived version", async () => {
+   it("does not count the runs of an archived version that no registered version serves", async () => {
+      // 2.0.0's own newer run is what it serves: 1.0.0's run is only an
+      // older link of the chain.
       const error = await refusal(
-         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
-            archived: ["1.0.0"],
-         }),
+         drop(
+            [
+               run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0"),
+               run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+            ],
+            { archived: ["1.0.0"] },
+         ),
       );
       // Past every guard, to the drop this harness cannot reach.
       expect(error.message).toContain("could not be dropped");
    });
 
-   it("does not count the runs of a deleted version", async () => {
+   it("refuses TABLE_IN_USE when an unarchived version that is not loaded would serve an archived version's package-scope run", async () => {
+      // 1.0.0 is archived and its auto run (scope: package) recorded the
+      // generation; 2.0.0 is registered, not loaded and has no run of its
+      // own, so its next load binds 1.0.0's run from the store.
       const error = await refusal(
-         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "0.9.0")]),
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
+            archived: ["1.0.0"],
+         }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+      expect(error.message).toContain("version 2.0.0");
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         versionId: "2.0.0",
+         loaded: false,
+         via: "run",
+      });
+   });
+
+   it("does not count a host-owned version as serving an archived version's run: it serves its host's manifest or live", async () => {
+      // As above, but 2.0.0 is host-owned with its manifest cleared: it
+      // serves live and never binds 1.0.0's run from the store.
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
+            archived: ["1.0.0"],
+            hostOwned: ["2.0.0"],
+         }),
+      );
+      expect(error.message).toContain("could not be dropped");
+   });
+
+   it("does not count the runs of a deleted version that no registered version serves", async () => {
+      const error = await refusal(
+         drop([
+            run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "0.9.0"),
+            run("2", "MANIFEST_FILE_READY", [entry(NEXT)], "2.0.0"),
+         ]),
       );
       expect(error.message).toContain("could not be dropped");
    });
@@ -188,6 +251,22 @@ describe("drop-storage-materialized-table's guards", () => {
          "TABLE_IN_USE",
       );
       expect(error.message).toContain("is bound to it");
+      expect((error as MaterializedTableDropRefusedError).heldBy).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "binding",
+      });
+   });
+
+   it("refuses TABLE_IN_USE while a loaded copy's database binding names it, as every reclaim keeps it", async () => {
+      const error = await refusal(
+         drop([run("1", "FAILED", [entry(TABLE)])], {
+            databaseBound: [`analytics.${TABLE.toUpperCase()}`],
+         }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
    });
 
    it("refuses TABLE_IN_USE while a loaded copy's host cannot say which tables it is bound to", async () => {
@@ -266,6 +345,38 @@ describe.skipIf(process.platform === "win32")(
          // Idempotent: the table is gone, the record still names it.
          await drop(runs, options);
          expect(await tables()).not.toContain(OLD);
+      });
+
+      // A build that failed before it committed: its manifest names
+      // nothing, its recorded writes name the table.
+      const failed = {
+         ...run("3", "FAILED", []),
+         metadata: {
+            mode: "auto",
+            [WRITES_TARGETS_KEY]: [
+               {
+                  sourceEntityId: "orders__x0123456789abcdef",
+                  physicalTableName: TABLE,
+                  connectionName: "pg",
+                  storageDestinationName: DEST,
+               },
+            ],
+         },
+      } as unknown as Materialization;
+
+      it("404s TABLE_NOT_FOUND for a table that is there when only a failed run's recorded writes name it", async () => {
+         await lake.query(
+            `CREATE TABLE ${DEST}.main.${TABLE} AS SELECT 1 AS id`,
+         );
+         const error = await refusal(drop([failed], { lake }));
+         expect(error).toBeInstanceOf(TableNotFoundError);
+         expect(await tables()).toContain(TABLE);
+         await lake.query(`DROP TABLE ${DEST}.main.${TABLE}`);
+      });
+
+      it("answers a retried drop of a failed build's table that is gone, which only its recorded writes name, as absent", async () => {
+         expect(await tables()).not.toContain(TABLE);
+         expect(await drop([failed], { lake })).toBe("absent");
       });
 
       it("404s TABLE_NOT_FOUND once no run record names it", async () => {

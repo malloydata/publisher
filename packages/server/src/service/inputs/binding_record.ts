@@ -3,8 +3,8 @@
 
 /**
  * The binding record a host pushes to a published version (docs/inputs.md,
- * §3, "The binding record"; I13): `{generation, handles}`, the same object a
- * placement and a manifest bind carry as `bindingRecord` (I16). `generation`
+ * §3, "The binding record"): `{generation, handles}`, the same object a
+ * placement and a manifest bind carry as `bindingRecord`. `generation`
  * is the host's, a monotonic integer per version: a push no newer than the
  * one applied is stale and applies nothing.
  *

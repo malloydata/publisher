@@ -673,7 +673,9 @@ export async function loadFixture(
                // the served copy compiled in the bind's commit.
                await mz.bindCompiled({
                   database: database as never,
-                  observed: await mz.readDatabaseColumns(database as never),
+                  observed: await mz.binding.readDatabaseColumns(
+                     database as never,
+                  ),
                });
                await settle();
             },
@@ -1096,7 +1098,7 @@ async function buildAll(
    const mz = pkg.materialization();
    await mz.bindCompiled({
       database: database as never,
-      observed: await mz.readDatabaseColumns(database as never),
+      observed: await mz.binding.readDatabaseColumns(database as never),
    });
    return { built, buildErrors, database };
 }

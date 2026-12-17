@@ -90,18 +90,20 @@ describe("declaredFreshnessIndex", () => {
       expect(index.factsAt("B")).toBeUndefined();
    });
 
-   it("gives a table two sources share the narrowest window, and refuse when any one says it", () => {
+   it("stamps a table two sources share with one declaration, never a fold of both (freshness v1)", () => {
+      // The sources must agree (freshness-shared-table-mismatch says when
+      // they do not); the first sourceID at the address stamps the table.
       const index = declaredFreshnessIndex(
          planOf({
+            b: { address: "A", freshness: { window: "30m", fallback: "live" } },
             a: {
                address: "A",
                freshness: { window: "1d", fallback: "refuse" },
             },
-            b: { address: "A", freshness: { window: "30m", fallback: "live" } },
          }),
       );
       expect(index.factsAt("A")).toEqual({
-         freshnessWindowSeconds: 1800,
+         freshnessWindowSeconds: 86_400,
          freshnessFallback: "refuse",
       });
    });
@@ -445,7 +447,7 @@ describe("a standalone run's carry-forward", () => {
    });
 });
 
-describe("an extract's entry (divergence 5)", () => {
+describe("an extract's entry (its fallback always refuse)", () => {
    it("keeps its own dataAsOf, and carries none of its declared window, fallback or max", () => {
       const index = declaredFreshnessIndex(planOf({}), [
          {

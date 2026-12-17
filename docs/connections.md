@@ -258,7 +258,7 @@ A `ducklake` connection attaches a [DuckLake](https://ducklake.select) lakehouse
 
 The same shape also describes a storage **destination** — where an extract's copy is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [extracts.md](extracts.md).
 
-A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL in the cloud, or a local directory for dev):
+A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL, or an Azure `abfss://<container>@<account>.dfs.core.windows.net/` URL, in the cloud, or a local directory for dev):
 
 ```json
 {
@@ -281,7 +281,7 @@ A `ducklake` connection pairs a **catalog** — a metadata database, typically P
 
 Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database).
 
-The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
+The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. DuckDB's Azure extension has no such fallback: an Azure read no secret covers is unsigned, whatever `AZURE_*` variables the host sets. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
 ## Storage destinations
 

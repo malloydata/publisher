@@ -12,9 +12,11 @@ SPDX-License-Identifier: MIT
 # An `@env.` reference in a `#@ persist` line fails the load
 
 A `#@` route with an `@env.` reference is dropped whole when its values are
-read, so a table it names would land where its author did not say. The line
-still declares `persist`, so the source is the persist leg's, and the line is
-invalid: `persist-invalid`, which fails the load.
+read, so a table it names would land where its author did not say. Since
+0.25.0 `#@ persist` on a source is a synonym of `#(materialize)` (#2395), so the
+line is an invalid materialization: `materialize-invalid` (formerly
+`persist-invalid`, renamed by #2395; docs/upgrading-to-0.25.md), which fails the
+load.
 
 ## Publisher
 
@@ -41,4 +43,4 @@ source: by_region is orders -> { group_by: region }
 
 ## Build refused per
 
-cites: [persist-invalid]
+cites: [materialize-invalid]

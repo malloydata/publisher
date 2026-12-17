@@ -21,7 +21,7 @@ import { contractFor } from "../../test_helpers/contract_fixture";
 import { SourceRefusedError } from "../../errors";
 import type { Model } from "../model";
 import { ModelServing, type ModelServingHost } from "../model_serving";
-import { pin } from "./domain/binding";
+import { pin, refusingAt } from "./domain/binding";
 import { freshnessOf } from "./domain/freshness";
 import type {
    BuildPlan,
@@ -67,7 +67,7 @@ async function facade(fallback: "live" | "refuse") {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan,
@@ -126,7 +126,7 @@ async function boundSnapshot(
       databaseAsGiven: true,
       observed: observed(),
    });
-   return m.snapshot();
+   return m.binding.snapshot();
 }
 
 interface Stage {
@@ -260,7 +260,7 @@ describe("a host-orchestrated run's committed entries", () => {
 });
 
 describe("a refuse table whose age cannot be read", () => {
-   it("reads as expired, never fresh; a live one with no anchor stays fresh", () => {
+   it("reads as expired, never fresh; so does a live one with no anchor", () => {
       const at = new Date();
       expect(
          freshnessOf(
@@ -283,8 +283,74 @@ describe("a refuse table whose age cannot be read", () => {
             { freshnessWindowSeconds: 3600, freshnessFallback: "live" },
             at,
          ),
-      ).toBe("fresh");
+      ).toBe("expired");
    });
+});
+
+describe("a host-bound table with a window and no dataAsOf", () => {
+   // A missing or unparseable anchor is the epoch: the table is past its
+   // bound at bind, never fresh, and its source answers per its fallback.
+   const unanchored = async (
+      declared: "live" | "refuse",
+      dataAsOf: string | undefined,
+   ) => {
+      const m = await facade(declared);
+      const manifest = hosted(declared, 0);
+      const entry = manifest[ADDRESS] as unknown as Record<string, unknown>;
+      if (dataAsOf === undefined) delete entry.dataAsOf;
+      else entry.dataAsOf = dataAsOf;
+      await m.bindCompiled({
+         database: manifest,
+         databaseAsGiven: true,
+         observed: observed(),
+      });
+      return m.binding.snapshot();
+   };
+
+   for (const dataAsOf of [undefined, "not a date"]) {
+      const label = dataAsOf === undefined ? "missing" : "unparseable";
+
+      it(`answers a live declaration live (${label} dataAsOf)`, async () => {
+         const snapshot = await unanchored("live", dataAsOf);
+         const at = new Date();
+         expect(freshnessOf(snapshot.entries[ADDRESS]!, at)).toBe("expired");
+         const pinned = pin(snapshot, at);
+         for (const b of snapshot.bindings.filter(
+            (b) => b.virtualHandle === ADDRESS,
+         )) {
+            expect(pinned.serves(b)).toBe(false);
+         }
+      });
+
+      it(`refuses a refuse declaration with load-table-expired (${label} dataAsOf)`, async () => {
+         const snapshot = await unanchored("refuse", dataAsOf);
+         const runnable = {
+            getPreparedQuery: async () => ({
+               _query: { structRef: { sourceID: SOURCE_ID }, pipeline: [] },
+               _modelDef: { name: "m", exports: [], contents: {} },
+            }),
+         };
+         const refused = await stage()
+            .assertNotRefused(
+               { request: {} },
+               { liveRunnable: runnable },
+               {
+                  leg: "live",
+                  considered: [],
+                  databaseRead: new Set(),
+               } as never,
+               pin(snapshot, new Date()),
+            )
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expect(refused).toBeInstanceOf(SourceRefusedError);
+         expect((refused as SourceRefusedError).finding.code).toBe(
+            "load-table-expired",
+         );
+      });
+   }
 });
 
 describe("a refuse table the bind takes out of serving", () => {
@@ -299,9 +365,9 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
-      expect(snapshot.refusing?.get(ADDRESS)).toMatchObject({
+      expect(refusingAt(snapshot, ADDRESS)).toMatchObject({
          built: true,
          withdrawn: true,
       });
@@ -336,9 +402,9 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      const snapshot = m.snapshot();
+      const snapshot = m.binding.snapshot();
       expect(snapshot.entries[ADDRESS]).toBeUndefined();
-      expect(snapshot.refusing?.has(ADDRESS) ?? false).toBe(false);
+      expect(refusingAt(snapshot, ADDRESS) !== undefined).toBe(false);
       // The same with a host's live: the declaration alone decides.
       const live = await facade("live");
       await live.bindCompiled({
@@ -348,7 +414,9 @@ describe("a refuse table the bind takes out of serving", () => {
             [ADDRESS, { columns: [{ name: "id", type: "VARCHAR" }] }],
          ]),
       });
-      expect(live.snapshot().refusing?.has(ADDRESS) ?? false).toBe(false);
+      expect(refusingAt(live.binding.snapshot(), ADDRESS) !== undefined).toBe(
+         false,
+      );
    });
 });
 
@@ -373,7 +441,7 @@ describe("a declared window's bound under a host's overrides", () => {
          databaseAsGiven: true,
          observed: observed(),
       });
-      return m.snapshot();
+      return m.binding.snapshot();
    };
 
    for (const [label, overrides] of cases) {

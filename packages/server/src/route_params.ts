@@ -85,6 +85,32 @@ export function booleanParam(
 }
 
 /**
+ * `includeHiddenFilesAndSources`, which lists, reads and runs what a package's
+ * `index.malloy` hides. `allowed` is the `rest.includeHiddenFilesAndSources`
+ * setting: off, a `true` is a 400 naming it rather than silently dropped, so a
+ * caller expecting the hidden files learns why it would not get them. `false`
+ * and no value always pass.
+ */
+export function includeHiddenParam(
+   req: Pick<Request, "query" | "path" | "method">,
+   allowed: boolean,
+): boolean {
+   const name = "includeHiddenFilesAndSources";
+   const value = optionalBooleanParam(req, name) ?? false;
+   if (value && !allowed) {
+      throw new BadRequestError(
+         `${name}=true is refused on ${req.method} ${req.path}: this server ` +
+            `does not accept it. It shows what a package's index.malloy hides, ` +
+            `so it is off unless the server runs with ` +
+            `rest.includeHiddenFilesAndSources ` +
+            `(PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true). ` +
+            `Omit the parameter to read the package's published surface.`,
+      );
+   }
+   return value;
+}
+
+/**
  * Refuse `reload` (any value) on a collection route, naming the
  * single-resource route that honors it. Ignoring it would answer 200 with the
  * list, which reads as a reload that worked.

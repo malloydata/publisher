@@ -13,7 +13,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import {
    packageTableSuffix,
    versionTableSuffix,
-} from "../../versions/materialization_scope";
+} from "../../../test_helpers/legacy_table_names";
 import type { CompiledBuildPlan } from "../plan/build_plan";
 import type { ManifestEntry } from "../domain/types";
 import {
@@ -536,12 +536,12 @@ describe("a table named before readable names", () => {
          calculateFields: [],
          outputColumns: ["order_date", "revenue"],
       };
-      const context = (forceRefresh: boolean) =>
+      const context = (reseed: boolean) =>
          ({
             environmentId: "env-1",
             packageName: "pa",
             materializationId: "run-1",
-            forceRefresh,
+            reseed,
             now: new Date("2024-07-01T00:00:00Z"),
             declarations: { s1: DECLARATION },
             ledger: {},

@@ -11,6 +11,8 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import { errorCodeOf } from "../../../error_code";
+import { logger } from "../../../logger";
 import type { ApiConnection } from "../../model";
 import {
    destinationSchemaOf,
@@ -147,4 +149,81 @@ export async function atTableSite<T>(
       connection,
       (writable) => fn(databaseTableSite(writable, runOptions)),
    );
+}
+
+/** How long {@link destinationTableExists} waits before it answers "unknown". */
+export const DESTINATION_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether a table (not a view) named `physicalTableName` exists in storage
+ * destination `destinationName`, read on a session that attaches it
+ * READ-ONLY, so looking never creates a file or a catalog. Undefined when
+ * it cannot be told: the destination is not configured, nothing is attached
+ * (no DuckDB file, no DuckLake catalog), its catalog may hide tables, the
+ * probe failed, or it took longer than `timeoutMs` (the session is then
+ * interrupted). Never throws.
+ */
+export async function destinationTableExists(
+   context: Pick<TableSiteContext, "destinationFor" | "environmentPath">,
+   destinationName: string,
+   physicalTableName: string,
+   probe: (
+      site: TableSite,
+      physicalTableName: string,
+   ) => Promise<boolean | undefined>,
+   timeoutMs = DESTINATION_PROBE_TIMEOUT_MS,
+): Promise<boolean | undefined> {
+   const destinationConnection = context.destinationFor(destinationName);
+   if (!destinationConnection) return undefined;
+   const abort = new AbortController();
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const timedOut = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+         abort.abort();
+         resolve(undefined);
+      }, timeoutMs);
+   });
+   const probed = withDestinationSession(
+      {
+         destinationName,
+         destinationConnection,
+         environmentPath: context.environmentPath,
+      },
+      { purpose: "probe", readOnly: true, signal: abort.signal },
+      async (session) => {
+         // Nothing attached (no DuckDB file, no DuckLake catalog): unknown.
+         // One row, a count.
+         const attached = rowsOf(
+            // eslint-disable-next-line no-restricted-syntax
+            await session.runSQL(
+               `SELECT count(*)::INTEGER AS n FROM duckdb_databases() WHERE database_name = '${destinationName.replace(/'/g, "''")}'`,
+            ),
+         );
+         if (Number(attached[0]?.n ?? 0) === 0) return undefined;
+         return probe(
+            storageTableSite(destinationName, destinationConnection, session),
+            physicalTableName,
+         );
+      },
+   ).catch((error: unknown) => {
+      // Past the deadline the interrupted session's error is expected; the
+      // caller reports the timeout. Any other failure (the session could not
+      // be opened, the attach or the probe failed) is unknown, with its code.
+      if (!abort.signal.aborted) {
+         logger.warn(
+            "Could not probe a storage destination's table: whether it exists is unknown",
+            {
+               storageDestinationName: destinationName,
+               physicalTableName,
+               code: errorCodeOf(error),
+            },
+         );
+      }
+      return undefined;
+   });
+   try {
+      return await Promise.race([probed, timedOut]);
+   } finally {
+      clearTimeout(timer);
+   }
 }

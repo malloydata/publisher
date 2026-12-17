@@ -38,6 +38,7 @@ import {
    getQueryMetadataMode,
    getQueryTimeoutMs,
    getRetrievalConfig,
+   getAzureCredentialChainPolicy,
    getS3CredentialChainPolicy,
    getServerApiSettings,
    getUnresolvedPublisherConfigPath,
@@ -45,6 +46,7 @@ import {
    isDuckDBMemoryLimitDisabled,
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
+   isRestIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
@@ -61,6 +63,7 @@ import {
    setRetrievalConfig,
    type RetrievalLlmConfig,
 } from "../retrieval/config";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";
@@ -127,6 +130,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "mcp.configFileEnabled": () => mcpConfigEnabled(),
    "mcp.includeHiddenFilesAndSources": () =>
       isMcpIncludeHiddenFilesAndSources(),
+   "rest.includeHiddenFilesAndSources": () =>
+      isRestIncludeHiddenFilesAndSources(),
    "mcp.trace": () => settings.get("mcp.trace") === "retrieval",
    "mcp.appOrigin": () => reportAppOrigin(),
 
@@ -149,6 +154,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "admin.storage.secret": adminStorage,
    "admin.storage.region": adminStorage,
    "admin.storage.endpoint": adminStorage,
+   "admin.storage.accountName": adminStorage,
 
    "query.maxRows": () => getMaxQueryRows(),
    "query.maxResponseBytes": () => getMaxResponseBytes(),
@@ -212,6 +218,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBBulkDeallocationFlushThreshold();
    },
    "store.onUnusable": () => settings.get("store.onUnusable"),
+   "store.backend": () => settings.get("store.backend"),
+   // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
+   "store.postgresUrl": () => settings.get("store.postgresUrl") || undefined,
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
@@ -244,6 +253,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       ),
    }),
    "allow.s3CredentialChain": () => getS3CredentialChainPolicy(),
+   "allow.azureCredentialChain": () => getAzureCredentialChainPolicy(),
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
@@ -300,6 +310,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
+   "retrieval.embedding.timeoutMs": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.timeoutMs ??
+      EMBEDDING_BATCH_TIMEOUT_MS,
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

@@ -1,0 +1,239 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "powi.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"powi_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "powi.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"powi_rollup_wide\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup_wide"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/powi/powi.malloy": [],
+          "rollup_wide@<hammer>/powi/powi.malloy": [
+            "daily@<hammer>/powi/powi.malloy"
+          ]
+        },
+        "order": [
+          "daily@<hammer>/powi/powi.malloy",
+          "rollup_wide@<hammer>/powi/powi.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/powi/powi.malloy": "materialize",
+      "rollup_wide@<hammer>/powi/powi.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/powi/powi.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "powi_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/powi/powi.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup_wide@<hammer>/powi/powi.malloy": {
+        "buildSourceName": "rollup_wide__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/powi/powi.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 44,
+                  "line": 12
+                },
+                "start": {
+                  "character": 8,
+                  "line": 12
+                }
+              },
+              "url": "<hammer>/powi/powi.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/powi/powi.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "powi_rollup_wide"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup_wide@<hammer>/powi/powi.malloy",
+        "sourceName": "rollup_wide",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/powi/powi.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup_wide@<hammer>/powi/powi.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/powi/powi.malloy": "powi.malloy",
+      "rollup_wide@<hammer>/powi/powi.malloy": "powi.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/powi/powi.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/powi/powi.malloy"
+              ],
+              "sourceID": "rollup_wide@<hammer>/powi/powi.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/powi/powi.malloy": {
+        "annotationFields": {
+          "name": "powi_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "powi.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.powi_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074",
+        "sourceID": "daily@<hammer>/powi/powi.malloy",
+        "sql": "sha256:3bfa2d5554928bb2"
+      },
+      "rollup_wide@<hammer>/powi/powi.malloy": {
+        "annotationFields": {
+          "name": "powi_rollup_wide"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "powi.malloy",
+        "name": "rollup_wide",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.powi_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937",
+        "sourceID": "rollup_wide@<hammer>/powi/powi.malloy",
+        "sql": "sha256:279650cfc41f7d9b"
+      }
+    }
+  }
+}

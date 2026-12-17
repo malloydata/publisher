@@ -279,7 +279,7 @@ describe("re-deriving after a connection edit", () => {
       // The re-derivation fails (as a model that no longer compiles would).
       spyOn(Package.prototype, "refreshBuildPlan").mockImplementationOnce(
          function (this: Package) {
-            return this.materialization().refreshBuildPlan(async () => {
+            return this.materialization().plan.refresh(async () => {
                throw new Error("does not compile");
             });
          },
@@ -302,7 +302,7 @@ describe("re-deriving after a connection edit", () => {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const [before] = planned(v1);
       v1.markBuildPlanStale();
-      const derived = await v1.materialization().refreshBuildPlan(async () => ({
+      const derived = await v1.materialization().plan.refresh(async () => ({
          ok: true,
          durationMs: 0,
          diagnostics: [],
@@ -369,7 +369,7 @@ describe("re-deriving after a connection edit", () => {
          },
       ]);
 
-      expect(v1.materialization().isBuildPlanStale()).toBe(false);
+      expect(v1.materialization().plan.isStale()).toBe(false);
       expect(refreshes).not.toHaveBeenCalled();
       refreshes.mockRestore();
    });
@@ -454,7 +454,7 @@ describe("a failed re-derivation", () => {
    function failNextRefresh() {
       spyOn(Package.prototype, "refreshBuildPlan").mockImplementationOnce(
          function (this: Package) {
-            return this.materialization().refreshBuildPlan(async () => {
+            return this.materialization().plan.refresh(async () => {
                throw new Error("load worker timed out");
             });
          },
@@ -562,7 +562,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
          if (this !== v1) return original.apply(this, args);
          calls++;
          if (calls > 1) return original.apply(this, args);
-         return this.materialization().refreshBuildPlan(async () => ({
+         return this.materialization().plan.refresh(async () => ({
             ok: false,
             error: "Malloy compile failed",
             durationMs: 0,
@@ -574,7 +574,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       await editConnection(env, "data-6");
       await v1.whenBuildPlanCurrent();
       expect(v1.isBuildPlanUnavailable()).toBe(true);
-      expect(v1.materialization().lastBuildPlanRefreshFailedTransiently()).toBe(
+      expect(v1.materialization().plan.lastRefreshFailedTransiently()).toBe(
          false,
       );
 

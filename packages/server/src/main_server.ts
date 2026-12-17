@@ -34,6 +34,7 @@ import {
    onShutdownBegin,
    registerSignalHandlers,
    whenListening,
+   setCatalogReachableProbe,
    setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
@@ -107,6 +108,7 @@ import {
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,
+   trackBackgroundWorkAfter,
 } from "./service/background_work";
 import {
    inFlightProbe,
@@ -181,7 +183,7 @@ async function startSimulationWatch(
 
 /**
  * Start the standalone materialization scheduler, or return null when
- * `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is off (the default, so an
+ * `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` is off (the default, so an
  * orchestrated deployment never runs it), or when simulated materialization
  * is on, which makes no materialization write. A function so tests can drive
  * the real env-var path; buildApp calls it once.
@@ -422,6 +424,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
+   setCatalogReachableProbe(() =>
+      environmentStore.storageManager.catalogReachable(),
+   );
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
@@ -501,13 +506,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // A load derived the package's build plan: what its swept runs owe
       // goes, once every environment has loaded, so each loaded copy can
       // say which tables it is bound to.
-      void environmentStore.finishedInitialization.then(
-         () =>
-            materializationService.reclaimSweptRunTables(
-               environmentName,
-               pkg.getPackageName(),
-            ),
-         () => undefined,
+      // Counted for the memory governor until its drops settle.
+      trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+         materializationService.reclaimSweptRunTables(
+            environmentName,
+            pkg.getPackageName(),
+         ),
       );
    });
    const storageDestinationController = new StorageDestinationController(
@@ -548,6 +552,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          );
       },
    );
+   // An unarchive first re-checks the destination tables the version's kept
+   // runs name: a host may have dropped one while it was archived.
+   environmentStore.setVersionUnarchivedHook(
+      (environment, packageName, versionId) =>
+         materializationService.reclaimer.recheckUnarchivedVersion(
+            environment,
+            packageName,
+            versionId,
+         ),
+   );
    // A publish of a version id a delete freed first reclaims what the deleted
    // version still owes, if that delete's cleanup has not run yet.
    environmentStore.setOwedReclaimHook((environment, packageName, versionId) =>
@@ -559,9 +573,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    );
    // A reclaim that a crash cut short is finished once the environments have
    // loaded: nothing else would start it again.
-   void environmentStore.finishedInitialization.then(
-      () => materializationService.reclaimer.reclaimArchivedVersions(),
-      () => undefined,
+   // Counted for the memory governor until its drops settle.
+   trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+      materializationService.reclaimer.reclaimArchivedVersions(),
    );
    // Under simulation, every watched environment must have loaded and watch
    // mode must be running before the server reads as ready: otherwise it

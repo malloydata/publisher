@@ -38,7 +38,9 @@
         "dependsOn": {
           "daily@<hammer>/iie/iie.malloy": [],
           "regions_kept@<hammer>/iie/iie.malloy": [],
-          "rollup@<hammer>/iie/iie.malloy": []
+          "rollup@<hammer>/iie/iie.malloy": [
+            "daily@<hammer>/iie/iie.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/iie/iie.malloy",
@@ -119,6 +121,52 @@
       },
       "rollup@<hammer>/iie/iie.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 6
+              }
+            },
+            "url": "<hammer>/iie/iie.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 16
+                },
+                "start": {
+                  "character": 8,
+                  "line": 14
+                }
+              },
+              "url": "<hammer>/iie/iie.malloy"
+            },
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 21
+                },
+                "start": {
+                  "character": 8,
+                  "line": 18
+                }
+              },
+              "url": "<hammer>/iie/iie.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/iie/iie.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "region",
@@ -187,7 +235,9 @@
               "sourceID": "regions_kept@<hammer>/iie/iie.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/iie/iie.malloy"
+              ],
               "sourceID": "rollup@<hammer>/iie/iie.malloy"
             }
           ]

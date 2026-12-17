@@ -46,6 +46,16 @@ export const access = [
       aliases: { env: ["S3_CREDENTIAL_CHAIN_POLICY"] },
    }),
    setting({
+      key: "allow.azureCredentialChain",
+      type: oneOf(["any", "destinations-only", "off"]),
+      // As allow.s3CredentialChain: a cell that reads Azure storage through
+      // the pod's workload identity depends on it.
+      default: "any",
+      description:
+         "Where an Azure DuckLake storage connection may use the host's identity: any, destinations-only or off.",
+      notes: "Where a DuckLake catalog's Azure storage (`storage.azureConnection`) may use `provider: credential_chain`, which makes DuckDB sign as the **host's own** Azure identity (an AKS pod's workload identity, a managed identity, an `AZURE_*` service principal in the environment) instead of a configured service principal. The same three values as `allow.s3CredentialChain`: `any`, allowed everywhere; `destinations-only`, allowed on a [storage destination](connections.md#storage-destinations) and on an admin-API catalog, and refused on an environment connection, which an author may supply; `off`, refused everywhere. A refused config fails at load, on create and update, and by the connection test, with an error naming the policy. Any other value fails startup.",
+   }),
+   setting({
       key: "authorize.bypassSecret",
       type: string(),
       secret: true,

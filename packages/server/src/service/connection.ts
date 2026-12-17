@@ -147,6 +147,7 @@ import {
    managedSchemasOf,
    type HeldConnection,
    proxyRemoteTypeOf,
+   recordConnectionConfigs,
    recordConnectionType,
 } from "./connection_type";
 import { POSTGRES } from "./dialects/postgres";
@@ -2033,6 +2034,12 @@ export function buildEnvironmentMalloyConfig(
    recordDigestConnections(
       malloyConfig,
       connectionDigestReaders(assembled, environmentPath),
+   );
+   // Each connection's configuration, by name: what a failure to open one
+   // is redacted against.
+   recordConnectionConfigs(
+      malloyConfig,
+      (name) => assembled.metadata.get(name)?.apiConnection,
    );
    // The attaches the broker refuses (sessions-cap-too-small), for its
    // packages' warnings.

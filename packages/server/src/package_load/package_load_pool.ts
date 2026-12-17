@@ -112,13 +112,19 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { extractBinderOf } from "../service/extracts/extract_binding";
+import {
+   destinationMoveOf,
+   extractAddressesOf,
+   extractBinderOf,
+} from "../service/extracts/extract_binding";
 import { unlessAborted } from "../service/package_sources/types";
 import {
    boundExtractFiles,
    withGeneratedNamesMapped,
 } from "../service/extracts/extract_scan";
 import {
+   catalogConnection,
+   isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -430,6 +436,8 @@ export interface LoadPackageJob {
    computeBuildPlan?: boolean;
    /** See {@link LoadPackageRequest.refuseInvalidAnnotations}. */
    refuseInvalidAnnotations?: boolean;
+   /** See {@link LoadPackageRequest.withIndexFreshness}. */
+   withIndexFreshness?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
@@ -520,6 +528,8 @@ export interface LoadPackageOutcome {
    buildPlan?: LoadPackageResult["buildPlan"];
    /** See {@link LoadPackageResult.indexReach}. */
    indexReach?: LoadPackageResult["indexReach"];
+   /** See {@link LoadPackageResult.indexFreshness}. */
+   indexFreshness?: LoadPackageResult["indexFreshness"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.notebookDigests}. */
@@ -652,9 +662,8 @@ export class PackageLoadPool {
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
          throw new Error(
-            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}). ` +
-               `The in-process compile fallback was removed in favour of a hard ` +
-               `dependency on the worker pool; see getPackageLoadWorkerCount().`,
+            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}); ` +
+               `see getPackageLoadWorkerCount().`,
          );
       }
       this.maxWorkers = maxWorkers;
@@ -736,8 +745,14 @@ export class PackageLoadPool {
          .finally(() => {
             if (onAbort) signal?.removeEventListener("abort", onAbort);
          });
-      adopt?.();
-      return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
+      const result = mapNames
+         ? withDiagnosticNamesMapped(outcome, mapNames)
+         : outcome;
+      // Adopted by the caller once it accepts the models
+      // (adoptOutcomeExtracts), never here: a reload cancelled before it
+      // installs leaves the binding the served models were compiled under.
+      if (adopt) pendingExtractAdoptions.set(result, adopt);
+      return result;
    }
 
    /**
@@ -1019,6 +1034,7 @@ export class PackageLoadPool {
          ...(qj.request.refuseInvalidAnnotations
             ? { refuseInvalidAnnotations: true }
             : {}),
+         ...(qj.request.withIndexFreshness ? { withIndexFreshness: true } : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          // Decided here, for every load that plans, so no caller can miss it.
          ...(qj.request.computeBuildPlan &&
@@ -1705,6 +1721,8 @@ export class PackageLoadPool {
          );
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
+         const extractAddresses = extractAddressesOf(conn);
+         const moves = destinationMoveOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1715,6 +1733,17 @@ export class PackageLoadPool {
                connectionType: connectionTypeOf(conn),
                ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
+               ...(extractAddresses
+                  ? { extractAddresses: [...extractAddresses] }
+                  : {}),
+               ...(moves
+                  ? {
+                       movesTo: {
+                          destination: moves.destination,
+                          schemas: [...moves.schemas],
+                       },
+                    }
+                  : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
@@ -1840,10 +1869,20 @@ export class PackageLoadPool {
             string,
             { transient: boolean; detail?: string }
          >();
+         // Publisher's own catalog reads, on the connection the tables are
+         // built and read on (see catalogConnection).
          const connection = async (name: string) =>
-            (await ctx.connections.lookupConnection(
-               name,
-            )) as unknown as Connection;
+            catalogConnection(
+               ctx.connections.lookupConnection(
+                  name,
+               ) as unknown as Promise<Connection>,
+            );
+         // An extract's address is skipped only on a package's extract-bound
+         // view, whose readers compile to it.
+         const extractBound = async (name: string) =>
+            isExtractBound(
+               (await ctx.connections.lookupConnection(name)) as object,
+            );
          // A plan's ask for a table a capture read unrecorded: the reading
          // becomes the table's last one now, read for nothing.
          if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
@@ -1854,6 +1893,7 @@ export class PackageLoadPool {
                const kept = await read({
                   tables: consumed,
                   connection,
+                  extractBound,
                   refresh: ctx.refreshRequestedAt !== undefined,
                   remember: Object.fromEntries(
                      consumed.map((t) => [
@@ -1901,6 +1941,7 @@ export class PackageLoadPool {
                     // which run SQL (the lookup's type is the compile's
                     // narrower view).
                     connection,
+                    extractBound,
                     ...(deadline !== undefined ? { deadline } : {}),
                     refresh:
                        msg.fresh === true ||
@@ -2353,7 +2394,7 @@ export async function diagnosticTableRead(
    const uncached = uncachedReader(conn);
    if (uncached) return uncached.tables(tables);
    // A connection that overrides the cached fetch (an extract binding's)
-   // reads fresh through its own resolution (inputs.md, decided 2026-12-12).
+   // reads fresh through its own resolution (docs/inputs.md).
    if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
    notCheckedFresh(conn);
    return (conn as InfoConnection).fetchSchemaForTables(
@@ -2407,13 +2448,32 @@ function buildFetchOptions(options: {
 }
 
 /**
+ * Each outcome's adoption of the extract binding it compiled under (a load
+ * that asked `adoptExtracts`), until its caller accepts the models.
+ */
+const pendingExtractAdoptions = new WeakMap<LoadPackageOutcome, () => void>();
+
+/**
+ * Serve the extract binding `outcome` compiled under, once: its caller calls
+ * it when it accepts the outcome's models (installs them), so a load
+ * cancelled, refused or failed before that leaves the binding the served
+ * models were compiled under. A no-op for an outcome of any other load.
+ */
+export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
+   const adopt = pendingExtractAdoptions.get(outcome);
+   pendingExtractAdoptions.delete(outcome);
+   adopt?.();
+}
+
+/**
  * The connections a load compiles against: the package's own, with the
  * extracts it declares bound as its files say now. Every compile reads the
  * targets again (extracts/extract_binding.ts), so a reload or a what-if after
  * an edit binds the edit's targets, never the first load's. A compile of the
  * files on disk that installs what it compiled (`adoptExtracts`) is what
  * the package then serves, so its binding is adopted for the package's
- * queries once it compiled; any other compile's (a what-if, a build-plan
+ * queries once its caller installs the models ({@link adoptOutcomeExtracts});
+ * any other compile's (a what-if, a build-plan
  * refresh) is its own. A declaration that cannot be bound fails the load.
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
@@ -2568,6 +2628,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       timings: result.timings,
       buildPlan: result.buildPlan,
       ...(result.indexReach ? { indexReach: result.indexReach } : {}),
+      ...(result.indexFreshness
+         ? { indexFreshness: result.indexFreshness }
+         : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
       ...(result.notebookDigests
          ? { notebookDigests: result.notebookDigests }

@@ -7,7 +7,10 @@ import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
 import { settings } from "../settings";
 import {
+   bindingRecordPassedOver,
+   contractAbsent,
    contractUnreadable,
+   storedTableWidened,
    finishFinding,
    modelRefused,
    incompleteInputCount,
@@ -27,6 +30,7 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   skippedInputsText,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -60,10 +64,12 @@ import type {
 import {
    ExtractBinder,
    extractBinderOf,
-   plannedExtractGenerationBound,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
+import {
+   plannedExtractGenerationBound,
+   type ExtractManifestEntry,
+} from "./materialization/domain/extract_resolution";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
@@ -71,6 +77,9 @@ import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
+   catalogConnection,
+   inheritConnectionConfigs,
+   isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
@@ -83,6 +92,7 @@ import {
    reportRefusedLoadPlan,
    withNameProblems,
    withheldKeysOf,
+   addressMoved,
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
@@ -138,6 +148,7 @@ import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
 import {
+   adoptOutcomeExtracts,
    getPackageLoadPool,
    type LoadPackageOutcome,
 } from "../package_load/package_load_pool";
@@ -815,6 +826,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private checkedInputs: ReadonlySet<string> | undefined;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
+   /**
+    * The `load-contract-unreadable` finding for the inputs of a handed
+    * contract this release could not decode, which compile live: kept
+    * across a manifest bind, whose check covers only the rest
+    * (docs/inputs.md, §2).
+    */
+   private skippedInputsFinding: LoadFinding | undefined;
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -851,6 +869,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
    /**
@@ -2285,6 +2304,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      // A first load's copy is its binder's only user: what it compiled
+      // under serves from now, and a cancelled load discards both.
+      adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
@@ -2501,6 +2523,36 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ),
             );
          }
+      } else if (inputs?.contractAbsent !== undefined) {
+         pkg.inputFindings.push(
+            finishFinding(
+               contractAbsent(inputs.contractAbsent),
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+               pkg.findingPhase,
+            ),
+         );
+      } else if (inputs?.skippedInputs?.length) {
+         // Part of the contract could not be read: those inputs compile
+         // live, and the rest are held to it (docs/inputs.md, §2).
+         pkg.skippedInputsFinding = finishFinding(
+            contractUnreadable(
+               skippedInputsText(inputs.skippedInputs),
+               inputs.skippedInputs.length,
+            ),
+            {
+               environment: environmentName,
+               package: packageName,
+               versionId,
+            },
+            detectedAt,
+            pkg.findingPhase,
+         );
+         pkg.inputFindings.push(pkg.skippedInputsFinding);
       } else if (inputs?.unreadable !== undefined) {
          pkg.inputFindings.push(
             finishFinding(
@@ -2539,7 +2591,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       pkg.persistNameProblems = nameProblems;
       let reportTimings: Awaited<ReturnType<Package["discoverReports"]>>;
       let buildPlanMs: Awaited<
-         ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
+         ReturnType<PackageMaterialization["plan"]["load"]>
       >;
       let entitiesMs: number;
       let indexUpstreamsMs: number;
@@ -2558,9 +2610,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          pkg.mz.wireServingResolvers();
 
          enterLoadPhase("applying the build plan");
-         buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
+         buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
-         pkg.mz.pushServedCopyContextToModels();
+         pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
          // from the entries a host binds, read per statement
          // (extracts/extract_binding.ts).
@@ -2575,7 +2627,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // What the build plan and `/status` say of each extract.
          enterLoadPhase("reading the package's extracts");
          await pkg.refreshExtracts();
-         void pkg.mz.recordStringCapabilitiesAtLoad();
+         void pkg.mz.binding.recordStringCapabilitiesAtLoad();
 
          enterLoadPhase("checking the load gates");
          await applyLoadGates(pkg);
@@ -2735,7 +2787,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
-      return this.inputFindings;
+      const widened = this.storedWidenedFindings();
+      return widened.length > 0
+         ? [...this.inputFindings, ...widened]
+         : this.inputFindings;
+   }
+
+   /**
+    * `load-type-field-widened` for each stored table the last bind kept
+    * whose columns read now as a lossless widening of what its build
+    * recorded (docs/materialization.md): it serves as built, and reports the
+    * widening as an input's check does.
+    */
+   private storedWidenedFindings(): LoadFinding[] {
+      const tables = this.mz?.binding.widenedTables() ?? [];
+      return tables.map((t) =>
+         finishFinding(
+            storedTableWidened(t.tableName, t.columns, t.sourceName),
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            new Date(t.detectedAt ?? 0),
+            this.findingPhase,
+         ),
+      );
    }
 
    /**
@@ -2809,6 +2886,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          );
       }
+   }
+
+   /**
+    * Report `load-binding-record-passed-over` for a placement's or bind's
+    * binding record this copy could not apply, having no input contract
+    * (docs/inputs.md, §3): one finding, the latest record's, in place of any
+    * earlier one.
+    */
+   public notePassedOverRecord(generation: number, at: Date): void {
+      this.inputFindings = [
+         ...this.inputFindings.filter(
+            (f) => f.code !== "load-binding-record-passed-over",
+         ),
+         finishFinding(
+            bindingRecordPassedOver(generation),
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            at,
+            this.findingPhase,
+         ),
+      ];
    }
 
    /**
@@ -3014,6 +3115,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.loadedContractLocation = location;
    }
 
+   /**
+    * Whether this copy was handed a contract with inputs it could not
+    * decode, which compile live: such a copy never stands for a contract
+    * read whole (docs/inputs.md, §2).
+    */
+   public leftContractInputsOut(): boolean {
+      return this.skippedInputsFinding !== undefined;
+   }
+
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
    public capturedInputContract(): boolean {
       return this.capturedContract;
@@ -3070,8 +3180,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped?: Readonly<Record<string, string>>,
    ): void {
-      this.mz.noteRunOutcome(built, failures);
+      this.mz.noteRunOutcome(built, failures, skipped);
    }
 
    /**
@@ -3080,14 +3191,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * PackageMaterialization.forgetKeyUniqueness).
     */
    public forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      this.mz.forgetKeyUniqueness(sourceEntityIds);
+      this.mz.binding.forgetKeyUniqueness(sourceEntityIds);
    }
 
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
       for (const entries of [
-         this.mz.getBuildManifestEntries(),
+         this.mz.binding.getBuildManifestEntries(),
          this.mz.boundTables().boundDatabaseEntries(),
       ]) {
          for (const entry of Object.values(entries ?? {})) {
@@ -3130,24 +3241,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.setKeptTables(tables);
    }
 
-   /** The host port's `incompatibleTables` (see PackageMaterialization.incompatibleTables). */
+   /** The host port's `incompatibleTables` (see BindingLifecycle.incompatibleTables). */
    public incompatibleTables(
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string> {
-      return this.mz.incompatibleTables(prior);
+      return this.mz.binding.incompatibleTables(prior);
    }
 
-   /** The host port's `holdCarriedToContracts` (see PackageMaterialization.holdCarriedToContracts). */
+   /** The host port's `holdCarriedToContracts` (see BindingLifecycle.holdCarriedToContracts). */
    public holdCarriedToContracts(
       prior: Readonly<Record<string, ManifestEntry>>,
-      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
-   ): ReturnType<PackageMaterialization["holdCarriedToContracts"]> {
-      return this.mz.holdCarriedToContracts(prior, options);
+      options?: Parameters<
+         PackageMaterialization["binding"]["holdCarriedToContracts"]
+      >[1],
+   ): ReturnType<PackageMaterialization["binding"]["holdCarriedToContracts"]> {
+      return this.mz.binding.holdCarriedToContracts(prior, options);
    }
 
    /** See {@link BuildEnvironment.reportIncompatible}. */
    public reportIncompatible(handles: readonly string[]): void {
-      this.mz.reportIncompatible(handles);
+      this.mz.binding.reportIncompatible(handles);
    }
 
    /** See {@link PackageMaterialization.getBuildPlan}: the one plan, extracts included. */
@@ -3166,7 +3279,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.mz.getExtractPlan();
+      return this.mz.plan.extractPlan;
    }
 
    /**
@@ -3243,7 +3356,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.refreshExtractPlan(async () =>
+      await this.mz.plan.refreshExtractPlan(async () =>
          (await binder.planExtracts()).map((planned) => {
             // Its own file's and source's, never another's: a query against
             // that source carries the same layers.
@@ -3327,7 +3440,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` holds no stored entry. */
    public isBuildPlanUnavailable(): boolean {
-      return this.mz.isBuildPlanUnavailable();
+      return this.mz.plan.failed;
    }
 
    /** The package-level `materialization` config, the least specific layer; null when none. */
@@ -3792,6 +3905,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
+         // Freshness settings that contradict each other (freshness v1):
+         // each warns for one release, then fails the load.
+         ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
             effectiveMerges: this.queryMetadataEffectiveMerges(),
@@ -3821,7 +3937,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "servedRevision"
       | "sourceContentSha"
    > {
-      const binding = this.mz.bindingState();
+      const binding = this.mz.binding.bindingState();
       return {
          manifestBindingStatus: binding.manifestBindingStatus,
          manifestEntryCount: binding.manifestEntryCount,
@@ -3832,14 +3948,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
    }
 
-   /** See {@link PackageMaterialization.markBuildPlanStale}. */
+   /** See PlanLifecycle.markStale. */
    public markBuildPlanStale(changedConnections: Iterable<string> = []): void {
       this.connectionEdits++;
-      this.mz.markBuildPlanStale(changedConnections);
+      this.mz.plan.markStale(changedConnections);
    }
 
    /**
-    * Re-derive a stale build plan (see {@link PackageMaterialization.refreshBuildPlan})
+    * Re-derive a stale build plan (see {@link PlanLifecycle.refresh})
     * in the load worker pool, as a load derives it, so a connection edit's
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
@@ -3855,7 +3971,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } = {},
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
-      return this.mz.refreshBuildPlan(async () => {
+      return this.mz.plan.refresh(async () => {
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
                upstreamSchemas: readUpstreamSchemas,
@@ -3911,7 +4027,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             sourceCount: contradicted.length,
          },
       );
-      this.mz.markBuildPlanStale();
+      this.mz.plan.markStale();
       return this.refreshBuildPlan({ keepOnFailure: true, ...options });
    }
 
@@ -4008,7 +4124,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          "Re-deriving the build plan: a run found sources compiling to other addresses than the plan names",
          context,
       );
-      this.mz.markBuildPlanStale();
+      this.mz.plan.markStale();
       const derived = await this.refreshBuildPlan({
          keepOnFailure: true,
          refreshSchemas: true,
@@ -4065,7 +4181,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                `A run found ${failure.sources.join(", ")} compiling to another ` +
                `address than the build plan names (what it reads changed at ` +
                `its origin), and the plan could not be derived again: ` +
-               `${failure.error}. The plan in force keeps serving, so runs ` +
+               `${failure.error.replace(/\.$/, "")}. The plan in force ` +
+               `keeps serving, so runs ` +
                `dispatched from it fail definition_changed until a reload, or ` +
                `a later such run, derives it.`,
             severity: "warn",
@@ -4154,7 +4271,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   containerCount: appeared.length,
                },
             );
-            this.mz.markBuildPlanStale();
+            this.mz.plan.markStale();
             return await this.refreshBuildPlan({
                keepOnFailure: true,
                ...(options.isStale ? { isStale: options.isStale } : {}),
@@ -4168,9 +4285,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return check.promise;
    }
 
-   /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */
+   /** See {@link PlanLifecycle.whenCurrent}. */
    public whenBuildPlanCurrent(timeoutMs?: number): Promise<void> {
-      return this.mz.whenBuildPlanCurrent(timeoutMs);
+      return this.mz.plan.whenCurrent(timeoutMs);
    }
 
    /**
@@ -4770,10 +4887,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /**
     * Whether a rebind of the manifest `key` names may skip its reads and its
-    * commit (`PackageMaterialization.manifestRebindUnchanged`).
+    * commit (`BindingLifecycle.manifestRebindUnchanged`).
     */
    public manifestRebindUnchanged(key: string): boolean {
-      return this.mz.manifestRebindUnchanged(key);
+      return this.mz.binding.manifestRebindUnchanged(key);
    }
 
    /** See {@link BuildPlanPackage.readTargetContainers}. */
@@ -4782,7 +4899,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<TargetContainerReadings> {
       return readTargetContainers({
          containers,
-         connection: (name) => this.getMalloyConnection(name),
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
       });
    }
 
@@ -4791,12 +4909,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       tables: UpstreamTable[],
       use: "load" | "run",
    ): Promise<UpstreamSchemaReadings> {
-      const connection = (name: string) => this.getMalloyConnection(name);
+      // Publisher's own catalog reads, on the connection the tables are
+      // built and read on (see catalogConnection).
+      const connection = (name: string) =>
+         catalogConnection(this.getMalloyConnection(name));
+      const extractBound = async (name: string) =>
+         isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
          return readUpstreamSchemas({
             tables,
             connection,
             refresh: this.refreshesUpstreamSchemas,
+            extractBound,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4808,6 +4932,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               tables: unknown,
               connection,
               refresh: false,
+              extractBound,
            })
          : {};
       return Object.fromEntries(
@@ -4909,6 +5034,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             leaveOut(`is not this package's table: ${mismatch}`);
             continue;
          }
+         // Built for another definition than the one at its key (a host
+         // filed the pre-edit table under the source's new address): Malloy
+         // would substitute it by its key alone, and a `#@ persist` leg read
+         // its old rows as current. Every manifest a package compiles or
+         // serves over is quoted here first, so none holds it.
+         const moved = addressMoved(sourceEntityId, entry);
+         if (moved !== undefined) {
+            recordSourceDeclined("address_moved");
+            leaveOut(`is not this package's table: ${moved}`);
+            continue;
+         }
          if (!connectionName) {
             leaveOut(
                "names no connection, and the build plan has no source at its " +
@@ -4957,7 +5093,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * package's and stay open.
     */
    public releaseConnections(): Promise<void> {
-      this.mz.dispose();
+      this.mz.binding.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }
 
@@ -5000,8 +5136,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // load (a bind before that load commits), whose deadline bounds it and
       // which commits it.
       const ownLoad = packageLoadSignal() === undefined;
-      return withPackageLoadDeadline(this.packageName, () =>
-         this.reloadAllModelsBounded(entries, options, ownLoad),
+      // A rebind that compiles nothing dispatches no worker job, so no
+      // worker would start its clock: it counts from its own start.
+      const rebindOnly =
+         options.ifChanged === true &&
+         this.isCompiledFor(Package.compileKeyOf(entries));
+      return withPackageLoadDeadline(
+         this.packageName,
+         () => this.reloadAllModelsBounded(entries, options, ownLoad),
+         rebindOnly ? { startedAt: performance.now() } : {},
       );
    }
 
@@ -5018,7 +5161,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const last = this.reloadedFor!;
          // Unchanged, but a table the last bind could not read answers live
          // until one reads it: bind again, which reads it again.
-         if (last.bound === requested && !this.mz.hasUnreadDatabaseTables()) {
+         if (
+            last.bound === requested &&
+            !this.mz.binding.hasUnreadDatabaseTables()
+         ) {
             logger.debug(
                "Skipped reloading models: the manifest is unchanged",
                {
@@ -5035,7 +5181,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
          // Each table's columns as its warehouse holds them now.
-         const observed = await this.mz.readDatabaseColumns(quoted);
+         const observed = await this.mz.binding.readDatabaseColumns(quoted);
          if (options.refuseTransientlyUnread) {
             refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
          }
@@ -5063,7 +5209,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       entries = await this.quoteBoundTableNames(entries);
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
-      const observed = await this.mz.readDatabaseColumns(entries);
+      const observed = await this.mz.binding.readDatabaseColumns(entries);
       if (options.refuseTransientlyUnread) {
          refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
       }
@@ -5160,6 +5306,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
+      // The extract binding the new models compiled under serves with them,
+      // and only with them: a reload stopped before here, or one that binds
+      // over the models served (bindOverGatedModels), keeps the binding the
+      // served models were compiled under.
+      adoptOutcomeExtracts(outcome);
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
@@ -5198,6 +5349,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          this.inputFindings = [
             ...stillRefused,
+            // The inputs the contract left out still compile live: the
+            // bind's check never covered them either.
+            ...(this.skippedInputsFinding ? [this.skippedInputsFinding] : []),
             ...outcome.inputs.findings.map((draft) =>
                finishFinding(
                   draft,
@@ -5300,7 +5454,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async bindOverGatedModels(
       entries: FreshnessManifest,
       observed: Awaited<
-         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+         ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
    ): Promise<void> {
       logger.warn(
@@ -5336,7 +5490,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
-         ReturnType<PackageMaterialization["readDatabaseColumns"]>
+         ReturnType<PackageMaterialization["binding"]["readDatabaseColumns"]>
       >,
       /** The reload's commit check: throws, changing nothing more, when it was cancelled. */
       commit: () => void,
@@ -5726,7 +5880,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!last) return false;
       // A plan a connection edit made stale may not hold the tables its
       // re-derivation will; recompile, as before, rather than keep them.
-      if (this.mz.isBuildPlanStale()) return false;
+      if (this.mz.plan.isStale()) return false;
       // A model a reload left as a placeholder may compile now.
       for (const model of this.models.values()) {
          if (model.getCompilationError()) return false;
@@ -5842,6 +5996,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } catch {
          return undefined;
       }
+   }
+
+   /**
+    * The version-relative paths of the files `modelPath` imports, directly,
+    * in the order it names them; empty when it imports none (or is not a
+    * model here). A model read's `imports`.
+    */
+   public importedModelPaths(modelPath: string): string[] {
+      const imports = this.models.get(modelPath)?.getModelDef()?.imports;
+      if (!imports?.length) return [];
+      const paths = new Set<string>();
+      for (const imported of imports) {
+         // Its path under the package, as a model of the package is keyed (a
+         // file that did not compile included), never a path outside it.
+         try {
+            const relative = path.relative(
+               this.packagePath,
+               fileURLToPath(imported.importURL),
+            );
+            // Outside the package: `..` itself or `..` and a separator (a
+            // file named `..notes.malloy` at the root is inside).
+            if (
+               relative &&
+               relative !== ".." &&
+               !relative.startsWith(`..${path.sep}`) &&
+               !path.isAbsolute(relative)
+            )
+               paths.add(relative.split(path.sep).join("/"));
+         } catch {
+            // Not a file URL: nothing under the package to name.
+         }
+      }
+      return [...paths];
    }
 
    /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
@@ -6791,6 +6978,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {

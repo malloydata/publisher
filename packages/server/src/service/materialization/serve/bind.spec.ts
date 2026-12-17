@@ -376,6 +376,45 @@ function oneConnection(...addresses: string[]): Map<string, Set<string>> {
 }
 
 describe("bindDatabaseEntries", () => {
+   it("declines an entry whose builtAddress is not its key, and binds one with none or its own", () => {
+      // `moved`: a source's filter edit moved its address to `moved`, and a
+      // host filed the table built at `before` (the pre-edit definition's)
+      // under it. `legacy` predates the field; `own` was built at its key.
+      const addresses = ["moved", "legacy", "own"];
+      const bound = bindDatabaseEntries({
+         entries: {
+            moved: {
+               tableName: "t_old",
+               connectionName: "pg",
+               builtAddress: "before",
+            },
+            legacy: { tableName: "t_legacy", connectionName: "pg" },
+            own: {
+               tableName: "t_own",
+               connectionName: "pg",
+               builtAddress: "own",
+            },
+         },
+         eligibility: {
+            eligibleEntityIds: new Set(addresses),
+            refused: {},
+         },
+         dialects: new Map(addresses.map((a) => [a, "postgres"])),
+         connections: oneConnection(...addresses),
+      });
+      expect(Object.keys(bound.entries).sort()).toEqual(["legacy", "own"]);
+      expect(bound.entries.own?.builtAddress).toBe("own");
+      expect(
+         bound.declined.map((d) => [d.sourceEntityId, d.reason, d.detail]),
+      ).toEqual([
+         [
+            "moved",
+            "address_moved",
+            "its table was built at another content address than the one it is filed under, so it holds another definition's rows",
+         ],
+      ]);
+   });
+
    it("binds an entry only on the connection its address's sources are on", () => {
       const bound = bindDatabaseEntries({
          entries: {
@@ -598,6 +637,36 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.contractMissing).toEqual([]);
    });
 
+   it("binds a table at the path its observation serves it at, and keeps its entry's name", () => {
+      // A managed connection's table, read through a package's extract-bound
+      // view at the storage destination's name for it.
+      const out = apply({ ...asBuilt, servedAt: "store.main.orders_t" });
+      expect(out.bindings).toEqual([
+         { ...binding, tablePath: "store.main.orders_t" },
+      ]);
+      expect(out.entries).toEqual(entries);
+   });
+
+   it("keeps a table whose column was losslessly widened, and names it", () => {
+      const out = apply({
+         ...asBuilt,
+         columns: [
+            { name: "id", nativeType: "numeric(22,2)" },
+            { name: "name", nativeType: "text" },
+         ],
+      });
+      expect(out.bindings).toEqual([binding]);
+      expect(out.incompatible).toEqual([]);
+      expect(out.widened).toEqual([
+         {
+            sourceEntityId: "addr1",
+            tableName: "orders_t",
+            sourceName: "orders",
+            columns: ["id"],
+         },
+      ]);
+   });
+
    it("tolerates a column the table gained, and case and spacing in a type", () => {
       const out = apply({
          ...asBuilt,
@@ -616,7 +685,8 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                ...asBuilt,
                columns: [
-                  { name: "id", nativeType: "numeric(22,2)" },
+                  // A narrowing: a widening (numeric(22,2)) holds as built.
+                  { name: "id", nativeType: "integer" },
                   { name: "name", nativeType: "text" },
                ],
             },

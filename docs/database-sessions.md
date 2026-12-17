@@ -690,10 +690,12 @@ the answer is prompt only because the worker is terminated and a main-thread pha
 phase check. Not stopped either, only no longer waited on: a GCS download, a `.zip` archive's
 extraction and a local directory's copy.
 
-The load answers `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, as does one whose compile ran past
-twice `packageLoad.jobTimeoutMs`. A boot or watch load's `/status` `loadErrors` entry carries the code
-`package-load-timeout`. Nothing is committed, save a same-version publish's new `manifestLocation`,
-which the message names, and a cancelled reload keeps serving the model it had.
+The load answers `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, as does one whose compile ran
+past twice `packageLoad.jobTimeoutMs` (it answered `503 ADMISSION_REFUSED` before). A boot or watch
+load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed,
+save a same-version publish's new `manifestLocation` or the contract a published version's first
+load captured and stored before the deadline passed, each of which the message names, and a
+cancelled reload keeps serving the model it had.
 
 ## 14. History: what 0.27.0 changed
 

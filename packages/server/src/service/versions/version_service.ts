@@ -20,7 +20,8 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
-import { assertSafePackageName } from "../../path_safety";
+import { isConnectionFailure } from "../../storage/postgres/catalog_health";
+import { assertSafePackageName, lockKeyOf } from "../../path_safety";
 import {
    CapturedVersionContract,
    PromoteRule,
@@ -28,6 +29,7 @@ import {
    Version,
 } from "../../storage/DatabaseInterface";
 import { compareSemver, isSemver, versionSpellingKey } from "./semver";
+import { isVersionFault } from "./load_fault";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { readPackageManifest } from "../package_manifest";
@@ -87,6 +89,15 @@ export interface VersionHost<P> {
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
+    * What the load of `loaded`, refused by its deadline after it produced
+    * the copy, wrote that stays (see VersionCacheHooks.retainedOnRefusal).
+    */
+   retainedOnRefusal?(
+      packageName: string,
+      versionId: string,
+      loaded: P,
+   ): string | undefined;
+   /**
     * Bind a loaded version to a build manifest, or to none (live). With
     * `refuseOnFailure`, a manifest that cannot be fetched or bound throws
     * ManifestBindFailedError and leaves the version serving what it served
@@ -139,10 +150,11 @@ export interface VersionHost<P> {
     */
    retireUnversioned(packageName: string): void;
    /**
-    * The build manifest a loaded version is bound to now, or null: never
-    * one whose bind failed, so naming it again binds it again.
+    * The build manifest a loaded version is bound to now, or null when it
+    * names none. Undefined when it names one that is not bound (its bind
+    * failed), so naming it again binds it again, and a clear clears it.
     */
-   boundManifestOf?(loaded: P): string | null;
+   boundManifestOf?(loaded: P): string | null | undefined;
    /**
     * Run `fn` fetching each build manifest at most once: a load and a bind
     * inside it that name the same location share one fetch, and its error.
@@ -157,6 +169,11 @@ export interface VersionHost<P> {
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
+    * A copy of a version was cached, the moment it was: what failed for the
+    * version before that copy loaded is over.
+    */
+   onVersionCached?(packageName: string, versionId: string, loaded: P): void;
+   /**
     * A write to the package's version rows or its `latest` settled (or
     * failed). Awaited before the write returns, so what the host reads then
     * is what the write left. Must not throw.
@@ -169,6 +186,14 @@ export interface VersionHost<P> {
     * `scope: version` tables). Runs in the background; must not throw.
     */
    onVersionArchived?(packageName: string, versionId: string): void;
+   /**
+    * A version is about to come back into service (an unarchive, before its
+    * row says so): re-check the tables its kept runs name in a storage
+    * destination, since a host may drop one while the version is archived
+    * (docs/extracts.md), so it never binds a table that is gone. Called
+    * holding the version's lock; must not throw.
+    */
+   recheckUnarchived?(packageName: string, versionId: string): Promise<void>;
    /**
     * A version was deleted (its row is gone): stop any build of it, then
     * reclaim what it alone owns (its `scope: version` tables), as an archive
@@ -389,6 +414,14 @@ export class VersionService<P = unknown> {
    private readonly versionLocks = new Map<string, Mutex>();
    private readonly filesLocks = new Map<string, Mutex>();
    /**
+    * Each version a manifest bind is rebinding, by `package@version`, with
+    * its row as it was before the bind wrote the new `manifestPath`. Until
+    * the bind settles, the previous manifest is still registered
+    * ({@link registeredVersions}): a bind that fails puts it back, so no
+    * reclaim or drop in that window may take a table only it names.
+    */
+   private readonly pendingRebinds = new Map<string, Version>();
+   /**
     * The `latest` last read or set for each package, for the callers that
     * need it synchronously (which version answers a lookup by name). Never
     * consulted to decide a request: `latestOf` reads the package's records.
@@ -428,10 +461,13 @@ export class VersionService<P = unknown> {
             this.loadFromRegistry(packageName, versionId),
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
+         isVersionFault,
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) =>
             this.reportLoaded(packageName, versionId, loaded),
+         retainedOnRefusal: (packageName, versionId, loaded) =>
+            this.host?.retainedOnRefusal?.(packageName, versionId, loaded),
       });
    }
 
@@ -441,6 +477,7 @@ export class VersionService<P = unknown> {
       versionId: string,
       loaded: P,
    ): void {
+      this.host?.onVersionCached?.(packageName, versionId, loaded);
       void this.latestOf(packageName).then(
          (latest) => {
             // Still the one served: an archive or a delete may have
@@ -744,6 +781,15 @@ export class VersionService<P = unknown> {
       );
    }
 
+   /**
+    * When a publish of this version, in flight now, named it (see
+    * publishingVersions); undefined when none is.
+    */
+   publishingSince(packageName: string, versionId: string): number | undefined {
+      return this.versionsPublishing.get(versionKeyOf(packageName, versionId))
+         ?.since;
+   }
+
    /** Publish a staged version; the stage is consumed. */
    private async publishStagedVersion(
       staged: StagedVersion,
@@ -759,12 +805,13 @@ export class VersionService<P = unknown> {
          packageName,
          (this.publishesInFlight.get(packageName) ?? 0) + 1,
       );
-      const publishingKey = `${packageName}@${staged.versionId}`;
+      const publishingKey = versionKeyOf(packageName, staged.versionId);
       const publishing = this.versionsPublishing.get(publishingKey);
       this.versionsPublishing.set(publishingKey, {
          packageName,
          versionId: staged.versionId,
          count: (publishing?.count ?? 0) + 1,
+         since: publishing?.since ?? Date.now(),
       });
       try {
          await this.refuseWatchMounted(packageName);
@@ -889,6 +936,8 @@ export class VersionService<P = unknown> {
          let held: Awaited<ReturnType<VersionStore["holdLegacy"]>> = null;
          let loaded: P | undefined;
          let committed: { version: Version; promoted: boolean };
+         // Set when the commit itself lost its connection, and only then.
+         let commitOutcomeUnknown = false;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
             await this.withFilesLock(packageName, dirName, async () => {
@@ -951,50 +1000,70 @@ export class VersionService<P = unknown> {
             // is a no-op), and a package deleted before the lock was taken is
             // a first version of an empty name again.
             // The request's description is written by the same commit.
-            committed = await this.registry.commitPublish(
-               {
-                  versionId,
-                  environmentId: this.environmentId,
-                  packageName,
-                  dirName,
-                  contentHash: staged.contentHash,
-                  sourceLocation: options.sourceLocation,
-                  manifestPath: options.manifestLocation || null,
-                  description: staged.description,
-                  // Its load bound the host manifest it names (not one whose
-                  // fetch failed): the row is marked in the same insert.
-                  hostOwned: host.hostMarked?.(loaded) ?? false,
-               },
-               promoteOnPublish(versionId, options.promotion),
-               {
-                  createPackage: holdingPackageLock,
-                  // The location the placement names, with the row: a
-                  // placement never commits without it (docs/inputs.md, §2).
-                  ...(options.contractLocation !== undefined
-                     ? { contractLocation: options.contractLocation }
-                     : {}),
-                  // Standalone, the contract the load captured, with the
-                  // row: never written after the commit, where a crash or a
-                  // failed write would leave the version to capture a
-                  // drifted warehouse as its baseline at its next load.
-                  ...(captured !== undefined
-                     ? { capturedContract: captured }
-                     : {}),
-                  // The package's own description is one a request set. A
-                  // package that was unversioned may carry one synced from
-                  // its old tree's publisher.json: its first version clears
-                  // it, so the package reads as its latest version's until a
-                  // request sets one. Written by the commit itself, so a
-                  // crash cannot keep the old one beside the new version.
-                  ...(first || options.description !== undefined
-                     ? { packageDescription: options.description ?? null }
-                     : {}),
-               },
-            );
+            try {
+               committed = await this.registry.commitPublish(
+                  {
+                     versionId,
+                     environmentId: this.environmentId,
+                     packageName,
+                     dirName,
+                     contentHash: staged.contentHash,
+                     sourceLocation: options.sourceLocation,
+                     manifestPath: options.manifestLocation || null,
+                     description: staged.description,
+                     // Its load bound the host manifest it names (not one whose
+                     // fetch failed): the row is marked in the same insert.
+                     hostOwned: host.hostMarked?.(loaded) ?? false,
+                  },
+                  promoteOnPublish(versionId, options.promotion),
+                  {
+                     createPackage: holdingPackageLock,
+                     // The location the placement names, with the row: a
+                     // placement never commits without it (docs/inputs.md, §2).
+                     ...(options.contractLocation !== undefined
+                        ? { contractLocation: options.contractLocation }
+                        : {}),
+                     // Standalone, the contract the load captured, with the
+                     // row: never written after the commit, where a crash or a
+                     // failed write would leave the version to capture a
+                     // drifted warehouse as its baseline at its next load.
+                     ...(captured !== undefined
+                        ? { capturedContract: captured }
+                        : {}),
+                     // The package's own description is one a request set. A
+                     // package that was unversioned may carry one synced from
+                     // its old tree's publisher.json: its first version clears
+                     // it, so the package reads as its latest version's until a
+                     // request sets one. Written by the commit itself, so a
+                     // crash cannot keep the old one beside the new version.
+                     ...(first || options.description !== undefined
+                        ? { packageDescription: options.description ?? null }
+                        : {}),
+                  },
+               );
+            } catch (commitError) {
+               // A commit that lost its connection may have committed: the
+               // catalog's answer, not the COMMIT, is what failed.
+               commitOutcomeUnknown = isConnectionFailure(commitError);
+               throw commitError;
+            }
          } catch (err) {
             host.publishRolledBack?.(packageName, versionId);
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
+            }
+            if (commitOutcomeUnknown) {
+               // The catalog stopped answering mid-commit (a Postgres
+               // catalog whose COMMIT went through but whose answer was
+               // lost): the version may be committed, so its files, its
+               // contract and the package's state stay. If it did not
+               // commit, the next startup's sweep removes the folder no row
+               // names, and restores an unversioned tree it holds.
+               logger.error(
+                  "The catalog stopped answering while a version was committed; its files are kept until the outcome is known",
+                  { packageName, versionId, error: err },
+               );
+               throw err;
             }
             // What its load recorded of its contract goes with it.
             await host.discardVersionContract?.(packageName, versionId);
@@ -1391,6 +1460,19 @@ export class VersionService<P = unknown> {
       return (await this.recordsOf(packageName)).description;
    }
 
+   /** Every registered version, archived ones included, of every package here. */
+   async registeredVersions(): Promise<Version[]> {
+      const rows = await this.registry.listVersionsByEnvironment(
+         this.environmentId,
+      );
+      // A rebind under way: its previous manifest is registered too, until
+      // the bind settles (pendingRebinds).
+      const previous = [...this.pendingRebinds.values()].filter(
+         (v) => v.manifestPath,
+      );
+      return previous.length === 0 ? rows : [...rows, ...previous];
+   }
+
    /** Every version in service (not archived), of every package here. */
    async activeVersions(): Promise<Version[]> {
       return (
@@ -1464,8 +1546,9 @@ export class VersionService<P = unknown> {
     * Archive or unarchive a version. Archiving refuses the package's
     * `latest`, its last version in service, and a version a materialization
     * is building; then unloads it and hands its own tables to reclaim. Its
-    * files stay. Unarchiving puts it back in service; it loads on its next
-    * read. The state it is already in changes nothing.
+    * files stay. Unarchiving re-checks the tables its kept runs name in a
+    * storage destination, then puts it back in service; it loads on its
+    * next read. The state it is already in changes nothing.
     */
    async setArchived(
       packageName: string,
@@ -1503,6 +1586,8 @@ export class VersionService<P = unknown> {
                `A materialization of version ${versionId} of package ${packageName} is running, and archiving would reclaim the tables it is writing. Wait for it, or stop it.`,
             );
          }
+         // Still archived while this runs, so nothing loads it meanwhile.
+         if (!archived) await host.recheckUnarchived?.(packageName, versionId);
          const updated = await this.registry.setVersionArchived(
             this.environmentId,
             packageName,
@@ -1611,6 +1696,7 @@ export class VersionService<P = unknown> {
             // Again after the row: a load that read it before is overtaken by
             // this evict and released, and one that reads it now finds none.
             this.cache.evict(packageName, versionId);
+            this.cache.forgetNotLoaded(packageName, versionId);
             this.restoreFailedAt.delete(
                `${packageName}@${versionId}@${current.contentHash}`,
             );
@@ -1769,7 +1855,7 @@ export class VersionService<P = unknown> {
    /** The same publishes by `package@version` (see publishingVersions). */
    private readonly versionsPublishing = new Map<
       string,
-      { packageName: string; versionId: string; count: number }
+      { packageName: string; versionId: string; count: number; since: number }
    >();
    /** Packages whose last version was deleted while a publish of them ran. */
    private readonly packagesToRemove = new Set<string>();
@@ -1814,15 +1900,27 @@ export class VersionService<P = unknown> {
       // it as it loads, and a failed bind there reports no bound manifest,
       // so the refusing bind would read it again.
       return this.withVersionWrite(packageName, versionId, () =>
-         this.sharingManifestFetches(() =>
-            this.setManifestLocked(
-               packageName,
-               versionId,
-               manifestLocation,
-               contractLocation,
-               bindingRecord,
-            ),
-         ),
+         this.sharingManifestFetches(async () => {
+            // Registered before the row is written and kept until the bind
+            // settles (and, on failure, the row is put back), so a reclaim
+            // in between always sees the previous manifest (pendingRebinds).
+            const key = versionKeyOf(packageName, versionId);
+            this.pendingRebinds.set(
+               key,
+               await this.getVersion(packageName, versionId),
+            );
+            try {
+               return await this.setManifestLocked(
+                  packageName,
+                  versionId,
+                  manifestLocation,
+                  contractLocation,
+                  bindingRecord,
+               );
+            } finally {
+               this.pendingRebinds.delete(key);
+            }
+         }),
       );
    }
 
@@ -1853,6 +1951,10 @@ export class VersionService<P = unknown> {
             : undefined;
       const restoreContractLocation = recorded?.restore;
       const resident = this.cache.peek(packageName, versionId);
+      // Why it is not loaded before this bind: a load against a proposed
+      // contract location that is then rolled back says nothing about the
+      // version, so the rollback puts this back.
+      const causeBefore = this.cache.notLoadedCause(packageName, versionId);
       // Read with the copy: a delete, an archive or a memory unload while
       // the bind loads a copy in its place bumps it (replaceCopy).
       const generation = this.cache.generationOf(packageName, versionId);
@@ -1888,6 +1990,16 @@ export class VersionService<P = unknown> {
          if (resident === undefined && contractLocation !== undefined) {
             this.cache.evict(packageName, versionId);
          }
+         // A copy loaded under another contract location loads again, off
+         // the cache, while it serves on. Loaded before the binding record's
+         // check, under the manifest it serves now and the contract location
+         // just recorded, so the record is checked against the contract the
+         // bind will serve, not the one it replaces; the new manifest is
+         // bound to it below.
+         if (reload) {
+            fresh = await this.loadOffCache(packageName, versionId);
+            loaded = fresh;
+         }
          // A binding record the bind would refuse binds nothing: checked
          // against the version's contract, on a copy loaded under the
          // manifest it serves now, before the new one is written, so no
@@ -1914,13 +2026,8 @@ export class VersionService<P = unknown> {
          // that may have read the contract location before this bind's was
          // overtaken above, so this load reads the new one.
          //
-         // One that must load again loads off the cache, reading the row and
-         // the location just written, while the copy loaded serves on until
-         // the new one takes its place.
-         if (reload) {
-            fresh = await this.loadOffCache(packageName, versionId);
-            loaded = fresh;
-         }
+         // One that had to load again did so above, under the manifest it
+         // serves now; it binds the new one below.
          loaded ??= await this.loadOrRefuse(packageName, versionId);
          // A memory unload may have released `resident` since it was read:
          // never bind a released copy.
@@ -2041,13 +2148,20 @@ export class VersionService<P = unknown> {
             resident === undefined ||
             residentLeft ||
             this.cache.peek(packageName, versionId) !== resident;
-         if (
+         const evictLoadedHere =
             loadedHere &&
             loaded !== undefined &&
-            restoreContractLocation !== undefined
+            restoreContractLocation !== undefined;
+         if (evictLoadedHere) this.cache.evict(packageName, versionId);
+         if (restoreContractLocation !== undefined) {
+            this.cache.restoreNotLoaded(packageName, versionId, causeBefore);
+         }
+         if (
+            !evictLoadedHere &&
+            written &&
+            loadedHere &&
+            loaded !== undefined
          ) {
-            this.cache.evict(packageName, versionId);
-         } else if (written && loadedHere && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,
@@ -2159,28 +2273,41 @@ export class VersionService<P = unknown> {
       if (target.archived) {
          throw versionArchived(packageName, versionId);
       }
-      const loaded = await this.loadOrRefuse(packageName, versionId);
-      let moved: boolean;
-      try {
-         moved = await this.registry.setLatestVersion(
-            this.environmentId,
-            packageName,
-            versionId,
-         );
-      } finally {
-         await this.recordsWritten(packageName);
-      }
-      if (moved) {
-         this.latestSeen.set(packageName, versionId);
-         this.noteLatestWritten(packageName, versionId);
-         this.requireHost().onVersionLoaded?.(packageName, loaded, true);
-      }
-      return this.getVersion(packageName, versionId);
+      // Loaded before the package's lock: a compile there would hold up
+      // every other change to the package.
+      await this.loadOrRefuse(packageName, versionId);
+      // The move holds the package's lock, as a versioned package's PATCH
+      // does, so this move never lands while the PATCH runs. (A publish that
+      // promotes its version to `latest` holds only that version's lock.)
+      return this.requireHost().withPackageLock(packageName, async () => {
+         let moved: boolean;
+         try {
+            moved = await this.registry.setLatestVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+            );
+         } finally {
+            await this.recordsWritten(packageName);
+         }
+         if (moved) {
+            this.latestSeen.set(packageName, versionId);
+            this.noteLatestWritten(packageName, versionId);
+            // The copy that serves now: one a re-check swapped in while this
+            // waited for the lock, not the one loaded before it; none when it
+            // was unloaded meanwhile (its next load reports it).
+            const serving = this.cache.peek(packageName, versionId);
+            if (serving !== undefined) {
+               this.requireHost().onVersionLoaded?.(packageName, serving, true);
+            }
+         }
+         return this.getVersion(packageName, versionId);
+      });
    }
 
    /**
-    * Run `fn` holding one version's lock. Keyed by the version's spelling
-    * key, so two versions that are one version written two ways (`1.0.0-RC1`
+    * Run `fn` holding one version's lock. Keyed by the folded package name
+    * (lockKeyOf) and the version's spelling key, so two versions that are one version written two ways (`1.0.0-RC1`
     * and `1.0.0-rc1`, which would share a folder on a case-insensitive
     * filesystem; `01.0.0` and `1.0.0`) never run side by side.
     */
@@ -2193,7 +2320,7 @@ export class VersionService<P = unknown> {
       return runExclusiveUnlessAborted(
          lockFor(
             this.versionLocks,
-            `${packageName}@${versionSpellingKey(versionId)}`,
+            `${lockKeyOf(packageName)}@${versionSpellingKey(versionId)}`,
          ),
          "waiting for the version's lock",
          fn,
@@ -2232,7 +2359,10 @@ export class VersionService<P = unknown> {
       fn: () => Promise<T>,
    ): Promise<T> {
       return runExclusiveUnlessAborted(
-         lockFor(this.filesLocks, `${packageName}@${dirName.toLowerCase()}`),
+         lockFor(
+            this.filesLocks,
+            `${lockKeyOf(packageName)}@${dirName.toLowerCase()}`,
+         ),
          "waiting for the version's files",
          fn,
       );
@@ -2417,6 +2547,7 @@ export class VersionService<P = unknown> {
       const failedAt = this.restoreFailedAt.get(failureKey);
       const missing = new VersionFilesMissingError(
          `The files of version ${versionId} of package ${packageName} are missing and could not be fetched again from where it was published.`,
+         true,
       );
       if (
          failedAt !== undefined &&
@@ -2473,6 +2604,10 @@ export class VersionService<P = unknown> {
    /** Put a version compiled by its publish into the cache. */
    private adopt(packageName: string, versionId: string, loaded: P): void {
       this.cache.put(packageName, versionId, loaded);
+      // Cached, unless a copy already was (put released this one).
+      if (this.cache.peek(packageName, versionId) === loaded) {
+         this.host?.onVersionCached?.(packageName, versionId, loaded);
+      }
    }
 
    private requireHost(): VersionHost<P> {
@@ -2561,4 +2696,9 @@ function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
       if (current instanceof PackageLoadTimeoutError) return current;
    }
    return undefined;
+}
+
+/** A version's key in {@link VersionService}'s in-flight maps (`package@version`). */
+function versionKeyOf(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
 }

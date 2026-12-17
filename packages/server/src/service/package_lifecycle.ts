@@ -29,6 +29,13 @@ export interface StaleCompileError {
    failedAt: string;
    /** The `#(extract)` declaration findings the reload failed on, if any. */
    extractFindings?: readonly ExtractDeclarationFinding[];
+   /**
+    * The reload only ran out of time (`package-load-timeout`), and no earlier
+    * reload refused the files: `/status` reports it, and a plan derived from
+    * the files still counts it stale, but builds are not refused for it
+    * (Environment.getBuildRefusingReloads).
+    */
+   timedOutOnly?: true;
 }
 
 /**
@@ -485,11 +492,22 @@ const STATUS_OF: Record<RegisteredPhaseKind, PackageStatus> = {
 };
 
 /**
+ * What a tracked load is of: one published version, a version publish (whose
+ * version is not known until its tree is read, so a version's entry learns it
+ * from the publish itself), or, when absent, the package as a whole.
+ */
+export type LoadScope = { versionId: string } | "publish";
+
+/**
  * Packages with a load, reinstall or recompile in progress, with when the
  * first began; what `Package.status.loading` reports. Synchronization, not
  * lifecycle state: a reload runs while the previous copy keeps serving, and a
  * version publish is tracked here without a `loading` phase. Reference-counted
  * so a nested operation stays marked until the outermost finishes.
+ *
+ * Each load also counts under its {@link LoadScope}, so a version's entry
+ * reports only its own loads and the package-wide ones
+ * ({@link sinceForVersion}): a publish of v3 never marks v1 loading.
  */
 export class PackageLoadTracker {
    private readonly loads = new Map<
@@ -503,9 +521,35 @@ export class PackageLoadTracker {
       }
    >();
 
+   /**
+    * Per package, the loads in flight by scope (a version id, or
+    * {@link PACKAGE_SCOPE} for a load of the whole package), with when the
+    * first began. A publish counts under neither.
+    */
+   private readonly scoped = new Map<
+      string,
+      Map<string, { count: number; since: number }>
+   >();
+
    /** When the in-flight load of `packageName` began, if one is running. */
    since(packageName: string): number | undefined {
       return this.loads.get(packageName)?.since;
+   }
+
+   /**
+    * When the earliest load in flight that concerns this version began: a
+    * load of the version itself, or of the whole package. A publish is not
+    * one (its version is reported from the publish), nor is a load of
+    * another version.
+    */
+   sinceForVersion(packageName: string, versionId: string): number | undefined {
+      const scopes = this.scoped.get(packageName);
+      if (scopes === undefined) return undefined;
+      const own = scopes.get(versionKey(versionId))?.since;
+      const whole = scopes.get(PACKAGE_SCOPE)?.since;
+      if (own === undefined) return whole;
+      if (whole === undefined) return own;
+      return Math.min(own, whole);
    }
 
    has(packageName: string): boolean {
@@ -530,8 +574,52 @@ export class PackageLoadTracker {
       }
    }
 
-   /** Run `fn` with the package marked as loading. */
-   async track<T>(packageName: string, fn: () => Promise<T>): Promise<T> {
+   /** Run `fn` with the package (and its `scope`) marked as loading. */
+   async track<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+      scope?: LoadScope,
+   ): Promise<T> {
+      const scopeKey =
+         scope === "publish"
+            ? undefined
+            : scope === undefined
+              ? PACKAGE_SCOPE
+              : versionKey(scope.versionId);
+      if (scopeKey !== undefined) this.enterScope(packageName, scopeKey);
+      try {
+         return await this.trackPackage(packageName, fn);
+      } finally {
+         if (scopeKey !== undefined) this.leaveScope(packageName, scopeKey);
+      }
+   }
+
+   private enterScope(packageName: string, scopeKey: string): void {
+      const scopes = this.scoped.get(packageName) ?? new Map();
+      const entry = scopes.get(scopeKey);
+      scopes.set(scopeKey, {
+         count: (entry?.count ?? 0) + 1,
+         since: entry?.since ?? Date.now(),
+      });
+      this.scoped.set(packageName, scopes);
+   }
+
+   private leaveScope(packageName: string, scopeKey: string): void {
+      const scopes = this.scoped.get(packageName);
+      const entry = scopes?.get(scopeKey);
+      if (scopes === undefined || entry === undefined) return;
+      if (entry.count > 1) {
+         entry.count -= 1;
+         return;
+      }
+      scopes.delete(scopeKey);
+      if (scopes.size === 0) this.scoped.delete(packageName);
+   }
+
+   private async trackPackage<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
       const current = this.loads.get(packageName);
       let settle = current?.settle;
       const settled =
@@ -557,4 +645,11 @@ export class PackageLoadTracker {
          }
       }
    }
+}
+
+/** The scope key of a load of the whole package; a version's key starts `v:`. */
+const PACKAGE_SCOPE = "package";
+
+function versionKey(versionId: string): string {
+   return `v:${versionId}`;
 }

@@ -14,7 +14,7 @@ import {
 } from "../../service/materialization/domain/types";
 import type { CatalogDriver } from "../catalog_driver";
 import { logger } from "../../logger";
-import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
+import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
 import {
    createRunLeasePolicy,
    isAbandonedAtOpen,
@@ -50,6 +50,15 @@ export class DuplicateActiveMaterializationError extends Error {
          `Active materialization already exists for (${environmentId}, ${packageName})`,
       );
    }
+}
+
+/** A run control field from its metadata, as its column holds it. */
+function controlField(
+   metadata: Record<string, unknown> | null,
+   key: "trigger" | "mode" | "scope",
+): string | null {
+   const value = metadata?.[key];
+   return typeof value === "string" ? value : null;
 }
 
 /**
@@ -122,7 +131,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND json_extract_string(metadata, '$.trigger') = 'scheduler'
+             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -187,8 +196,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -202,6 +211,11 @@ export class MaterializationRepository {
                options.version ?? null,
                holdsLease ? ownerOf(this.lease) : null,
                holdsLease ? this.leaseExpiry() : null,
+               // The run's control fields as columns; the metadata keeps them
+               // for the release before.
+               controlField(metadata, "trigger"),
+               controlField(metadata, "mode"),
+               controlField(metadata, "scope"),
             ],
          );
          return mapRow(rows[0]);
@@ -337,7 +351,8 @@ export class MaterializationRepository {
       const iso = new Date().toISOString();
       const rows = await this.db.all<Row>(
          `UPDATE materializations
-             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?
+             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
@@ -401,7 +416,8 @@ function updateColumns(
          metadata: jsonOrNull(updates.metadata),
          manifest: jsonOrNull(updates.manifest),
       },
-      activeKey,
+      // A change of the run moves its revision; a lease renewal does not.
+      [...activeKey, "revision = coalesce(revision, 1) + 1"],
    ];
 }
 
@@ -423,6 +439,7 @@ function mapRow(row: Row): Materialization {
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
       ...rowTimestamps(row),
+      ...rowRevision(row),
       ...leaseOf(row),
    };
 }

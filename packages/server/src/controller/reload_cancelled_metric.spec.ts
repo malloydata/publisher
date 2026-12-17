@@ -48,8 +48,6 @@ describe("the reload metric", () => {
       controller = new PackageController(
          {
             getEnvironment: async () => env,
-            // A publish that was not cancelled gets as far as recording it.
-            addPackageToDatabase: async () => undefined,
          } as unknown as ConstructorParameters<typeof PackageController>[0],
          {} as ConstructorParameters<typeof PackageController>[1],
       );

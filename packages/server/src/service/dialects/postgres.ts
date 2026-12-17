@@ -26,17 +26,18 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   AttachedDatabase,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   FederatedHandle,
-   FederationConfig,
-   FederationDeps,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type AttachedDatabase,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type FederatedHandle,
+   type FederationConfig,
+   type FederationDeps,
+   type NamedConnection,
 } from "./types";
 import {
    attachEnvironmentOf,
@@ -45,12 +46,10 @@ import {
    reservePostgresAttach,
 } from "../sessions/duckdb_attach";
 
-export const POSTGRES: ConnectionDialect = Object.freeze({
+export const POSTGRES: ConnectionDialect<"postgres"> = Object.freeze({
    type: "postgres",
-   attributes: Object.freeze({
-      dialectName: "postgres",
+   attributes: attributesOf("postgres", {
       isPool: true,
-      canPersist: true,
       canStream: true,
    }),
    coreEntry: buildPostgresEntry,

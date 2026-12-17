@@ -7,10 +7,9 @@
 > page is the design its [S13](dbt-roadmap.md#the-open-source-primitives) and phases P6 to P8 point
 > at. The shared child contract (transport, framing, secrets, identity, cancel) is in
 > [external pipelines](external-pipelines.md#2-the-child-contract) and is not restated here. Every
-> name introduced on this page is pending ("name pending: Kyle") unless it says otherwise;
-> `#(pipeline)` and its `dbt=` key are decided. "Decided" below means Kyle
-> confirmed it directly; "relayed, to confirm" means a ruling carried from another review that Kyle
-> has not yet confirmed.
+> name introduced on this page is pending unless it says otherwise;
+> `#(pipeline)` and its `dbt=` key are decided. "Decided" below means confirmed directly;
+> "relayed, to confirm" means a ruling carried from another review that is not yet confirmed.
 
 ## 1. Two ways a dbt run reaches Publisher
 
@@ -23,7 +22,7 @@ it.
 | **An external run** | dbt Cloud, Airflow, Dagster, a cron job, a developer's laptop | the run-finished hook, [S6](dbt-roadmap.md#the-open-source-primitives)'s `table-changes` route, as the roadmap describes it. Its run start (decided) is `invocation_started_at` from the run results it is sent, or `runStartedAt` on the body (`dbt refresh --run-started-at`); with neither, the route refuses the call with `table-changes-run-start-missing` |
 
 A `publisher.json` key chooses the path, with the values `child` and `external`. Its name is
-pending (name pending: Kyle): the change list proposed `dbt.engine`, which the roadmap's
+pending: the change list proposed `dbt.engine`, which the roadmap's
 [names](dbt-roadmap.md#the-names) already use for the dbt version (`"dbt-core@1.12"`), so one of
 the two meanings needs another name. This page calls it "the engine key".
 
@@ -63,7 +62,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   does not compare a hub package's `dbt_project.yml` `version` field, which dbt treats as
   cosmetic. A git package's commit SHA cannot be checked from the vendored tree, and is not.
 
-  A failed check refuses the publish (code name pending: Kyle). For integrity, Publisher hashes the
+  A failed check refuses the publish. For integrity, Publisher hashes the
   committed `dbt_packages/` tree at publish and stores the hash with the version, and a run
   verifies the tree against it before it starts. That proves the run uses what was published, not
   where the packages came from. Publisher never resolves deps itself, in a build runner or
@@ -73,7 +72,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   ([build runner §7](build-runner.md#7-database-sessions)), from that connection's `build` pool
   (since 0.27.0 sessions are pooled per connection) (the database-sessions design, proposed in
   [PR #2456](https://github.com/malloydata/publisher/pull/2456)). As this design reads it (relayed,
-  to confirm with Kyle): Publisher reserves `threads + 1` sessions, since dbt holds one connection
+  to confirm): Publisher reserves `threads + 1` sessions, since dbt holds one connection
   on its main thread beside its worker threads, and writes `threads` into the generated profile
   from the sessions granted. A reservation above the build pool's size waits, and then fails the
   run with 503.
@@ -86,8 +85,8 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   fqn it prefixes (`fqn:shop.orders` matches `shop.orders.daily`), so before writing anything the
   wrapper checks each criterion, the build's and a snapshot step's, against the committed manifest
   and refuses the run when a criterion's `fqn:` part, before the `+`, matches any node other than
-  the one it was written for (code name pending: Kyle; decided). The parents
-  the `+` adds are intended, unplanned parents included, and are never a reason to refuse. Refinement, relayed, to confirm with Kyle: the
+  the one it was written for (decided). The parents
+  the `+` adds are intended, unplanned parents included, and are never a reason to refuse. Refinement, relayed, to confirm: the
   wrapper adds `--indirect-selection eager` on the command line, which overrides a
   `flags.indirect_selection` in the project, because the test gate ([§5](#5-tests)) needs every
   test of a selected node to run. It writes no
@@ -100,7 +99,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   - **Not ancestor snapshots** (decided). `--exclude "resource_type:snapshot"` keeps a snapshot's
     cadence its own ([§6](#6-snapshots)). Ancestor seeds are rebuilt with every run, from the
     committed CSV (decided).
-  - **A planned snapshot** (refinement, relayed, to confirm with Kyle). A snapshot the plan names
+  - **A planned snapshot** (refinement, relayed, to confirm). A snapshot the plan names
     (an injection point over a snapshot) runs in the same run, as its own `dbt snapshot --select
     "fqn:<dotted fqn>"` step, since the build's exclusion would drop it. It runs **before** the
     build, so it captures the state of any model it reads as of before this run's rebuild of that
@@ -120,20 +119,20 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   - `dbt.select` and `dbt.exclude` keep their meaning, the nodes `dbt import` binds; a node they
     leave out has no injection point, and a run builds it only as a parent.
 
-  In place, the child passes no `state:` selection and no `--defer` (this follows from Kyle's
+  In place, the child passes no `state:` selection and no `--defer` (this follows from the
   selection decision, since the selection is generated): a customer's own selectors and deferral
   apply to the customer's own invocations (an external run), not to the child. In generations mode
-  ([§3](#3-where-the-data-lands)), Publisher owns both (relayed, to confirm with Kyle).
-- **One result set per run** (refinement, relayed, to confirm with Kyle). Each dbt invocation in a
+  ([§3](#3-where-the-data-lands)), Publisher owns both (relayed, to confirm).
+- **One result set per run** (refinement, relayed, to confirm). Each dbt invocation in a
   run (a planned snapshot step, the build, the follow-up tests, a clone) overwrites
   `target/run_results.json`. The wrapper collects each step's results as it finishes, from
   `dbtRunner`'s result object or a target path of its own per step, and merges them into the one
   result set [§4](#4-plan-run-and-manifest) maps to outcomes.
 - **Hosted, the child needs runner isolation,** the same as dlt ([§9](#9-hosted)).
 
-**Relayed, to confirm with Kyle:**
+**Relayed, to confirm:**
 
-- **An image variant of its own.** The `-dbt` image variant (name pending: Kyle) shares one child
+- **An image variant of its own.** The `-dbt` image variant shares one child
   protocol and one Python base with `-dlt`
   ([external pipelines §4](external-pipelines.md#4-images)). It carries Apache dbt-core and
   adapters only, never the proprietary `dbt` package, each pinned by hash. Adapters are added one
@@ -142,8 +141,7 @@ This reverses the roadmap's earlier ground rule that Publisher never runs dbt
   wrapper's events reach the NDJSON channel.
 - **Parse.** The committed `manifest.json` serves the pull-request check and publish: neither runs
   dbt to parse. A run re-parses the project in the child and compares the result with the version's
-  committed manifest before it builds anything; a mismatch fails the run with `dbt-manifest-stale`
-  (name pending: Kyle). The comparison covers the node set and, per node, its `checksum`,
+  committed manifest before it builds anything; a mismatch fails the run with `dbt-manifest-stale`. The comparison covers the node set and, per node, its `checksum`,
   `depends_on` and `config`. It excludes what the target decides (`database`, `schema`,
   `relation_name`, and the naming keys `database`, `schema` and `alias` inside `config`, which a
   project may derive from `target`, as `alias=target.name ~ '_orders'` does) and what every
@@ -167,8 +165,7 @@ dbt writes where its project says, with its own materializations, incremental mo
 Each dbt model's relation is an **input** with a contract, as [inputs](inputs.md#2-contracts)
 defines it: the `#(pipeline) dbt=` source is its injection point, and the `#(pipeline) dbt=` provider resolves
 its handle to the relation the run actually wrote (`results[].relation_name` in
-`run_results.json`). Package versions share these relations, as they do today (relayed, to confirm
-with Kyle). The contracts and generated files follow the layout the semantic-interop design sets out (its proposal 9): the contracts in `contracts/<connection>.malloy`, and the generated semantics in
+`run_results.json`). Package versions share these relations, as they do today (relayed, to confirm). The contracts and generated files follow the layout the semantic-interop design sets out (its proposal 9): the contracts in `contracts/<connection>.malloy`, and the generated semantics in
 `generated/dbt/`.
 
 **What in place cannot promise.** dbt writes a relation before Publisher can check it. A live
@@ -196,9 +193,9 @@ keeps the generation it was bound to. Planned snapshots are the exception: they 
 stable schema, outside the generation, before the build ([§6](#6-snapshots)), so live readers can
 see a new snapshot while the previous generation stays bound, even when a later model fails. Offered only on warehouses with zero-copy clones: Snowflake,
 BigQuery and Databricks. Readers outside Publisher reach the current generation through stable
-alias views, which the swap repoints (names pending: Kyle).
+alias views, which the swap repoints.
 
-**Relayed, to confirm with Kyle:**
+**Relayed, to confirm:**
 
 - **A run binds whole.** A generation is one consistent batch
   ([inputs §6](inputs.md#6-drift-and-recovery)): every node the run selected binds together, or
@@ -219,7 +216,7 @@ alias views, which the swap repoints (names pending: Kyle).
     each generation's dbt artifacts with it.
 - **Publisher owns `state:` and `--defer`** in this mode. A run either clones from the previous
   generation or defers to it, never both.
-- **The first generation** (relayed, to confirm with Kyle). The first run in generations mode has
+- **The first generation** (relayed, to confirm). The first run in generations mode has
   no previous generation to clone from or defer to, so it builds every node its selection reaches,
   with no clone and no defer, and binds when that whole build is complete. Unselected nodes it
   does not reach are absent from the first generation until a later run selects them; a source
@@ -234,7 +231,7 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 ## 4. Plan, run and manifest
 
-**Relayed, to confirm with Kyle:**
+**Relayed, to confirm:**
 
 - **The origin.** dbt is the `dbt` runner of the one pipeline origin kind
   ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
@@ -279,7 +276,7 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
   `dataAsOf` of the relation it was cloned from, never the new run's start, so a relation no run
   rebuilt never looks fresher than it is ([freshness](freshness.md#5-open-decisions), Decision 10).
   A cloned node is not named in `changed[]`.
-- **The manifest entry** carries `dbt { relation, runId, manifestHash }` (names pending: Kyle), and
+- **The manifest entry** carries `dbt { relation, runId, manifestHash }`, and
   `generation` in generations mode.
 - **A failed node fails its built descendants.** Whenever a model, a seed or a planned snapshot
   fails, in the build, in the snapshot step or in the
@@ -314,9 +311,9 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 ## 5. Tests
 
-**Relayed, to confirm with Kyle:** `dbt test` runs inside `dbt build`, so a node's tests run before
+**Relayed, to confirm:** `dbt test` runs inside `dbt build`, so a node's tests run before
 its dependents build. A warning-severity failure reports `test-failed` with `upstream { tool: "dbt",
-id: "test.…" }` (names pending: Kyle), the dbt test's `unique_id` as its `id`, and binds.
+id: "test.…" }`, the dbt test's `unique_id` as its `id`, and binds.
 
 What an error-severity failure holds depends on where the data lands:
 
@@ -332,7 +329,7 @@ What an error-severity failure holds depends on where the data lands:
 
 ## 6. Snapshots
 
-**Relayed, to confirm with Kyle:** a dbt snapshot is primary data, not a cache. It is never part
+**Relayed, to confirm:** a dbt snapshot is primary data, not a cache. It is never part
 of a generation, and its rows are never rebuilt from current state.
 
 - **Where it lives.** In the snapshot's own target schema, as the project configures it (`schema`
@@ -347,7 +344,7 @@ of a generation, and its rows are never rebuilt from current state.
   recorded row count for: it refuses the run if that snapshot's relation is missing or its count
   is below the one recorded. A snapshot with no recorded count, one that has never run, passes; its
   first run creates the relation, and Publisher records the count after it. After the run, it compares counts again and reports a
-  shrink (code name pending: Kyle), like the ingest design's row-drop guard. A snapshot that shrank
+  shrink, like the ingest design's row-drop guard. A snapshot that shrank
   during the run is failed, whatever dbt reported: it is out of `changed[]` and in `failed[]`, and
   its readers' stored tables stay held until it is recovered ([inputs §6](inputs.md#6-drift-and-recovery)).
   `hard_deletes` needs
@@ -357,7 +354,7 @@ of a generation, and its rows are never rebuilt from current state.
 
 ## 7. Stored tables over dbt outputs
 
-**Relayed, to confirm with Kyle:** a Malloy stored table (`#(materialize)`, `#(rollup)`, a
+**Relayed, to confirm:** a Malloy stored table (`#(materialize)`, `#(rollup)`, a
 persisted query) may read a dbt output.
 
 - **In place,** it is an ordinary stored table over a table input: it rebuilds on "new data
@@ -386,7 +383,7 @@ stale a dependent's answer may be.
 
 **Decided:** a hosted dbt run needs runner isolation, the same as dlt.
 
-**Relayed, to confirm with Kyle:**
+**Relayed, to confirm:**
 
 - dbt runs only in per-build [runners](build-runner.md#6-isolation), and only after the dlt
   runner's prerequisites are in place.
@@ -421,7 +418,7 @@ stale a dependent's answer may be.
   boot. The package published first owns the overlapping relations: "published first" is the
   publish time of each package's first version, not of its latest.
 - **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
-  carries a warning naming the owner (code name pending: Kyle). The load is never refused, since
+  carries a warning naming the owner. The load is never refused, since
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one sync
   refuses it.
 - **Checking at run time** (decided). Publish does not parse, so
@@ -459,7 +456,7 @@ stale a dependent's answer may be.
   package's `#(pipeline) dbt=` handles answer as before a provider's first build.
 - **Ownership moves** only when the owner is unpublished, or retargeted so its relations no longer
   overlap (or switched to `external`); the second package's runs then start. They start only once
-  no run of the old owner is in flight (relayed, to confirm with Kyle): Publisher, or the host for
+  no run of the old owner is in flight (relayed, to confirm): Publisher, or the host for
   a runner, waits until the old owner's admitted child has exited, or been cancelled and exited,
   and a late result from that child is recorded under the ownership it started with. Changing the
   ownership record is not proof that the old writer has stopped, and neither is the child's exit:
@@ -536,7 +533,7 @@ table-backed copy for an incremental node, or refuse that case before binding.
 
 ## 12. The names
 
-New keys, codes and fields this page introduces, each pending (name pending: Kyle):
+New keys, codes and fields this page introduces, each pending until it is signed off:
 
 - `publisher.json`: the engine key, `child` or `external` (the change list's `dbt.engine`, which
   collides; [§1](#1-two-ways-a-dbt-run-reaches-publisher)); under `child`, `dbt.target` becomes the
@@ -563,7 +560,7 @@ Not in v1.
   - **Upstream sources.** Recommended: (a) extract or ingest them into the lake first; the
     alternative is (b) a read-only attach of the warehouse.
   - **Choosing the destination.** Inferred from `dbt.connection` naming a managed connection, or a
-    new `dbt.destination` key (name pending: Kyle).
+    new `dbt.destination` key.
   - **Later decisions:** whether such a run counts as an external writer to the lake (recommended:
     no); and a whole-run atomic commit, to probe first.
 

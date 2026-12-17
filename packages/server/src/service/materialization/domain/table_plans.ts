@@ -18,6 +18,7 @@
  * Pure.
  */
 
+import type { BaseChainHop } from "./freshness_facts";
 import { parseSourceID } from "../../source_identity";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
@@ -76,6 +77,14 @@ export function isPersistedResultSourceID(sourceID: string): boolean {
       parseSourceID(sourceID)?.url.endsWith(PERSISTED_VIEW_COMPANION_SUFFIX) ??
       false
    );
+}
+
+/** A persisted view as its author names it: `<source> -> <view>`. */
+export function viewSubject(view: {
+   sourceName: string;
+   viewName: string;
+}): string {
+   return `${view.sourceName} -> ${view.viewName}`;
 }
 
 /**
@@ -511,6 +520,13 @@ export interface JoinedStoredSide {
    sourceName: string;
    /** Its declaration's range, which the build copy replaces. */
    declaration: TermUse;
+   /**
+    * Re-rooted only for the builds that read this source's table: a source
+    * whose build source is the source itself carries its reference joins
+    * to every build that reads it, though its own build reads none of them.
+    * No input of this source's own build, so no edge of it.
+    */
+   carried?: true;
 }
 
 /**
@@ -616,7 +632,9 @@ interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's.
+    * parent's file, a file between or the extension's. For a query over a
+    * `#@ persist` parent, the unstored sources its query reads the parent
+    * through (`mid is parent -> { select: * }`), in the parent's file.
     */
    path: TermUse[];
    /**
@@ -975,11 +993,18 @@ interface TablePlanFacts {
    gate?: PersistSourceGateOutcome;
    /**
     * Each stored column that is a plain copy of one warehouse column, by its
-    * stored name: a `.table()` source's own columns. A `storage=` build
+    * stored name: a `.table()` source's own columns. An extract's build
     * records a destination double as gate-exact only over a binary64 one
     * (`deriveContract`). Held in memory with the plan, never on the wire.
     */
    columnOrigins?: ReadonlyMap<string, UpstreamColumn>;
+   /**
+    * The planned source's base chain, hop by hop, read from its own
+    * definition at plan: what the freshness checks classify a reader's
+    * links by (plan/freshness_facts.ts). Absent when it has no base or its
+    * definition could not be read.
+    */
+   baseChain?: readonly BaseChainHop[];
    /**
     * Why the plan found this table cannot be built over its upstreams'
     * tables, as it must be (a downstream is never built by recomputing its

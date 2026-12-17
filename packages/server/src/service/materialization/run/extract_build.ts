@@ -88,8 +88,8 @@ import {
    type GenerationWritten,
 } from "./extract_delta";
 import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
+import { isPassthroughSourceType } from "../domain/source_connection_type";
 import {
-   ORIGIN_BUILDS,
    originReadFor,
    plainRead,
    DESCRIBED_PASSTHROUGHS,
@@ -367,6 +367,23 @@ function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
    };
 }
 
+/**
+ * The `dataAsOf` of an extract built from `extracts` (the
+ * upstream generations a chained build reads) and `stored` (the stored
+ * tables a build over them reads): the oldest of every input of either kind,
+ * so it is never younger than any rows it was built from; the run's start
+ * (`now`) when it reads neither, from its origin. Undefined when an input's
+ * instant does not parse.
+ */
+export function extractDataAsOf(
+   extracts: readonly string[],
+   stored: readonly string[],
+   now: () => Date,
+): string | undefined {
+   const inputs = [...extracts, ...stored];
+   return inputs.length > 0 ? chainedDataAsOf(inputs) : now().toISOString();
+}
+
 async function buildOne(
    order: ExtractBuildOrder,
    written: ReadonlyMap<string, Written>,
@@ -384,11 +401,11 @@ async function buildOne(
       : undefined;
    await refuseWrittenGeneration(order, site, context.signal);
    await ensureAddressHead(order, site, context.signal);
-   const dataAsOf = chained
-      ? chainedDataAsOf(upstreams.map((u) => u.dataAsOf ?? ""))
-      : stored
-        ? chainedDataAsOf(stored.upstreams.map((u) => u.dataAsOf))
-        : now().toISOString();
+   const dataAsOf = extractDataAsOf(
+      upstreams.map((u) => u.dataAsOf ?? ""),
+      stored?.upstreams.map((u) => u.dataAsOf) ?? [],
+      now,
+   );
    if (dataAsOf === undefined) {
       throw new ExtractBuildRefusedError(
          "an upstream it reads has no dataAsOf",
@@ -564,7 +581,7 @@ async function buildFromOrigin(
    // another origin is looked up as a Malloy connection.
    const config = configuredConnection(context, planned.originConnection);
    const type = config?.type ?? "";
-   if (!ORIGIN_BUILDS.has(type)) {
+   if (!isPassthroughSourceType(type)) {
       const connection = await context.originConnection?.(
          planned.originConnection,
       );
