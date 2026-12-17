@@ -1254,10 +1254,32 @@ class CancelTests(unittest.TestCase):
         self.assertEqual(json.loads(child.stdout.readline())["type"], "planned")  # the loop is running
         return child
 
+    def drain(self, child, seconds=30):
+        """The rest of the child's stdout, to its end. A child still writing after `seconds` is killed and reaped, and the test fails, so a cancel that stops working cannot stall the suite."""
+        expired = []
+        timer = threading.Timer(seconds, lambda: (expired.append(True), child.kill()))
+        timer.start()
+        try:
+            rest = child.stdout.read()
+        finally:
+            timer.cancel()
+        if expired:
+            child.wait(10)
+            self.fail(f"the child was still writing {seconds}s after the cancel")
+        return rest
+
+    def test_a_child_that_ignores_the_cancel_fails_the_drain_instead_of_stalling_it(self):
+        child = subprocess.Popen([sys.executable, "-c", "import sys\nwhile True:\n    sys.stdout.write('x' * 100 + '\\n')"], bufsize=0, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        with self.assertRaises(AssertionError) as failed:
+            self.drain(child, seconds=1)
+        self.assertIn("still writing", str(failed.exception))
+        self.assertIsNotNone(child.poll())
+
     def test_sigterm_reports_cancelled_after_cleanup_and_leaves_without_a_line_cut(self):
         child = self.flooding_child()
         child.send_signal(signal.SIGTERM)
-        rest = child.stdout.read()  # the child writes flat out, so the cancel lands between two events or mid-write
+        rest = self.drain(child)  # the child writes flat out, so the cancel lands between two events or mid-write
         self.assertEqual(child.wait(10), 0)
         self.assertIn(b"cleaned", child.stderr.read())
         self.assertTrue(rest.endswith(b"\n"))
@@ -1281,7 +1303,7 @@ class CancelTests(unittest.TestCase):
         child = self.flooding_child()
         for _ in range(3):
             child.send_signal(signal.SIGTERM)  # a repeat reaches a watcher that is already leaving: harmless
-        child.stdout.read()  # the host reads: a child blocked on a full pipe holds the lock a cancel needs
+        self.drain(child)  # the host reads: a child blocked on a full pipe holds the lock a cancel needs
         self.assertEqual(child.wait(10), 0)
 
     def test_a_helper_a_source_stops_with_terminate_exits_and_inherits_no_blocked_signal(self):
@@ -1386,7 +1408,7 @@ class CancelTests(unittest.TestCase):
         child.stdin.close()  # EOF is not a cancel
         self.assertIsNone(child.poll())
         child.send_signal(signal.SIGTERM)
-        child.stdout.read()
+        self.drain(child)
         self.assertEqual(child.wait(10), 0)
 
     @unittest.skipUnless(sys.platform == "linux", "PR_SET_PDEATHSIG is Linux's")
@@ -1795,7 +1817,7 @@ class ChildMainTests(unittest.TestCase):
         os.environ.update(SECRET_ENV)
         with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
             with unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake):
-                with unittest.mock.patch.object(dlt_sync, "load_source") as load:
+                with unittest.mock.patch.object(dlt_sync, "load_module") as load:
                     with contextlib.redirect_stderr(err):
                         dlt_sync.child_main(io.BytesIO(json.dumps(run).encode() + b"\n"), out)
         load.assert_not_called()

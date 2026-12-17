@@ -5,10 +5,12 @@ present, to start the script from its own header); without them every test skips
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_child_contract_test
 """
+import contextlib
 import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -484,7 +486,17 @@ class ChildContractTests(unittest.TestCase):
             self.addCleanup(pipe.close)
         self.addCleanup(self.kill_group, child)
         errors = []  # drained as it comes, so a chatty child can never block on a full pipe
-        reader = threading.Thread(target=lambda: errors.append(child.stderr.read()), daemon=True)
+        exited_read, exited_write = os.pipe()  # readable once the child's stderr is closed, so a wait on the child can end when it does
+        child.exited = exited_read
+        self.addCleanup(os.close, exited_read)
+        self.addCleanup(os.close, exited_write)
+
+        def drain():
+            errors.append(child.stderr.read())
+            with contextlib.suppress(OSError):
+                os.write(exited_write, b"x")
+
+        reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         child.stderr_text = lambda: (reader.join(30), b"".join(errors).decode())[1]
         child.stdin.write(json.dumps(run).encode() + b"\n")
@@ -504,6 +516,17 @@ class ChildContractTests(unittest.TestCase):
             if event["type"] in until:
                 break
         return found
+
+    def await_pull(self, child, fifo, seconds=60):
+        """Waits until the `stuck` source says it is mid-pull; fails with the child's stderr when the child exits first or says nothing in `seconds`."""
+        ready = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # opening for read blocks until a writer comes, which a child that already left never is
+        self.addCleanup(os.close, ready)
+        readable, _, _ = select.select([ready, child.exited], [], [], seconds)
+        if ready not in readable:
+            self.kill_group(child)
+            child.wait(10)
+            self.fail(("the child exited before it reached the pull" if readable else f"the child was not mid-pull after {seconds}s") + f": {child.stderr_text()}")
+        self.assertEqual(os.read(ready, 1), b"x")
 
     def run_to_end(self, run, home=None):
         child = self.start(run, home)
@@ -821,8 +844,7 @@ class ChildContractTests(unittest.TestCase):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
         child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
-        with open(fifo) as ready:
-            self.assertEqual(ready.read(), "x")  # the child is now inside the pull, its scratch directory in place
+        self.await_pull(child, fifo)  # the child is now inside the pull, its scratch directory in place
         self.kill_group(child)
         child.wait(10)
         found = list((self.staging / "dlt").rglob("*"))
@@ -838,8 +860,7 @@ class ChildContractTests(unittest.TestCase):
         child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         events = self.events(child, until=("planned",))
         self.assertEqual(events[-1]["type"], "planned")
-        with open(fifo) as ready:  # mid-pull and idle: a source still writing could recreate scratch as it is removed, which the host's own removal covers
-            self.assertEqual(ready.read(), "x")
+        self.await_pull(child, fifo)  # mid-pull and idle: a source still writing could recreate scratch as it is removed, which the host's own removal covers
         child.stdin.close()
         self.assertIsNone(child.poll(), "end of input is not a cancel")
         child.send_signal(signal.SIGTERM)  # as the host does: to the child's pid, not its group
@@ -849,13 +870,20 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(child.stdout.read(), b"", "a cancelled run writes no more events")
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_child_that_exits_before_the_pull_fails_the_wait_instead_of_hanging_it(self):
+        fifo = self.root / "ready"
+        os.mkfifo(fifo)
+        child = self.start(self.run_input(source="missing.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
+        with self.assertRaises(AssertionError) as failed:
+            self.await_pull(child, fifo, seconds=30)
+        self.assertIn("the child exited before it reached the pull", str(failed.exception))
+
     def test_the_child_leaves_when_its_only_reader_goes_whatever_it_runs_under(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
         child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         self.events(child, until=("planned",))
-        with open(fifo) as ready:  # mid-pull, writing nothing: only the reader going away can wake the child
-            self.assertEqual(ready.read(), "x")
+        self.await_pull(child, fifo)  # mid-pull, writing nothing: only the reader going away can wake the child
         child.stdout.close()  # Publisher gone
         self.assertIsNotNone(child.wait(15), "the child leaves on its own, under uv as under Python run directly")
         self.assertEqual(self.leftovers(), [])
