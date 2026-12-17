@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings that were removed. None is read any more; each name a deployment
- * may still set (its variables, flags and file key, the ones it shipped
- * under) is warned about at startup as ignored, rather than dropped in
- * silence. An entry stays for as long as a deployment may still carry the
- * name.
+ * Settings that were removed or deprecated. None is read as itself any more; each name a
+ * deployment may still set (its variables, flags and file key, the ones it
+ * shipped under) is warned about at startup as ignored, rather than dropped in
+ * silence, unless its entry `becomes` another setting's value. An entry stays
+ * for as long as a deployment may still carry the name.
  */
 export interface RetiredSetting {
    /** The removed setting's key. */
@@ -24,9 +24,24 @@ export interface RetiredSetting {
    file: string;
    /** What happens now instead, for the warning. */
    now: string;
+   /**
+    * A switch whose `false` is still read, deprecated, as this value of
+    * another setting, because ignoring it would change what the process is.
+    * `true` (the switch's default) only warns, and fails startup when that
+    * setting holds this value. A value that is neither fails startup.
+    */
+   becomes?: { key: "role"; value: string };
 }
 
 export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
+   {
+      key: "servingApiEnabled",
+      env: ["PUBLISHER_SERVING_API_ENABLED"],
+      flags: ["--serving-api-enabled", "--no-serving-api-enabled"],
+      file: "servingApiEnabled",
+      now: "`true` is the default (`role: serve`), so remove the line",
+      becomes: { key: "role", value: "admin" },
+   },
    {
       key: "materialize.enabled",
       env: ["PUBLISHER_MATERIALIZE_ENABLED", "PUBLISHER_MATERIALIZE"],
@@ -135,5 +150,16 @@ export function retiredSettingWarning(
    name: string,
    retired: RetiredSetting,
 ): string {
-   return `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+   const { becomes } = retired;
+   return becomes
+      ? `${name} is ignored: ${retired.key} is deprecated, replaced by \`${becomes.key}\`, and ${retired.now} (see the release notes).`
+      : `${name} is ignored: ${retired.key} was removed, and ${retired.now} (see the release notes).`;
+}
+
+/** The startup failure for one name of a retired switch set to neither true nor false. */
+export function retiredSettingRefusal(
+   name: string,
+   retired: RetiredSetting,
+): string {
+   return `${name} is refused: \`${retired.key}\` is deprecated, replaced by \`${retired.becomes?.key}\`, and this value is neither true nor false (see the release notes).`;
 }
