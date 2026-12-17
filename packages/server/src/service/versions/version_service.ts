@@ -1699,10 +1699,23 @@ export class VersionService<P = unknown> {
     * materialization scope than the current `latest` (SD-K-D5).
     */
    private async refusePromotionScopeChange(target: Version): Promise<void> {
-      const latest = await this.latestOf(target.packageName);
-      if (latest === null || latest === target.versionId) return;
+      // The registry's rows, read directly: a read through recordsOf would
+      // wait on a read this move overtakes, and end what mayBeLatest keeps.
+      const latest = (
+         await this.registry.getPackageByName(
+            this.environmentId,
+            target.packageName,
+         )
+      )?.latestVersion;
+      if (!latest || latest === target.versionId) return;
+      const row = await this.registry.getVersion(
+         this.environmentId,
+         target.packageName,
+         latest,
+      );
+      if (!row) return;
       const requested = await this.storedScopeOf(target);
-      const packageScope = await this.packageScopeOf(target.packageName);
+      const packageScope = await this.storedScopeOf(row);
       if (
          requested === undefined ||
          packageScope === undefined ||
