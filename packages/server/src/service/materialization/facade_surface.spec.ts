@@ -237,6 +237,7 @@ const ENTRY_EXPORTS = [
    "./run/cron_evaluator:CronEvaluator",
    "./run/ducklake_table_stats:readDuckLakeTableStats",
    "./run/extract_catalog:snapshotsChangingTables",
+   "./run/manifest_loader:FetchedManifest",
    "./run/manifest_loader:isUsableTableName",
    "./run/manifest_loader:LocationNotAFileError",
    "./run/manifest_loader:LocationTooLargeError",

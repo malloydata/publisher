@@ -419,7 +419,9 @@ describe("the locks' lifetimes", () => {
 
    // SD-P2a (SD-Q14): SD-L3 and SD-L3' are fields of the version's slot on
    // its package's node. A slot is let go once neither lock is held or
-   // awaited, so version strings that name nothing leave no lock behind.
+   // awaited and it holds no state (SD-P3: a served version's phase is its
+   // state, so its slot stays, one object), so version strings that name
+   // nothing leave no lock behind.
    it("SD-L3 and SD-L3' live on the version's slot, which goes once idle", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       await server.packages.addPackage("org", {
@@ -445,7 +447,9 @@ describe("the locks' lifetimes", () => {
       expect(slot.lock.isLocked()).toBe(true);
       held.open();
       await holding;
-      expect(node.slotCount).toBe(0);
+      expect(node.slotCount).toBe(1);
+      expect(node.peekVersionSlot("1.0.0")).toBe(slot);
+      expect(slot.phase.kind).toBe("serving");
       for (let i = 0; i < 20; i++) {
          await versions.withVersionLock("sales", `9.9.${i}`, async () => {});
          await versions.withVersionLock(
@@ -454,7 +458,7 @@ describe("the locks' lifetimes", () => {
             async () => {},
          );
       }
-      expect(node.slotCount).toBe(0);
+      expect(node.slotCount).toBe(1);
    });
 
    it("SD-L4 and SD-L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {

@@ -55,6 +55,7 @@ import { VersionController } from "../controller/version.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { ManifestUnusableError } from "./materialization/run/manifest_loader";
+import { versionSlotField } from "../test_helpers/version_slot_state";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -570,9 +571,12 @@ describe("a version's manifestLocation is its registry row's", () => {
       const owned = await loadedVersion("1.0.0");
       expect(env.isHostOwned(owned)).toBe(true);
       // A re-check backoff a timed re-check carried for the version.
-      const carried = (
-         env as unknown as { refusedRecheckCarried: Map<string, number> }
-      ).refusedRecheckCarried;
+      const carried = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.refusedCarried,
+         set: (slot, value) => {
+            slot.inputs.refusedCarried = value;
+         },
+      });
       carried.set(JSON.stringify([PKG, "1.0.0"]), 3);
 
       // The manifest it bound, which a lazy load of a host-owned version
@@ -591,7 +595,7 @@ describe("a version's manifestLocation is its registry row's", () => {
             return repo.deletePackage(p!.id);
          },
       });
-      expect(carried.size).toBe(0);
+      expect(carried.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
       // Gone with the mark: a version published again under the id never
       // falls back to the deleted package's manifest.
       expect(ofPackage()).toEqual([]);

@@ -39,6 +39,16 @@ import { VersionController } from "../../controller/version.controller";
 import { MISSING_CONFIRM_DELAY_MS } from "../../package_load/check_reads";
 import type { Package } from "../package";
 import type { VersionContract } from "./contract";
+import {
+   peekVersionSlot,
+   versionSlotField,
+} from "../../test_helpers/version_slot_state";
+
+/** `<package>@<version>`, as the environment's per-version maps keyed it. */
+function splitKey(key: string): [string, string] {
+   const at = key.lastIndexOf("@");
+   return [key.slice(0, at), key.slice(at + 1)];
+}
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -714,9 +724,12 @@ describe("a version's input contract, behind a host", () => {
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
       const one = path.join(envPath, "contract-1.json");
       fs.writeFileSync(one, JSON.stringify(first.inputsAnswer().contract));
-      const lastVerdicts = (
-         env as unknown as { lastVerdicts: Map<string, unknown> }
-      ).lastVerdicts;
+      const lastVerdicts = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.lastVerdicts,
+         set: (slot, value) => {
+            slot.inputs.lastVerdicts = value as never;
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       const accepted = { contentHash: row.contentHash, verdicts: new Map() };
       lastVerdicts.set(key, accepted);
@@ -2058,9 +2071,10 @@ describe("what a version's binding check reports", () => {
          refusedRecheckBaseMs: 50,
          refusedRecheckMaxMs: 50,
       });
-      const timers = (
-         env as unknown as { refusedRechecks: Map<string, unknown> }
-      ).refusedRechecks;
+      const timers = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       // One transient read error at load.
       const get = spyOn(store, "getVersionContract").mockImplementationOnce(
@@ -2240,11 +2254,10 @@ describe("what a version's binding check reports", () => {
          const now = (await recheck.mock.results[0]?.value) as Package;
          expect(now).not.toBe(refused);
          expect(now.refusedInputCount()).toBe(1);
-         const timers = (
-            env as unknown as {
-               refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
-            }
-         ).refusedRechecks;
+         const timers = versionSlotField<{ copy: WeakRef<Package> }>(env, {
+            get: (slot) => slot.inputs.refusedRecheck,
+            set: () => {},
+         });
          expect(
             await until(
                () =>
@@ -2465,9 +2478,10 @@ describe("what a version's binding check reports", () => {
       quickRefusedRechecks(env, 300);
       const recheck = spyOn(env, "recheckVersion");
       expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
-      const scheduled = (
-         env as unknown as { refusedRechecks: Map<string, unknown> }
-      ).refusedRechecks;
+      const scheduled = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.refusedRecheck,
+         set: () => {},
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       expect(scheduled.has(key)).toBe(true);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
@@ -2498,8 +2512,15 @@ describe("what a version's binding check reports", () => {
          "load-check-incomplete",
       );
       const recheck = spyOn(env, "recheckVersion");
-      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
-         .queryRecheckAt;
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       // A minute and more since the last query-started re-check: backed off,
       // it does not start another yet.
@@ -2532,8 +2553,15 @@ describe("what a version's binding check reports", () => {
          "load-check-incomplete",
       );
       const recheck = spyOn(env, "recheckVersion");
-      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
-         .queryRecheckAt;
+      const at = versionSlotField<number>(env, {
+         get: (slot) => slot.inputs.queryRecheck?.at,
+         set: (slot, value) => {
+            slot.inputs.queryRecheck = {
+               ...slot.inputs.queryRecheck,
+               at: value,
+            };
+         },
+      });
       const key = JSON.stringify([PKG, "1.0.0"]);
       at.set(key, Date.now() - 61_000);
       env.recheckAfterQueryRejection(PKG, "1.0.0");
@@ -2566,11 +2594,16 @@ describe("what a version's binding check reports", () => {
       const env = await newEnvironment();
       const before = await version(env, "1.0.0");
       const release = env.registerVersionBuild(PKG, "1.0.0");
-      const pending = (
-         env as unknown as {
-            pendingVersionReleases: Map<string, Package[]>;
-         }
-      ).pendingVersionReleases;
+      const pending = {
+         get: (key: string) => {
+            const retired = peekVersionSlot(env, ...splitKey(key))?.copies
+               .retired;
+            return retired?.length ? retired : undefined;
+         },
+         has: (key: string) =>
+            (peekVersionSlot(env, ...splitKey(key))?.copies.retired.length ??
+               0) > 0,
+      };
       try {
          const after = await env.recheckVersion(PKG, "1.0.0", "route");
          expect(after).not.toBe(before);
@@ -2768,17 +2801,20 @@ describe("what a version's binding check reports", () => {
       );
       const env = await newEnvironment();
       expect((await version(env, "1.0.0")).refusedInputCount()).toBe(1);
-      const lastVerdicts = (
-         env as unknown as { lastVerdicts: Map<string, unknown> }
-      ).lastVerdicts;
-      expect(lastVerdicts.size).toBe(1);
+      const lastVerdicts = versionSlotField<unknown>(env, {
+         get: (slot) => slot.inputs.lastVerdicts,
+         set: (slot, value) => {
+            slot.inputs.lastVerdicts = value as never;
+         },
+      });
+      expect(lastVerdicts.has(JSON.stringify([PKG, "1.0.0"]))).toBe(true);
       await env.deletePackage(PKG, {
          removeRecords: async () => {
             const pkg = await repo.getPackageByName(ENV_ID, PKG);
             await repo.deletePackage(pkg!.id);
          },
       });
-      expect(lastVerdicts.size).toBe(0);
+      expect(lastVerdicts.has(JSON.stringify([PKG, "1.0.0"]))).toBe(false);
    });
 
    it("warns load-contract-large on the publish answer, above the setting", async () => {

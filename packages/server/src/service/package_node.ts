@@ -4,45 +4,12 @@
 import { Lock, locks, type Release } from "./locks";
 import { versionSpellingKey } from "./versions/semver";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
+import { VersionSlot, type Life } from "./version_slot";
 
-/**
- * Where an aggregate is in its life (docs/design/server-domain.md §1.2,
- * SD-Q14). `creating`: reserved under its parent's registry lock and not yet
- * registered. `live`: registered. `deleting`: let go by the registry while
- * its locks are still held or awaited. `dead`: terminal; its registry entry
- * goes, and a later need of the name makes a new object.
- */
-export type Life = "creating" | "live" | "deleting" | "dead";
+export { VersionSlot, type Life } from "./version_slot";
 
 /** A package's materialization scope (SD-K-D5). */
 export type PackageScope = "package" | "version";
-
-/**
- * One version of a package (§1.5, SD-Q14): the lock on its rows and copy
- * (`versionSlot`, SD-L3) and the lock on its folder (`versionSlotFiles`,
- * SD-L3′). Keyed in its package by the version's spelling key, so two
- * spellings of one version (`1.0.0-RC1`, `1.0.0-rc1`) meet at one slot.
- * Made when one of its locks is first asked for, and let go once neither is
- * held or awaited ({@link PackageNode.releaseSlot}), so version strings that
- * name nothing leave no lock behind.
- */
-export class VersionSlot {
-   readonly lock: Lock;
-   readonly filesLock: Lock;
-
-   constructor(
-      /** The package node's key and the version's spelling key. */
-      readonly key: string,
-   ) {
-      this.lock = new Lock("versionSlot", key);
-      this.filesLock = new Lock("versionSlotFiles", key);
-   }
-
-   /** Whether either lock is held or awaited. */
-   get inUse(): boolean {
-      return this.lock.isLocked() || this.filesLock.isLocked();
-   }
-}
 
 /**
  * The package aggregate (§1.1, SD-A8): one object per package in an
@@ -57,14 +24,20 @@ export class VersionSlot {
  * publish that changes it: until then each copy reads its own publisher.json
  * (materialization_scope.ts, ownedVersionOf).
  */
-export class PackageNode {
+export class PackageNode<C extends object = object> {
    private lifeNow: Life = "creating";
    /** The package's materialization scope; unset until SD-K-D5. */
    scope: PackageScope | undefined = undefined;
    /** SD-L2: the package's directory, unversioned copy, versions and `latest`. */
    readonly lock: Lock;
    /** Its versions' slots in use, by spelling key. */
-   private readonly slots = new Map<string, VersionSlot>();
+   private readonly slots = new Map<string, VersionSlot<C>>();
+   /**
+    * The slot of the package's unversioned copy (SD-RS-D2): its state (a
+    * first load's transient retry, a manifest bind's) and no phase, which is
+    * the package's lifecycle. Its locks are never taken.
+    */
+   readonly unversioned: VersionSlot<C>;
 
    constructor(
       readonly key: PackageKey,
@@ -75,28 +48,48 @@ export class PackageNode {
       public name: string,
    ) {
       this.lock = new Lock("package", key);
+      this.unversioned = new VersionSlot<C>(`${key}@`, undefined);
    }
 
    get life(): Life {
       return this.lifeNow;
    }
 
-   /** Whether its lock, or a version slot's, is held or awaited. */
+   /**
+    * Whether its lock, or a version slot's, is held or awaited, or a slot
+    * holds state: a node is never let go while it does.
+    */
    get inUse(): boolean {
       if (this.lock.isLocked()) return true;
+      if (this.unversioned.holdsState) return true;
       for (const slot of this.slots.values()) if (slot.inUse) return true;
       return false;
+   }
+
+   /** The slot of `versionId` when there is one; never makes one. */
+   peekVersionSlot(versionId: string): VersionSlot<C> | undefined {
+      return this.slots.get(versionSpellingKey(versionId));
+   }
+
+   /** Every version slot it holds now, the unversioned one excluded. */
+   versionSlots(): VersionSlot<C>[] {
+      return [...this.slots.values()];
+   }
+
+   /** Let every idle slot go: after a cleanup that may have emptied some. */
+   releaseIdleSlots(): void {
+      for (const slot of [...this.slots.values()]) this.releaseSlot(slot);
    }
 
    /**
     * The slot of `versionId`, made when there is none. Synchronous, so a
     * check and its insert never interleave with another's.
     */
-   versionSlot(versionId: string): VersionSlot {
+   versionSlot(versionId: string): VersionSlot<C> {
       const key = versionSpellingKey(versionId);
       let slot = this.slots.get(key);
       if (!slot) {
-         slot = new VersionSlot(`${this.key}@${key}`);
+         slot = new VersionSlot<C>(`${this.key}@${key}`, versionId);
          this.slots.set(key, slot);
       }
       return slot;
@@ -107,7 +100,7 @@ export class PackageNode {
     * Taking a slot's lock is one turn with looking it up, so no one is
     * between the two when it goes.
     */
-   releaseSlot(slot: VersionSlot): void {
+   releaseSlot(slot: VersionSlot<C>): void {
       if (slot.inUse) return;
       const key = slot.key.slice(this.key.length + 1);
       if (this.slots.get(key) === slot) this.slots.delete(key);
@@ -145,8 +138,8 @@ export class PackageNode {
  * tree: `packages` (25) is taken only to reserve a node, and a node's lock
  * (30) is taken before `packages` is let go.
  */
-export class PackageRegistry {
-   private readonly nodes = new Map<PackageKey, PackageNode>();
+export class PackageRegistry<C extends object = object> {
+   private readonly nodes = new Map<PackageKey, PackageNode<C>>();
    /** The registry's lock: creates and removals of its entries. */
    readonly lock: Lock;
 
@@ -158,13 +151,13 @@ export class PackageRegistry {
     * The node under `name`'s folded key while it is registered (`live`), or
     * undefined. Its `name` may be another spelling (SD-A6).
     */
-   get(name: string): PackageNode | undefined {
+   get(name: string): PackageNode<C> | undefined {
       const node = this.nodes.get(packageKeyOf(name));
       return node?.life === "live" ? node : undefined;
    }
 
    /** The node under `name`'s folded key, unless none or dead. */
-   private usable(name: string): PackageNode | undefined {
+   private usable(name: string): PackageNode<C> | undefined {
       const node = this.nodes.get(packageKeyOf(name));
       return node !== undefined && node.life !== "dead" ? node : undefined;
    }
@@ -173,7 +166,7 @@ export class PackageRegistry {
     * A package became registered: its node is `live`, made when there is
     * none.
     */
-   ensure(name: string): PackageNode {
+   ensure(name: string): PackageNode<C> {
       const node = this.usable(name) ?? this.insert(name);
       node.markLive(name);
       return node;
@@ -219,7 +212,7 @@ export class PackageRegistry {
     */
    async acquire(
       name: string,
-   ): Promise<{ node: PackageNode; granted: Promise<Release> }> {
+   ): Promise<{ node: PackageNode<C>; granted: Promise<Release> }> {
       // Before any await: the lookup and the acquire are one turn, so the
       // node cannot die between them.
       const node = this.usable(name);
@@ -236,17 +229,37 @@ export class PackageRegistry {
     * registry's lock when there is none. Not locked: take the slot's lock in
     * the same turn, which keeps the node in use.
     */
-   async nodeFor(name: string): Promise<PackageNode> {
+   async nodeFor(name: string): Promise<PackageNode<C>> {
       const node = this.usable(name);
       if (node) return node;
       return this.lock.run(async () => this.usable(name) ?? this.insert(name));
    }
 
    /**
+    * The node a version's state lives on, reserving one when there is none.
+    * Synchronous, for state written outside any lock, as the maps it
+    * replaces were: the check and the insert are one turn, and a node
+    * reserved here holds state, so no settle lets it die while it does.
+    */
+   nodeForState(name: string): PackageNode<C> {
+      return this.usable(name) ?? this.insert(name);
+   }
+
+   /** The node under `name`'s folded key, unless none or dead; never makes one. */
+   peek(name: string): PackageNode<C> | undefined {
+      return this.usable(name);
+   }
+
+   /** Every node not dead: for state read across packages. */
+   allNodes(): PackageNode<C>[] {
+      return [...this.nodes.values()].filter((node) => node.life !== "dead");
+   }
+
+   /**
     * After a lock of `node` was let go: a node that is not registered and no
     * longer in use dies, and its entry is removed under the registry's lock.
     */
-   settle(node: PackageNode): void {
+   settle(node: PackageNode<C>): void {
       if (node.life === "live" || node.life === "dead" || node.inUse) return;
       node.markDead();
       locks.detach(() =>
@@ -256,8 +269,8 @@ export class PackageRegistry {
       );
    }
 
-   private insert(name: string): PackageNode {
-      const node = new PackageNode(packageKeyOf(name), name);
+   private insert(name: string): PackageNode<C> {
+      const node = new PackageNode<C>(packageKeyOf(name), name);
       this.nodes.set(node.key, node);
       return node;
    }

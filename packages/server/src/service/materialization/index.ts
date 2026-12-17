@@ -87,3 +87,4 @@ export {
 export { unfinalizedPostgresSQL } from "./domain/collation";
 export { typeDeclaration } from "./serve/served_copy";
 export type { ServedColumn } from "./serve/served_copy";
+export type { FetchedManifest } from "./run/manifest_loader";

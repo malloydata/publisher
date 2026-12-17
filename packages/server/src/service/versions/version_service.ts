@@ -29,7 +29,11 @@ import {
 } from "../../storage/DatabaseInterface";
 import { compareSemver, isSemver, versionSpellingKey } from "./semver";
 import { isVersionFault } from "./load_fault";
-import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
+import {
+   VersionCache,
+   VersionEvictedDuringLoadError,
+   type VersionPhaseCell,
+} from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { readPackageManifest } from "../package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../simulation";
@@ -140,6 +144,19 @@ export interface VersionHost<P> {
       versionId: string,
       kind: "versionSlot" | "versionSlotFiles",
    ): Promise<SlotLock>;
+   /**
+    * The version's slot, whose phase the cache moves and whose not-loaded
+    * cause it reports (docs/design/server-domain.md §1.5); made when there
+    * is none. Without it the cache keeps slots of its own.
+    */
+   versionPhaseSlot?(packageName: string, versionId: string): VersionPhaseCell;
+   /** The version's slot when there is one; never makes one. */
+   peekVersionPhaseSlot?(
+      packageName: string,
+      versionId: string,
+   ): VersionPhaseCell | undefined;
+   /** The slots of every version of a package that has one. */
+   versionPhaseSlotsOf?(packageName: string): Iterable<VersionPhaseCell>;
    /**
     * Run `fn`, a package's first versioned publish, with reads of its
     * unversioned copy held back. That publish moves the copy's files aside
@@ -494,6 +511,16 @@ export class VersionService<P = unknown> {
             this.reportLoaded(packageName, versionId, loaded),
          retainedOnRefusal: (packageName, versionId, loaded) =>
             this.host?.retainedOnRefusal?.(packageName, versionId, loaded),
+         ...(host?.versionPhaseSlot && host.versionPhaseSlotsOf
+            ? {
+                 slot: (packageName: string, versionId: string) =>
+                    host.versionPhaseSlot!(packageName, versionId),
+                 peekSlot: (packageName: string, versionId: string) =>
+                    host.peekVersionPhaseSlot?.(packageName, versionId),
+                 slotsOf: (packageName: string) =>
+                    host.versionPhaseSlotsOf!(packageName),
+              }
+            : {}),
       });
    }
 

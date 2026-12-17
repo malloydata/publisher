@@ -27,6 +27,10 @@ import {
    sameContractInputs,
    type VersionContract,
 } from "./contract";
+import {
+   peekVersionSlot,
+   versionSlotOf,
+} from "../../test_helpers/version_slot_state";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -423,11 +427,7 @@ describe("a manifest bind naming a contract location", () => {
       }
       expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(first);
       // The copy that never served is not the one a push is checked against.
-      const pending = (
-         env as unknown as { compiledCopies: Map<string, WeakRef<Package>> }
-      ).compiledCopies
-         .get(JSON.stringify([PKG, V]))
-         ?.deref();
+      const pending = peekVersionSlot(env, PKG, V)?.copies.accepted?.deref();
       expect(pending === undefined || pending === first).toBe(true);
    });
 });
@@ -435,15 +435,13 @@ describe("a manifest bind naming a contract location", () => {
 describe("a bind that fails after loading a copy in place of the one served", () => {
    /** What the environment keeps of the version's binding record and verdicts. */
    function held(env: Environment) {
-      const internals = env as unknown as {
-         appliedGenerations: Map<string, number>;
-         lastVerdicts: Map<string, unknown>;
-      };
-      const key = JSON.stringify([PKG, V]);
+      const slot = peekVersionSlot(env, PKG, V);
       return {
-         applied: internals.appliedGenerations.get(key),
-         lastVerdicts: internals.lastVerdicts.get(key),
-         setLastVerdicts: (v: unknown) => internals.lastVerdicts.set(key, v),
+         applied: slot?.inputs.appliedGeneration,
+         lastVerdicts: slot?.inputs.lastVerdicts as unknown,
+         setLastVerdicts: (v: unknown) => {
+            versionSlotOf(env, PKG, V).inputs.lastVerdicts = v as never;
+         },
       };
    }
 
