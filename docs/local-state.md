@@ -183,7 +183,8 @@ its row is gone, so a folder a failed remove left is removed at the next boot wh
 create's stage with a record and no row is removed only after an open that replayed a `.wal`; after
 one with no `.wal` the boot is refused (`recovery_unsettled`), and so is a delete's folder whose row is
 gone with no such mark. A package delete
-writes its intent (`<env>/.staging/.deleting/<pkg>`, naming its `.retired/` entry) before its folder
+writes its intent (`<env>/.staging/.deleting/<pkg>`, naming its `.retired/` entry exactly as
+`<pkg>-<id>`, flushed to disk with its folder before anything moves) before its folder
 goes aside, and removes it once its rows' delete commits or the folder is back; a boot settles each
 intent left by the rows, and the sweep keeps it and its entry until then. From the move aside to the
 rows' delete, a further version's publish cannot place a folder in a fresh `<pkg>/`.
@@ -206,6 +207,11 @@ kinds, and the exact steps for each (the message names the real paths):
   - its rows remain and `<env>/<pkg>/` was made again while the folder was aside: keep the copy to
     serve, either by moving `.retired/<entry>` out of `publisher_data/`, or by moving `<env>/<pkg>/`
     out and then `.retired/<entry>` to `<env>/<pkg>/`; remove the intent; then start again.
+  - its rows remain and the intent cannot be read (torn, or never flushed), so which folder it set
+    aside is unknown: if `<env>/<pkg>/` is absent, move the package's folder from
+    `<env>/.retired/<pkg>-<id>/` back there (if there are several, the newest); if it is present, keep
+    the copy to serve and move the others out of `publisher_data/`; remove the intent; then start
+    again.
   - its rows are gone after an open with no `.wal`: restore `publisher.db` with its `.wal` and start
     again. Without that log: if that delete had answered success, remove `.retired/<entry>` and the
     intent; if it had not, move `.retired/<entry>` out of `publisher_data/`, remove the intent, start,

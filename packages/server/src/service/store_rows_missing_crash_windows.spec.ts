@@ -668,6 +668,53 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       );
    }, 60_000);
 
+   it("a package delete cut before its rows went, its intent torn, is refused, its folder kept", async () => {
+      const { environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      // The crash: the rows' delete never returns.
+      void environment.deletePackage("sales", {
+         removeRecords: () => new Promise(() => {}),
+      });
+      const versionDir = path.join(environmentDir(), "sales", "1.0.0");
+      for (let i = 0; i < 200 && fs.existsSync(versionDir); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(versionDir)).toBe(false);
+      // Its intent never reached the disk whole.
+      const intent = path.join(
+         environmentDir(),
+         ".staging",
+         ".deleting",
+         "sales",
+      );
+      fs.writeFileSync(intent, "");
+      const retired = fs.readdirSync(path.join(environmentDir(), ".retired"));
+      expect(retired).toHaveLength(1);
+
+      const again = await expectNextBootUnsettled();
+      expect(
+         again.recoveryUnsettled?.leftovers.map((l) => [l.kind, l.path]),
+      ).toEqual([
+         [
+            "package delete intent",
+            path.join("publisher_data", ENV, ".staging", ".deleting", "sales"),
+         ],
+      ]);
+      // Neither the intent nor the folder it set aside was touched.
+      expect(fs.existsSync(intent)).toBe(true);
+      expect(
+         fs.existsSync(
+            path.join(
+               environmentDir(),
+               ".retired",
+               retired[0]!,
+               "1.0.0",
+               "publisher.json",
+            ),
+         ),
+      ).toBe(true);
+   }, 60_000);
+
    it("a package delete cut before its rows went is put back at boot", async () => {
       const { environment } = await firstBoot();
       await publish(environment, "sales", "1.0.0");

@@ -2255,17 +2255,40 @@ export class EnvironmentStore
             packageName,
             retiredEntry,
          ] of await Environment.readPackageDeletes(environmentPath).catch(
-            () => new Map<string, string>(),
+            () => new Map<string, string | null>(),
          )) {
             const intent = relative(
                path.join(environmentPath, ".staging", ".deleting", packageName),
             );
+            const retiredPattern = relative(
+               path.join(environmentPath, ".retired", `${packageName}-<id>`),
+            );
+            if (retiredEntry === null) {
+               // An intent with nothing it can be trusted on: which folder it
+               // set aside is unknown, so it settles nothing by itself.
+               if (packages.has(packageName)) {
+                  unsettled.push({
+                     path: intent,
+                     kind: "package delete intent",
+                     reason: `the delete of package '${packageName}' did not commit (its rows remain), and its intent cannot be read, so which folder it set aside is unknown`,
+                     recovery: `if ${relative(path.join(environmentPath, packageName))} is absent, move the package's folder from ${retiredPattern} back there (if there are several, the newest); if it is present, keep the copy to serve and move the others out of ${data_}; remove ${intent}; then start again.`,
+                  });
+               } else if (!authoritative) {
+                  unsettled.push({
+                     path: intent,
+                     kind: "package delete intent",
+                     reason: `the delete of package '${packageName}' set its folder aside under ${retiredPattern} with an intent that cannot be read; its rows are gone, but publisher.db opened with no write-ahead log, so they may be rows it lost rather than the delete's commit`,
+                     recovery: `${restore} if that delete had answered success, remove each ${retiredPattern} and ${intent}; if it had not, move them out of ${data_}, remove ${intent}, start, and publish the package again from the moved copy; then start again.`,
+                  });
+               }
+               continue;
+            }
             const retired = path.join(
                environmentPath,
                ".retired",
                retiredEntry,
             );
-            if (!retiredEntry || !(await pathPresent(retired))) continue;
+            if (!(await pathPresent(retired))) continue;
             const canonical = path.join(environmentPath, packageName);
             if (packages.has(packageName)) {
                if (await pathPresent(canonical)) {

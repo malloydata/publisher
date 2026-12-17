@@ -98,6 +98,7 @@ import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
 import { emitEvent, jsonAttribute } from "./logs/events";
 import { errorCodeOf } from "../error_code";
+import { syncDirectory, writeFileDurably } from "./durable_file";
 import {
    withoutAbsolutePaths,
    withPackageRelativeErrors,
@@ -353,22 +354,6 @@ async function moveDeletedDuckDBFiles(
       }
    }
    await fs.promises.rm(marker, { force: true });
-}
-
-/**
- * Flush a directory's entries (a rename into it) to disk. Best-effort: a
- * platform that cannot open a directory (Windows) skips it.
- */
-async function syncDirectory(dir: string): Promise<void> {
-   let handle: fs.promises.FileHandle | undefined;
-   try {
-      handle = await fs.promises.open(dir, "r");
-      await handle.sync();
-   } catch {
-      // Not supported here; the rename itself is still atomic.
-   } finally {
-      await handle?.close().catch(() => {});
-   }
 }
 
 /** The file names a pending-move record lists: plain names, never a path. */
@@ -3000,9 +2985,9 @@ export class Environment {
                dirName === RETIRED_DIR_NAME
                   ? [
                        ...(await Environment.pendingDuckDBMoveEntries(dir)),
-                       ...(
-                          await Environment.readPackageDeletes(environmentPath)
-                       ).values(),
+                       ...(await Environment.keptByPackageDeletes(
+                          environmentPath,
+                       )),
                     ]
                   : [
                        path.basename(PENDING_PLACEMENTS_DIR),
@@ -3041,21 +3026,63 @@ export class Environment {
     */
    public static async readPackageDeletes(
       environmentPath: string,
-   ): Promise<Map<string, string>> {
+   ): Promise<Map<string, string | null>> {
       assertSafeEnvironmentPath(environmentPath);
       const root = safeJoinUnderRoot(environmentPath, PACKAGE_DELETES_DIR);
-      const deletes = new Map<string, string>();
+      const deletes = new Map<string, string | null>();
       for (const packageName of await fs.promises
          .readdir(root)
          .catch(() => [] as string[])) {
+         // A write in flight (writeFileDurably's temporary file).
+         if (packageName.startsWith(".")) continue;
          const entry = await fs.promises
             .readFile(safeJoinUnderRoot(root, packageName), "utf8")
+            .then((text) => text.trim())
             .catch(() => "");
-         // A torn write names no entry: the tree, if it went aside, is
-         // still recognisable as `<pkg>-<uuid>`.
-         deletes.set(packageName, entry.trim());
+         // Exactly `<pkg>-<uuid>`, or the intent says nothing it can be
+         // trusted on (null): see retiredEntriesOf.
+         deletes.set(
+            packageName,
+            isRetiredEntryOf(packageName, entry) ? entry : null,
+         );
       }
       return deletes;
+   }
+
+   /** Every `.retired/` entry an unsettled package delete accounts for. */
+   private static async keptByPackageDeletes(
+      environmentPath: string,
+   ): Promise<string[]> {
+      const kept: string[] = [];
+      for (const [packageName, entry] of await Environment.readPackageDeletes(
+         environmentPath,
+      )) {
+         kept.push(
+            ...(await Environment.retiredEntriesOf(
+               environmentPath,
+               packageName,
+               entry,
+            )),
+         );
+      }
+      return kept;
+   }
+
+   /**
+    * The `.retired/` entries a package delete's intent accounts for: the one
+    * it names, or, for an intent that names none it can be trusted on (torn,
+    * or never flushed), every `<pkg>-<uuid>` entry of its package.
+    */
+   public static async retiredEntriesOf(
+      environmentPath: string,
+      packageName: string,
+      entry: string | null,
+   ): Promise<string[]> {
+      if (entry !== null) return [entry];
+      const retiredRoot = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
+      return (
+         await fs.promises.readdir(retiredRoot).catch(() => [] as string[])
+      ).filter((name) => isRetiredEntryOf(packageName, name));
    }
 
    /**
@@ -3076,6 +3103,33 @@ export class Environment {
       )) {
          try {
             assertSafePackageName(packageName);
+            if (entry === null) {
+               // Which tree it set aside is unknown: kept while the rows
+               // remain (the boot's recovery check refuses that), and every
+               // tree of the package removed once they are gone.
+               if (packagesWithRows.has(packageName)) {
+                  logger.error(
+                     "A package delete's intent cannot be read while its rows remain; it and its folders are kept",
+                     { packageName },
+                  );
+                  continue;
+               }
+               for (const name of await Environment.retiredEntriesOf(
+                  environmentPath,
+                  packageName,
+                  null,
+               )) {
+                  await fs.promises.rm(safeJoinUnderRoot(retiredRoot, name), {
+                     recursive: true,
+                     force: true,
+                  });
+               }
+               await Environment.clearPackageDelete(
+                  environmentPath,
+                  packageName,
+               );
+               continue;
+            }
             const from = await Environment.deletedTree(retiredRoot, entry);
             if (packagesWithRows.has(packageName)) {
                if (from) {
@@ -3111,9 +3165,6 @@ export class Environment {
       retiredRoot: string,
       entry: string,
    ): Promise<string | null> {
-      if (!entry || entry.includes("/") || entry.includes(path.sep)) {
-         return null;
-      }
       const tree = safeJoinUnderRoot(retiredRoot, entry);
       return (await pathExists(tree)) ? tree : null;
    }
@@ -3129,13 +3180,14 @@ export class Environment {
    ): Promise<void> {
       const root = safeJoinUnderRoot(this.environmentPath, PACKAGE_DELETES_DIR);
       await fs.promises.mkdir(root, { recursive: true });
-      const temporary = safeJoinUnderRoot(
-         this.environmentPath,
-         STAGING_DIR_NAME,
-         `.deleting-${crypto.randomUUID()}`,
+      // The folders themselves, then the intent: all on disk before the
+      // folder goes aside and the rows' delete runs.
+      await syncDirectory(this.environmentPath);
+      await syncDirectory(path.dirname(root));
+      await writeFileDurably(
+         safeJoinUnderRoot(root, packageName),
+         retiredEntry,
       );
-      await fs.promises.writeFile(temporary, retiredEntry);
-      await fs.promises.rename(temporary, safeJoinUnderRoot(root, packageName));
    }
 
    /**
@@ -12184,4 +12236,16 @@ async function pathExists(target: string): Promise<boolean> {
       .lstat(target)
       .then(() => true)
       .catch(() => false);
+}
+
+const UUID_RE =
+   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Whether `entry` is exactly `<packageName>-<uuid>`, a delete's `.retired/` entry. */
+function isRetiredEntryOf(packageName: string, entry: string): boolean {
+   return (
+      entry.length === packageName.length + 37 &&
+      entry.startsWith(`${packageName}-`) &&
+      UUID_RE.test(entry.slice(packageName.length + 1))
+   );
 }
