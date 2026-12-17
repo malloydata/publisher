@@ -7607,6 +7607,39 @@ class RecoverTest(Base):
         self.R("measure")
         self.assertIn("answered on another", self.refused("measure"))
 
+    def test_recovery_stays_inside_the_budget(self):
+        # R measure's own recovery skips what the budget cannot pay for, and says so.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        b = f"q-{wf}-1b"
+        self.fake.verdicts[b] = {**self.fake.default, "q3": None}
+        self.fake.reasons[b] = {"q3": "answerer_truncated"}
+        self.R("measure")
+        # Room for run b's answers, which then spend all of it.
+        ns = argparse.Namespace(out=self.out, workdir=self.work, set_dir=self.set)
+        st = record.State.load(self.out)
+        st["budget_usd"] = record.spent_usd(ns, st) + len(QIDS) * record.answer_cost(ns) + 0.001
+        st.save()
+        fake = self.fake
+
+        def call(words, env_file, capture=False):
+            rc = fake(words, env_file, capture)
+            if b in words and "--rebuild" not in words:
+                with (self.work / "runs" / b / "events.jsonl").open("a") as f:
+                    f.write(json.dumps({"kind": "attempt", "qid": "q0", "sample": 9, "cost_usd": 100}) + "\n")
+            return rc
+        record.call = call
+        calls = len(self.fake.calls)
+        self.R("measure")
+        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
+        self.assertIn("not answered again: it would cost about", self.err)
+        # R check --recover refuses it, as every paid step past the budget is.
+        self.R("check")
+        said = self.refused("check", "--recover")
+        self.assertIn(f"answering 1 voided answer(s) of {b} again would cost about", said)
+        self.assertIn("Reason code: budget_reached", said)
+        self.assertEqual([c for c in self.fake.calls[calls:] if "--rebuild" in c], [])
+
     def test_more_than_half_voided_is_refused(self):
         self.voided_baseline(qids=QIDS[:6], reason="contaminated")
         self.assertIn("broken harness", self.refused("check", "--recover"))
