@@ -8,7 +8,6 @@ SPDX-License-Identifier: MIT
 This guide lists every change in 0.27.0 by who has to act:
 
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
-3. [Operators](#3-operators): configuration and startup.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
@@ -37,21 +36,9 @@ the full note for each change.
 | --- | --- | --- | --- | --- |
 | `location` of a package published from an `https://` URL (a signed `.zip`, an Azure Blob URL with a SAS query included), and a `manifestLocation` bound to an `https://` URL | No such package: a non-GitHub `https://` location was not installable, and a version's routes refused an `https://` `manifestLocation` | Installed and bound, and stored, logged, traced and answered without userinfo, query and fragment, since a signed URL's query is a credential. An Azure Blob URL (`https://<account>.blob.core.windows.net/<container>/<blob>`) that carries a query is a signed link, read through the same guarded download; one with no query still reads as the server's own Azure identity | A client that stored or compared the raw URL compares it with those parts stripped, and cannot re-fetch from the recorded location: publish again. A `PATCH` that echoes the redacted `location` is accepted. A `PATCH` that names a package `location` with a query (`?versionId=2`) names a different location (a `409`), since a signature cannot be told from a meaningful parameter: echo the location as answered, which has none. A request that names the recorded `https://` manifest location again (a `PATCH` on a versioned or an unversioned package, or a `PUT …/manifest`) is an echo: one bound from a signed link binds the copy the server kept and reads nothing, and any other echo whose read fails, whatever the failure, is answered unchanged where it answered `400`, `503` or `422` ([the one rule](packages.md#a-signed-link-after-a-restart)): to bind a rebuilt manifest, send a fresh signed link (or another location). **After a restart, a version or package bound from a signed link must be bound again by the host with a fresh link** ([the one statement](packages.md#a-signed-link-after-a-restart)): the server's reading of the bare recorded URL until then is a fallback, not part of the contract, and a later release may refuse it instead. An Azure SAS link's recorded location is the bare blob URL, which a reload or a restore reads through the server's own Azure identity. A configured package's own `publisher.json` may not name an `https://` `manifestLocation` (refused with `400` when fetched from a remote location; a published version and a reload never read the field). `contractLocation` still takes no `https://` URL, and no SAS query. Version rows an earlier release stored keep the `sourceLocation` they recorded, userinfo included: a restore of one reads that text as it was written, and an earlier GitHub location with a `?` query now refuses to restore, as a publish of it refuses | #2641 |
 
-## 3. Operators
-
-### Configuration that is read differently
-
-| Configured | 0.26.x | 0.27.0 | What to do | PR |
-| --- | --- | --- | --- | --- |
-| `servingApiEnabled`, as a config key, `PUBLISHER_SERVING_API_ENABLED` or `--serving-api-enabled` / `--no-serving-api-enabled` | Read: `false` ran only the admin API, `true` was the default | Deprecated, still read. `false` is read as `role: admin` (the name that wins, a flag over a variable over the file, when several are set) and warns naming `role`, so no process quietly starts serving that was meant to be admin-only; `true` warns and is ignored. Beside a `role` it disagrees with (`false` with `serve` or `build`, `true` with `admin`) it fails startup (`PUBLISHER_INIT_FAILED`), naming both. | Move to `role`: replace `servingApiEnabled: false` with `role: admin` (`PUBLISHER_ROLE=admin`, `--role admin`). Delete `servingApiEnabled: true`, which the example `publisher.config.json` carried: the default role is `serve`. A later release stops reading the old name. The others warn as ignored. A build host rolled back to an image older than `role` does not read `PUBLISHER_ROLE` and serves every route: roll back only to an image that reads it. The same holds for an admin process, with a worse result: an older image ignores `role: admin` and defaults `servingApiEnabled` to true, so it starts the main API and MCP beside the admin listener while holding the catalog credential. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning. `adminApiEnabled` is unchanged ([configuration.md](configuration.md#process-roles)) | #2583 |
-
 ## 4. Check before you upgrade
 
-1. **Find `servingApiEnabled`** in config files (`"servingApiEnabled"`), in the environment
-   (`PUBLISHER_SERVING_API_ENABLED`) and in start commands and manifests (`--serving-api-enabled`,
-   `--no-serving-api-enabled`). A `false` is read as `role: admin` and warns; move it to `role: admin`
-   ([section 3](#configuration-that-is-read-differently), #2583).
-2. **Find package locations that are a GitHub URL with a `?` query**, in `publisher.config.json` and in
+1. **Find package locations that are a GitHub URL with a `?` query**, in `publisher.config.json` and in
    the publish calls of your tooling, and write the branch or tag as `…/tree/<ref>`; and find `PATCH`
    calls that send a relative `manifestLocation`, and send an absolute path or a URI
    ([section 2](#http-statuses-and-request-shapes), #2641).
