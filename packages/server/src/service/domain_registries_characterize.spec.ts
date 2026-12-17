@@ -167,10 +167,9 @@ describe("the environment registry", () => {
 });
 
 describe("the version rules' object", () => {
-   // characterizes current behaviour; SD-P2a changes this (SD-Q6, Appendix
-   // F's rebindRow: bindVersions swapping the VersionService when the row id
-   // changes is an object replacement).
-   it("is replaced when the environment is bound to another row id, and kept for the same id", async () => {
+   // SD-P2a (SD-Q6, Appendix F's rebindRow): one object for the
+   // environment's whole life, rebound in place when the row id changes.
+   it("is kept, and rebound in place, when the environment is bound to another row id", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       const before = org.getVersionService()!;
@@ -182,31 +181,53 @@ describe("the version rules' object", () => {
       const hooks = { downloaderFor: () => async () => {} };
       expect(org.bindVersions(registry, org.catalogId()!, hooks)).toBe(before);
       const rebound = org.bindVersions(registry, "another-row-id", hooks);
-      expect(rebound).not.toBe(before);
-      expect(org.getVersionService()).toBe(rebound);
+      expect(rebound).toBe(before);
+      expect(org.getVersionService()).toBe(before);
+      expect(org.catalogId()).toBe("another-row-id");
+      expect(
+         (before as unknown as { environmentId: string }).environmentId,
+      ).toBe("another-row-id");
    });
 
-   // characterizes current behaviour; SD-P2a changes this (SD-Q6, Appendix F).
-   it("across a row-id change, the old and new objects' version locks do not exclude each other, and the old one's copies are never released", async () => {
+   // SD-P2a (SD-Q6, Appendix F): a labelled behaviour change.
+   it("across a row-id change, keeps its version locks and pending rebinds, forgets the old row's records and releases its copies", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       const before = org.getVersionService()!;
       await before.cache.get("anchor", "1.0.0");
-      const registry = (
-         before as unknown as {
-            registry: Parameters<typeof org.bindVersions>[0];
-         }
-      ).registry;
+      const state = before as unknown as {
+         registry: Parameters<typeof org.bindVersions>[0];
+         pendingRebinds: Map<string, unknown>;
+         records: Map<string, unknown>;
+         latestSeen: Map<string, unknown>;
+      };
+      await before.latestOf("anchor");
+      expect(state.records.size).toBeGreaterThan(0);
+      state.pendingRebinds.set("anchor@1.0.0", {});
       const hooks = { downloaderFor: () => async () => {} };
-      const rebound = org.bindVersions(registry, "another-row-id", hooks);
-      expect(
-         await serializes(
-            (fn) => before.withVersionLock("anchor", "1.0.0", fn),
-            (fn) => rebound.withVersionLock("anchor", "1.0.0", fn),
-         ),
-      ).toBe(false);
-      expect(before.cache.loadedVersionsOf("anchor")).toEqual(["1.0.0"]);
-      expect(rebound.cache.loadedVersionsOf("anchor")).toEqual([]);
+      // A lock held across the rebind still excludes the rebound object.
+      const held = gate();
+      const entered = gate();
+      const holding = before.withVersionLock("anchor", "1.0.0", async () => {
+         entered.open();
+         await held.promise;
+      });
+      await entered.promise;
+      const rebound = org.bindVersions(state.registry, "another-row-id", hooks);
+      const waiting = rebound.withVersionLock(
+         "anchor",
+         "1.0.0",
+         async () => {},
+      );
+      expect(await settlesWithin(waiting, 200)).toBe(false);
+      held.open();
+      await holding;
+      await waiting;
+      expect(state.pendingRebinds.has("anchor@1.0.0")).toBe(true);
+      state.pendingRebinds.delete("anchor@1.0.0");
+      expect(state.records.size).toBe(0);
+      expect(state.latestSeen.size).toBe(0);
+      expect(before.cache.loadedVersionsOf("anchor")).toEqual([]);
    });
 });
 

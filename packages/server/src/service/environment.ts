@@ -825,6 +825,23 @@ export interface EnvironmentUpdate {
    storageDestinations?: ApiConnection[];
 }
 
+/** What only the store knows about an environment's row: {@link Environment.bindVersions}. */
+export interface VersionRowHooks {
+   downloaderFor(
+      packageName: string,
+      location: string,
+   ): (stagingPath: string) => Promise<void>;
+   /** A package went with its last version: drop what is kept on it. */
+   packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
+   /** Delete what is derived from the package on the transaction that deletes its row. */
+   purgeWithPackageRow?(
+      packageName: string,
+      tx: TransactionQueries,
+   ): Promise<void>;
+   /** Where a standalone server keeps its versions' input contracts. */
+   contracts?: VersionContractStore;
+}
+
 export class Environment {
    /** Each package's unversioned copy, while one is loaded. */
    private packages: Map<PackageKey, Package> = new Map();
@@ -4448,31 +4465,32 @@ export class Environment {
     * Give this environment its version rules, backed by the registry rows of
     * `environmentId`. Idempotent per id. `hooks` are what only the store
     * knows: how to fetch a location, and how to write the package's row.
+    *
+    * The version rules are one object for the environment's whole life
+    * (docs/design/server-domain.md, Appendix F, SD-Q6): bound again to
+    * another row id (the environment's row was deleted under it and minted
+    * anew), they keep their locks, pending rebinds and in-flight publishes,
+    * read and write the new row, forget what they read from the old one and
+    * release their cached copies ({@link VersionService.rebindRow}).
     */
    public bindVersions(
       registry: VersionRegistry,
       environmentId: string,
-      hooks: {
-         downloaderFor(
-            packageName: string,
-            location: string,
-         ): (stagingPath: string) => Promise<void>;
-         /** A package went with its last version: drop what is kept on it. */
-         packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
-         /** Delete what is derived from the package on the transaction that deletes its row. */
-         purgeWithPackageRow?(
-            packageName: string,
-            tx: TransactionQueries,
-         ): Promise<void>;
-         /** Where a standalone server keeps its versions' input contracts. */
-         contracts?: VersionContractStore;
-      },
+      hooks: VersionRowHooks,
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
       this.contractStore = hooks.contracts;
+      this.versionHooks = hooks;
+      if (this.versionService) {
+         this.versionService.rebindRow(environmentId);
+         return this.versionService;
+      }
+      // The host reads the row id and the store's hooks at each call, so a
+      // rebind replaces them in place.
+      const rowHooks = (): VersionRowHooks => this.versionHooks!;
       this.versionService = new VersionService<Package>(
          registry,
          environmentId,
@@ -4515,7 +4533,8 @@ export class Environment {
                   : undefined,
             bindVersionManifest: (loaded, manifestPath, options) =>
                this.bindVersionManifest(loaded, manifestPath, options),
-            downloaderFor: hooks.downloaderFor,
+            downloaderFor: (packageName, location) =>
+               rowHooks().downloaderFor(packageName, location),
             admit: (packageName, reason) =>
                this.assertCanAdmitNewPackage(packageName, reason, false),
             withPackageLock: (packageName, fn) =>
@@ -4609,10 +4628,13 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
-            purgeWithPackageRow: hooks.purgeWithPackageRow
-               ? (packageName, tx) =>
-                    hooks.purgeWithPackageRow!(packageName, tx)
-               : undefined,
+            get purgeWithPackageRow() {
+               const purge = rowHooks().purgeWithPackageRow;
+               return purge
+                  ? (packageName: string, tx: TransactionQueries) =>
+                       purge(packageName, tx)
+                  : undefined;
+            },
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),
             capturedContractOf: (loaded) => this.capturedContractOf(loaded),
@@ -4620,7 +4642,11 @@ export class Environment {
                const store = this.contractStore;
                if (!store) return;
                await store
-                  .deleteVersionContract(environmentId, packageName, versionId)
+                  .deleteVersionContract(
+                     this.boundEnvironmentId!,
+                     packageName,
+                     versionId,
+                  )
                   .catch((error) =>
                      logger.warn(
                         "Could not discard a refused publish's contract",
@@ -4703,7 +4729,7 @@ export class Environment {
                this.forgetPackageHostMarks(packageName);
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
-               hooks.packageRemoved?.(packageName, purgeAttempted);
+               rowHooks().packageRemoved?.(packageName, purgeAttempted);
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
@@ -4732,6 +4758,8 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** The store's hooks for the bound row ({@link bindVersions}). */
+   private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
    /** The verdicts a re-check's load keeps, by `<package>@<version>`, while it runs. */

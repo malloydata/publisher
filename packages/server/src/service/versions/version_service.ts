@@ -460,7 +460,7 @@ export class VersionService<P = unknown> {
 
    constructor(
       private readonly registry: VersionRegistry,
-      private readonly environmentId: string,
+      private environmentId: string,
       private readonly store?: VersionStore,
       private readonly host?: VersionHost<P>,
    ) {
@@ -477,6 +477,26 @@ export class VersionService<P = unknown> {
          retainedOnRefusal: (packageName, versionId, loaded) =>
             this.host?.retainedOnRefusal?.(packageName, versionId, loaded),
       });
+   }
+
+   /**
+    * Bind these rules to another row of the same environment (its row was
+    * deleted under it and minted anew; docs/design/server-domain.md,
+    * Appendix F, SD-Q6). The rules stay one object: the version locks, the
+    * pending rebinds, the publishes in flight, the failed restores and the
+    * read manifests are kept, since the versions, their folders and their
+    * content are the same. What was read from the old row (`records`,
+    * `latestSeen`, `latestWritten`) is forgotten, and every cached copy is
+    * released through the cache's evict path: the new row names no version
+    * yet, so none is served from it. Call it under the environment's lock.
+    */
+   rebindRow(environmentId: string): void {
+      if (environmentId === this.environmentId) return;
+      this.environmentId = environmentId;
+      this.records.clear();
+      this.latestSeen.clear();
+      this.latestWritten.clear();
+      this.cache.evictAll();
    }
 
    /** A copy of a version was cached: report it served ({@link VersionHost.onVersionLoaded}). */
