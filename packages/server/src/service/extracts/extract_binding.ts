@@ -3095,30 +3095,64 @@ export function extractBinderOf(
  * compile, and the bound connection each set of targets compiles against.
  */
 /**
- * How long a scan's shared translations outlive their last use. The steps of
- * one load (scan, re-root, plan) reuse them within seconds of each other;
- * past that they are dropped, so a served package keeps no translated model
- * of its extracts, each of which holds every definition its query reaches.
+ * How long a scan's shared translations outlive their last use, once none
+ * is still translating. A load's scan and re-root reuse them back to back;
+ * past that they are dropped, so neither a served package nor an editor's
+ * what-if checks keep translated models of its extracts, each of which holds
+ * every definition its query reaches. A plan that runs after a long worker
+ * compile may translate again: that costs time, not a held event loop.
  */
-const SCAN_TRANSLATIONS_IDLE_MS = 60_000;
+const SCAN_TRANSLATIONS_IDLE_MS = 10_000;
 
-/** A value per scan that is dropped once unused for {@link SCAN_TRANSLATIONS_IDLE_MS}. */
+/**
+ * A value per scan, dropped once it has gone {@link SCAN_TRANSLATIONS_IDLE_MS}
+ * without a use and with no translation of its own still running: a single
+ * translation can take longer than the window, and must not lose the memo
+ * every later step of the load is waiting to read.
+ */
 class IdlePerScan<V> {
    private readonly held = new WeakMap<
       ExtractScan,
-      { value: V; timer: ReturnType<typeof setTimeout> }
+      { value: V; timer?: ReturnType<typeof setTimeout>; running: number }
    >();
 
    get(scan: ExtractScan, make: () => V): V {
-      const was = this.held.get(scan);
-      if (was) clearTimeout(was.timer);
-      const value = was ? was.value : make();
-      const timer = setTimeout(() => {
-         if (this.held.get(scan)?.value === value) this.held.delete(scan);
+      let entry = this.held.get(scan);
+      if (!entry) {
+         entry = { value: make(), running: 0 };
+         this.held.set(scan, entry);
+      }
+      this.rearm(scan, entry);
+      return entry.value;
+   }
+
+   /** Holds `scan`'s value while `translation` runs, and restarts its window when it settles. */
+   running(scan: ExtractScan, translation: Promise<unknown>): void {
+      const entry = this.held.get(scan);
+      if (!entry) return;
+      entry.running++;
+      const settled = () => {
+         entry.running--;
+         if (this.held.get(scan) === entry) this.rearm(scan, entry);
+      };
+      translation.then(settled, settled);
+   }
+
+   private rearm(
+      scan: ExtractScan,
+      entry: {
+         value: V;
+         timer?: ReturnType<typeof setTimeout>;
+         running: number;
+      },
+   ): void {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+         if (this.held.get(scan) !== entry) return;
+         if (entry.running > 0) return this.rearm(scan, entry);
+         this.held.delete(scan);
       }, SCAN_TRANSLATIONS_IDLE_MS);
-      timer.unref?.();
-      this.held.set(scan, { value, timer });
-      return value;
+      entry.timer.unref?.();
    }
 }
 
@@ -3502,7 +3536,9 @@ export class ExtractBinder {
       });
       const model = runtime.loadModel(text);
       byText.set(text, model);
-      model.getModel().catch(() => {
+      const translation = model.getModel();
+      this.ownTextModels.running(scan, translation);
+      translation.catch(() => {
          if (byText.get(text) === model) byText.delete(text);
       });
       return model;
@@ -5787,7 +5823,9 @@ export class ExtractBinder {
          );
          model = loaded;
          byPath.set(d.modelPath, loaded);
-         loaded.getModel().catch(() => {
+         const translation = loaded.getModel();
+         this.asWrittenModels.running(scan, translation);
+         translation.catch(() => {
             if (byPath.get(d.modelPath) === loaded) byPath.delete(d.modelPath);
          });
       }

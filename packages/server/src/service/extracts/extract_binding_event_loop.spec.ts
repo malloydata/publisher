@@ -220,18 +220,28 @@ describe("a package of many extracts over one large source", () => {
       }
    }, 120_000);
 
-   it("hands the event loop a turn between its extracts", async () => {
-      // Every step past the budget yields; at 0, every step does.
+   it("hands the event loop a turn between its extracts, and only by yielding", async () => {
+      /** Whether re-root and plan, on a fresh binding, each hand the loop a turn. */
+      const turns = async (name: string) => {
+         const { binder } = binderOver(name);
+         const scan = await binder.scan();
+         const reroot = await yieldsDuring(() => binder.rerootedFiles(scan));
+         binder.adopt(scan);
+         const plan = await yieldsDuring(() => binder.planExtracts());
+         return { reroot, plan };
+      };
+      // At 0, every step past the budget yields: every step does. These ran
+      // the whole package as one macrotask.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
-         const { binder } = binderOver("turns");
-         const scan = await binder.scan();
-         // Each of these ran its whole package as one macrotask.
-         expect(await yieldsDuring(() => binder.rerootedFiles(scan))).toBe(
-            true,
-         );
-         binder.adopt(scan);
-         expect(await yieldsDuring(() => binder.planExtracts())).toBe(true);
+         expect(await turns("turns")).toEqual({ reroot: true, plan: true });
+         // Never yielding, the same steps hand it none: no other await in
+         // them is what gave the turn above.
+         setEventLoopYieldBudgetMsForTesting(Infinity);
+         expect(await turns("no_turns")).toEqual({
+            reroot: false,
+            plan: false,
+         });
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
