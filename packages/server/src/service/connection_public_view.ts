@@ -280,7 +280,7 @@ export const PUBLIC_FIELDS_BY_INLINE_PATH: Readonly<
 };
 
 /** Keys that address an object's prototype rather than its own fields. */
-const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+export const UNSAFE_KEYS: ReadonlySet<string> = new Set([
    "__proto__",
    "constructor",
    "prototype",

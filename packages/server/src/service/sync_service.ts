@@ -16,7 +16,7 @@ import type {
    SyncInput,
    SyncRecord,
 } from "../storage/DatabaseInterface";
-import { isBareEntry, mergeSyncs } from "./connection_public_view";
+import { isBareEntry, mergeSyncs, UNSAFE_KEYS } from "./connection_public_view";
 import { RESERVED_DUCKDB_CATALOG_NAMES } from "./reserved_catalog_names";
 import { SYNC_NAME, SYNC_SOURCE_BUILTIN } from "./sync_names";
 
@@ -266,6 +266,12 @@ export function parseSyncs(raw: unknown): ApiSync[] {
          ) {
             throw new BadRequestError(
                `Sync "${name}": \`secrets\` must be an object of strings.`,
+            );
+         }
+         // The merge skips these keys and an assignment to `__proto__` is lost, so a secret under one would be dropped, not stored.
+         if (Object.keys(secrets).some((key) => UNSAFE_KEYS.has(key))) {
+            throw new BadRequestError(
+               `Sync "${name}": a secret cannot be named ${[...UNSAFE_KEYS].join(", ")}, which address an object's prototype.`,
             );
          }
          // A value travels in the child's environment, which holds no NUL and a bounded size; the host refuses an event holding one, so it must be long enough to tell from the data it guards.

@@ -404,6 +404,21 @@ describe("syncs on an environment push", () => {
       await add(current, [twilio({ auth_token: "pw123456" })]);
    });
 
+   it("refuses a secret named for an object's prototype, which an object could not hold, and stores nothing", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      for (const key of ["__proto__", "constructor", "prototype"]) {
+         // Parsed, as a request body is: `__proto__` is then an own key.
+         const secrets = JSON.parse(`{"${key}": "abcdefgh"}`);
+         const error = String(
+            await push(current, [twilio(secrets)]).catch((e: Error) => e),
+         );
+         expect(error).toContain("a secret cannot be named");
+         expect(error).not.toContain("abcdefgh");
+      }
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+   });
+
    it("refuses a credential put under settings, pointing to secrets", async () => {
       const current = await openStore();
       for (const settings of [
