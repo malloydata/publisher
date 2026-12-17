@@ -11,7 +11,7 @@ This doc covers the open-source Publisher's materialization surface — how to d
 
 > **How to write it.** Materialize a **source** with `#(materialize)`: the table is built in the source's own warehouse, and `name=` is optional (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). Store a **view** or a **named query**'s result with `#(materialize)` too ([persisted views](#persisted-views-materialization-v2), [persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. A copy of a source in a lake is an extract, `#(extract) into=` ([extracts.md](extracts.md)). [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
 >
-> **`#@ persist` on a source is `#(materialize)`.** Since 0.25.0 a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it means, under every rule on this page: the same plan entry (`origin` and `kind` `materialize`), refusals, warnings, readable name, freshness, `query_metadata`, served copy and schedule. Write new sources with `#(materialize)`. A `#@ persist` line on a source that writes one of Publisher's keys (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) still builds, with a `deprecated-persist-keys` warning (it will fail the load in a future release) whose message is the `#(materialize)` line carrying the same keys. A query-shaped `#@ persist` source keeps the address its table had: it stores its query's output, and computes its `extend` block's dimensions at read, so upgrading rebuilds nothing, with one exception: a source that shares its build with a source now refused or left unplanned (a keyed extension under another `name=` that inherits a given-reading `where:`, a source its file's export list leaves out, one under a dot-directory) may move to its own address and rebuild once, with the same answers. Moving it to `#(materialize)` rebuilds it once. On a view or a named query, a bare `#@ persist` still stores the result ([Persisted views](#persisted-views-materialization-v2)), and one that writes a Publisher key fails the publish and the load as `persist-retired-key`. `#@ preaggregate` and `#(preaggregate)`, the retired spellings of `#(rollup)`, fail the publish and the load as `preaggregate-retired`, naming the exact `#(rollup)` line to write ([preaggregation.md](preaggregation.md#the-retired-spellings)). A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)). [materialization-migration.md](materialization-migration.md) is the recipe for moving to `#(materialize)` and `#(rollup)`, and for what upgrading to 0.25.0 changes for a `#@ persist` source.
+> **`#@ persist` on a source is `#(materialize)`.** Since 0.25.0 a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it means, under every rule on this page: the same plan entry (`origin` and `kind` `materialize`), refusals, warnings, readable name, freshness, `query_metadata`, served copy and schedule. Write new sources with `#(materialize)`. A `#@ persist` line on a source that writes one of Publisher's keys (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) still builds, with a `deprecated-persist-keys` warning (0.28.0 fails the load) whose message is the `#(materialize)` line carrying the same keys. A query-shaped `#@ persist` source keeps the address its table had: it stores its query's output, and computes its `extend` block's dimensions at read, so upgrading rebuilds nothing, with one exception: a source that shares its build with a source now refused or left unplanned (a keyed extension under another `name=` that inherits a given-reading `where:`, a source its file's export list leaves out, one under a dot-directory) may move to its own address and rebuild once, with the same answers. Moving it to `#(materialize)` rebuilds it once. On a view or a named query, a bare `#@ persist` still stores the result ([Persisted views](#persisted-views-materialization-v2)), and one that writes a Publisher key fails the publish and the load as `persist-retired-key`. Every positive bare `#@ persist`, on a source, a view or a named query, is deprecated: it warns `deprecated-persist`, counted as `persist_directive`, and 0.28.0 fails the load; write `#(materialize)` in its place (`#@ -persist` stays valid). `#@ preaggregate` and `#(preaggregate)`, the retired spellings of `#(rollup)`, fail the publish and the load as `preaggregate-retired`, naming the exact `#(rollup)` line to write ([preaggregation.md](preaggregation.md#the-retired-spellings)). A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)). [materialization-migration.md](materialization-migration.md) is the recipe for moving to `#(materialize)` and `#(rollup)`, and for what upgrading to 0.25.0 changes for a `#@ persist` source.
 
 ## Declare what to persist
 
@@ -420,7 +420,7 @@ a stored timestamp with `now`, `where: ts >= now - 90 days`) is stored and re-ap
 answers as of each query; any other `where:` that reads the current time, a relative filter string
 included, and an `inline=` join whose rows read it, leave the source unbuilt (`materialize-not-built`,
 reason `current_time`), and it answers live. To get as-of-build semantics, persist a named query
-over the same relation (`#@ persist` on a `query:`, as above); to answer as of each query from a
+over the same relation (`#(materialize)` on a `query:`, as above); to answer as of each query from a
 table, use the rolling-window form.
 
 That rule covers the source's own `where:` only. The query of a query-shaped `#(materialize)`
@@ -1994,7 +1994,7 @@ Find such a view by its comment mark and drop it by hand once nothing reads it; 
 
 ### Persisted views (materialization v2)
 
-`#(materialize)` on a view (or a bare `#@ persist`, Malloy's spelling) stores the view's result, and that table answers a query only when the query calls the view exactly, or starts from it:
+`#(materialize)` on a view (or a bare `#@ persist`, Malloy's spelling, deprecated: it warns `deprecated-persist`) stores the view's result, and that table answers a query only when the query calls the view exactly, or starts from it:
 
 ```malloy
 source: flights is duckdb.table('flights') extend {
@@ -2015,7 +2015,7 @@ source: flights is duckdb.table('flights') extend {
 
 ### Persisted named queries (materialization v2)
 
-`#(materialize)` on a top-level `query:` (or a bare `#@ persist`) stores the query's result, and that table answers a query only when it calls the query exactly, or starts from it:
+`#(materialize)` on a top-level `query:` (or a bare `#@ persist`, deprecated) stores the query's result, and that table answers a query only when it calls the query exactly, or starts from it:
 
 ```malloy
 source: flights is duckdb.table('flights') extend {
@@ -2042,7 +2042,7 @@ source: top_carriers_result is top_carriers
 
 A misspelled key fails the load as on a source (`materialize-unknown-key`). A persisted query that loads never refuses a build run.
 
-**`#@ persist` with a key fails the load here too.** `#@ persist name="flights_by_carrier"` on a view, or `#@ persist freshness.window="6h"` on a named query, fails as `persist-retired-key`, and the message is the rewrite, `#(materialize) name="flights_by_carrier"`. Moved, the view or query builds exactly as before, under the same table and entity id. The `persist-view-*` and `persist-query-*` codes below remain for a bare `#@ persist` there.
+**`#@ persist` with a key fails the load here too.** `#@ persist name="flights_by_carrier"` on a view, or `#@ persist freshness.window="6h"` on a named query, fails as `persist-retired-key`, and the message is the rewrite, `#(materialize) name="flights_by_carrier"`. Moved, the view or query builds exactly as before, under the same table and entity id. The `persist-view-*` and `persist-query-*` codes below remain for a bare `#@ persist` there, which warns `deprecated-persist` until 0.28.0 fails the load.
 
 ### `#(materialize)` on a view or named query
 
