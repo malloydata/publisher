@@ -10209,7 +10209,7 @@ class HistoryModelTest(unittest.TestCase):
         self.assertEqual(history_model.record_refs("local"),
                          ("duckdb", {t: f"'rows/{t}.parquet'" for t in record.SCHEMA}))
         self.assertEqual(record.store_file(pathlib.Path("/s"), "case"), pathlib.Path("/s/case.parquet"))
-        self.assertIn("\nsource: verdicts is eval_data.sql(", history_model.build("hosted"))
+        self.assertIn("\nsource: search_scorecards is eval_data.sql(", history_model.build("hosted"))
         self.assertIn("from opt.verdict", history_model.build("hosted"))
         self.assertIn("from 'rows/verdict.parquet'", history_model.build("local"))
 

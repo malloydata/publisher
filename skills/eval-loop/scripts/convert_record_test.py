@@ -218,7 +218,7 @@ class Convert(unittest.TestCase):
             self.assertTrue(old, old_table)
             self.assertEqual(sorted(tuple(r[c] for c in cols) for r in rows(self.rows, table)),
                              sorted(tuple(r[c] for c in cols) for r in old), table)
-        views = {"check": "checks", "check_run": "check_runs", "flip": "flips"}
+        views = {"check": "checks", "check_run": "stored_check_try_run", "flip": "flips"}
         got = history_server.model_views(self.rows, [f"run: {v} -> {{ select: * }}" for v in views.values()])
         for (table, view), rows_now in zip(views.items(), got):
             old = []

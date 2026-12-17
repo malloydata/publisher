@@ -2277,7 +2277,7 @@ class BeforeAndAfter(Served):
             (2, True, False, True, 3, 1, "4, 3", 4, 3, 0, 1, "With Quality change 1", f"q-{LWF}-2a"),
             (3, False, False, False, 1, 0, "1, 1", 4, 1, 0, 0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
         # Each try adds up to its answers.
-        tries = self.run_view("rerun", "quality_tries", "outcomes", "", "t")
+        tries = SERVER.rows("rerun", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertTrue(all(r["right_answers"] + r["unsure_answers"] + r["wrong_answers"]
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
@@ -2296,7 +2296,7 @@ class BeforeAndAfter(Served):
         got = SERVER.rows("voided", "run: quality_history -> { where: target = 't'; select: check_n, is_latest; "
                                     "order_by: check_n }")
         self.assertEqual([(r["check_n"], r["is_latest"]) for r in got], [(1, True), (3, False)])
-        tries = self.run_view("voided", "quality_tries", "outcomes", "", "t")
+        tries = SERVER.rows("voided", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertNotIn(f"q-{LWF}-2b", {r["run_id"] for r in tries})
 
     def test_a_baseline_is_credited_with_the_change_its_model_hash_names(self):
@@ -2327,7 +2327,7 @@ class BeforeAndAfter(Served):
 
     def test_a_full_measurement_is_the_stored_column_else_the_old_test(self):
         """plan C2: the writer's `full` decides; a row written before it existed falls back to the same test."""
-        got = self.run_view("full", "quality_tries", "outcomes", "", "t")
+        got = SERVER.rows("full", "run: quality_try_rows -> { where: target = 't'; select: *; order_by: started_at, try_key; limit: 5000 }")
         self.assertEqual(sorted(r["run_id"] for r in got), ["full", "old"])
 
 

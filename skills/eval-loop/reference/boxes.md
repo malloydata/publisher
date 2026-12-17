@@ -242,9 +242,9 @@ id, and a search decision's `candidate_id` is R's candidate.
 
 Box rows are not quality or latency numbers: the history pages read only R's measurements, and a box
 candidate shows there only once R has measured it. The search measure, try by try, is `search_tries`, `search_try_pairs`, `try_fields`, `search_cards`, `search_calls`
-and `question_routes` (`reference/querying-the-record.md`). The boxes' own sources are `search_scorecards`,
-`search_comparisons`, `findings`, `search_needs`, `verdicts`, `scorers`, `agreements`, `agreement_items`
-and `subject_fields`.
+and `question_routes` (`reference/querying-the-record.md`). The boxes' own sources are `search_scorecards` and
+`search_comparisons`; every other value is read as stored, as `stored_<table>` (`stored_verdict`,
+`stored_finding`, `stored_scorer`, ...).
 
 ## The answer run, the quality loop's full instrument
 

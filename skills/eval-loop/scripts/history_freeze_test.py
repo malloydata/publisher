@@ -44,8 +44,8 @@ import history_freeze as hf  # noqa: E402
 BUDGET = {
     "stored_tables": 64,
     "stored_columns": 1158,           # S3 stored candidate.kept; main (#2626) added subject_field.joins_read
-    "sources": 301,                   # S3: 24 derived sources gave way to the stored facts
-    "joins": 251,
+    "sources": 290,                   # S3: 24 derived sources gave way to the stored facts; S4: 11 nothing read
+    "joins": 248,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 17,   # sources under option_rows, counting joined sources
     "app_queries": 113,
@@ -53,10 +53,11 @@ BUDGET = {
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
-# Measured: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Raised twice: by the loop
+# Measured at S2: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Lowered by S3 and S4 of the
+# rebuild (2026-12-16) to 314.7 MB, 4.67 MB and 289 names. Raised twice: by the loop
 # follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB; and by the rebuild's stored check_item
 # source (one name, 2.4 KB in memory).
-COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_550_000, "memory_bytes_less_folder": 5_053_000, "entries": 324}
+COMPILED_BUDGET = {"json_bytes_less_folder": 315_000_000, "memory_bytes_less_folder": 4_680_000, "entries": 289}
 
 
 class AppQueries(unittest.TestCase):

@@ -24,9 +24,9 @@ static Malloy in the template, the same local and hosted, copied as it is
 (STATIC_MODELS): every source the app, the scripts and the agents read, each
 with its doc. history.malloy imports them all. It still holds, as SQL over
 the same tables (named as record.malloy names them, record_refs), the sources
-that read the search tables, the answer verdict's columns and the findings:
-tool_calls, search_targets, search_hits, needs, search_scorecards,
-search_comparisons, findings, search_needs and verdicts. Another change is
+that read the search tables and the answer verdict's columns:
+tool_calls, search_targets, search_hits, needs, search_scorecards and
+search_comparisons. Another change is
 reshaping those tables; they move to static Malloy with it, and then this
 script writes no model at all.
 
@@ -448,32 +448,6 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
     order_by: compared_at
     limit: 1000
   }}
-}}
-
-// Each Finding of a search Scorecard (boxes/diagnose_search.py): items that
-// miss or are shaky on one needed field for one cause, with its owner.
-source: findings is {db}.sql(\"\"\"{finding}\"\"\") extend {{
-  primary_key: finding_id
-  // One scorecard's, filtered by scorecard_id: the largest first.
-  view: of_scorecard is {{
-    select: finding_id, need, cause, code, owner, items, qids
-    order_by: items desc, need
-    limit: 500
-  }}
-}}
-
-// Each need of a search Scorecard, delivered or not (search_rows.py's rules).
-source: search_needs is {db}.sql(\"\"\"{search_need}\"\"\") extend {{
-  primary_key: `key`
-}}
-
-// Every box verdict, of all four instruments (boxes/store.py), with its
-// Scorecard: its status, its score (higher is better), its flags (`doubted`)
-// and the rest of the verdict as JSON. None of it is in a quality or latency
-// number above: R's own rows are those.
-source: verdicts is {db}.sql(\"\"\"{verdict}\"\"\") extend {{
-  primary_key: `key`
-  join_one: scorecards on scorecard_id = scorecards.scorecard_id
 }}
 """
 

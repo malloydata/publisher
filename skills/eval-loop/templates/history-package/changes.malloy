@@ -614,22 +614,6 @@ source: quality_history is quality_states extend {
   }
 }
 
-#(doc) One row per try of a full quality measurement (every question of the set; not a rerun of chosen questions). right_answers + unsure_answers + wrong_answers + no_verdict_answers = answers. unsure_answers are the answers the judges were not sure of: neither right nor wrong, so outside the share right.
-source: quality_tries is quality_try_rows extend {
-  primary_key: try_key
-  join_one: quality_history on check_key = quality_history.check_key
-  #(doc) Each try's answers, split into right, unsure, wrong and no verdict, which add up to answers; and the same right count for the working and holdout questions; which model it measured (state_label) and whether that is the model people use (in_use). Filter by run_id for one measurement, or by check_key for the tries of one check.
-  view: outcomes is {
-    select: try_key, check_key, run_id, run_ids, workflow_run_id, check_n, side, started_at, role, candidate_id,
-      answers, right_answers, unsure_answers, wrong_answers, no_verdict_answers,
-      working_answers, working_right, holdout_answers, holdout_right,
-      state_label is quality_history.state_label, in_use is quality_history.in_use,
-      tries is quality_history.tries
-    order_by: started_at
-    limit: 5000
-  }
-}
-
 #(doc) Each usable latency replay (complete, timed, not voided), with whether it replayed the model people use and which kept change's model it is (the stored in_use and change_n: decide_rules.measured_change).
 source: latency_state_rows is measurement_counted extend {
   join_one: s is candidate_status on s.candidate_id = candidate_id

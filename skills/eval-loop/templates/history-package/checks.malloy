@@ -7,11 +7,6 @@ import "record.malloy"
 import "measurements.malloy"
 import "candidates.malloy"
 
-#(doc) The runs each check compared, by try (side a or b) and in order (position, from 0). Read by `R begin --resume`.
-source: check_runs is check_try_run extend {
-  primary_key: `key`
-}
-
 #(doc) Each check's runs, comma-joined per try in order, its first run, and whether any of its runs was voided.
 source: check_run_lists is check_try_run extend {
   join_one: void is measurement_void on void.run_id = run_id

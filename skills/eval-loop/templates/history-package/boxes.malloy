@@ -1,5 +1,4 @@
-// The boxes' values that a view or another source still reads here (eval-loop/reference/boxes.md), one answer's
-// transcript, and each target's prices. Every stored table is read as stored under `stored_<table>`
+// One answer's transcript, and each target's prices. Every stored table is read as stored under `stored_<table>`
 // (history.malloy), so a table has no second source here that only renames it. Real Malloy over record.malloy,
 // the same local and hosted.
 import "record.malloy"
@@ -15,37 +14,6 @@ source: messages is message extend {
     order_by: seq, part
     limit: 5000
   }
-}
-
-#(doc) Each subject a box measured: the served model, by content hash, and how it was searched.
-source: subjects is subject extend {
-  primary_key: subject_id
-}
-
-#(doc) The served model's fields when a Subject was pinned: each with whether it has a description of its own and whether its values are in value search (boxes/pin.py).
-source: subject_fields is subject_field extend {
-  primary_key: `key`
-  join_one: subjects on subject_id = subjects.subject_id
-}
-
-#(doc) Each Scorecard: the verdicts one instrument made of one Measurement, with its totals.
-source: scorecards is scorecard extend {
-  primary_key: scorecard_id
-}
-
-#(doc) How far two Scorecards of the same items agree (boxes/agree.py). It decides nothing, and no quality or latency number reads it.
-source: agreements is agreement extend {
-  primary_key: agreement_id
-}
-
-#(doc) Each item's reading on both sides of an agreement.
-source: agreement_items is agreement_item extend {
-  primary_key: `key`
-}
-
-#(doc) How each Scorecard's verdicts were made (boxes/values.Scorer): the judge, the routes credited, the simulation's method, and every setting as JSON.
-source: scorers is scorer extend {
-  primary_key: `key`
 }
 
 #(doc) Each target's newest price card (record.py's `price_card`, `basis` price_card): the set's [performance] prices as a run last priced its options.
