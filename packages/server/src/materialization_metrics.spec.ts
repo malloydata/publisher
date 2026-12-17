@@ -28,6 +28,7 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
+   INCREMENTAL_STEP_MECHANISMS,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
@@ -274,7 +275,8 @@ describe("materialization_metrics", () => {
          "cancelled",
          "swept",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
+      // 17, plus head_mismatch and base_snapshot_missing (an extract's).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -288,17 +290,23 @@ describe("materialization_metrics", () => {
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("labels an incremental step with its closed reason code", async () => {
+   it("labels an incremental step with its mechanism and its closed reason code, one vocabulary for both", async () => {
       recordIncrementalStep("seed", "no_boundary");
       recordIncrementalStep("delta");
+      recordIncrementalStep("seed", "head_mismatch", "extract");
+      recordIncrementalStep("delta", undefined, "extract");
       expect(
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
       ).toEqual([
-         { step: "seed", reason: "no_boundary" },
-         { step: "delta", reason: "none" },
+         { mechanism: "stored", step: "seed", reason: "no_boundary" },
+         { mechanism: "stored", step: "delta", reason: "none" },
+         { mechanism: "extract", step: "seed", reason: "head_mismatch" },
+         { mechanism: "extract", step: "delta", reason: "none" },
       ]);
+      expect(INCREMENTAL_STEP_REASONS).toContain("base_snapshot_missing");
+      expect([...INCREMENTAL_STEP_MECHANISMS]).toEqual(["stored", "extract"]);
    });
 
    it("labels an annotation finding by its severity", async () => {
@@ -1129,6 +1137,12 @@ function sourceFiles(): Map<string, string> {
       const text = readFileSync(path.join(__dirname, file), "utf8")
          .split("\n")
          .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         // A deprecation register row's id (`id: "persist-origin"`) names the
+         // row, not a finding code; its warning codes are still read.
+         .filter(
+            (line) =>
+               file !== "deprecations/registry.ts" || !/^\s*id: "/.test(line),
+         )
          .map((line) => line.replace(/\s\/\/\s.*$/, ""))
          .join("\n");
       out.set(file, text);
