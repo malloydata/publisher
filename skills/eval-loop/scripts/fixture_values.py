@@ -488,18 +488,22 @@ def answer_values(run_id: str, answers: list[dict], needs: list[dict], m: dict) 
                           "host_tool_uses": _num(a.get("tool_calls"), int), "cost_usd": _num(a.get("cost_usd")),
                           "input_tokens": _num(a.get("input_tokens"), int),
                           "output_tokens": _num(a.get("output_tokens"), int)}})
-        outcome, counts, doubted = a.get("outcome") or "none", _bool(a.get("counts")) is not False, bool(_bool(a.get("doubted")))
-        tag = a.get("wrong_tag")
+        outcome, doubted = a.get("outcome") or "none", bool(_bool(a.get("doubted")))
+        # An old `not_counted` outcome is a golden that does not count, when the row does not say.
+        said = _bool(a.get("counts"))
+        counts = said if said is not None else outcome != "not_counted"
+        tag, judged = a.get("wrong_tag"), a.get("verdict") or None
         if outcome == "near":
-            # An old near match: wrong, with a tag (near_match_tag).
+            # An old near match: wrong, with a tag (near_match_tag), so its try is wrong too.
             outcome, tag = "fail", tag or near_match_tag(a.get("judge_reason"))
+            judged = score_rules.FAIL[0] if judged == "near_match" else judged
         status = ANSWER_STATUS.get(outcome, score_answer.UNDECIDED)
-        tried = (("wrong", tag) if outcome == "fail" and not a.get("verdict") else
-                 score_rules.try_outcome(a.get("verdict") or None, counts=counts, tag=tag))
+        tried = (("wrong", tag) if outcome == "fail" and not judged else
+                 score_rules.try_outcome(judged, counts=counts, tag=tag))
         verdicts.append({
             "qid": q, "status": status,
             "score": None if status == score_answer.UNDECIDED else 1.0 if status == "pass" else 0.0,
-            "verdict": a.get("verdict") or None, "reason": a.get("judge_reason") or None,
+            "verdict": judged, "reason": a.get("judge_reason") or None,
             "judge_doubt": "verified_wrong" if not counts else "suspect" if doubted else None,
             "doubted": doubted, "must_not_use": [], "split": a.get("split") or None, "tags": [],
             "judge": {"scorer": a.get("scorer") or "", "judge_votes": a.get("judge_votes") or None,

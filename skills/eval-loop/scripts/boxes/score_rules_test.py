@@ -139,6 +139,15 @@ class OnePassOneUnsure(unittest.TestCase):
 
 
 class Outcome(unittest.TestCase):
+    def test_a_fixture_s_old_outcomes_are_stored_as_today_s(self):
+        # An old near match is a wrong try, and an old `not_counted` a golden that does not count: no try.
+        import fixture_values
+        got = {v["qid"]: v for v in fixture_values.answer_values("r", [
+            {"qid": "q2", "verdict": "near_match", "outcome": "near"},
+            {"qid": "q5", "verdict": "match", "outcome": "not_counted"}], [], {"started_at": "2026-12-01T00:00:00"})["verdict"]}
+        self.assertEqual((got["q2"]["try_outcome"], got["q2"]["counts"]), ("wrong", True))
+        self.assertEqual((got["q5"]["try_outcome"], got["q5"]["counts"]), (None, False))
+
     def test_each_verdict(self):
         # The judge's retired words `wrong` and `refused_wrongly` are no fail now.
         # The retired near_match is no verdict now: a test fixture's (fixture_values.py) is no_match.

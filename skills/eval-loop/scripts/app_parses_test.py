@@ -17,7 +17,7 @@ class AppParses(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for name in ("app.js", "guide.js", "words.js"):
                 copy = pathlib.Path(d) / (pathlib.Path(name).stem + ".mjs")
-                copy.write_text((PUBLIC / name).read_text())
+                shutil.copyfile(PUBLIC / name, copy)   # the bytes as they are: node reads them, not this test
                 r = subprocess.run([node, "--check", str(copy)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"{name} does not parse as a module: {r.stderr.strip()[-600:]}")
 
