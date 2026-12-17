@@ -55,7 +55,11 @@ import { VersionController } from "../controller/version.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { ManifestUnusableError } from "./materialization/run/manifest_loader";
-import { versionSlotField } from "../test_helpers/version_slot_state";
+import {
+   versionSlotField,
+   versionSlotOf,
+} from "../test_helpers/version_slot_state";
+import { LEGACY_HOST } from "./versions/version_owner";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -1450,21 +1454,10 @@ describe("the registry row's host mark", () => {
    it("keeps a version a host adopted in memory only, its row write failed, off this server's run store until the row says so", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
-      const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
-         async () => {
-            throw new Error("store write failed (injected)");
-         },
-      );
-      try {
-         await versions().setManifest(
-            PKG,
-            "1.0.0",
-            writeManifest("host.json", id, "summary_host"),
-         );
-         await versions().setManifest(PKG, "1.0.0", null);
-      } finally {
-         failing.mockRestore();
-      }
+      // A host's bind now fails when its mark cannot be written, so the
+      // disagreement is left as a load's mark whose row write failed leaves
+      // it: the host's in memory, the row standalone.
+      versionSlotOf(env, PKG, "1.0.0").owner = LEGACY_HOST;
       // Row and memory disagree: the row never took the mark.
       const row = await versions().getVersion(PKG, "1.0.0");
       expect(row.hostOwned).toBe(false);
@@ -1485,7 +1478,7 @@ describe("the registry row's host mark", () => {
       expect(env.isHostOwned(loaded)).toBe(true);
    });
 
-   it("writes a host mark a bind could not record again at the next bind", async () => {
+   it("fails a host's bind whose host mark cannot be written, leaving the version as it was, and binds at the next one", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
       const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
@@ -1493,16 +1486,30 @@ describe("the registry row's host mark", () => {
             throw new Error("store write failed (injected)");
          },
       );
+      let refused: unknown;
       try {
-         await versions().setManifest(
-            PKG,
-            "1.0.0",
-            writeManifest("host.json", id, "summary_host"),
-         );
+         refused = await versions()
+            .setManifest(
+               PKG,
+               "1.0.0",
+               writeManifest("host.json", id, "summary_host"),
+            )
+            .catch((error: unknown) => error);
       } finally {
          failing.mockRestore();
       }
-      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      // The request fails, and nothing of the bind stands: the row names no
+      // manifest and no host, and the copy, not host-owned in memory either,
+      // is put back on what a standalone version binds: its own store.
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toContain("store write failed");
+      const row = await versions().getVersion(PKG, "1.0.0");
+      expect(row.hostOwned).toBe(false);
+      expect(row.manifestPath).toBeNull();
+      const after = await loadedVersion("1.0.0");
+      expect(env.isHostOwned(after)).toBe(false);
+      expect(env.isVersionHostOwned(row)).toBe(false);
+      expect(tableOf(after, id)).toBe('"summary_local"');
       // The next bind writes it.
       await versions().setManifest(
          PKG,

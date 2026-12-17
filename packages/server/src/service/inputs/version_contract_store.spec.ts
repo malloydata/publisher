@@ -42,7 +42,9 @@ import type { VersionContract } from "./contract";
 import {
    peekVersionSlot,
    versionSlotField,
+   versionSlotOf,
 } from "../../test_helpers/version_slot_state";
+import { LEGACY_HOST } from "../versions/version_owner";
 
 /** `<package>@<version>`, as the environment's per-version maps keyed it. */
 function splitKey(key: string): [string, string] {
@@ -2986,14 +2988,9 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
    it("never answers a stored capture for a version this server marked host-owned but could not record on its row", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       const env = await newEnvironment();
-      const failing = spyOn(repo, "markVersionHostOwned").mockRejectedValue(
-         new Error("store write failed (injected)"),
-      );
-      try {
-         await env.markVersionHostOwned(PKG, "1.0.0").catch(() => {});
-      } finally {
-         failing.mockRestore();
-      }
+      // A host's adopt whose row write fails now changes nothing in memory
+      // (composite 9); the mark a load could not record is held as this.
+      versionSlotOf(env, PKG, "1.0.0").owner = LEGACY_HOST;
       expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.hostOwned).toBe(
          false,
       );

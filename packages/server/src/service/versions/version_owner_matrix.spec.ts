@@ -187,11 +187,10 @@ describe("the owner matrix", () => {
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
-   // characterizes current behaviour; SD-P3-B(ii) changes this (SD-H1's one
-   // reader where row and memory disagree). It answers SD-N5's question: the
-   // memory-only state is reachable today, through a bind whose row write
-   // fails (it is written again by the next bind, not before).
-   it("a bind whose host-owned row write fails leaves the version host-owned in memory only", async () => {
+   // SD-P3-B(iii) changed this: the bind's adopt is written row first and
+   // strictly (composite 9), so a bind whose row write fails is refused and
+   // undone, and the memory-only state is no longer reachable this way.
+   it("a bind whose host-owned row write fails is refused and leaves the version standalone everywhere", async () => {
       await boot();
       await publish("1.0.0");
       const repository = (
@@ -205,24 +204,19 @@ describe("the owner matrix", () => {
       ).mockImplementation(async () => {
          throw new Error("store busy");
       });
+      let refused: unknown;
       try {
-         await server!.versions.setManifest("org", "sales", "1.0.0", {
-            manifestLocation: manifestFile(),
-         });
-         await server!.settle();
-         await server!.versions.setManifest("org", "sales", "1.0.0", {
-            manifestLocation: null,
-         });
+         refused = await server!.versions
+            .setManifest("org", "sales", "1.0.0", {
+               manifestLocation: manifestFile(),
+            })
+            .catch((error: unknown) => error);
          await server!.settle();
       } finally {
          markSpy.mockRestore();
       }
-      expect(await observe("sales", "1.0.0")).toEqual({
-         ...STANDALONE,
-         envSaysHostOwned: true,
-         copyMark: true,
-         rowHostOwned: false,
-      });
+      expect(refused).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
    it("an unversioned package has no row and no mark: its bound manifest alone makes it host-owned, and a clear ends it", async () => {

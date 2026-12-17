@@ -7199,9 +7199,10 @@ export class Environment {
 
    /**
     * Write that a host owns `versionId` to its registry row. `strict` (a
-    * host's instructed run, before it commits) throws a failed write, so the
-    * run fails rather than commit tables a restart would bind from this
-    * server's store; otherwise a failed write is logged and kept, for the
+    * host's bind or instructed run) throws a failed write, so the request
+    * fails, its bind undone, or the run fails rather than commit tables a
+    * restart would bind from this server's store; otherwise (a load's mark
+    * of what the row should say) a failed write is logged and kept, for the
     * next bind to write again.
     */
    private async recordHostOwned(
@@ -7216,8 +7217,9 @@ export class Environment {
          const slot = this.peekSlot(packageName, versionId);
          if (slot) slot.ownerUnrecorded = false;
       } catch (error) {
-         this.stateSlot(packageName, versionId).ownerUnrecorded = true;
+         // Strict, nothing in memory changed: the caller fails instead.
          if (strict) throw error;
+         this.stateSlot(packageName, versionId).ownerUnrecorded = true;
          logger.warn("Could not record that a host owns a version", {
             packageName,
             versionId,
@@ -7285,9 +7287,18 @@ export class Environment {
          slot.owner = to;
          return;
       }
+      // Strict: the row first, so a write that fails changes nothing here
+      // (SD-I10). Otherwise a load's mark of what the row should say: kept
+      // in memory, and the row written again at the next bind.
+      if (options.strict) {
+         await this.recordHostOwned(packageName, versionId, true);
+         copy?.markHostOwned();
+         slot.owner = to;
+         return;
+      }
       copy?.markHostOwned();
       slot.owner = to;
-      await this.recordHostOwned(packageName, versionId, options.strict);
+      await this.recordHostOwned(packageName, versionId, false);
    }
 
    /**
@@ -9433,8 +9444,12 @@ export class Environment {
          recordManifestBind("bound");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
-         // nothing.
-         await this.markHostOwned(pkg);
+         // nothing. A bind a host asked for (one that refuses) adopts the
+         // version as composite 9 does, its row first and strictly: a store
+         // that cannot record it refuses the bind, which is undone, so the
+         // row and memory never disagree about who owns it. A load's bind of
+         // a manifest the row names records what the row should already say.
+         await this.markHostOwned(pkg, onFailure === "refuse");
          // What it bound, for a refused bind's restore (restoreBinding).
          // Last, after every step that can still refuse the bind, so a
          // refused manifest never stands in for the one before it.

@@ -2865,7 +2865,9 @@ paths:
         is not marked host-owned, and it serves what it served before the request, the manifest
         it had bound or, with none, live (or this server's own runs' tables, for a version no
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
-        `manifestEntryCount` describe that previous binding. One exception: when the failure came
+        `manifestEntryCount` describe that previous binding. A manifest that binds makes the version
+        host-owned, recorded in the store first: when the store cannot record it, the bind is
+        refused as one that threw (500, the store's error in the message), and undone in the same way. One exception: when the failure came
         after the version's models moved, the previous manifest is fetched and bound again, and if
         that fails too the version reports `bind_failed`, as any failed rebind does (see
         `manifestBindingStatus`), and the server logs that failed bind.
@@ -2918,8 +2920,9 @@ paths:
         "500":
           description: >-
             The manifest could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), or another
-            internal error.
+            `MANIFEST_UNAVAILABLE`; nothing of it was applied), the store could
+            not record that a host now owns the version (the bind is undone),
+            or another internal error.
           content:
             application/json:
               schema:
