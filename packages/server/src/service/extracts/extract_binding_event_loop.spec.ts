@@ -113,6 +113,49 @@ const FILES = 4;
 const PER_FILE = 3;
 const FIELDS = 60;
 
+/** A binder over a package of `files`, with the managed and origin sessions above. */
+function binderWith(
+   name: string,
+   files: Record<string, string>,
+): ExtractBinder {
+   const dir = path.join(tmp, name);
+   fs.mkdirSync(dir, { recursive: true });
+   for (const [file, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, file), text);
+   }
+   return new ExtractBinder(
+      { packageName: name, packagePath: dir },
+      env,
+      async (n) => {
+         if (n === "credible") return managed;
+         if (n === "pg") return origin;
+         throw new UnconfiguredConnectionError(n ?? "");
+      },
+   );
+}
+
+/** Whether `work` settles, resolved or rejected, within `ms`. */
+async function settlesWithin(
+   work: Promise<unknown>,
+   ms: number,
+): Promise<boolean> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+   });
+   try {
+      return await Promise.race([
+         work.then(
+            () => true,
+            () => true,
+         ),
+         late,
+      ]);
+   } finally {
+      clearTimeout(timer);
+   }
+}
+
 function binderOver(name: string): { binder: ExtractBinder; dir: string } {
    const dir = path.join(tmp, name);
    fs.mkdirSync(dir, { recursive: true });
@@ -222,7 +265,7 @@ afterAll(async () => {
 });
 
 describe("a package of many extracts over one large source", () => {
-   it("translates each extract's own text, and each declaring file, once per load", async () => {
+   it("translates the shared source a few times, not once per extract, and each declaring file once, per load", async () => {
       const { binder, dir } = binderOver("once");
       let planned: Awaited<ReturnType<ExtractBinder["planExtracts"]>> = [];
       let scan: Awaited<ReturnType<ExtractBinder["scan"]>> | undefined;
@@ -265,13 +308,15 @@ describe("a package of many extracts over one large source", () => {
          expect(planned.find((p) => p.table === d.target)?.sql).toBe(expected);
       }
 
-      // Each extract's own text: its shape, prediction, build query and plan
-      // all read one translation of it.
-      const ownTexts = [...loads.entries()].filter(([key]) =>
-         key.includes("source: spine is"),
-      );
-      expect(ownTexts.length).toBe(FILES * PER_FILE);
-      for (const [, count] of ownTexts) expect(count).toBe(1);
+      // The shared source, in every extract's own text: translated once for
+      // every compile of every extract to extend, not once per extract per
+      // use. A prediction that runs before that translation has finished
+      // compiles on its own (it must never wait on one), so the first few
+      // may translate it again.
+      const sourceTranslations = [...loads.entries()]
+         .filter(([key]) => key.includes("source: spine is"))
+         .reduce((n, [, count]) => n + count, 0);
+      expect(sourceTranslations).toBeLessThanOrEqual(3);
 
       // Each declaring file, compiled as written for its outputs' notes: once,
       // whatever number of extracts it declares.
@@ -313,4 +358,34 @@ describe("a package of many extracts over one large source", () => {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
    }, 120_000);
+});
+
+describe("an extract query that reads its own target, as a load binds it", () => {
+   // Its prediction compiles its query, whose translation asks for the target
+   // it predicts: that compile must refuse it, never wait on a translation of
+   // the same text that is itself waiting on the prediction.
+   const loads = async (binder: ExtractBinder) => {
+      const scan = await binder.scan();
+      await binder.rerootedFiles(scan);
+   };
+
+   it("settles, directly", async () => {
+      const binder = binderWith("self_read", {
+         "m.malloy": `#(extract) into="credible.loop" freshness.window="1h"
+query: loop_extract is credible.table('loop') -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
+
+   it("settles, through another extract that reads it", async () => {
+      const binder = binderWith("mutual_read", {
+         "m.malloy": `#(extract) into="credible.a" freshness.window="1h"
+query: a_extract is credible.table('b') -> { select: * }
+#(extract) into="credible.b" freshness.window="1h"
+query: b_extract is credible.table('a') -> { select: * }
+`,
+      });
+      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
+   }, 30_000);
 });

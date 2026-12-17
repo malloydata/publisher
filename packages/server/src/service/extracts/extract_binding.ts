@@ -3532,7 +3532,65 @@ export class ExtractBinder {
       const byText = this.ownTextModels.get(scan, () => new Map());
       const known = byText.get(text);
       if (known) return known;
-      const runtime = new Runtime({
+      // The text is its flags and the definitions its query reaches, then
+      // its query statement last (extract_scan.ts, `compileText`). Extracts
+      // over one shared source share everything before that statement, so it
+      // is translated once and each extract's query extends it: one copy of
+      // the shared source in memory, not one per extract, and one
+      // translation of it. Extending a model with a statement compiles the
+      // same model as translating the text with the statement in place.
+      const cut = text.lastIndexOf("\nquery: ");
+      const model =
+         cut < 0
+            ? this.ownTextRuntime(scan).loadModel(text)
+            : this.ownTextModel(text.slice(0, cut), scan).extendModel(
+                 text.slice(cut + 1),
+              );
+      byText.set(text, model);
+      const translation = model.getModel();
+      this.ownTextModels.running(scan, translation);
+      translation.then(
+         () => this.translated.add(model),
+         () => {
+            if (byText.get(text) === model) byText.delete(text);
+         },
+      );
+      return model;
+   }
+
+   /** The shared translations that have finished, which a prediction may read. */
+   private readonly translated = new WeakSet<ModelMaterializer>();
+
+   /**
+    * `text`'s model for a compile under a prediction, which must never wait
+    * on a shared translation still running: that translation may be waiting
+    * on this very prediction (its query reads its own target, or an
+    * extract's that reads it). A finished one is read; otherwise the query
+    * extends the shared definitions before it once those have finished, and
+    * else compiles on its own, while the shared definitions start
+    * translating outside the prediction for the extracts after it. Predictions
+    * are kept by address, so the extracts after the first read the shared
+    * translation.
+    */
+   private predictionModel(text: string, scan: ExtractScan): ModelMaterializer {
+      const byText = this.ownTextModels.get(scan, () => new Map());
+      const known = byText.get(text);
+      if (known && this.translated.has(known)) return known;
+      const cut = text.lastIndexOf("\nquery: ");
+      if (cut >= 0) {
+         const shared = text.slice(0, cut);
+         const base = byText.get(shared);
+         if (base && this.translated.has(base)) {
+            return base.extendModel(text.slice(cut + 1));
+         }
+         if (!base) predictingNow.exit(() => this.ownTextModel(shared, scan));
+      }
+      return this.ownTextRuntime(scan).loadModel(text);
+   }
+
+   /** A runtime for compiling an extract's own text under `scan`'s connections: an import is refused. */
+   private ownTextRuntime(scan: ExtractScan): Runtime {
+      return new Runtime({
          urlReader: {
             readURL: async () => {
                throw new Error("an extract query compiles from its own text");
@@ -3540,14 +3598,6 @@ export class ExtractBinder {
          },
          connections: this.connectionsFor(scan),
       });
-      const model = runtime.loadModel(text);
-      byText.set(text, model);
-      const translation = model.getModel();
-      this.ownTextModels.running(scan, translation);
-      translation.catch(() => {
-         if (byText.get(text) === model) byText.delete(text);
-      });
-      return model;
    }
 
    /**
@@ -5662,9 +5712,14 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<CompiledExtractQuery> {
-      const query = this.ownTextModel(d.compileText, scan).loadQueryByName(
-         d.compileQueryName,
-      );
+      // Under a prediction, never waiting on a shared translation still
+      // running ({@link predictionModel}): waiting on one that waits on this
+      // prediction would never settle, where a compile of its own fails
+      // "reads its own target".
+      const model = predictingNow.getStore()
+         ? this.predictionModel(d.compileText, scan)
+         : this.ownTextModel(d.compileText, scan);
+      const query = model.loadQueryByName(d.compileQueryName);
       // The extract's build query: an author declaration, no caller.
       const prepared = await buildPrepared(declaredBuild(query));
       const runTargetSource = await runTargetSourceOf(query);
