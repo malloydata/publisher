@@ -192,8 +192,9 @@ the qid. Copy their amended request into `as-received/` as a new file, as it
 arrived, put their new text in the case's `question`, and run
 `scripts/import_cases.py --set evals/<set> --amend <qid>`. The new wording must
 be a whole line of that file (spaces at either end aside), and the file must
-not be the one holding the old wording: part of a line, or the file the case
-was imported from, proves nothing. It bumps `caseRevision`, records the old
+not be the one holding the old wording or any other case's question: part of a
+line, the file the case was imported from, or another case's source proves
+nothing. It bumps `caseRevision`, records the old
 seal under `amendment`, re-seals, and puts every verified golden, and every
 golden that holds a value, back to `provisional`, because it answered the old
 wording. Never give an amended

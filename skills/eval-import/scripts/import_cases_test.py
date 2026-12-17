@@ -516,6 +516,22 @@ class AnAmendmentKeepsTheQid(unittest.TestCase):
         (d / "amended.txt").write_text(f"New wording for q1:\n{self.NEW}\n")
         self.assertIn("from as-received/amended.txt", ic.amend_case(self.set, self.path, "q1"))
 
+    def test_another_cases_question_is_never_borrowed_as_an_amendment(self):
+        """q2's question, written into q1 and into a file of its own, is q2's: the file holds another case's
+        question, and so does any file that is q2's source."""
+        self.NEW = "Which carrier is slowest?"   # q2's current question
+        self.reword()
+        self.received(self.NEW)
+        with self.assertRaisesRegex(ValueError, "or another case's source"):
+            ic.amend_case(self.set, self.path, "q1")
+        # A real amendment in a file that is also another case's source (it holds q2's question) proves nothing.
+        self.NEW = "How many orders shipped late in 2024?"
+        self.reword()
+        (self.set / "as-received" / "amended-2026-12-17.txt").write_text(
+            f"{self.NEW}\nAnd q2 stays: Which carrier is slowest?\n")
+        with self.assertRaisesRegex(ValueError, "or another case's source"):
+            ic.amend_case(self.set, self.path, "q1")
+
     def test_an_unchanged_question_is_not_an_amendment(self):
         self.received(self.OLD)
         with self.assertRaisesRegex(ValueError, "still matches its seal"):

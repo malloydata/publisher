@@ -61,7 +61,7 @@ import hashlib
 import json
 import pathlib
 import sys
-from typing import Any
+from typing import Any, Iterable
 
 # The golden statuses and the groups are Golden's and Collect's rules (eval-loop's
 # boxes/golden_rules.py and boxes/collect_rules.py). This file once kept its own
@@ -424,22 +424,29 @@ def stamp_cases(path: pathlib.Path, cases: list[dict[str, Any]]) -> int:
 AS_RECEIVED = "as-received"
 
 
-def amendment_source(set_dir: pathlib.Path, question: str, old_stamp: str) -> str | None:
+def amendment_source(set_dir: pathlib.Path, question: str, old_stamp: str,
+                     others: Iterable[str] = ()) -> str | None:
     """The file under `<set>/as-received/` that holds `question` as a whole line (spaces at either end aside),
     as a path relative to the set, or None. The author's own file is the only proof that the new wording is
     theirs. A file that also holds the old wording as a line (it matches the old seal) is the one the case was
-    imported from, and never proves an amendment: an amended request is a file of its own. A question that is
-    only part of a line (a cut-down question, or a short one inside a longer text) proves nothing."""
+    imported from, and never proves an amendment: an amended request is a file of its own. So is a file that holds
+    another case's current question (`others`): it is that case's source, and a case could otherwise take
+    another's question as its own amendment. Another case's question is looked for anywhere in the file, not only
+    as a line, since its source may be a table or JSON. A question that is only part of a line (a cut-down question, or a
+    short one inside a longer text) proves nothing."""
     root = set_dir / AS_RECEIVED
     if not root.is_dir():
         return None
     want = question.strip()
+    theirs = {o.strip() for o in others if isinstance(o, str) and o.strip()}
     for f in sorted(p for p in root.rglob("*") if p.is_file()):
         try:
-            lines = [l.strip() for l in f.read_text(errors="replace").splitlines()]
+            text = f.read_text(errors="replace")
         except OSError:
             continue
-        if want in lines and not any(l and stamp_matches(old_stamp, l) for l in lines):
+        lines = [l.strip() for l in text.splitlines()]
+        if want in lines and not any(l and stamp_matches(old_stamp, l) for l in lines) \
+                and not any(o in text for o in theirs):
             return f.relative_to(set_dir).as_posix()
     return None
 
@@ -485,10 +492,18 @@ def amend_case(set_dir: pathlib.Path, path: pathlib.Path, qid: str) -> str:
     if stamp_matches(stamp, question):
         raise ValueError(f"--amend {qid}: the question still matches its seal. Fix: write the "
                          "author's new wording into the case's `question` first, byte for byte")
-    source = amendment_source(set_dir, question, stamp)
+    others = []
+    for i, line in enumerate(lines):
+        try:
+            obj = json.loads(line) if line.strip() and i != at else None
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("question"), str):
+            others.append(obj["question"])
+    source = amendment_source(set_dir, question, stamp, others)
     if source is None:
         raise ValueError(f"--amend {qid}: the new wording is not a whole line of any file under {AS_RECEIVED}/ "
-                         f"other than the one the case was imported from. Fix: copy the author's amended request "
+                         f"other than the one the case was imported from or another case's source. Fix: copy the author's amended request "
                          f"into {AS_RECEIVED}/ as a new file, as it arrived, with the new wording on a line of its "
                          "own; an edit nobody sent is never an amendment")
     was = int(case.get("caseRevision") or 1)
