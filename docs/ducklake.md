@@ -635,7 +635,9 @@ This holds on an admin-only listener too, because it reads the mark from the cat
 environments. Write another table. To drop the build's table, use the package's drop route on the serving
 API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
 write leaves the package serving the new rows. An extract's generation tables and each address's
-`<address>__head` table carry the mark too, written in the build's transaction. A table PUT that creates a
+`<address>__head` table carry the mark too, written in the build's transaction; the answer for a generation
+table names the serving API's `drop-storage-materialized-table` route, and for a head table says that no
+route drops it. A table PUT that creates a
 table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
 Not covered: an extract generation or head table an earlier release built, which carries no mark until a build

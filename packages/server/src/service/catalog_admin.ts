@@ -156,19 +156,29 @@ export const tableOwnedElsewhere = (
 ) => {
    const [environment, pkg, ...extra] = owner.split("/");
    // A mark can be forged through the catalog, so only two plain names make a URL.
-   const route =
+   const plainOwner =
       extra.length === 0 &&
       isSafePackageName(environment) &&
-      isSafePackageName(pkg)
-         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{tableName})`
-         : "";
+      isSafePackageName(pkg);
+   const packageRoute = `/api/v0/environments/${environment}/packages/${pkg}`;
+   const checks =
+      "which checks whether the package still serves the table; the admin API's table DELETE does not";
+   // An extract's tables sit in a destination, and its head table is dropped by no route.
+   const drop = !plainOwner
+      ? ""
+      : /__head$/.test(table)
+        ? " It is an extract's head table, which no route drops: leave it alone."
+        : ` To drop it, use that package's drop route on the serving API (DELETE ${packageRoute}/${
+             /__g\d+$/.test(table)
+                ? "storageDestinations/{destinationName}"
+                : "connections/{connectionName}"
+          }/materializedTables/{tableName}), ${checks}.`;
    const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",
       `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
-         "Write another table. To drop it, use that package's drop route on the serving API" +
-         `${route}, which checks whether the package still serves the table; the admin API's table DELETE does not.`,
+         `Write another table.${drop}`,
    );
 };
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
