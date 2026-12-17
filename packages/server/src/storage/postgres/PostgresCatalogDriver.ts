@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Mutex } from "async-mutex";
 import {
    Client,
    type ClientConfig,
@@ -11,6 +10,7 @@ import {
    types,
 } from "pg";
 import { logger } from "../../logger";
+import { Lock } from "../../service/locks";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { StoreShape } from "../duckdb/schema_shape";
 import { CatalogReachability, isConnectionFailure } from "./catalog_health";
@@ -89,7 +89,8 @@ export class PostgresCatalogDriver implements CatalogDriver {
    private readonly sessionConfig: ClientConfig;
    /** The session holding the store's lock, once taken. */
    private storeLock: Client | null = null;
-   private readonly mutex = new Mutex();
+   /** The store's own connection (`storeConn`, rank 95): one query at a time. */
+   private readonly mutex = new Lock("storeConn", "postgres");
    /** Whether the server answers, from each query's outcome and the pings. */
    readonly reachability = new CatalogReachability();
 
@@ -130,7 +131,7 @@ export class PostgresCatalogDriver implements CatalogDriver {
    }
 
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
-      return this.mutex.runExclusive(() =>
+      return this.mutex.run(() =>
          this.observed(async () => {
             const result = await this.pool.query(
                numberedParams(query),
@@ -188,7 +189,7 @@ export class PostgresCatalogDriver implements CatalogDriver {
    }
 
    async transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T> {
-      return this.mutex.runExclusive(async () => {
+      return this.mutex.run(async () => {
          const client: PoolClient = await this.observed(() =>
             this.pool.connect(),
          );
