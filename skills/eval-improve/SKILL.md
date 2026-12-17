@@ -1,6 +1,6 @@
 ---
 name: eval-improve
-description: 'Make the smallest safe edit that closes a diagnosed gap the model repo owns: a Malloy model edit, or a package skill in the default skill set. Every factual claim carries a probe receipt. Use after eval-diagnose, or when asked to fix a model so an agent can discover the right answer. Never accepts its own edit; the acceptance check belongs to eval-loop. Does not decide whether an answer was wrong (eval-answer) or why (eval-diagnose).'
+description: 'Make the smallest safe model edit, or package skill edit, that closes a diagnosed gap, with a probe behind every claim. Use after eval-diagnose. Never accepts its own edit: the keep rule in eval-loop decides.'
 ---
 
 # Improve the Model
