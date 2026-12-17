@@ -744,8 +744,8 @@ because it is not a single SELECT never ran and is not. A statement that fails i
 `status: "ok"`.
 
 The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`
-and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and snapshot resources replace
-them, and they will be removed. A table in a destination's build schema (its `destinationSchema`, or `main`
+and `POST …/fileCleanups`) were removed in 0.27.0: the admin API's catalog, table and snapshot resources
+replace them. A table in a destination's build schema (its `destinationSchema`, or `main`
 when it sets none) is dropped with `drop-storage-materialized-table` while a run record of a package names it
 (an extract's generation, or a stored table an earlier release built there); the admin API's
 `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from

@@ -4244,9 +4244,6 @@ export class Model {
          type: "source",
          packageName: this.packageName,
          path: this.modelPath,
-         // Deprecated alias of `path`, not in the spec.
-         // deprecation:model-path-field
-         modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
          // The served `modelDef` is most of a large model's read, in time and
