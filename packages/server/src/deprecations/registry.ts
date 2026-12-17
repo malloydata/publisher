@@ -1,0 +1,768 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The deprecation register: every deprecated name, route, field, setting,
+ * annotation, manifest key and log code Publisher still carries, with what
+ * replaces it, when it was deprecated, when it goes, who it waits on, and how
+ * a use is counted (`publisher_deprecated_usage_total{feature}`).
+ *
+ * docs/deprecations.md is generated from it (`bun run
+ * generate-deprecations-reference`), and expiry.spec.ts fails once the
+ * version is at or past an entry's `removeIn` while the entry is still here:
+ * the removal ships, or the entry takes a dated slip in `waitsOn.slips`.
+ *
+ * Importing nothing but types, it can be read without loading the server.
+ * A counter label (`Use.feature`) is stable: dashboards read it.
+ */
+
+import type { Deprecation } from "./types";
+
+const SERVICE = "service" as const;
+
+/** Kyle's 2026-12-17 slips: removal waits on Credible's service. */
+const SLIP_TO_0_28 = {
+   from: "0.27.0",
+   to: "0.28.0",
+   date: "2026-12-17",
+   reason: "waits on service",
+   approvedBy: "Kyle Nesbit",
+} as const;
+
+export const DEPRECATIONS = [
+   // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
+   {
+      id: "environment-reload",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm: "`GET /api/v0/environments/{env}?reload=true`",
+      replacement:
+         "none: v1 has no environment reload; reload a package with `GET …/packages/{pkg}?reload=true`",
+      stage: "accepted",
+      deprecatedIn: "0.12.6",
+      removeIn: "0.27.0",
+      uses: [
+         {
+            feature: "environment_reload",
+            countedAt:
+               "each request (routes/api.ts), which answers `Deprecation: true`",
+         },
+      ],
+      docs: "docs/api-overview.md",
+   },
+   {
+      id: "storage-destination-routes",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm:
+         "`GET …/environments/{env}/storageDestinations/{d}/schemas/{s}/tables` and `POST …/storageDestinations/{d}/fileCleanups`",
+      replacement:
+         "the admin API's catalog resources (`/catalogs/{c}/schemas/{s}/tables[/{t}]`, `DELETE /catalogs/{c}/snapshots`)",
+      stage: "accepted",
+      deprecatedIn: "0.10.1",
+      removeIn: "0.27.0",
+      uses: [
+         {
+            feature: "storage_destination_routes",
+            countedAt:
+               "each request (routes/storage_destinations.ts), which answers `Deprecation: true`",
+         },
+      ],
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "console-alias",
+      kind: "deprecation",
+      surface: "console",
+      oldForm: "Console `…/dashboards/<name>` and `…/notebooks/<name>` routes",
+      replacement: "the report's own path",
+      stage: "accepted",
+      deprecatedIn: "0.9.8",
+      removeIn: "0.27.0",
+      uses: [
+         {
+            feature: "console_alias",
+            countedAt:
+               "each Console page load on an alias of a report (service/legacy_report_views.ts)",
+         },
+      ],
+      docs: "docs/reports.md",
+   },
+   {
+      id: "preaggregate-annotation",
+      kind: "tombstone",
+      surface: "annotation",
+      oldForm: "`#@ preaggregate` and `#(preaggregate)`",
+      replacement:
+         "`#(rollup)`; 0.27.0 deletes the exact-rewrite generator, and a generic refusal read from this register stays",
+      stage: "refused",
+      deprecatedIn: "0.15.0",
+      removeIn: "0.27.0",
+      uses: [],
+      uncountedBecause:
+         "refused: the package fails to load, which is its own signal",
+      docs: "docs/preaggregation.md",
+   },
+   {
+      id: "model-path-field",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "`modelPath` on the model response",
+      replacement: "`path`",
+      stage: "accepted",
+      deprecatedIn: "0.9.15",
+      removeIn: "0.27.0",
+      uses: [],
+      uncountedBecause:
+         "a response field: the server cannot see whether a client reads it",
+      docs: "docs/api-overview.md",
+   },
+
+   // ── Gated on Credible's service, targeting 0.27.0 ─────────────────────────
+   {
+      id: "storage-rewrite",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm: "`storage=` on `#(materialize)` or `#@ persist`",
+      replacement: "`#(extract) into=…`",
+      stage: "warns",
+      deprecatedIn: "0.19.0",
+      removeIn: "0.28.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the control plane models `storage=` placement (MaterializedSourceDao.java); customer packages that declare it are republished",
+         slips: [SLIP_TO_0_28],
+      },
+      uses: [
+         {
+            feature: "storage_rewrite",
+            countedAt:
+               "each `storage-rewritten` package warning, per package load accepted for serving",
+            findingCodes: ["storage-rewritten"],
+         },
+      ],
+      docs: "docs/extracts.md",
+   },
+   {
+      id: "persist-origin",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm: "`origin`/`kind` `persist` on plans, entries and bindings",
+      replacement: "`materialize`",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      waitsOn: {
+         party: SERVICE,
+         note: 'the app\'s `"persist"` kind checks (17 files, RerunScopeDialog.tsx among them)',
+         slips: [
+            {
+               from: "0.27.0",
+               to: "0.28.0",
+               date: "2026-12-17",
+               reason:
+                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0 (Kyle approved option A on 2026-12-17; the plan had targeted removal in 0.27.0)",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
+      },
+      uses: [],
+      uncountedBecause:
+         "a value the server writes: it cannot see whether a client reads it",
+      docs: "docs/materialization.md",
+   },
+   {
+      id: "preaggregate-origin",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm: "`origin: preaggregate` on a manifest entry",
+      replacement: "`rollup`",
+      stage: "accepted",
+      deprecatedIn: "0.15.0",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: 'RerunScopeDialog.tsx uses `"preaggregate"` as a kind; entries stored before 0.15 are re-stored',
+      },
+      uses: [
+         {
+            feature: "entry_origin_preaggregate",
+            countedAt:
+               "each bound database entry with that origin, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
+         },
+      ],
+      docs: "docs/preaggregation.md",
+   },
+   {
+      id: "stale-ok",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm: '`freshness.fallback="stale_ok"`',
+      replacement: "`refuse`, which it is read as today",
+      stage: "warns",
+      deprecatedIn: "0.25.0",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the publisher.json defaults in prod, staging and dev; BindingDetail.tsx",
+      },
+      uses: [
+         {
+            feature: "stale_ok",
+            countedAt:
+               "each `freshness-stale-ok-retired` package warning, per package load accepted for serving",
+            findingCodes: ["freshness-stale-ok-retired"],
+         },
+      ],
+      docs: "docs/freshness.md",
+   },
+   {
+      id: "extract-generation",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "`extract.generation` on a build instruction and on a manifest entry (the read alias and the write mirror)",
+      replacement: "top-level `generation`",
+      stage: "warns",
+      deprecatedIn: "0.26.0",
+      removeIn: "0.28.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "ExtractInstruction.java sends both; MaterializationStore.java and ManifestPublisher.java read the entry's `extract.generation`",
+         slips: [SLIP_TO_0_28],
+      },
+      uses: [
+         {
+            feature: "extract_generation",
+            countedAt:
+               "each extract's build instruction that names it alone, at the run's create",
+            warning: {
+               code: "deprecated-extract-generation-alias",
+               text: "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+            },
+         },
+         {
+            feature: "extract_generation_entry",
+            countedAt: "each bound extract entry that names it alone, per bind",
+            warning: {
+               code: "deprecated-extract-generation-entry",
+               text: "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+            },
+         },
+      ],
+      docs: "docs/extracts.md",
+   },
+   {
+      id: "build-instruction-destination",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "`BuildInstruction.destination` on a managed connection's stored table, ignored",
+      replacement: "omit it",
+      stage: "warns",
+      deprecatedIn: "0.26.0",
+      removeIn: "0.28.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the counter is the evidence; no send was found in CreateRequests.java",
+         slips: [SLIP_TO_0_28],
+      },
+      uses: [
+         {
+            feature: "build_instruction_destination",
+            countedAt: "each such build instruction, at the run's create",
+            warning: {
+               code: "deprecated-build-instruction-destination",
+               text: "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+            },
+         },
+      ],
+      docs: "docs/materialization.md",
+   },
+   {
+      id: "strict-upstreams",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "`buildInstructions.strictUpstreams`, accepted and ignored",
+      replacement: "omit it: every build is strict",
+      stage: "ignored",
+      deprecatedIn: "0.18.0",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "CreateRequests.java always sends `true`",
+      },
+      uses: [
+         {
+            feature: "strict_upstreams",
+            countedAt: "each run create that sends it",
+            warning: {
+               text: "buildInstructions options are deprecated and ignored: every build is strict",
+            },
+         },
+      ],
+      docs: "docs/materialization.md",
+   },
+   {
+      id: "entry-freshness-fields",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm:
+         "`ManifestEntry.freshnessWindowSeconds` and `freshnessFallback`, ignored",
+      replacement: "the declaration's own freshness",
+      stage: "ignored",
+      deprecatedIn: "0.25.1",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "BindingDetail.tsx and RefreshPolicyChip.tsx read them",
+      },
+      uses: [
+         {
+            feature: "entry_freshness_fields",
+            countedAt:
+               "each bound database entry that carries either, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
+         },
+      ],
+      docs: "docs/freshness.md",
+   },
+   {
+      id: "drop-tables-false",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "`dropTables=false` on a materialization delete, accepted",
+      replacement: "omit it: a delete is record-only",
+      stage: "ignored",
+      deprecatedIn: "0.15.0",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "18 e2e tests send it",
+      },
+      uses: [
+         {
+            feature: "drop_tables_false",
+            countedAt: "each delete that sends it (route_params.ts)",
+         },
+      ],
+      docs: "docs/materialization.md",
+   },
+   {
+      id: "package-inline-fields",
+      kind: "deprecation",
+      surface: "setting",
+      oldForm:
+         "`PUBLISHER_PACKAGE_INLINE_FIELDS=on` and the deprecated `Package` fields it keeps inline",
+      replacement:
+         "`GET …/status`, `…/build-plan`, `…/entities`, `…/embedding-index`, `…/classification`",
+      stage: "accepted",
+      deprecatedIn: "0.12.1",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "DraftCheckpointService.java reads `Package.secureGivens`; WorkerPool.java reads `manifestBindingStatus`",
+      },
+      uses: [
+         {
+            feature: "package_inline_fields",
+            countedAt:
+               "each single-package response served with the fields inline (controller/package.controller.ts)",
+         },
+      ],
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "watch-mode-routes",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm: "`/api/v0/watch-mode/{status,start,stop}`",
+      replacement: "the admin API's watch-mode routes",
+      stage: "accepted",
+      deprecatedIn: "0.10.1",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "dataplane-public-api-doc.yaml declares them; AGENTS.md §6 moves in the same PR. Publisher's own Console must move first too, which is ours, not the service's: it polls `GET /api/v0/watch-mode/status` from the Package and Model pages (packages/app useWatchedEnvironment.ts), and the admin route is on another listener, so it needs a main-API answer to read",
+      },
+      uses: [
+         {
+            feature: "watch_mode_routes",
+            countedAt:
+               "each request (routes/api.ts), which answers `Deprecation: true`; the Console's own status polls count too, so the label reaches zero only once the Console has moved",
+         },
+      ],
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "agent-hidden-field",
+      kind: "deprecation",
+      surface: "api-field",
+      oldForm: "`SourceEntities.agentHidden`, always false",
+      replacement: "`index.malloy` curation",
+      stage: "accepted",
+      deprecatedIn: "0.23.0",
+      removeIn: "0.27.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the service spec copy and PublisherEntitiesTranslator.java:155",
+      },
+      uses: [],
+      uncountedBecause:
+         "a response field: the server cannot see whether a client reads it",
+      docs: "docs/discovery-and-access.md",
+   },
+
+   // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
+   {
+      id: "projects-routes",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm: "`/api/v0/projects/…` aliases (server-old.ts)",
+      replacement: "`/api/v0/environments/…`",
+      stage: "accepted",
+      deprecatedIn: "0.0.196",
+      removeIn: "v0-retirement",
+      waitsOn: {
+         party: "db-publisher",
+         note: "@malloydata/db-publisher, and the service's IndexedDimensionDiscoveryService.java",
+      },
+      uses: [
+         {
+            feature: "projects_routes",
+            countedAt: "each request under `/api/v0/projects` (server-old.ts)",
+         },
+      ],
+      docs: "docs/publisher-v1.md",
+   },
+   {
+      id: "filter-annotation",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm: "`#(filter)`, and a query's `filterParams` and `bypassFilters`",
+      replacement: "`given:`",
+      stage: "warns",
+      deprecatedIn: "0.0.201",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "MalloyReport and ChatQueryCode.tsx",
+      },
+      uses: [
+         {
+            feature: "filter_annotation",
+            countedAt:
+               "each source declaring `#(filter)`, per package load (service/deprecated/lints.ts)",
+            warning: {
+               text: 'Model "{{packageName}}/{{modelPath}}" uses deprecated #(filter) annotations. Migrate to given: — see {{docs}}',
+            },
+         },
+         {
+            feature: "filter_params",
+            countedAt:
+               "each query that sends a non-empty `filterParams`, REST and MCP",
+            link: "https://github.com/malloydata/publisher/blob/main/docs/givens.md",
+         },
+         {
+            feature: "bypass_filters",
+            countedAt: "each query that sends `bypassFilters`, REST and MCP",
+            link: "https://github.com/malloydata/publisher/blob/main/docs/givens.md",
+         },
+      ],
+      docs: "docs/givens.md",
+   },
+   {
+      id: "package-patch",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm: "`PATCH …/packages/{pkg}`",
+      replacement:
+         "`PUT …/versions/{version}/manifest`, or publishing a new version",
+      stage: "warns",
+      deprecatedIn: "0.11.0",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "the control plane's rebind and the Console and CLI edit paths (#1330, #2142)",
+      },
+      uses: [
+         {
+            feature: "package_patch",
+            countedAt:
+               "each request, whatever it answers (controller/package.controller.ts)",
+            link: "https://github.com/malloydata/publisher/blob/main/docs/package-versions.md",
+            warning: {
+               text: "PATCH .../packages/{{packageName}} is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/{{packageName}}/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+            },
+         },
+      ],
+      docs: "docs/package-versions.md",
+   },
+   {
+      id: "combined-package-name",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm: "a version named in the package name, `<pkg>___<version>`",
+      replacement: "`versionId`",
+      stage: "accepted",
+      deprecatedIn: "0.11.2",
+      removeIn: "1.0.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "orchestrators that predate versions (#2142 item 5)",
+      },
+      uses: [
+         {
+            feature: "legacy_package_name",
+            countedAt:
+               "each request whose package name is read as a package and version (legacy_package_name.ts)",
+         },
+      ],
+      docs: "docs/package-versions.md",
+   },
+
+   // ── Kept until 1.0.0, or permanently ──────────────────────────────────────
+   {
+      id: "setting-aliases",
+      kind: "deprecation",
+      surface: "setting",
+      oldForm:
+         "a setting's old variable, flag or file key (the settings registry's `aliases`, `\"projects\"` among them), and the 11 `today:` readings",
+      replacement:
+         "the derived `PUBLISHER_*` variable, `--kebab` flag and file key",
+      stage: "warns",
+      deprecatedIn: "0.15.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "config:<old name>",
+            countedAt:
+               "once per startup for each old name in use, as spelled (server.ts); the settings registry logs its own warning naming the new name",
+         },
+         {
+            feature: "config:projects",
+            countedAt:
+               "once per startup, as every old name is (server.ts); the config reader also warns that the file's `projects` key is read as `environments` (config.ts)",
+            warning: {
+               text: '{{file}} uses deprecated "projects" key; rename to "environments".',
+            },
+         },
+      ],
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "retired-settings",
+      kind: "tombstone",
+      surface: "setting",
+      oldForm: "the `RETIRED_SETTINGS` variables and flags",
+      replacement: "none: startup warns that each is no longer read",
+      stage: "ignored",
+      deprecatedIn: "0.18.7",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "read by nothing: startup warns about each one set, and a retired flag fails startup",
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "explores-keys",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm: "`explores` and `queryableSources` in publisher.json",
+      replacement: "`index.malloy`",
+      stage: "warns",
+      deprecatedIn: "0.7.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "explores",
+            countedAt: "each package load that sets it",
+         },
+         {
+            feature: "queryable_sources",
+            countedAt: "each package load that sets it",
+         },
+      ],
+      docs: "docs/discovery-and-access.md",
+   },
+   {
+      id: "malloynb",
+      kind: "deprecation",
+      surface: "manifest",
+      oldForm: "`.malloynb` notebooks",
+      replacement: '`.malloy` with `## artifact { layout="linear" }`',
+      stage: "warns",
+      deprecatedIn: "0.9.7",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "malloynb",
+            countedAt: "each `.malloynb` file, per package load",
+         },
+      ],
+      docs: "docs/reports.md",
+   },
+   {
+      id: "agents-and-skills-dir",
+      kind: "tombstone",
+      surface: "manifest",
+      oldForm:
+         "the `agents` key, and a root `skills/` no declared skill set reads",
+      replacement: "`workflows`, and `skillSets.default`",
+      stage: "ignored",
+      deprecatedIn: "0.18.9",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "agents",
+            countedAt: "each package load that declares it",
+         },
+         {
+            feature: "skills_dir",
+            countedAt: "each package load with such a directory",
+         },
+      ],
+      docs: "docs/packages.md",
+   },
+   {
+      id: "agent-hidden-and-filters-annotations",
+      kind: "tombstone",
+      surface: "annotation",
+      oldForm: "`#(agent-hidden)` and `##(filters)`",
+      replacement: "`index.malloy` curation; `given:`",
+      stage: "ignored",
+      deprecatedIn: "0.23.0",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "a package warning names each use on the package's `warnings`",
+      docs: "docs/annotation-reference.md",
+   },
+   {
+      id: "old-report-forms",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm:
+         "`# artifact` on a query, `dashboard_columns`, a note below the tag, `#(description)` on a given",
+      replacement: "a model-level `## artifact` report with `layout=`",
+      stage: "warns",
+      deprecatedIn: "0.23.0",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "a report lint finding names each use (`publisher_report_lint_findings_total`)",
+      docs: "docs/reports.md",
+   },
+   {
+      id: "fail-tombstones",
+      kind: "tombstone",
+      surface: "annotation",
+      oldForm:
+         "old key forms (service/old_key_forms.ts), `##(text)`, `#(index_values)`, `#(dbt)` and `#(ingest)`",
+      replacement:
+         "the key/value style rule, `##(markdown)`, `#(index)`, `#(pipeline)`",
+      stage: "refused",
+      deprecatedIn: "0.12.1",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause:
+         "refused: the package fails to load, which is its own signal",
+      docs: "docs/annotation-reference.md",
+   },
+   {
+      id: "frozen-config-and-environments-block",
+      kind: "deprecation",
+      surface: "setting",
+      oldForm: "`frozenConfig` and the config file's `environments` block",
+      replacement: "the admin API's environment resources",
+      stage: "accepted",
+      deprecatedIn: "0.15.0",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "config:environments",
+            countedAt:
+               "once per startup whose config file sets it (an old name of the `environments` setting, server.ts)",
+         },
+      ],
+      docs: "docs/publisher-v1.md",
+   },
+   {
+      id: "permanent-guards",
+      kind: "guard",
+      surface: "annotation",
+      oldForm: "file-level `##(authorize)`, string-form gates, `#(partition)`",
+      replacement: "a source-level `#(authorize)`; MOTLY gates; none",
+      stage: "refused",
+      deprecatedIn: "0.12.1",
+      removeIn: "1.0.0",
+      uses: [],
+      uncountedBecause: "refused permanently: a guard never expires",
+      docs: "docs/publisher-v1.md",
+   },
+
+   // ── Time-boxed: deprecated now, removed in 0.28.0 ─────────────────────────
+   {
+      id: "persist-directive",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm:
+         "a positive `#@ persist` an author writes: on a source, a view or a named query",
+      replacement: "`#(materialize)` (`#@ -persist` stays valid)",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      waitsOn: {
+         party: SERVICE,
+         note: "customer packages, and the app's detectors (docAnnotations.ts, sourceMaterializationState.ts)",
+      },
+      uses: [],
+      uncountedBecause:
+         "its warning and its `persist_directive` count ship together, in a later patch",
+      docs: "docs/materialization-migration.md",
+   },
+   {
+      id: "incremental-step-ledger-reasons",
+      kind: "deprecation",
+      surface: "api-value",
+      oldForm:
+         "the `reason` label values `ledger_unreadable`, `ledger_unheld`, `plan_error` and `merge_key_not_unique` on `publisher_materialization_incremental_step_total`",
+      replacement:
+         "none: retired with the per-process ledger, they are never counted, and stay known for one release so a query on them reads zero",
+      stage: "accepted",
+      deprecatedIn: "0.27.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "never emitted: no step is counted under them since the ledger was retired",
+      docs: "docs/configuration.md",
+   },
+   {
+      id: "freshness-check-warnings",
+      kind: "deprecation",
+      surface: "log-code",
+      oldForm:
+         "the freshness checks that warn for one release (`freshness-max-below-window` and the other `freshness-*` checks of plan/freshness_checks.ts and package_manifest.ts)",
+      replacement: "a load failure, from 0.28.0, when freshness is enforced",
+      stage: "warns",
+      deprecatedIn: "0.26.0",
+      removeIn: "0.28.0",
+      uses: [],
+      uncountedBecause:
+         "each is a coded package warning, which names its source on the package's `warnings`",
+      docs: "docs/freshness.md",
+   },
+] as const satisfies readonly Deprecation[];
+
+/** A register entry's id. */
+export type DeprecationId = (typeof DEPRECATIONS)[number]["id"];
+
+/**
+ * A `publisher_deprecated_usage_total` feature label: a `Use.feature` of the
+ * register, with `config:<old name>` filled in.
+ */
+export type DeprecatedFeature =
+   | Exclude<
+        (typeof DEPRECATIONS)[number]["uses"][number]["feature"],
+        "config:<old name>"
+     >
+   | `config:${string}`;

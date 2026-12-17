@@ -1,6 +1,6 @@
 # The build runner
 
-> **Status: Decision 1 is decided, and its `role: build` process ships; the rest is a proposed skeleton.**
+> **Status: Decision 1 is decided, and its `role: build` process ships in 0.26.3 (#2583); Decisions 2 and 3 are decided, not built; the rest is a proposed skeleton.**
 > A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
 > already say about an instructed build, and lists everything else as an open decision for the
 > maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
@@ -65,14 +65,14 @@ on a serving Publisher, and a runner would keep it:
 ## 4. Outputs
 
 - **The manifest.** Today's run manifest (v0 `BuildManifest`, v1 `RunManifest`), with `entries` and
-  `failures` as an instructed run emits them. Where a runner writes it, and in what form, is open
-  (Decision 2).
+  `failures` as an instructed run emits them. The host reads it from the runner's run API
+  (Decision 2, decided).
 - **Run status.** Today's run states (v0 `MaterializationStatus`; v1 `RunStatus`: `pending`,
-  `running`, `committed`, `failed`, `cancelled`). A runner has no API for a host to poll after it
-  exits, so how it reports status is open (Decision 2).
+  `running`, `committed`, `failed`, `cancelled`). The host reads it from the runner's run API, and
+  ends the process only after it has stored and distributed the manifest, so the runner does not
+  exit before it is read (Decision 2, decided).
 - **"New data arrived".** One batch per run, as [inputs §6](inputs.md#6-drift-and-recovery)
-  defines it. Whether a runner emits it,
-  or the host emits it from the manifest, is open (Decision 3).
+  defines it. The runner emits it, once, at the end of its run (Decision 3, decided).
 
 ## 5. Cancellation and lease
 
@@ -107,8 +107,8 @@ Decision 4:
 
 ## 7. Database sessions
 
-From the database-sessions design, proposed in
-[PR #2456](https://github.com/malloydata/publisher/pull/2456) (`docs/database-sessions.md`):
+From the [database-sessions design](database-sessions.md) (#2456, merged; the Postgres broker it
+describes is built, #2461):
 
 - **A runner has its own session broker.** A runner is its own Publisher process, so it has its
   own broker, with the same caps as a serving Publisher and a small default per database: 3
@@ -124,7 +124,7 @@ From the database-sessions design, proposed in
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
@@ -164,28 +164,25 @@ admit `archived` and `pinned` with it. The rule that admits only the bind (for e
 reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
 stays method and path until then.
 
-**Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
-location the host names on the instructions, and the process exit code; (b) to the host by a
-callback; (c) to the store a serving replica reads.
+**Decision 2 (decided): where the manifest and run status go.** Nowhere new, as the ingest design's
+authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)). The
+host reads the manifest and the run status from the runner's run API (v0 `Materialization`, v1
+`Run`), as it reads a serving Publisher's today, and ends the process only after it has stored the
+manifest and distributed it. §4's concern that a runner has no API to poll after it exits goes away:
+it does not exit until the host has read it. Options not taken: (a) a location the host names on the
+instructions, with the process exit code; (b) a callback to the host; (c) the store a serving
+replica reads.
 
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* nowhere new. The host reads the manifest and the
-run status from the runner's run API (v0 `Materialization`, v1 `Run`), as it reads a serving
-Publisher's today, and ends the process only once it has stored the manifest and distributed it.
-§4's concern that a runner has no API to poll after it exits goes away: it does not exit until the
-host has read it.
-
-**Decision 3 (open, for the maintainers): who emits "new data arrived".** Options: (a) the runner,
-once at the end of its run; (b) the host, from the manifest it distributes; (c) both, deduplicated
-by run. For a dbt run the batch's content is set either way, once, at the run's end, by the
-outcome mapping in [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the
-run wrote whose node succeeded (a `no-op` node excluded), `failed[]` names every node that failed
-(a failing error-severity test fails its tested model), and `asOf` is the run's start.
-
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* (a). An ingest is a plan entry of its package's
-run ([ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one batch [inputs
-§6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run does.
+**Decision 3 (decided): who emits "new data arrived".** (a), the runner, once at the end of its run,
+as the ingest design's authors proposed. An ingest or a run of the dbt child is a plan entry of that
+run ([materialization architecture](materialization-architecture.md#open-decisions), Decision 2;
+[ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so the runner emits the one
+batch [inputs §6](inputs.md#6-drift-and-recovery) defines at the end of its run, as a standalone run
+does. For a dbt run the batch's content is set by the outcome mapping in
+[dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the run wrote whose node
+succeeded (a `no-op` node excluded), `failed[]` names every node that failed (a failing
+error-severity test fails its tested model), and `asOf` is the run's start. Options not taken: (b)
+the host, from the manifest it distributes; (c) both, deduplicated by run.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a

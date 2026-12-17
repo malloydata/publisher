@@ -1235,7 +1235,7 @@
     "tests/component/free_parameter_bound_query_source.component.spec.ts": 640,
     "tests/component/givens.component.spec.ts": 202,
     "tests/component/incremental_held_across_named_runs.component.spec.ts": 2,
-    "tests/component/incremental_ledger_unheld.component.spec.ts": 2,
+    "tests/component/incremental_marker_committed.component.spec.ts": 2,
     "tests/component/inherited_filter_declaring_file.component.spec.ts": 114,
     "tests/component/inline_composite_key_tiers.component.spec.ts": 853,
     "tests/component/inline_join_native_column.component.spec.ts": 661,
