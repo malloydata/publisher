@@ -280,7 +280,8 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 
 ## 10. Open questions, for the maintainers' review
 
-1. **A2: one stable table per stream.** A generation is a snapshot of that table, written through the load primitive;
+1. **A2: one stable table per stream** (decided, [materialization architecture](materialization-architecture.md#open-decisions)
+   Decision 2). A generation is a snapshot of that table, written through the load primitive;
    [binding unification](binding-unification-design.md) K-E leaves the physical write to each mechanism.
 2. **E2: the base from the lake.** For a table that cannot be rebuilt, the instruction states intent and Publisher
    reads the base, as `auto` mode does for an extract.
@@ -299,8 +300,14 @@ flag, never config, REST or a push. Behind a host, a build runner is that Publis
 7. **D13, D19 and `syncs[].package`.** Publisher starting the child by `sync.command`; the change to main's inputs
    check so a `virtual()` pipeline handle takes the package-provider step; and the sync record naming its owner, which [inputs](inputs.md#ownership)' ownership line carries as proposed on this branch, are open for the maintainers.
 
-**Proposals on the shared pages,** each under its decision there: [materialization architecture](materialization-architecture.md#open-decisions) Decision 2, Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; the manifest entry's top-level `snapshot`, which changes
-an extract's entries too, with `extract.snapshot` as the alias; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 1 to 6; and [external pipelines
+**Decided on the shared pages** (2026-12-17), as proposed: [materialization architecture](materialization-architecture.md#open-decisions)
+Decision 2 (an ingest is a plan entry of its own package's run, in the one pipeline origin kind with `runner: dlt`,
+built by the run walk with no pass of its own), and [build runner](build-runner.md#9-open-decisions) Decisions 2 (the
+host reads the manifest and run status from the runner's run API) and 3 (the runner emits the one batch at the end of
+its run).
+
+**Proposals on the shared pages,** each under its decision there: Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the sync record; the manifest entry's top-level `snapshot`, which changes
+an extract's entries too, with `extract.snapshot` as the alias; [materialization](materialization.md#fails-the-load-or-refused-alone)'s "fails the load, or refused alone" table listing `pipeline-owned-elsewhere`, a suffix-less code that refuses alone, once it ships; [build runner](build-runner.md#9-open-decisions) Decisions 4 to 6; and [external pipelines
 §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's answers to [external
 pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
 

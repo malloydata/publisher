@@ -301,29 +301,36 @@ kind-specific logic (`materialization/run/materialization_scheduler.ts:469-484`)
 reason.** As sorted above: 1 and 7 removed; 6, 8 and 9 kept, each with its mechanism as the reason;
 2, 3, 4, 5 and 11 open, with the freshness rule (2, 5, 11) and one run walk (3, 4) to come.
 
-**Decision 2 (open, for the maintainers): where external pipelines enter these contracts.** Whether
-a pipeline run, an ingest or a dbt run of the [dbt child](dbt.md), is a plan entry of its own
-package's run, as [dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives) describes, with its
-instruction, manifest entry and status in the same shapes as the others. For dbt the plan entry is
-per `#(pipeline) dbt=` injection point, and its run status and manifest entries come from `run_results.json`
-per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm); what stays open is
-whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
-proposes.
+**Decision 2 (decided): where external pipelines enter these contracts.** Accepted as the ingest
+design's authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)).
 
-*Proposed (by the ingest design's authors; see [ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* an
-ingest is a plan entry of its own package's run, in the pipeline kind's shapes with `runner: dlt`, built by the run
-walk as one more builder, with no pass of its own. Its generation is a snapshot of one stable table per stream,
-committed through the load primitive.
+- **A pipeline run is one more plan entry of its own package's run.** An ingest, or a run of the
+  [dbt child](dbt.md), is built by the same run walk as every other table, as one more builder, with
+  no pass of its own ([dbt roadmap S6](dbt-roadmap.md#the-open-source-primitives)).
+- **dlt and dbt share every shape.** A pipeline is one origin kind, with `runner: dlt | dbt`; its plan
+  entry, instruction, run, manifest entry, status and serve verdict are the shapes every built table
+  uses, with the runner's own fields under the runner's key
+  ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)).
+- **dbt's plan entry is per `#(pipeline) dbt=` injection point,** and its run status and manifest
+  entries come from `run_results.json`, per node ([dbt §4](dbt.md#4-plan-run-and-manifest)).
+- **An ingest's generation is a snapshot of one stable table per stream,** committed through the load
+  primitive ([ingest §3](ingest-design.md#3-the-streams-table)).
 
-**Relayed, to confirm: stored tables over dbt outputs.** A `#(materialize)` table, a
-rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a
-table input, rebuilt on "new data arrived". In the dbt child's opt-in generations mode, it is built
-in the same run as the generation it reads and bound with it in one manifest. A stored table over
-an extract's reader stays refused ([extracts](extracts.md#stored-tables-over-an-extract))
-([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)). Such a stored table keeps its own fallback, its own
-query reading the dbt relation under `live` ([freshness](freshness.md#5-open-decisions), Decision 6);
-a source over the dbt output itself is never live, and is refused past its bound, in place and in
-generations mode alike (decided, planned; Decision 13).
+None of it is built: `#(pipeline)` is reserved and read by nothing yet.
+
+**Decided: stored tables over dbt outputs.** A `#(materialize)` table, a rollup or a persisted query
+may read a dbt output ([dbt §7](dbt.md#7-stored-tables-over-dbt-outputs)).
+
+- **In place,** it is an ordinary stored table over a table input, rebuilt on "new data arrived".
+- **In the dbt child's opt-in generations mode,** it is built in the same run as the generation it
+  reads, and bound with it in one manifest.
+- **A stored table over an extract's reader stays refused**
+  ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **A dbt output past its bound does not refuse the stored table over it.** A plain source over the
+  dbt output is refused past the output's bound, since a pipeline output is never live
+  ([freshness](freshness.md#5-open-decisions), Decision 13). A stored table over it is not refused
+  for that reason: it follows its own `freshness.fallback` (Decision 6). Under `live` it answers
+  live, by its own query over the dbt relation; under `refuse` it is refused.
 
 **Decision 3 (decided for 0.25.0): the serve verdict in v1.** v1 status carries one verdict per
 planned table of every kind, extracts included, as `VersionStatus.serveVerdicts`, replacing the

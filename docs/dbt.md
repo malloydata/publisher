@@ -241,6 +241,12 @@ How a generation's schema is named, and when an unbound generation is reclaimed,
 
 ## 4. Plan, run and manifest
 
+**Decided** ([materialization architecture](materialization-architecture.md#open-decisions),
+Decision 2): dbt is the `dbt` runner of the one pipeline origin kind, a run of the dbt child is one
+more plan entry of its package's run, the plan entry is per `#(pipeline) dbt=` injection point, and
+run status and manifest entries come from `run_results.json`, per node. The details below are
+relayed, to confirm.
+
 **Relayed, to confirm:**
 
 - **The origin.** dbt is the `dbt` runner of the one pipeline origin kind
@@ -364,8 +370,8 @@ of a generation, and its rows are never rebuilt from current state.
 
 ## 7. Stored tables over dbt outputs
 
-**Relayed, to confirm:** a Malloy stored table (`#(materialize)`, `#(rollup)`, a
-persisted query) may read a dbt output.
+**Decided** ([materialization architecture](materialization-architecture.md#open-decisions)): a
+Malloy stored table (`#(materialize)`, `#(rollup)`, a persisted query) may read a dbt output.
 
 - **In place,** it is an ordinary stored table over a table input: it rebuilds on "new data
   arrived", by [inputs §6](inputs.md#6-drift-and-recovery).
@@ -374,6 +380,11 @@ persisted query) may read a dbt output.
   serving beside another.
 - **Extracts still refuse it.** A stored table over an extract's reader stays refused at load
   ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **The dbt output's bound does not refuse it.** Past the dbt output's bound, a plain source over the
+  output is refused ([§8](#8-freshness-and-scheduling); freshness Decision 13), but a stored table
+  over it is not refused for that reason. It follows its own `freshness.fallback` (freshness
+  Decision 6): under `live` it answers live, by its own query over the dbt relation; under `refuse`
+  it is refused.
 
 ## 8. Freshness and scheduling
 
