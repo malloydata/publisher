@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import * as fs from "fs";
+import { isGitEnvKey } from "@simple-git/argv-parser";
 import type { simpleGit } from "simple-git";
 import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
@@ -26,6 +27,16 @@ import {
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+
+/**
+ * The variables simple-git refuses when they are set explicitly on `.env()`
+ * (its allowEnvironment guard: `GIT_*` and what `isGitEnvKey` lists, such as
+ * `EDITOR`). It strips the ambient ones itself, so git never saw them.
+ */
+const isSimpleGitGuarded = (name: string): boolean => {
+   const key = name.toLowerCase().trim();
+   return key.startsWith("git_") || isGitEnvKey(key);
+};
 
 /** A `git@github.com:...` location, or an https one on github.com or www.github.com, with no userinfo: a location that names a user is a signed download, which an archive is read as. */
 export function isGitHubURL(location: string): boolean {
@@ -160,7 +171,7 @@ export class GitPackageSource implements PackageSource {
                ...(signal ? { abort: signal } : {}),
             })
                // The failure classes below match git's English text, whatever the host's locale.
-               .env(inheritedEnv({ LC_ALL: "C" }))
+               .env(inheritedEnv({ LC_ALL: "C" }, isSimpleGitGuarded))
                .clone(repoUrl, absoluteDirPath, options, (err) => {
                   reporter.done();
                   if (signal?.aborted) {

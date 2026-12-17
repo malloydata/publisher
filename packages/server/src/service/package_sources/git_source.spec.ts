@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { simpleGit } from "simple-git";
+import { simpleGit, type SimpleGitOptions } from "simple-git";
 import {
    internalErrorToHttpError,
    PackageFetchFailedError,
@@ -34,6 +34,56 @@ function fakeGit(results: (Error | null)[]) {
    });
    return { git: factory as unknown as typeof simpleGit, calls, envs };
 }
+
+/** The real simple-git, its clone aimed at `url`: the one thing a spec cannot do offline is reach GitHub. */
+function realGitCloning(url: string): typeof simpleGit {
+   return ((options: Partial<SimpleGitOptions> = {}) => {
+      const real = simpleGit(options);
+      return new Proxy(real, {
+         get(target, prop, receiver) {
+            if (prop !== "clone") return Reflect.get(target, prop, receiver);
+            return (_url: string, ...rest: unknown[]) =>
+               (target.clone as (...args: unknown[]) => unknown)(url, ...rest);
+         },
+      });
+   }) as typeof simpleGit;
+}
+
+describe("GitPackageSource on the real simple-git", () => {
+   const GUARDED = {
+      EDITOR: "vi",
+      GIT_ASKPASS: "/bin/true",
+      GIT_TERMINAL_PROMPT: "0",
+   };
+   let saved: Record<string, string | undefined>;
+   afterEach(() => {
+      for (const [key, value] of Object.entries(saved)) {
+         if (value === undefined) delete process.env[key];
+         else process.env[key] = value;
+      }
+   });
+
+   it("reaches git, whose own error answers, on a host that sets the variables simple-git guards", async () => {
+      saved = Object.fromEntries(
+         Object.keys(GUARDED).map((key) => [key, process.env[key]]),
+      );
+      Object.assign(process.env, GUARDED);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "git-source-real-"));
+      try {
+         const missing = path.join(dir, "no-such-repository");
+         const error = await new GitPackageSource(realGitCloning(missing))
+            .fetch("https://github.com/owner/repo", path.join(dir, "pkg"))
+            .then(
+               () => undefined,
+               (e: unknown) => e as Error,
+            );
+         expect(error?.message).toContain("does not exist");
+         expect(error?.message).not.toMatch(/environment guard|not permitted/);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
 
 describe("GitPackageSource", () => {
    const dirs: string[] = [];
