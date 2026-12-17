@@ -63,7 +63,8 @@ What a host asks one run to build. Defined today by:
   `reseed`, `forceRefresh` and stable names for incremental sources;
 - [extracts](extracts.md#building-a-generation): the generation and table name on an extract's
   instruction;
-- [build runner](build-runner.md): a Publisher started for one instructed build (proposed).
+- [build runner](build-runner.md): a Publisher started for one instructed build (its `role: build`
+  process ships in 0.26.3; the rest is proposed).
 
 ### Run
 
@@ -98,8 +99,8 @@ What one replica reports about what it serves. Defined today by:
   `VersionStatus.serveVerdicts`, the one list, each extract's row carrying its `ExtractStatus`;
 - [the serve verdict](materialization.md#will-it-serve-the-serve-verdict) and
   [extracts per version](extracts.md#status-extracts-per-version);
-- [inputs §7](inputs.md#7-the-read): the proposed `…/inputs` read, of which the extract rows
-  would be one filter.
+- [inputs §7](inputs.md#7-the-read): the `…/inputs` read (built in 0.25.0, #2501), of which the
+  extract rows are one filter.
 
 ### Serving verdict
 
@@ -115,7 +116,8 @@ Whether a query is answered from a built table, and why not. Defined today by:
   contract, live (a warehouse-backed source under `live`, with a healthy upstream) or refused (a
   warehouse-backed source under `refuse` or with a broken upstream, and an extract or ingest
   source);
-- [freshness](freshness.md): freshness in 0.25.0, and the planned freshness design v1.
+- [freshness](freshness.md): freshness as built (0.25.0, and the declaration half of freshness
+  design v1 in 0.26.0), and v1's planned run half.
 
 In v1 the serve verdict is a row of `VersionStatus.serveVerdicts` (Decision 3).
 
