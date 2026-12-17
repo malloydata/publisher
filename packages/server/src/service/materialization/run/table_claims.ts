@@ -23,12 +23,12 @@ import {
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
    type WriteTarget,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
 import { KeyedLock } from "./keyed_lock";
 import { assertNoOwnedNameHeld } from "./table_ownership";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one

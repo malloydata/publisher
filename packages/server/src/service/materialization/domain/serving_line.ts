@@ -1,15 +1,37 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { leafKey } from "../materialization/domain/physical_table";
-import { contractWithoutPassedKeys } from "../materialization/domain/column_contract";
-import { isActiveRun, entryDestination } from "../materialization/domain/types";
-import type {
-   Materialization,
-   ResourceRepository,
-} from "../../storage/DatabaseInterface";
-import { type ManifestEntry } from "../materialization/domain/types";
-import { readRunHistory } from "./run_history";
+/**
+ * The serving line: which of a package's runs a reader serves from, and which
+ * tables a run's metadata says it writes or has made stale.
+ *
+ * Surface: the reader (`ServingReader`, `servingReaderOf`, `ownedVersionOf`),
+ * the run metadata keys and their readers, and the folds over a run history
+ * (`newestServingEntries`, `newestIncrementalEntries`). Invariant: total
+ * functions of the runs they are given, which are any records with a run's
+ * shape (`RunRecord`). Effects: none; the history is read in
+ * run/run_history.ts.
+ */
+
+import { leafKey } from "./physical_table";
+import {
+   entryDestination,
+   type BuildManifestResult,
+   type ManifestEntry,
+   type MaterializationStatus,
+} from "./types";
+
+/** What these rules read off a run: a run record's shape, whatever stores it. */
+export interface RunRecord {
+   id: string;
+   status: MaterializationStatus;
+   manifest: BuildManifestResult | null;
+   metadata: Record<string, unknown> | null;
+   /** The package version the run built; null for a package with none. */
+   version: string | null;
+   completedAt: Date | null;
+   createdAt: Date;
+}
 
 /**
  * Who owns the tables a published version's materializations build, decided
@@ -56,7 +78,7 @@ export function ownedVersionOf(pkg: ScopedPackage): string | undefined {
  * version. Never read as one of the package's shared runs.
  */
 export function isVersionOwnedRun(
-   m: Pick<Materialization, "version" | "metadata">,
+   m: Pick<RunRecord, "version" | "metadata">,
 ): boolean {
    return m.version !== null && m.metadata?.scope === "version";
 }
@@ -143,7 +165,7 @@ export function tableNamesIn(
 }
 
 /** Whether `reader` serves from what run `m` built. */
-export function readsRun(m: Materialization, reader: ServingReader): boolean {
+export function readsRun(m: RunRecord, reader: ServingReader): boolean {
    if (reader.owned !== undefined) return m.version === reader.owned;
    if (isVersionOwnedRun(m)) return false;
    // A run with instructions built the tables its caller named for its own
@@ -157,7 +179,7 @@ export function readsRun(m: Materialization, reader: ServingReader): boolean {
 }
 
 /** When a committed run committed; runs are ordered by it, not by creation. */
-function committedAt(m: Materialization): number {
+function committedAt(m: RunRecord): number {
    return (m.completedAt ?? m.createdAt).getTime();
 }
 
@@ -168,11 +190,11 @@ function committedAt(m: Materialization): number {
  * asking.
  */
 export function newestServingEntries(
-   runs: Materialization[],
+   runs: RunRecord[],
    reader: ServingReader,
    excludeId?: string,
 ): Record<string, ManifestEntry> {
-   let newest: Materialization | undefined;
+   let newest: RunRecord | undefined;
    for (const m of runs) {
       if (m.id === excludeId || !readsRun(m, reader)) continue;
       if (m.status !== "MANIFEST_FILE_READY" || !m.manifest?.entries) continue;
@@ -204,7 +226,7 @@ export function newestServingEntries(
  * either way the table no longer holds what the entry says.
  */
 export function newestIncrementalEntries(
-   runs: Materialization[],
+   runs: RunRecord[],
    reader: ServingReader,
    excludeId?: string,
 ): Record<string, ManifestEntry> {
@@ -262,55 +284,4 @@ function recordedTable(entry: ManifestEntry): string {
  */
 export function tableIdentity(physicalTableName: string): string {
    return leafKey(physicalTableName);
-}
-
-/**
- * How a loaded package finds, in the store, the tables it serves from (see
- * newestServingEntries). While a run of the package is still active it may
- * be rewriting a table in place, so no key check a contract records as
- * passed is bound then: those tables' joins that need a verdict answer live
- * until a bind after the run ends (the run's own load binds what it found).
- * A check that found its key repeated stays bound: it only ever declines.
- */
-export function runStoreBindingResolverFor(
-   repository: Pick<
-      ResourceRepository,
-      "listMaterializations" | "listRunHistory"
-   >,
-   environmentId: string,
-): (
-   packageName: string,
-   reader: ServingReader,
-) => Promise<Record<string, ManifestEntry>> {
-   return async (packageName, reader) => {
-      const runs = await readRunHistory(
-         repository,
-         environmentId,
-         packageName,
-         reader.owned !== undefined ? { version: reader.owned } : undefined,
-      );
-      const entries = newestServingEntries(runs, reader);
-      return runs.some((run) => isActiveRun(run.status))
-         ? withoutPassedKeyChecks(entries)
-         : entries;
-   };
-}
-
-/** `entries`, each with no passed key check in its contract ({@link contractWithoutPassedKeys}). */
-function withoutPassedKeyChecks(
-   entries: Record<string, ManifestEntry>,
-): Record<string, ManifestEntry> {
-   return Object.fromEntries(
-      Object.entries(entries).map(([id, entry]) => [
-         id,
-         entry.contract === undefined
-            ? entry
-            : {
-                 ...entry,
-                 contract: contractWithoutPassedKeys(
-                    entry.contract,
-                 ) as ManifestEntry["contract"],
-              },
-      ]),
-   );
 }

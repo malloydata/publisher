@@ -52,7 +52,7 @@ import {
    ServingReader,
    tableNamesIn,
    WRITES_TABLES_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type {
    MaterializationEnvironment,
    MaterializationHost,
@@ -162,7 +162,7 @@ import type { SkipReason } from "./skip_unchanged_inputs";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
@@ -1252,7 +1252,7 @@ export class MaterializationService {
             `Package ${packageName} serves an older model than its files: its last reload refused them. Fix the files and reload the package, then run again.`,
          );
       }
-      // Whose tables a version's run builds (see materialization_scope).
+      // Whose tables a version's run builds (see domain/serving_line.ts).
       const scope =
          version !== null
             ? (pkg.getPackageMetadata().scope ?? "package")

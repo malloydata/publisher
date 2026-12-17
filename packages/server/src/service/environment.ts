@@ -246,7 +246,7 @@ import {
    ownedVersionOf,
    ServingReader,
    servingReaderOf,
-} from "./versions/materialization_scope";
+} from "./materialization/domain/serving_line";
 import { assertTestSeam } from "../test_seam";
 
 /**
