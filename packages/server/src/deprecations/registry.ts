@@ -208,30 +208,6 @@ export const DEPRECATIONS = [
       docs: "docs/materialization.md",
    },
    {
-      id: "strict-upstreams",
-      kind: "deprecation",
-      surface: "api-field",
-      oldForm: "`buildInstructions.strictUpstreams`, accepted and ignored",
-      replacement: "omit it: every build is strict",
-      stage: "ignored",
-      deprecatedIn: "0.18.0",
-      removeIn: "0.27.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "CreateRequests.java always sends `true`",
-      },
-      uses: [
-         {
-            feature: "strict_upstreams",
-            countedAt: "each run create that sends it",
-            warning: {
-               text: "buildInstructions options are deprecated and ignored: every build is strict",
-            },
-         },
-      ],
-      docs: "docs/materialization.md",
-   },
-   {
       id: "entry-freshness-fields",
       kind: "deprecation",
       surface: "api-field",

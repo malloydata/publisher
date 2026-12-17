@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { noteDeprecated } from "../deprecations/notes";
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
@@ -110,13 +109,6 @@ export class MaterializationController {
          if (parsed.referenceManifest !== undefined) {
             result.referenceManifest = parsed.referenceManifest;
          }
-         const deprecated = parsed.deprecatedOptions;
-         if (deprecated.length > 0) {
-            // Once per request that sends it; it does not change the run.
-            noteDeprecated("strict_upstreams", {
-               fields: { ...context, options: deprecated },
-            });
-         }
          if (parsed.ledger !== undefined) {
             result.ledger = parsed.ledger;
          }
@@ -203,9 +195,9 @@ export class MaterializationController {
 
    /**
     * Validate the orchestrated `buildInstructions` payload (BuildInstructions:
-    * `{ sources: BuildInstruction[], referenceManifest?, strictUpstreams? }`)
-    * into the parts the service consumes: the flattened instruction list, the
-    * optional upstream reference manifest, and the strict flag.
+    * `{ sources: BuildInstruction[], referenceManifest?, ledger? }`) into the
+    * parts the service consumes: the flattened instruction list, the optional
+    * upstream reference manifest, and the caller's ledger.
     */
    private validateBuildInstructions(
       raw: unknown,
@@ -213,8 +205,6 @@ export class MaterializationController {
    ): {
       sources: BuildInstruction[];
       referenceManifest?: ManifestReference[];
-      /** The deprecated options the payload sent, which are ignored. */
-      deprecatedOptions: "strictUpstreams"[];
       ledger?: LedgerEntry[];
       malformedLedger?: MalformedLedgerEntry[];
    } {
@@ -233,14 +223,12 @@ export class MaterializationController {
       const result: {
          sources: BuildInstruction[];
          referenceManifest?: ManifestReference[];
-         deprecatedOptions: "strictUpstreams"[];
          ledger?: LedgerEntry[];
          malformedLedger?: MalformedLedgerEntry[];
       } = {
          sources: sources.map((instruction) =>
             this.validateInstruction(instruction),
          ),
-         deprecatedOptions: [],
       };
       if (
          obj.referenceManifest !== undefined &&
@@ -255,17 +243,15 @@ export class MaterializationController {
             this.validateManifestReference(ref, context),
          );
       }
-      if (obj.strictUpstreams !== undefined) {
-         if (typeof obj.strictUpstreams !== "boolean") {
-            throw new BuildInstructionsInvalidError(
-               "buildInstructions.strictUpstreams must be a boolean",
-            );
-         }
-         result.deprecatedOptions.push("strictUpstreams");
-      }
       // Removed, and refused by name so a caller learns it is gone. Null is
       // read as absent: Credible's clients drop null fields, so null and
       // absent must mean the same.
+      if (obj.strictUpstreams !== undefined && obj.strictUpstreams !== null) {
+         throw new BuildInstructionsInvalidError(
+            "buildInstructions.strictUpstreams was removed: every build is " +
+               "strict, so there is nothing for it to choose; omit it",
+         );
+      }
       if (obj.warehouseReach !== undefined && obj.warehouseReach !== null) {
          throw new BuildInstructionsInvalidError(
             "buildInstructions.warehouseReach was removed: every build is " +

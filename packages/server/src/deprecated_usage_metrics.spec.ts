@@ -320,8 +320,9 @@ describe("publisher_deprecated_usage_total", () => {
                   fields: { packageName: "pkg", sourceEntityId: "src" },
                });
             }
-            noteDeprecated("strict_upstreams", {
-               fields: { options: ["strictUpstreams"] },
+            noteDeprecated("package_patch", {
+               fields: { packageName: "pkg" },
+               vars: { packageName: "pkg" },
             });
             const lines = (warn.mock.calls as unknown[][]).map(
                ([message, fields]) => [String(message), fields],
@@ -336,15 +337,15 @@ describe("publisher_deprecated_usage_total", () => {
                   },
                ],
                [
-                  "buildInstructions options are deprecated and ignored: every build is strict",
-                  { options: ["strictUpstreams"] },
+                  "PATCH .../packages/pkg is deprecated and will be removed. To rebind a published version to a build manifest, use PUT .../packages/pkg/versions/{version}/manifest; to change a package's content, publish it again, as a new version when versioning is on.",
+                  { packageName: "pkg" },
                ],
             ]);
          } finally {
             warn.mockRestore();
          }
          expect(await used("build_instruction_destination")).toBe(2);
-         expect(await used("strict_upstreams")).toBe(1);
+         expect(await used("package_patch")).toBe(1);
       });
 
       it("logs the projects key's own warning, and none for another old setting name", () => {

@@ -1124,7 +1124,6 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `extract_generation` ([`extract-generation`](deprecations.md#extract-generation))
 - `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
-- `strict_upstreams` ([`strict-upstreams`](deprecations.md#strict-upstreams))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
 - `drop_tables_false` ([`drop-tables-false`](deprecations.md#drop-tables-false))
 - `package_inline_fields` ([`package-inline-fields`](deprecations.md#package-inline-fields))

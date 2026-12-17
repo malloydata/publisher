@@ -16064,7 +16064,15 @@ components:
 
     BuildInstructions:
       type: object
-      description: Build input. Per-source instructions assigned by the caller.
+      description: >-
+        Build input. Per-source instructions assigned by the caller. Every
+        build is strict: a stored upstream that is neither built here nor
+        present in referenceManifest (nor carried by a standalone run, which
+        builds the upstreams a named source reads when it cannot carry them)
+        fails the build, and a downstream is never built by recomputing its
+        upstreams from raw. `strictUpstreams` and `warehouseReach` were
+        removed: a request that sends either, with any value but null, is a
+        400 that names it.
       required: [sources]
       properties:
         sources:
@@ -16083,17 +16091,6 @@ components:
             the most-recent manifest.
           items:
             $ref: "#/components/schemas/ManifestReference"
-        strictUpstreams:
-          type: boolean
-          default: false
-          deprecated: true
-          description: >-
-            Deprecated: accepted and ignored. Every build is strict: a persist
-            upstream that is neither built here nor present in
-            referenceManifest (nor carried by a standalone run, which builds
-            the upstreams a named source reads when it cannot carry them)
-            fails the build, and a downstream is never built by recomputing
-            its upstreams from raw.
         ledger:
           type: array
           items:

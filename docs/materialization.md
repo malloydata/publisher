@@ -1025,10 +1025,9 @@ new generation rebuilds nothing stored. A stored source over an extract's reader
 alone (`extract_reader_stored`) and answers from the extract's bound generation
 ([Stored tables over an extract](extracts.md#stored-tables-over-an-extract)).
 
-`strictUpstreams` in `buildInstructions` is accepted and ignored. It is still validated (a
-non-boolean is a 400), and a request that sends it logs one warning, `buildInstructions options
-are deprecated and ignored`. A later release removes it. `warehouseReach` is removed: a request
-that sends it is a 400 that names it.
+`strictUpstreams` and `warehouseReach` in `buildInstructions` are removed (`strictUpstreams` in
+0.27.0): every build is strict, and a request that sends either, with any value but `null`, is a
+400 that names it.
 
 **Refused when the package is planned.** What the plan can see, it refuses before any run, as
 `upstream_table_unusable` in `refusedSources`, with a `*-not-built` warning and a `message` naming
