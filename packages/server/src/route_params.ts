@@ -152,7 +152,8 @@ export function assertNoDropTables(
       );
    }
    if (!parsed.value) {
-      // `dropTables=false`, accepted and ignored (deprecation:drop-tables-false).
+      // `dropTables=false`, accepted and ignored.
+      // deprecation:drop-tables-false
       if (raw !== undefined) recordDeprecatedUsage("drop_tables_false");
       return;
    }

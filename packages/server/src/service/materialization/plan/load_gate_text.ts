@@ -345,10 +345,11 @@ export function collisionGateLines(
 
 /**
  * The freshness checks over a derived plan (plan/freshness_checks.ts): each
- * a package warning for one release, beside {@link planCollisions}. When (deprecation:freshness-check-warnings)
+ * a package warning for one release, beside {@link planCollisions}. When
  * they fail the load, {@link loadGateText} takes the `enforceable` ones as
  * lines, as it takes the collisions; a structural chain link stays a
  * warning.
+ * deprecation:freshness-check-warnings
  */
 export function freshnessGateFindings(
    gated: Pick<GatedPlan, "plan" | "freshnessFacts">,

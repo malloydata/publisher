@@ -6,9 +6,10 @@
  * file cleanup an orchestrator's garbage collection used. The admin API's
  * catalog resources replace them (admin-api-doc.yaml: GET and DELETE
  * `/catalogs/{c}/schemas/{s}/tables[/{t}]`, and DELETE `/catalogs/{c}/snapshots`).
- * Every response carries `Deprecation: true`, and every request is counted
- * (deprecation:storage-destination-routes). Removing them is deleting this
- * module, its controller, and the one call in routes/api.ts.
+ * Every response carries `Deprecation: true`, and every request is counted.
+ * Removing them is deleting this module, its controller, and the one call in
+ * routes/api.ts.
+ * deprecation:storage-destination-routes
  */
 
 import type express from "express";

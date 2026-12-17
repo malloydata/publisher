@@ -276,7 +276,7 @@ export function deprecatedRouteFinding(
 }
 
 /**
- * The exact rewrite of a note on a deprecated alias: where the route it (deprecation:fail-tombstones)
+ * The exact rewrite of a note on a deprecated alias: where the route it
  * aliases attaches, its first line with that route spelled in place (`##(text)
  * "…"` to `##(markdown) "…"`); anywhere else, where that route is not read
  * either, removing it.

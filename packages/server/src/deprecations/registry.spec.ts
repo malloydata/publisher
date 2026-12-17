@@ -41,13 +41,18 @@ function productionSources(): Array<[string, string]> {
 }
 
 /**
- * Comment text that promises a removal. Matched on comment lines only, so a
- * message string that says the same is not a comment to annotate.
+ * Comment text that promises a removal by a release. Matched on comment lines
+ * only, so a message string that says the same is not a comment to annotate.
  */
 const REMOVAL_PROMISE =
-   /for one (minor|release)|a later release removes|removed no earlier than|removable once|deprecated alias/i;
+   /for one (minor|release)|a later release removes|removed no earlier than|removable once/i;
 
-/** Comment lines promising a removal with no `deprecation:<id>` near them. */
+const isCommentLine = (line: string) => /^\s*(\/\/|\/\*\*?|\*)/.test(line);
+
+/**
+ * Comment lines promising a removal whose comment block names no entry: a
+ * `deprecation:<id>` line anywhere in the same run of comment lines.
+ */
 function unannotatedPromises(
    sources: ReadonlyArray<[string, string]>,
    ids: ReadonlySet<string>,
@@ -56,12 +61,13 @@ function unannotatedPromises(
    for (const [file, text] of sources) {
       const lines = text.split("\n");
       lines.forEach((line, i) => {
-         if (!/^\s*(\/\/|\/?\*)/.test(line) || !REMOVAL_PROMISE.test(line)) {
-            return;
-         }
-         // The tag may sit anywhere in the comment around the promise.
-         const near = lines.slice(Math.max(0, i - 4), i + 5).join("\n");
-         const named = [...near.matchAll(/deprecation:([a-z0-9-]+)/g)].map(
+         if (!isCommentLine(line) || !REMOVAL_PROMISE.test(line)) return;
+         let start = i;
+         while (start > 0 && isCommentLine(lines[start - 1])) start--;
+         let end = i;
+         while (end + 1 < lines.length && isCommentLine(lines[end + 1])) end++;
+         const block = lines.slice(start, end + 1).join("\n");
+         const named = [...block.matchAll(/deprecation:([a-z0-9-]+)/g)].map(
             (m) => m[1],
          );
          if (!named.some((id) => ids.has(id))) {
@@ -201,7 +207,7 @@ describe("the deprecation register", () => {
                [
                   [
                      "a.ts",
-                     "// Kept for one release, then refused\n// (deprecation:fixture).\nconst x = 1;",
+                     "// Kept for one release, then refused.\n// More about it.\n// deprecation:fixture\nconst x = 1;",
                   ],
                ],
                ids,

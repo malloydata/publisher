@@ -316,8 +316,9 @@ export function entryGeneration(entry: GenerationCarrier): number | undefined {
 /**
  * The generation a build instruction or a manifest entry names: its
  * top-level `generation`, else `extract.generation`, the deprecated alias
- * read for one release (`viaAlias`). A problem when both are present and (deprecation:extract-generation)
+ * read for one release (`viaAlias`). A problem when both are present and
  * differ. Neither is checked here to be a generation ({@link isGeneration}).
+ * deprecation:extract-generation
  */
 export function namedGeneration(
    x: GenerationCarrier,
@@ -471,7 +472,8 @@ export function extractManifestEntry(
    const extract: ExtractFields = {
       target: planned.target,
       address: planned.address,
-      // The deprecated mirror of the entry's `generation`, for one release (deprecation:extract-generation).
+      // The deprecated mirror of the entry's `generation`, for one release.
+      // deprecation:extract-generation
       generation: order.generation,
       // Every generation names the snapshot it is read at: a full one the
       // snapshot that created its table, an incremental one the snapshot

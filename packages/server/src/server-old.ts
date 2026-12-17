@@ -110,7 +110,8 @@ export function registerLegacyRoutes(
       materializationController,
       querySlots,
    } = controllers;
-   // Every request under /projects counts (deprecation:projects-routes).
+   // Every request under /projects counts.
+   // deprecation:projects-routes
    app.use(`${LEGACY_API_PREFIX}/projects`, (_req, _res, next) => {
       recordDeprecatedUsage("projects_routes");
       next();

@@ -432,8 +432,9 @@ const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
  * `queryMetadata` (`materialization-key-unknown`), and any key in
  * `freshness` other than `window` and `fallback` (`freshness-key-unknown`).
  * `freshness.max` gets its own message, pointing to the table's own
- * annotation, where a bound is declared. Each warns for one release, then (deprecation:freshness-check-warnings)
+ * annotation, where a bound is declared. Each warns for one release, then
  * fails the load.
+ * deprecation:freshness-check-warnings
  */
 export function materializationKeyFindings(
    raw: unknown,

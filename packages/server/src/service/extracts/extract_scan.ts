@@ -2735,10 +2735,11 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!;
          if (maxBelowWindow && declared.freshnessWindow === undefined) {
-            // Under the package default only, a warning for one release (deprecation:freshness-check-warnings)
+            // Under the package default only, a warning for one release
             // (`freshness-max-below-window`): before 0.26.0 a model file's
             // `## freshness` window could stand between, and a package that
             // loaded then must load now.
+            // deprecation:freshness-check-warnings
             freshnessWarnings.push({
                code: "freshness-max-below-window",
                modelPath: file.file.modelPath,
