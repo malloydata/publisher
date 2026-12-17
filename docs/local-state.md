@@ -141,40 +141,49 @@ A clean stop closes `publisher.db` last, which checkpoints it, so after one the 
 replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.
 A copy taken from a running server, or after a crash, still needs the `.wal` with it. A boot cannot tell a copy that left the `.wal` behind from a store that was closed: both open with no log to replay and count as `previous_close="no_wal"`, so the copy restores whatever it held without the commits that lived only in the log.
 
-Such a boot is not silent when the package files say what the store lost (from 0.26.2). The files
-under `publisher_data/` are not in the log, so a package folder the store has no row for is the trace
-of the lost commits. When the boot finds folders that cannot be one crashed first publish (an
-environment folder with no row, more than one versioned package folder, a folder with more than one
-version, or any versioned one after an open with no `.wal`), it logs `store_rows_missing` at error level, lists each package in
-`/status` `loadErrors` with the code `store-rows-missing`, counts them in `PUBLISHER_READY`'s
-`load_errors=`, and keeps that environment's folders, which the crash cleanup would otherwise remove.
-A package folder in the layout before versions (a `publisher.json` at its top) is not counted unless
-its environment has no row either: deleting a package that failed to load keeps that folder, so it is
-no sign of a loss. It still boots
-and serves what the store holds; the strict readiness probe is not failed by it. To recover, restore
-`publisher.db` together with its `.wal` from a backup, or create the environment again and publish each
-package again; an entry clears once its package loads and serves again (a load that fails leaves it),
-and does not come back when the package or its environment is later deleted.
+Such a boot is refused when the package files say what the store lost (from 0.27.0; 0.26.2 booted
+and reported it). The files under `publisher_data/` are not in the log, so a package folder the store
+has no row for is the trace of the lost commits. When the boot finds folders that cannot be one
+crashed first publish (an environment folder with no row, more than one versioned package folder, a
+folder with more than one version, or any versioned one after an open with no `.wal`), it logs
+`store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders (the first ten,
+and how many more) and the ways to recover, and exits with code 1, without serving. It refuses before
+the crash cleanup runs, so nothing under `publisher_data/` is changed. `publisher.db` itself is opened,
+migrated and closed as on any boot, so the next boot is refused again until one of the fixes below is
+made, and a backup to restore is the one taken with its `.wal`, not what the refused boot left. A
+package folder in the layout before versions (a `publisher.json` at its top) is not counted unless its
+environment has no row either: deleting a package that failed to load keeps that folder, so it is no
+sign of a loss. The check runs only on a catalog in `publisher.db`; a [catalog on
+Postgres](#a-catalog-on-postgres) has no such log to lose.
 
-Before publishing a reported package again, copy its whole `publisher_data/<env>/<pkg>/` folder to a
-place outside `publisher_data/`, and publish each version from its `<copy>/<version>/` folder. A publish of a package with no version
-rows takes over the package's folder: it moves the folder aside and removes it once the publish
-commits, so every other kept version in it goes with it.
+To recover, stop and do one of these:
 
-A reported package in the layout before versions (reported only when its environment has no row) has
-its `publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
+- **Restore** `publisher.db` together with its `publisher.db.wal`, from the same backup, and start
+  again.
+- **Publish again.** Move each named `publisher_data/<env>/<pkg>/` folder to a place outside
+  `publisher_data/`, start the server, create each environment the message names as missing, and
+  publish each version from its `<copy>/<version>/` folder. Move the whole folder: a publish of a
+  package with no version rows takes over the package's folder, moving it aside and removing it once
+  the publish commits, so a version left in it is gone.
+- **Discard** them: start once with `--initialize-storage` (`PUBLISHER_INITIALIZE_STORAGE=true`),
+  which wipes the store and every package copy under `publisher_data/` and boots from
+  `publisher.config.json`. Nothing created through the API survives it.
+
+A named package in the layout before versions (named only when its environment has no row) has its
+`publisher.json` directly under `<copy>/` and no `<copy>/<version>/` folders. Publish it from
 `<copy>/` itself. If that `publisher.json` has no `version`, or one that is not semver, set one (for
 example `"1.0.0"`) first: a publish without one is refused with `PACKAGE_VERSION_MISSING`, and one with
 a non-semver `version` with `PACKAGE_VERSION_INVALID`.
 
-What the boot does not catch, or does not keep:
+What the boot does not catch:
 
 - One package folder holding one version, after an open that replayed a log (`previous_close` `unclean`),
   in an environment the store still has. A first publish that crashed before its commit leaves the
-  same trace, so it is not reported, and the crash cleanup removes the folder as before.
+  same trace, so it is not refused, and the crash cleanup removes the folder as before.
 - A package whose first versioned publish replaced a tree in the layout before versions, committed,
-  and stopped before it dropped the old tree it held in `.legacy/`. The crash cleanup puts that old
-  tree back in place of the version folders, which are removed, kept or not.
+  and stopped before it dropped the old tree it held in `<env>/.legacy/`. The refusal touches neither,
+  but once the boot goes ahead the crash cleanup puts that old tree back in the package's place, as
+  after any crash, so move the version folders aside first.
 
 ## Run leases and stops
 
@@ -252,4 +261,7 @@ interrupted move left in `.unusable/<time>/` or discard it, then delete the jour
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The
 restart removes such a folder, so the restored root is consistent, but it does not contain what was
-published after the copy of the database.
+published after the copy of the database. When the copy holds more such folders than one crashed
+first publish leaves, the restart is refused instead (`store_rows_missing`,
+[above](#the-recovery-contract)): take the backup again with the server stopped, or move those
+folders aside.

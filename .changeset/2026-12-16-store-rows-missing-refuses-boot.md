@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": minor
+---
+
+A boot on a store that lost its write-ahead log is refused
+
+**[breaking]** A `publisher.db` whose `.wal` is missing or torn (a copy or restore that took `publisher.db` alone after a crash, or a torn write) opens as a store that lost the commits only the log held. 0.26.2 detected that from the package folders under `publisher_data/` that no row names, and booted ready, listing each package in `/status` `loadErrors` with the code `store-rows-missing`. The boot is now refused: it logs `store_rows_missing` at error level, prints `PUBLISHER_INIT_FAILED` naming the folders and the fix, and exits with code 1 without serving. It refuses before the crash cleanup runs, so nothing under `publisher_data/` is changed, and it closes the store, so the next boot is refused again until the store is fixed. The `store-rows-missing` `loadErrors` code is no longer sent. **Who is affected:** standalone servers whose store was copied, restored or torn; a 0.26.2 server that reports `store-rows-missing` will not start on 0.27.0. **What to do:** restore `publisher.db` together with its `.wal` from the same backup; or move the named folders out of `publisher_data/`, start, create each missing environment and publish each package again from the moved copy; or start once with `--initialize-storage` to discard them. See [docs/upgrading-to-0.27.md](../docs/upgrading-to-0.27.md) and [docs/local-state.md](../docs/local-state.md#the-recovery-contract).

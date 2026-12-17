@@ -7,15 +7,16 @@
  * publisher.db keeps its commits in `publisher.db.wal` until a checkpoint
  * writes them into the main file. A WAL that is missing (a copy or restore
  * that took `publisher.db` alone, after a crash) or torn (a partial write)
- * opens as a store that is empty, or that stops where the log was cut, and
- * the server boots ready on it. The package files under `publisher_data/`
- * are not in that log, so they outlive it: a package folder no row names is
- * the trace such a loss leaves. This module finds those folders.
+ * opens as a store that is empty, or that stops where the log was cut, with
+ * nothing in the open itself to say so. The package files under
+ * `publisher_data/` are not in that log, so they outlive it: a package folder
+ * no row names is the trace such a loss leaves. This module finds those
+ * folders.
  *
- * It reports; it refuses nothing. A boot that finds them still serves what
- * the store holds. What it changes is the crash cleanup: when the store
- * looks reset ({@link looksReset}), the folders no row owns are kept rather
- * than removed, so the files stay to publish again.
+ * A boot that finds them refuses to start (0.27.0; 0.26.2 only reported
+ * them): serving the store as it opened would serve an emptied server and
+ * let the crash cleanup remove the very folders that are left of it. The
+ * refusal is {@link StoreRowsMissingError}, before any folder is touched.
  */
 
 import fs from "fs";
@@ -23,10 +24,8 @@ import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
 import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
 
-/** The stable code of the log line and of each `/status` `loadErrors` entry. */
+/** The stable code of the refusal, on its log line and in its message. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
-/** The `codes` entry on a `/status` `loadErrors` entry (the load codes' spelling). */
-export const STORE_ROWS_MISSING_LOAD_CODE = "store-rows-missing";
 
 /** A package folder under `publisher_data/` that no row names. */
 export interface RowlessPackageFolder {
@@ -152,20 +151,68 @@ export function lostRowFolders(
    return found.filter((f) => f.environmentMissing || f.versionFolders > 0);
 }
 
-/** The operator's message for one folder, for its `/status` entry. */
-export function rowsMissingMessage(folder: RowlessPackageFolder): string {
-   const where = `${PUBLISHER_DATA_DIR}/${folder.environment}/${folder.package}`;
-   const what = folder.environmentMissing
-      ? `publisher.db has no row for environment '${folder.environment}' or package '${folder.package}'`
-      : `publisher.db has no row for package '${folder.package}'`;
-   return (
-      `${what}, though its files are in ${where}: the store lost rows its ` +
-      `write-ahead log held (publisher.db.wal missing or torn), so the ` +
-      `package is not served. Its files are kept. Restore publisher.db ` +
-      `together with its .wal from a backup, or publish the package again ` +
-      `(creating its environment first if it is gone); ` +
-      `see docs/upgrading-to-0.26.md. [${STORE_ROWS_MISSING_LOAD_CODE}]`
-   );
+/** How many folders the refusal names before it says how many more there are. */
+const NAMED_FOLDERS = 10;
+
+/**
+ * Startup refused: publisher.db lost rows its package folders still name.
+ * The message names the folders and every way out: put the log back, move
+ * the folders aside and publish again, or discard them with
+ * `--initialize-storage`.
+ */
+export class StoreRowsMissingError extends Error {
+   readonly code = STORE_ROWS_MISSING_CODE;
+   /** `<environment>/<package>` for each folder, the evidence. */
+   readonly packages: string[];
+   constructor(
+      readonly folders: readonly RowlessPackageFolder[],
+      readonly previousClose: "none" | "no_wal" | "unclean" | null,
+   ) {
+      const packages = folders.map((f) => `${f.environment}/${f.package}`);
+      const named = packages
+         .slice(0, NAMED_FOLDERS)
+         .map((p) => `${PUBLISHER_DATA_DIR}/${p}`)
+         .join(", ");
+      const more =
+         packages.length > NAMED_FOLDERS
+            ? ` and ${packages.length - NAMED_FOLDERS} more`
+            : "";
+      const gone = folders
+         .filter((f) => f.environmentMissing)
+         .map((f) => f.environment);
+      const environments =
+         gone.length > 0
+            ? ` (and environment${new Set(gone).size > 1 ? "s" : ""} ${[...new Set(gone)].map((e) => `'${e}'`).join(", ")})`
+            : "";
+      super(
+         `publisher.db has no rows for ${packages.length} package folder${packages.length === 1 ? "" : "s"}` +
+            `${environments} under ${PUBLISHER_DATA_DIR}/: ${named}${more}. ` +
+            `The store lost commits its write-ahead log held (publisher.db.wal missing or torn, ` +
+            `as a copy or restore that took publisher.db alone after a crash leaves it), ` +
+            `so startup is refused rather than serving an emptied store. Nothing under ` +
+            `${PUBLISHER_DATA_DIR}/ was changed. To recover, either restore publisher.db ` +
+            `together with its publisher.db.wal from the same backup and start again; or move ` +
+            `those folders out of ${PUBLISHER_DATA_DIR}/, start again, create each missing ` +
+            `environment, and publish each package again from the moved copy; or, to discard ` +
+            `them, start once with --initialize-storage, which wipes the store and every ` +
+            `package copy under ${PUBLISHER_DATA_DIR}/ and boots from publisher.config.json. ` +
+            `See docs/local-state.md. [${STORE_ROWS_MISSING_CODE}]`,
+      );
+      this.name = "StoreRowsMissingError";
+      this.packages = packages;
+   }
+}
+
+/**
+ * The refusal for `found`, or undefined when it is not the trace of a store
+ * that lost rows ({@link looksReset}).
+ */
+export function storeRowsMissingRefusal(
+   found: readonly RowlessPackageFolder[],
+   previousClose: "none" | "no_wal" | "unclean" | null,
+): StoreRowsMissingError | undefined {
+   if (!looksReset(found, previousClose)) return undefined;
+   return new StoreRowsMissingError(lostRowFolders(found), previousClose);
 }
 
 async function directories(dir: string): Promise<string[]> {

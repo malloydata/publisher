@@ -6,15 +6,15 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
-import { parseEnvironmentName, parsePackageName } from "./identity";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
 
 /**
- * A store that lost rows (#2345), as the environment store reports it: which
- * configured packages a boot exempts, and when a record is retired.
+ * A store that lost rows (#2345), at the environment store: the boot is
+ * refused (0.27.0), with a message naming the folders and the fix, and no
+ * folder is touched. A boot with nothing lost, and a boot under
+ * `--initialize-storage` (the way to discard the folders), are not.
  */
 
 const ENV = "env1";
@@ -40,14 +40,6 @@ async function closeStore(): Promise<void> {
       store as unknown as { storageManager: { close(): Promise<void> } }
    ).storageManager.close();
    store = undefined;
-}
-
-function repositoryOf(s: EnvironmentStore): ResourceRepository {
-   return (
-      s as unknown as {
-         storageManager: { getRepository(): ResourceRepository };
-      }
-   ).storageManager.getRepository();
 }
 
 function writeConfig(serverRoot: string, packages: string[]): void {
@@ -81,19 +73,14 @@ async function start(serverRoot: string): Promise<EnvironmentStore> {
    return store;
 }
 
-async function rowsMissing(s: EnvironmentStore): Promise<string[]> {
-   const status = await s.getStatus();
-   return (status.loadErrors ?? [])
-      .filter((e) => e.codes?.includes("store-rows-missing"))
-      .map((e) => `${e.environment}/${e.package}`);
-}
-
 /**
  * A server whose store holds environment `env1` and package `kept`, and whose
  * `env1/lost/` holds two version folders with no row: a lost WAL's trace.
  * The second boot restores from the store, with `lost` also in the config.
  */
-async function bootAfterLoss(): Promise<EnvironmentStore> {
+async function bootAfterLoss(
+   secondBootArgv: string[] = [],
+): Promise<EnvironmentStore> {
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "env-store-rows-missing-")),
    );
@@ -112,61 +99,56 @@ async function bootAfterLoss(): Promise<EnvironmentStore> {
       );
    }
    writeConfig(serverRoot, ["kept", "lost"]);
+   restoreSettings();
+   restoreSettings = installSettings({
+      cwd: serverRoot,
+      argv: secondBootArgv,
+   }).restore;
    return start(serverRoot);
 }
 
+const lostDir = () => path.join(root, "server", "publisher_data", ENV, "lost");
+
 describe("a store that lost rows, at the environment store (#2345)", () => {
-   it("reports a configured package the restore does not register, and keeps its folders", async () => {
+   it("refuses the boot, naming the folders and the fix, and keeps them", async () => {
       const s = await bootAfterLoss();
-      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
-      expect(
-         fs
-            .readdirSync(
-               path.join(root, "server", "publisher_data", ENV, "lost"),
-            )
-            .sort(),
-      ).toEqual(["1.0.0", "1.1.0"]);
+      const refusal = s.storeRowsMissing;
+      expect(refusal?.code).toBe("store_rows_missing");
+      expect(refusal?.packages).toEqual([`${ENV}/lost`]);
+      const status = await s.getStatus();
+      expect(status.initialized).toBe(false);
+      expect(status.initError).toContain("publisher_data/env1/lost");
+      expect(status.initError).toContain("startup is refused");
+      // Each way out is named.
+      expect(status.initError).toContain("publisher.db.wal");
+      expect(status.initError).toContain("move those folders out");
+      expect(status.initError).toContain("--initialize-storage");
+      // Not restored: the crash cleanup never ran over the lost folders.
+      expect(s.getLoadedEnvironments()).toEqual([]);
+      expect(fs.readdirSync(lostDir()).sort()).toEqual(["1.0.0", "1.1.0"]);
    }, 60_000);
 
-   it("retires the record when its package has its row again, so deleting the package does not bring it back", async () => {
-      const s = await bootAfterLoss();
-      const repository = repositoryOf(s);
-      const environment = await repository.getEnvironmentByName(ENV);
-      await repository.ensurePackage(environment!.id, "lost");
-      await s.deletePackageFromDatabase(ENV, "lost");
-      expect(await rowsMissing(s)).toEqual([]);
+   it("boots a store that lost nothing", async () => {
+      root = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "env-store-rows-missing-")),
+      );
+      const serverRoot = path.join(root, "server");
+      fs.mkdirSync(serverRoot);
+      writeConfig(serverRoot, ["kept"]);
+      restoreSettings = installSettings({ cwd: serverRoot }).restore;
+      await start(serverRoot);
+      await closeStore();
+      const s = await start(serverRoot);
+      expect(s.storeRowsMissing).toBeUndefined();
+      const status = await s.getStatus();
+      expect(status.initError).toBeUndefined();
+      expect(status.initialized).toBe(true);
    }, 60_000);
 
-   it("keeps the record while its package only loads, and after that load fails", async () => {
-      const s = await bootAfterLoss();
-      const environment = await s.getEnvironment(parseEnvironmentName(ENV));
-      const transition = (type: string) =>
-         (
-            environment as unknown as {
-               transition(name: string, event: { type: string }): void;
-            }
-         ).transition("lost", { type });
-      // A read began loading the folder: a /status poll now must not retire.
-      transition("beginLoad");
-      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
-      // The load failed (the folder holds versions, no manifest of its own).
-      transition("unregister");
-      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
-      // A real read of it fails the same way and keeps the record too.
-      await environment
-         .getPackage(parsePackageName("lost"), false)
-         .catch(() => undefined);
-      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
-      // Only a load that serves recovers it.
-      transition("beginLoad");
-      transition("loaded");
-      expect(await rowsMissing(s)).toEqual([]);
-   }, 60_000);
-
-   it("retires the environment's records when it is deleted", async () => {
-      const s = await bootAfterLoss();
-      expect(await rowsMissing(s)).toEqual([`${ENV}/lost`]);
-      await s.deleteEnvironment(ENV);
-      expect(await rowsMissing(s)).toEqual([]);
+   it("boots under --initialize-storage, which discards the folders", async () => {
+      const s = await bootAfterLoss(["--initialize-storage"]);
+      expect(s.storeRowsMissing).toBeUndefined();
+      expect((await s.getStatus()).initError).toBeUndefined();
+      expect(fs.existsSync(path.join(lostDir(), "1.1.0"))).toBe(false);
    }, 60_000);
 });

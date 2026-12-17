@@ -1448,6 +1448,11 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,
   also prints `PUBLISHER_INIT_FAILED` (after one line per bad setting) and exits non-zero before
   binding anything.
+- A `publisher.db` that lost rows its package folders under `publisher_data/` still name (its `.wal`
+  missing or torn, as a copy or restore that took `publisher.db` alone after a crash leaves it) prints
+  `PUBLISHER_INIT_FAILED` naming the folders and the fix, logs `store_rows_missing` at error level, and
+  exits with code 1 without serving, changing nothing under `publisher_data/`. See
+  [local-state.md](local-state.md#the-recovery-contract) for how to recover.
 - On a Node older than 24 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>`
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
   instead of hanging. Every `@malloydata/*` dependency shares that floor; older runtimes are untested
