@@ -260,7 +260,7 @@ describe("syncs on an environment push", () => {
       expect(manifest.environments[0]).not.toHaveProperty("syncs");
    });
 
-   it("treats a config's declared syncs as the list at a reload, as it does at boot: one it leaves out is removed with its secrets", async () => {
+   it("treats a config's declared syncs as the list at a reload: one it leaves out is removed with its secrets", async () => {
       const current = await openStore();
       await add(current, [
          twilio(),
@@ -293,6 +293,30 @@ describe("syncs on an environment push", () => {
       await current.getEnvironment(parseEnvironmentName(ENV), true);
       expect(await syncNames(current)).toEqual(["twilio"]);
       expect(await extraRows()).toEqual([]);
+   });
+
+   it("keeps the stored syncs across a restart over a file that declares none of them, and a reload removes them", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      fs.mkdirSync(path.join(root, "server", "p"));
+      fs.writeFileSync(
+         path.join(root, "server", "publisher.config.json"),
+         JSON.stringify({
+            environments: [
+               {
+                  name: ENV,
+                  packages: [{ name: "p", location: "./p" }],
+                  connections: [lake()],
+                  syncs: [],
+               },
+            ],
+         }),
+      );
+      const restarted = await restart();
+      expect(await syncNames(restarted)).toEqual(["twilio"]);
+      expect(await secretsOf(restarted)).toEqual({ account_sid: SECRET });
+      await restarted.getEnvironment(parseEnvironmentName(ENV), true);
+      expect(await syncNames(restarted)).toEqual([]);
    });
 
    it("refuses a bad sync name before anything is stored, naming the rule", async () => {
