@@ -9158,11 +9158,11 @@ export class Environment {
    /**
     * What a package binds for `location`: the manifest it last bound from a
     * read with a credential, whose stored location has lost it, else `fetch`
-    * of the location. Never the record for a location the request names: a
-    * read with a credential (the request's own), one it fetches, or one it
-    * names without a credential is read fresh, since that read is what the
-    * request binds. A request that names something else (a contract location,
-    * say) binds the record.
+    * of the location. Never the record for a read the request makes: one with
+    * a credential (its own), one it fetches, or a location it names other than
+    * the recorded one is read fresh, since that read is what the request binds.
+    * A request that names the recorded bare location again, or names something
+    * else (a contract location, say), binds the record.
     */
    private credentialedOrFetched(
       packageName: string,
