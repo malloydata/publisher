@@ -6196,11 +6196,7 @@ components:
             the only place either difference is reported, so check it before
             treating a serving server as complete or current. At most one
             stale entry per package, and one per version of it (with
-            `versionId`), with its causes' messages joined. An entry with
-            the code `store-rows-missing` is a package whose files are under
-            publisher_data/ but whose rows publisher.db lost (its write-ahead
-            log missing or torn); the package is not served, its files are
-            kept, and the boot was not refused. Present
+            `versionId`), with its causes' messages joined. Present
             only when something failed, so a healthy server omits the field.
           items:
             type: object
