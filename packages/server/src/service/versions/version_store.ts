@@ -30,13 +30,53 @@ const STAGING_DIR_NAME = ".staging";
  */
 const LEGACY_DIR_NAME = ".legacy";
 /**
- * Under `.staging/`: one empty file per version folder a publish has placed
- * and not yet committed, at `.placing/<pkg>/<dir>`. A crash in that window
- * leaves a version folder no row names; its marker says it is an
- * uncommitted placement, not a row the store lost (#2345). Swept with
- * `.staging/` at the environment's next load, after the boot's check.
+ * Under `.staging/`: one file per version folder a publish has placed and
+ * not yet settled, at `.placing/<pkg>/<dir>`. A crash in that window leaves
+ * a version folder no row may name; its marker says how far the publish got
+ * (#2345). It holds {@link PLACING} from the placement, and
+ * {@link COMMITTING} from just before the row's transaction: a `placing`
+ * marker proves the row never committed, and a `committing` one proves
+ * nothing on its own (see {@link PendingPhase}).
  */
 export const PENDING_PLACEMENTS_DIR = path.join(STAGING_DIR_NAME, ".placing");
+const PLACING = "placing";
+const COMMITTING = "committing";
+/**
+ * How far a pending placement got. `placing`: its row's transaction never
+ * began, so the folder is provably uncommitted. `committing`: it may have
+ * committed, which only rows read after a replayed write-ahead log settle.
+ * A marker that reads as anything else (a torn write) is `committing`.
+ */
+export type PendingPhase = typeof PLACING | typeof COMMITTING;
+
+/**
+ * Each pending placement under `environmentPath`, by package then version
+ * folder, with its {@link PendingPhase}.
+ */
+export async function readPendingPlacements(
+   environmentPath: string,
+): Promise<Map<string, Map<string, PendingPhase>>> {
+   const root = path.join(environmentPath, PENDING_PLACEMENTS_DIR);
+   const pending = new Map<string, Map<string, PendingPhase>>();
+   const packages = await fs.promises
+      .readdir(root, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
+   for (const entry of packages) {
+      if (!entry.isDirectory()) continue;
+      const phases = new Map<string, PendingPhase>();
+      const markers = await fs.promises
+         .readdir(path.join(root, entry.name))
+         .catch(() => [] as string[]);
+      for (const dirName of markers) {
+         const content = await fs.promises
+            .readFile(path.join(root, entry.name, dirName), "utf8")
+            .catch(() => "");
+         phases.set(dirName, content === PLACING ? PLACING : COMMITTING);
+      }
+      pending.set(entry.name, phases);
+   }
+   return pending;
+}
 
 /**
  * A version folder name: `versionDirName` of a semantic version, so the
@@ -155,8 +195,8 @@ export class VersionStore {
     * Move a staged tree into `<pkg>/<dir>/`. Write-once: a folder already
     * there is never replaced, and the staged tree is discarded instead.
     * Returns whether this call placed it. `pending`, for a placement whose
-    * row is not yet committed: its marker is written first, and stays until
-    * {@link settle} or {@link remove}.
+    * row is not yet committed: its marker is written first, as `placing`,
+    * and stays until {@link settle} or {@link remove}.
     */
    async place(
       staged: StagedVersion,
@@ -174,7 +214,7 @@ export class VersionStore {
          for (let attempt = 1; ; attempt++) {
             await fs.promises.mkdir(path.dirname(marker), { recursive: true });
             try {
-               await fs.promises.writeFile(marker, "");
+               await fs.promises.writeFile(marker, PLACING);
                break;
             } catch (err) {
                if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
@@ -188,6 +228,18 @@ export class VersionStore {
          target,
       );
       return true;
+   }
+
+   /**
+    * A pending placement's row is about to be written: from here its marker
+    * no longer proves the row never committed (#2345). Called just before
+    * the transaction, so a failure here leaves a `placing` marker.
+    */
+   async markCommitting(packageName: string, dirName: string): Promise<void> {
+      await fs.promises.writeFile(
+         this.pendingMarker(packageName, dirName),
+         COMMITTING,
+      );
    }
 
    /** Whether a version's folder is on disk. */

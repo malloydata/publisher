@@ -1968,19 +1968,28 @@ export class EnvironmentStore
       try {
          const repository = this.storageManager.getRepository();
          const stored = new Map<string, Set<string>>();
+         const storedVersions = new Map<string, Map<string, Set<string>>>();
          for (const row of existingEnvironments) {
             const packages = await repository.listPackages(row.id);
             stored.set(row.name, new Set(packages.map((p) => p.name)));
+            const versions = new Map<string, Set<string>>();
+            for (const version of await repository.listVersionsByEnvironment(
+               row.id,
+            )) {
+               const dirs = versions.get(version.packageName) ?? new Set();
+               dirs.add(version.dirName);
+               versions.set(version.packageName, dirs);
+            }
+            storedVersions.set(row.name, versions);
          }
+         const previousClose = this.storageManager.previousCloseState();
          const found = await findRowlessPackageFolders(
             this.serverRootPath,
             stored,
             configured,
+            { previousClose, storedVersions },
          );
-         refusal = storeRowsMissingRefusal(
-            found,
-            this.storageManager.previousCloseState(),
-         );
+         refusal = storeRowsMissingRefusal(found, previousClose);
       } catch (error) {
          // Not a refusal over a read that may be transient; but the crash
          // cleanup, which could remove the folders the check protects, is

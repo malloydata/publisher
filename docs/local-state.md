@@ -163,6 +163,11 @@ any other version in it was published through the API and its row is what the st
 
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
+The marker reads `placing` until just before the row's transaction and `committing` from then on. A
+`placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
+removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
+no `.wal` it may be a commit the store lost, so it counts as evidence and the boot is refused, the
+folder kept. That holds for a further version of a package the store still has too.
 An environment created through the API mounts its packages under `publisher_data/.creating/` until
 its row is written. A delete of an environment or a versioned package moves its folder aside
 (`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the

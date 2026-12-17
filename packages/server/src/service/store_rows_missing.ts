@@ -23,7 +23,10 @@ import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
 import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
-import { PENDING_PLACEMENTS_DIR } from "./versions/version_store";
+import {
+   readPendingPlacements,
+   type PendingPhase,
+} from "./versions/version_store";
 
 /** The stable code of the refusal, on its log line and in its message. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
@@ -40,6 +43,21 @@ export interface RowlessPackageFolder {
 
 /** The names the store and the config account for, by environment. */
 export type KnownPackages = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** How the previous process left publisher.db (StorageManager's PreviousClose). */
+export type PreviousCloseState = "none" | "no_wal" | "unclean" | null;
+
+/**
+ * Whether the rows this boot reads say what committed: not after an open
+ * with no write-ahead log (`no_wal`), which a clean close and a copy that
+ * left its log behind both leave, so a commit the log held may be missing.
+ * After a replayed log, or on a catalog with no such log, they do.
+ */
+export function rowsAreAuthoritative(
+   previousClose: PreviousCloseState,
+): boolean {
+   return previousClose !== "no_wal";
+}
 
 /**
  * The packages the config accounts for on this boot: those the boot's path
@@ -76,8 +94,12 @@ export function configuredOnThisBoot(
  * directory holding a publisher.json, or version folders that each hold one;
  * a symlink (a watch mount), a dot-folder (the server's own: staging, a
  * delete's or a create's folder set aside) and anything else are not, and
- * neither is a version folder a publish placed and has not committed (its
- * marker under {@link PENDING_PLACEMENTS_DIR}). A configured package counts
+ * neither is a version folder a publish placed and provably did not commit
+ * (its marker under `.staging/.placing/`: `placing`, or
+ * `committing` when the rows are authoritative, {@link rowsAreAuthoritative}).
+ * A `committing` placement is ambiguous otherwise: it counts, and so does one
+ * in a package the store has a row for when `storedVersions` names no row
+ * for its version. A configured package counts
  * only with more than one version folder: this boot's publish of it places
  * one, and would take over a folder holding others. The built-in
  * environment's directory (it holds the {@link BUILTIN_MARKER}) is skipped
@@ -88,7 +110,17 @@ export async function findRowlessPackageFolders(
    root: string,
    stored: KnownPackages,
    configured: KnownPackages,
+   options: {
+      /** How publisher.db was left; null (rows authoritative) by default. */
+      previousClose?: PreviousCloseState;
+      /** The version folders the store has a row for, by environment then package. */
+      storedVersions?: ReadonlyMap<
+         string,
+         ReadonlyMap<string, ReadonlySet<string>>
+      >;
+   } = {},
 ): Promise<RowlessPackageFolder[]> {
+   const authoritative = rowsAreAuthoritative(options.previousClose ?? null);
    const data = path.join(root, PUBLISHER_DATA_DIR);
    const found: RowlessPackageFolder[] = [];
    for (const environment of await directories(data)) {
@@ -96,12 +128,39 @@ export async function findRowlessPackageFolders(
       if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
       const storedPackages = stored.get(environment);
       const configuredPackages = configured.get(environment);
-      const pending = await pendingPlacements(environmentDir);
+      const pending = await readPendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
-         if (storedPackages?.has(packageName)) continue;
+         const phases = pending.get(packageName) ?? new Map();
+         if (storedPackages?.has(packageName)) {
+            // A further version that may have committed, with no row now.
+            if (authoritative) continue;
+            const owned = options.storedVersions
+               ?.get(environment)
+               ?.get(packageName);
+            let ambiguous = 0;
+            for (const [dirName, phase] of phases) {
+               if (phase !== "committing" || owned?.has(dirName)) continue;
+               const manifest = path.join(
+                  environmentDir,
+                  packageName,
+                  dirName,
+                  PACKAGE_MANIFEST_NAME,
+               );
+               if (await exists(manifest)) ambiguous++;
+            }
+            if (ambiguous > 0) {
+               found.push({
+                  environment,
+                  package: packageName,
+                  environmentMissing: false,
+                  versionFolders: ambiguous,
+               });
+            }
+            continue;
+         }
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
-            pending.get(packageName),
+            uncommitted(phases, authoritative),
          );
          if (versionFolders === undefined) continue;
          // A configured package this boot publishes again from the config:
@@ -140,7 +199,7 @@ export async function findRowlessPackageFolders(
  */
 export function looksReset(
    found: readonly RowlessPackageFolder[],
-   previousClose: "none" | "no_wal" | "unclean" | null,
+   previousClose: PreviousCloseState,
 ): boolean {
    const evidence = lostRowFolders(found);
    if (evidence.length === 0) return false;
@@ -242,7 +301,8 @@ async function directories(dir: string): Promise<string[]> {
 /**
  * How many version folders a package folder holds (0 for an unversioned
  * tree with its own publisher.json), or undefined when it is not one. A
- * folder in `pending` (an uncommitted placement) is not counted.
+ * folder in `pending` (a placement that provably did not commit) is not
+ * counted.
  */
 async function packageShape(
    dir: string,
@@ -257,19 +317,19 @@ async function packageShape(
    return versions > 0 ? versions : undefined;
 }
 
-/** The version folders each package's publish placed and has not committed. */
-async function pendingPlacements(
-   environmentDir: string,
-): Promise<Map<string, Set<string>>> {
-   const root = path.join(environmentDir, PENDING_PLACEMENTS_DIR);
-   const pending = new Map<string, Set<string>>();
-   for (const packageName of await directories(root)) {
-      const markers = await fs.promises
-         .readdir(path.join(root, packageName))
-         .catch(() => [] as string[]);
-      pending.set(packageName, new Set(markers));
+/**
+ * The pending placements that provably did not commit: `placing`, or any
+ * when the rows are authoritative, which then say whether it did.
+ */
+function uncommitted(
+   phases: ReadonlyMap<string, PendingPhase>,
+   authoritative: boolean,
+): Set<string> {
+   const proven = new Set<string>();
+   for (const [dirName, phase] of phases) {
+      if (phase === "placing" || authoritative) proven.add(dirName);
    }
-   return pending;
+   return proven;
 }
 
 function exists(file: string): Promise<boolean> {

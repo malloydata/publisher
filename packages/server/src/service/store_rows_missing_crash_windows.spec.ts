@@ -10,6 +10,7 @@ import { parseEnvironmentName } from "./identity";
 import { VersionStore } from "./versions/version_store";
 import { EnvironmentRepository } from "../storage/duckdb/EnvironmentRepository";
 import { PackageRepository } from "../storage/duckdb/PackageRepository";
+import { StorageManager } from "../storage/StorageManager";
 import { VersionRepository } from "../storage/duckdb/VersionRepository";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
@@ -137,6 +138,28 @@ async function expectNextBootServes(): Promise<void> {
 
 const environmentDir = () => path.join(serverRoot, "publisher_data", ENV);
 
+/**
+ * The next boot opens as after a crash: a write-ahead log replayed, so the
+ * rows it reads say what committed. A clean stop stands in for the crash in
+ * these specs, which otherwise opens with no log (`no_wal`).
+ */
+function nextOpenReplaysTheLog(): void {
+   spy(
+      spyOn(StorageManager.prototype, "previousCloseState").mockReturnValue(
+         "unclean",
+      ),
+   );
+}
+
+/** Stop cleanly and boot again: the boot is refused for lost rows. */
+async function expectNextBootRefused(): Promise<EnvironmentStore> {
+   restoreSpies();
+   await closeStore();
+   const s = await boot();
+   expect(s.storeRowsMissing).toBeDefined();
+   return s;
+}
+
 describe("crash windows the next boot must not refuse (#2345)", () => {
    it("a package delete cut after its rows went, with two versions", async () => {
       const { s, environment } = await firstBoot();
@@ -170,11 +193,11 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
    }, 60_000);
 
-   it("two first publishes cut before their rows committed", async () => {
+   it("two first publishes cut before their rows' transaction began", async () => {
       const { environment } = await firstBoot();
       // The crash: no commit, and no rollback removes the placements.
       spy(
-         spyOn(VersionRepository.prototype, "commitPublish").mockRejectedValue(
+         spyOn(VersionStore.prototype, "markCommitting").mockRejectedValue(
             new Error("the process died here"),
          ),
       );
@@ -193,6 +216,77 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
          false,
       );
+   }, 60_000);
+
+   it("two first publishes cut in their rows' transaction, the log replayed, are removed", async () => {
+      const { environment } = await firstBoot();
+      // The crash: inside the transaction, and no rollback runs.
+      spy(
+         spyOn(VersionRepository.prototype, "commitPublish").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      spy(spyOn(VersionStore.prototype, "remove").mockResolvedValue(undefined));
+      for (const name of ["sales", "orders"]) {
+         await expect(publish(environment, name, "1.0.0")).rejects.toThrow(
+            "the process died here",
+         );
+      }
+      restoreSpies();
+      await closeStore();
+      nextOpenReplaysTheLog();
+      const s = await boot();
+      expect(s.storeRowsMissing).toBeUndefined();
+      // The replayed rows say neither committed: their folders go.
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
+         false,
+      );
+      expect(
+         fs.existsSync(path.join(environmentDir(), "orders", "1.0.0")),
+      ).toBe(false);
+   }, 60_000);
+
+   it("a first publish whose committed rows the log took with it is refused, its folder kept", async () => {
+      const { s, environment } = await firstBoot();
+      // The crash: after the commit, before its marker was settled.
+      spy(spyOn(VersionStore.prototype, "settle").mockResolvedValue(undefined));
+      await publish(environment, "sales", "1.0.0");
+      // A restore of publisher.db without its log loses the commit.
+      await s.deletePackageFromDatabase(ENV, "sales");
+
+      const again = await expectNextBootRefused();
+      expect(again.storeRowsMissing?.packages).toEqual([`${ENV}/sales`]);
+      expect(
+         fs.existsSync(
+            path.join(environmentDir(), "sales", "1.0.0", "publisher.json"),
+         ),
+      ).toBe(true);
+   }, 60_000);
+
+   it("a further version whose committed row the log took with it is refused, its folder kept", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      spy(spyOn(VersionStore.prototype, "settle").mockResolvedValue(undefined));
+      await publish(environment, "sales", "2.0.0");
+      // A restore of publisher.db without its log loses the second commit.
+      await (
+         s as unknown as {
+            storageManager: {
+               getDuckDbConnection(): {
+                  run(sql: string, params?: unknown[]): Promise<unknown>;
+               };
+            };
+         }
+      ).storageManager
+         .getDuckDbConnection()
+         .run("DELETE FROM versions WHERE dir_name = ?", ["2.0.0"]);
+
+      await expectNextBootRefused();
+      expect(
+         fs.existsSync(
+            path.join(environmentDir(), "sales", "2.0.0", "publisher.json"),
+         ),
+      ).toBe(true);
    }, 60_000);
 
    it("an environment create whose row write failed, after its packages were mounted", async () => {
@@ -383,7 +477,7 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
    it("a boot whose check cannot read the store keeps the uncommitted placements' markers", async () => {
       const { environment } = await firstBoot();
       spy(
-         spyOn(VersionRepository.prototype, "commitPublish").mockRejectedValue(
+         spyOn(VersionStore.prototype, "markCommitting").mockRejectedValue(
             new Error("the process died here"),
          ),
       );
