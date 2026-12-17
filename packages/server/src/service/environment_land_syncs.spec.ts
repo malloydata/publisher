@@ -53,6 +53,9 @@ describe("Environment.landSyncs", () => {
       );
    });
 
+   // As the store does, before it lands a sync.
+   beforeEach(() => env.setSyncs(["shop"]));
+
    afterEach(async () => {
       await env.closeAllConnections();
       fs.rmSync(root, { recursive: true, force: true });
@@ -199,6 +202,100 @@ describe("Environment.landSyncs", () => {
                   },
                },
             ],
+         } as never);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   const managed = (readableSchemas: string[]) =>
+      ({
+         name: "lake",
+         type: "ducklake",
+         managed: true,
+         ducklakeConnection: { ...catalog, readableSchemas },
+      }) as ApiConnection;
+
+   it("re-opens on the retry that finds a schema a failed attempt already made", async () => {
+      const create = spyOn(storageAdmin, "createStorageSchemas")
+         .mockRejectedValueOnce(new Error("lost the connection"))
+         .mockResolvedValue([]);
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const before = env.getEnvironmentMalloyConfig();
+         await env.landSyncs(["shop"], { reopen: true });
+         expect(env.getEnvironmentMalloyConfig()).toBe(before);
+         // The schema exists now, so this create made nothing, but a connection attached before it cannot see it.
+         await env.landSyncs(["shop"]);
+         expect(env.getEnvironmentMalloyConfig()).not.toBe(before);
+         // Settled: a further push opens nothing.
+         const reopened = env.getEnvironmentMalloyConfig();
+         await env.landSyncs(["shop"]);
+         expect(env.getEnvironmentMalloyConfig()).toBe(reopened);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+         warn.mockRestore();
+      }
+   });
+
+   it("does not remember a landing that finished after its sync was removed", async () => {
+      const gate = Promise.withResolvers<string[]>();
+      const create = spyOn(storageAdmin, "createStorageSchemas")
+         .mockReturnValueOnce(gate.promise)
+         .mockResolvedValue(["shop"]);
+      try {
+         const landing = env.landSyncs(["shop"]);
+         env.setSyncs([]);
+         gate.resolve(["shop"]);
+         await landing;
+         // Dropped while no sync named it, as an admin may; then the sync is back.
+         env.setSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   it("lands a schema again once its connection stops listing it and lists it again", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue(["shop"]);
+      try {
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         // Unlisted, nothing protects the schema, so an admin may drop it.
+         await env.update({ name: "env", connections: [managed([])] } as never);
+         await env.landSyncs(["shop"]);
+         await env.update({
+            name: "env",
+            connections: [managed(["shop"])],
+         } as never);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   it("lands a schema again once its destination is removed and registered again", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue(["shop"]);
+      try {
+         const destination = env.listStorageDestinations();
+         await env.landSyncs(["shop"]);
+         await env.update({ name: "env", storageDestinations: [] } as never);
+         await env.update({
+            name: "env",
+            storageDestinations: destination,
          } as never);
          await env.landSyncs(["shop"]);
          expect(create).toHaveBeenCalledTimes(2);

@@ -168,6 +168,7 @@ import {
 import {
    createSyncSchemas,
    landingSchemas,
+   type LandedSchemas,
    type LandingSchemas,
 } from "./sync_schemas";
 import {
@@ -955,6 +956,8 @@ export class Environment {
       string,
       { destination: string; schemas: Set<string> }
    >();
+   /** A schema may exist that a connection attached before it cannot read: set when a landing may have made one, cleared by the reopen that follows. */
+   private reopenPending = false;
    /**
     * Packages waiting to re-derive their build plan (see
     * schedulePlanRefresh), each with every connection the edits that queued
@@ -1394,26 +1397,68 @@ export class Environment {
                  path: this.environmentPath,
               })
             : [];
+      this.recordLanded(made);
       // A pair whose create failed is left out of `made`, and is tried again by the next push.
+      const incomplete = made.length < fresh.length;
+      // A failed create may have made schemas before it failed, which the retry then finds present.
+      if (
+         reopen ||
+         incomplete ||
+         made.some(({ created }) => created.length > 0)
+      ) {
+         this.reopenPending = true;
+      }
+      // Every create failed.
+      if (!this.reopenPending || (fresh.length > 0 && made.length === 0))
+         return;
+      await this.runConnectionUpdateExclusive(async () =>
+         this.updateConnections(this.reopenedConnections(this.destinations)),
+      );
+      this.reopenPending = incomplete;
+   }
+
+   /** The schemas each destination holds for a sync as the configuration stands now. */
+   private activeLanding(): Map<string, Set<string>> {
+      return new Map(
+         landingSchemas(
+            this.apiConnections,
+            this.namedDestinations(),
+            this.syncNames,
+         ).map(({ destination, schemas }) => [
+            destination.name ?? "",
+            new Set(schemas),
+         ]),
+      );
+   }
+
+   /** Remembers the schemas a landing made whole, but only those still landing here: a sync or connection edited while it ran may have left a schema an admin can drop. */
+   private recordLanded(made: readonly LandedSchemas[]): void {
+      const active = this.activeLanding();
       for (const entry of made) {
          const name = entry.destination.name ?? "";
+         const schemas = entry.schemas.filter((s) => active.get(name)?.has(s));
+         if (schemas.length === 0) continue;
          const signature = JSON.stringify(entry.destination);
          const landed = this.landedSchemas.get(name);
          if (landed?.destination !== signature) {
             this.landedSchemas.set(name, {
                destination: signature,
-               schemas: new Set(entry.schemas),
+               schemas: new Set(schemas),
             });
          } else {
-            for (const schema of entry.schemas) landed.schemas.add(schema);
+            for (const schema of schemas) landed.schemas.add(schema);
          }
       }
-      // Every create failed.
-      if (fresh.length > 0 && made.length === 0) return;
-      if (!reopen && !made.some(({ created }) => created.length > 0)) return;
-      await this.runConnectionUpdateExclusive(async () =>
-         this.updateConnections(this.reopenedConnections(this.destinations)),
-      );
+   }
+
+   /** Forgets each landed schema whose pair has gone: nothing protected it meanwhile, so an admin may have dropped it, and the pair returning must create it again. */
+   private forgetUnlandedPairs(): void {
+      const active = this.activeLanding();
+      for (const [name, landed] of this.landedSchemas) {
+         for (const schema of landed.schemas) {
+            if (!active.get(name)?.has(schema)) landed.schemas.delete(schema);
+         }
+      }
    }
 
    /** The pairs of `landing` that this environment has not landed under its destinations as they stand. */
@@ -1657,6 +1702,7 @@ export class Environment {
       this.destinations = next;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
 
       // An orchestrator re-pushing its desired state on a loop must not
       // re-attach every destination each cycle, so an equal list (ignoring
@@ -1810,12 +1856,7 @@ export class Environment {
    /** Take the names of the environment's syncs as the store holds them. */
    public setSyncs(names: readonly string[]): void {
       this.syncNames = names;
-      // A sync that went may have had its schema dropped, so a push that lists it again must create it.
-      for (const landed of this.landedSchemas.values()) {
-         for (const schema of landed.schemas) {
-            if (!names.includes(schema)) landed.schemas.delete(schema);
-         }
-      }
+      this.forgetUnlandedPairs();
    }
 
    /**
@@ -11351,6 +11392,7 @@ export class Environment {
       const previousConnections = this.apiConnections;
       this.apiConnections = malloyConfig.apiConnections;
       this.warnOnDestinationOverlap();
+      this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
          this.refreshBuildPlans(
             changedConnectionNames(previousConnections, this.apiConnections),
