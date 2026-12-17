@@ -520,10 +520,12 @@ export class VersionRepository {
    ): Promise<Version> {
       // The mark is set only by a bind that bound (markHostOwned). A row the
       // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads). Its owner, when
-      // the release before wrote the row (NULL), is read the same way.
+      // named a manifest (the old value, which SET reads). Its owner is
+      // filled the same way when the release before wrote the row (NULL),
+      // and is made a host's when that release adopted it (`host_owned`
+      // set beside `standalone`).
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = coalesce(owner, CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) THEN 'host:legacy' ELSE 'standalone' END), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) AND (owner IS NULL OR owner NOT LIKE 'host:%') THEN 'host:legacy' WHEN owner IS NULL THEN 'standalone' ELSE owner END, updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -654,13 +656,16 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // The owner when the row has one; else, on a row the backfill could
-      // not reach (NULL), host-owned when it names a manifest.
+      // `host_owned` set is a host's whatever the owner says: 0.26.x, rolled
+      // back to, adopts by setting it alone, and v0 never clears it, nor
+      // does this release write `standalone` beside it. Otherwise the owner
+      // when the row has one; else, on a row the backfill could not reach
+      // (NULL), host-owned when it names a manifest.
       hostOwned:
-         row.owner != null
+         row.host_owned === true ||
+         (row.owner != null
             ? String(row.owner).startsWith("host:")
-            : row.host_owned === true ||
-              (row.host_owned == null && row.manifest_path != null),
+            : row.host_owned == null && row.manifest_path != null),
       owner: text(row.owner),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       // The column holds `archive` or `unarchive`.

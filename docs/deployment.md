@@ -418,7 +418,7 @@ the work across processes with different reach:
 `servingApiEnabled` is deprecated. `servingApiEnabled: false`, as a file key, `PUBLISHER_SERVING_API_ENABLED` or
 `--no-serving-api-enabled`, is read as `role: admin` with a warning: replace it with `role: admin`. A `true` only
 warns; delete it. Given beside a `role` it disagrees with (`false` with `serve` or `build`, or `true` with
-`admin`), it fails startup, naming both. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.27, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
+`admin`), it fails startup, naming both. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.
 
 ## Checking packages in CI
 
