@@ -418,6 +418,76 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       await expectNextBootServes();
    }, 60_000);
 
+   it("an environment create's staged packages a boot could not move in are kept for the next", async () => {
+      const s = await emptyBoot();
+      const fromCreating = (from: fs.PathLike) =>
+         String(from).includes(`${path.sep}.creating${path.sep}`);
+      const rename = fs.promises.rename;
+      // The crash: the move out of `.creating/` never returns.
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) =>
+            fromCreating(from)
+               ? new Promise(() => {})
+               : rename(from, to)) as typeof fs.promises.rename),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      const staged = () =>
+         fs.existsSync(creating)
+            ? fs
+                 .readdirSync(creating)
+                 .flatMap((e) =>
+                    fs.existsSync(path.join(creating, e, "sales")) ? [e] : [],
+                 )
+            : [];
+      const rows = async () =>
+         (await (
+            s as unknown as {
+               storageManager: {
+                  getRepository(): {
+                     getEnvironmentByName(name: string): Promise<unknown>;
+                  };
+               };
+            }
+         ).storageManager
+            .getRepository()
+            .getEnvironmentByName(ENV)) !== null;
+      for (let i = 0; i < 200 && !(await rows()); i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(await rows()).toBe(true);
+      expect(staged()).toHaveLength(1);
+
+      // The next boot's move in fails: the stage stays.
+      restoreSpies();
+      await closeStore();
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) =>
+            fromCreating(from)
+               ? Promise.reject(new Error("EBUSY: resource busy"))
+               : rename(from, to)) as typeof fs.promises.rename),
+      );
+      await boot();
+      expect(staged()).toHaveLength(1);
+
+      // And the boot after it moves the package in.
+      await expectNextBootServes();
+      expect(
+         fs.existsSync(path.join(environmentDir(), "sales", "publisher.json")),
+      ).toBe(true);
+      expect(fs.existsSync(creating)).toBe(false);
+   }, 60_000);
+
    it("an environment create cut after its row, before its packages moved in", async () => {
       const s = await emptyBoot();
       // The crash: the move out of `.creating/` never returns.

@@ -3572,6 +3572,8 @@ export class EnvironmentStore
       const entries = await fs.promises
          .readdir(creating)
          .catch(() => [] as string[]);
+      // A stage whose move failed stays, for the next boot to move in.
+      const kept = new Set<string>();
       if (entries.length > 0) {
          const repository = this.storageManager.getRepository();
          const stored = new Map(
@@ -3609,15 +3611,19 @@ export class EnvironmentStore
                   { environmentName: name },
                );
             } catch (err) {
+               kept.add(entry);
                logger.error(
-                  "Could not move in the packages of an environment whose create did not finish",
+                  "Could not move in the packages of an environment whose create did not finish; kept for the next boot",
                   { environmentName: name, code: errorCodeOf(err) },
                );
             }
          }
       }
-      // What is left names no environment, or could not be moved.
-      await removeSetAside(creating);
+      // What is left names no environment, and goes.
+      for (const entry of entries) {
+         if (!kept.has(entry)) await removeSetAside(path.join(creating, entry));
+      }
+      if (kept.size === 0) await removeSetAside(creating);
    }
 
    private async settleDeletedEnvironments(): Promise<void> {
