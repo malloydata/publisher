@@ -231,11 +231,7 @@ export class DatabaseTier {
       // Undefined on backends that do not report one.
       let buildCostBytes: number | undefined;
       try {
-         buildCostBytes = await createStaging(
-            request,
-            quotedStaging,
-            stagingTableName,
-         );
+         buildCostBytes = await createStaging(request, quotedStaging);
       } catch (err) {
          await dropStaging();
          throw err;
@@ -381,9 +377,12 @@ export class DatabaseTier {
 async function createStaging(
    request: DatabaseBuildRequest,
    quotedStaging: string,
-   stagingTableName: string,
 ): Promise<number | undefined> {
-   const { connection, buildSQL, runOptions, signal } = request;
+   const { connection, buildSQL, runOptions, signal, instruction } = request;
+   const stagingTableName = stagingNameOf(
+      instruction.physicalTableName,
+      instruction.sourceEntityId,
+   );
    // A run cancelled before its read starts reads nothing; a driver
    // that honours the signal cancels the read in flight.
    if (signal?.aborted) throw new BuildCancelledError();
