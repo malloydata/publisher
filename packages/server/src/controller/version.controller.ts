@@ -49,7 +49,10 @@ export class VersionController {
       environmentName: string,
       packageName: string,
    ): Promise<ApiPackageVersion[]> {
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const listed = await versions.listVersions(packageName);
       // A package the server does not hold at all is a 404; one it holds with
       // no versions has none to list.
@@ -71,7 +74,7 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiPackageVersion> {
-      const { versions } = await this.service(environmentName);
+      const { versions } = await this.service(environmentName, packageName);
       const row = await versions.getVersion(packageName, version);
       return toApiVersion(
          environmentName,
@@ -96,7 +99,7 @@ export class VersionController {
             "`archived` must be true (archive the version) or false (put it back in service).",
          );
       }
-      const { versions } = await this.service(environmentName);
+      const { versions } = await this.service(environmentName, packageName);
       const row = await versions.setArchived(packageName, version, archived);
       return toApiVersion(
          environmentName,
@@ -117,7 +120,7 @@ export class VersionController {
       version: unknown,
    ): Promise<ApiPackageVersion> {
       await this.assertWritable(environmentName, "deleting a version");
-      const { versions } = await this.service(environmentName);
+      const { versions } = await this.service(environmentName, packageName);
       const deleted = await versions.deleteVersion(packageName, version);
       return toApiVersion(environmentName, deleted.version, null);
    }
@@ -164,7 +167,10 @@ export class VersionController {
          request.legacyPatch || recorded === undefined
             ? undefined
             : parseBindingRecord(recorded, "`bindingRecord`");
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       // Read and recorded under the version's write lock, before anything is
       // bound, and put back if the bind fails (VersionService.setManifest).
       const loaded: Package = await versions.setManifest(
@@ -185,7 +191,7 @@ export class VersionController {
    ): Promise<ApiPackageVersion> {
       await this.assertWritable(environmentName, "setting the latest version");
       const version = (body as { version?: unknown } | null)?.version;
-      const { versions } = await this.service(environmentName);
+      const { versions } = await this.service(environmentName, packageName);
       const row = await versions.setLatest(packageName, version);
       return toApiVersion(environmentName, row, row.versionId);
    }
@@ -211,7 +217,10 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<VersionInputs> {
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const row = await versions.getVersion(packageName, version);
       const loaded = await versions.getLoaded(packageName, row.versionId);
       if (!loaded) {
@@ -248,7 +257,10 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiVersionContract> {
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const { versionId } = await versions.getVersion(packageName, version);
       const { row, held } = await versions.withVersionLock(
          packageName,
@@ -289,7 +301,10 @@ export class VersionController {
          "applying a version's binding record",
       );
       const record = parseBindingRecord(body);
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const row = await versions.getVersion(packageName, version);
       const loaded = await versions.getLoaded(packageName, row.versionId);
       if (!loaded) {
@@ -335,7 +350,10 @@ export class VersionController {
             "`mode: gates` is not available in this release: gate collations are read on each load.",
          );
       }
-      const { versions, environment } = await this.service(environmentName);
+      const { versions, environment } = await this.service(
+         environmentName,
+         packageName,
+      );
       const row = await versions.getVersion(packageName, version);
       const loaded = await environment.recheckVersion(
          packageName,
@@ -351,7 +369,15 @@ export class VersionController {
       };
    }
 
-   private async service(environmentName: string): Promise<{
+   /**
+    * The environment's version rules, for a request naming `packageName`:
+    * a name in another case than the package's own answers 404 naming it
+    * (SD-A6).
+    */
+   private async service(
+      environmentName: string,
+      packageName: string,
+   ): Promise<{
       versions: VersionService<Package>;
       environment: Awaited<ReturnType<PackageLookup["getEnvironment"]>>;
    }> {
@@ -359,6 +385,7 @@ export class VersionController {
          parseEnvironmentName(environmentName),
          false,
       );
+      await environment.assertPackageSpelling(packageName);
       const versions = environment.getVersionService();
       if (!versions) {
          throw new Error(

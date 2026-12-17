@@ -24,6 +24,8 @@ import { MANIFEST_HTTPS_FOR_TESTS } from "./materialization/run/manifest_loader"
 import { GIT_CLONE_OPTIONS } from "./package_sources";
 import type { simpleGit } from "simple-git";
 import { startedStore } from "../test_helpers/started_store";
+import { parseEnvironmentName, parsePackageName } from "./identity";
+import { LOCATION_REF_NOT_FOUND } from "./package";
 import { restoredSpies } from "../test_helpers/restored_spies";
 
 const spied = restoredSpies();
@@ -72,6 +74,8 @@ let cloneFailure: Error | null = null;
 /** A `manifestLocation` the fake clone writes into each package's publisher.json. */
 let clonedManifestLocation: string | undefined;
 const originalManifestFetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
+/** A `--branch` the fake repository has no branch or tag for. */
+let missingRef: string | null = null;
 
 const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
    lastFactoryOpts = factoryOpts ?? null;
@@ -90,6 +94,20 @@ const fakeSimpleGit = ((factoryOpts?: typeof lastFactoryOpts) => {
             cb(cloneFailure);
             return;
          }
+         if (missingRef !== null && opts["--branch"] === missingRef) {
+            cb(
+               new Error(
+                  `fatal: Remote branch ${missingRef} not found in upstream origin`,
+               ),
+            );
+            return;
+         }
+         // A clone with no --branch checks out the default branch, `trunk`.
+         mkdirSync(path.join(dir, ".git"), { recursive: true });
+         writeFileSync(
+            path.join(dir, ".git", "HEAD"),
+            `ref: refs/heads/${(opts["--branch"] as string | undefined) ?? "trunk"}\n`,
+         );
          // Materialize the fixture the extraction step expects: the repo
          // contains a subdirectory per package (pkg-a plus a sibling used
          // by the shared-clone counter test). Extraction only copies the
@@ -153,6 +171,7 @@ describe("git clone wiring", () => {
       storageInitMessage = "storage init failed (test)";
       cloneFailure = null;
       clonedManifestLocation = undefined;
+      missingRef = null;
       stderrWrites = [];
       stderrSpy = spyOn(process.stderr, "write").mockImplementation(
          (chunk: string | Uint8Array) => {
@@ -589,6 +608,72 @@ describe("git clone wiring", () => {
 
       await newStore().finishedInitialization;
       expect(existsSync(leftover)).toBe(false);
+   });
+
+   it("a /tree/ ref that is no branch or tag warns on the package, on every boot (#2225)", async () => {
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/0a1b2c3/${PKG_NAME}`,
+                     },
+                     {
+                        name: "pkg-b",
+                        location: `https://github.com/example/repo/tree/v1/pkg-b`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+      missingRef = "0a1b2c3";
+      const warningsOf = async (
+         store: EnvironmentStore,
+         packageName: string,
+      ) => {
+         const environment = await store.getEnvironment(
+            parseEnvironmentName(ENV_NAME),
+         );
+         const pkg = await environment.getPackage(
+            parsePackageName(packageName),
+         );
+         return (pkg.getPackageMetadata().warnings ?? []).filter(
+            (w) => w.code === LOCATION_REF_NOT_FOUND,
+         );
+      };
+
+      const first = newStore();
+      await first.finishedInitialization;
+      // The ref that is no branch or tag fell back to the default branch;
+      // the version records the branch its files came from.
+      const versionService = (
+         await first.getEnvironment(parseEnvironmentName(ENV_NAME))
+      ).getVersionService();
+      if (!versionService) throw new Error("no version service");
+      const { versions: rows } = await versionService.listVersions(PKG_NAME);
+      expect(rows.map((r) => r.gitRef)).toEqual(["trunk"]);
+      const warned = await warningsOf(first, PKG_NAME);
+      expect(warned).toHaveLength(1);
+      expect(warned[0].message).toContain('"0a1b2c3"');
+      expect(warned[0].message).toContain("(trunk)");
+      // A ref the repository has is served as named, with no warning.
+      expect(await warningsOf(first, "pkg-b")).toEqual([]);
+
+      // The next boot serves the version the store records, whose files
+      // came from `trunk`: it still warns, even when this boot's own clone
+      // found the ref (the same files, so the version is not published
+      // again). The warning is read from the version, not from a clone.
+      missingRef = null;
+      const second = newStore();
+      await second.finishedInitialization;
+      expect(await warningsOf(second, PKG_NAME)).toHaveLength(1);
    });
 
    it("direct download extracts the subdirectory and labels by repo alone", async () => {

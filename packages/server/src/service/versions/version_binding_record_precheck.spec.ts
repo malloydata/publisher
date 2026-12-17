@@ -104,6 +104,7 @@ function host(): VersionHost<Loaded> {
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
       withPackageLock: (_packageName, fn) => fn(),
+      assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => false,
       holdingUnversionedReads: (_packageName, fn) => fn(),
       retireUnversioned: () => {},

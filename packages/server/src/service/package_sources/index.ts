@@ -23,7 +23,11 @@ import {
 } from "./https_archive_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
 import { isS3URL, S3PackageSource } from "./s3_source";
-import { loggedLocation, type PackageSource } from "./types";
+import {
+   loggedLocation,
+   type PackageFetched,
+   type PackageSource,
+} from "./types";
 
 export {
    CloneProgressReporter,
@@ -46,7 +50,11 @@ export {
    resolvePackageLocation,
 } from "./local_source";
 export { isS3URL } from "./s3_source";
-export type { PackageFetchOptions, PackageSource } from "./types";
+export type {
+   PackageFetched,
+   PackageFetchOptions,
+   PackageSource,
+} from "./types";
 export { extractZipInto, unzipEnvironment } from "./zip";
 
 /** The clients the remote sources use; each defaults to the real one, built on first use. */
@@ -193,6 +201,8 @@ export class PackageSources {
     * a signed https .zip), a signed https .zip, or an absolute local directory
     * or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
+    * Answers what a GitHub clone learned of the ref it cloned; nothing for
+    * any other location.
     */
    async fetchForPublish(
       environmentName: string,
@@ -200,8 +210,9 @@ export class PackageSources {
       packageLocation: string,
       targetPath: string,
       signal?: AbortSignal,
-   ): Promise<void> {
+   ): Promise<PackageFetched> {
       const opts = { environmentName, packageName, ...(signal && { signal }) };
+      let fetched: PackageFetched = {};
       // The schemes are case-insensitive, as a URL's are.
       const scheme = (name: string) =>
          packageLocation.slice(0, name.length).toLowerCase() === name;
@@ -214,7 +225,9 @@ export class PackageSources {
          await this.azure.fetch(packageLocation, targetPath, opts);
       } else if (gitHubHost(packageLocation)) {
          // No progress context: a publish's clone is labeled by repo alone.
-         await this.git.fetch(packageLocation, targetPath, { signal });
+         fetched = await this.git.fetch(packageLocation, targetPath, {
+            signal,
+         });
       } else if (scheme("gs://")) {
          await this.gcs.fetch(packageLocation, targetPath, opts);
       } else if (scheme("s3://")) {
@@ -235,5 +248,6 @@ export class PackageSources {
             `Unsupported package location "${redactLocation(packageLocation)}": use an absolute path, a GitHub, GCS, S3 or Azure Blob Storage URL, or an https URL of a .zip.`,
          );
       }
+      return fetched;
    }
 }

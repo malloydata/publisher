@@ -23,7 +23,7 @@ import { parseEnvironmentName } from "./identity";
 import { KeyedLock } from "./materialization/run/keyed_lock";
 import { TableClaims } from "./materialization/run/table_claims";
 import { withOwnedNameLock } from "./materialization/run/table_ownership";
-import { versionSpellingKey } from "./versions/semver";
+import { versionSpellingKey } from "../semver";
 
 let server: DomainServer | undefined;
 afterEach(async () => {

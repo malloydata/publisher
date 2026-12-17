@@ -14,7 +14,10 @@ import {
 import { logger } from "../../logger";
 import { assertNoGitHubQuery, GitPackageSource } from "./git_source";
 
-/** A simple-git stand-in: each clone answers with the next result. */
+/**
+ * A simple-git stand-in: each clone answers with the next result. One that
+ * succeeds checks out its `--branch`, or the default branch `trunk`.
+ */
 function fakeGit(results: (Error | null)[]) {
    const calls: Record<string, unknown>[] = [];
    const envs: Record<string, string | undefined>[] = [];
@@ -25,12 +28,20 @@ function fakeGit(results: (Error | null)[]) {
       },
       clone(
          _url: string,
-         _dir: string,
+         dir: string,
          options: Record<string, unknown>,
          callback: (err: Error | null) => void,
       ) {
          calls.push(options);
-         callback(results.shift() ?? null);
+         const result = results.shift() ?? null;
+         if (result === null) {
+            fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+            fs.writeFileSync(
+               path.join(dir, ".git", "HEAD"),
+               `ref: refs/heads/${(options["--branch"] as string | undefined) ?? "trunk"}\n`,
+            );
+         }
+         callback(result);
       },
    });
    return { git: factory as unknown as typeof simpleGit, calls, envs };
@@ -144,12 +155,23 @@ describe("GitPackageSource", () => {
 
    it("clones a /tree/ location at the ref it names", async () => {
       const { git, calls } = fakeGit([null]);
-      await new GitPackageSource(git).fetch(
+      const fetched = await new GitPackageSource(git).fetch(
          "https://github.com/owner/repo/tree/v0.18.9",
          target(),
       );
       expect(calls).toHaveLength(1);
       expect(calls[0]["--branch"]).toBe("v0.18.9");
+      expect(fetched).toEqual({ gitRef: "v0.18.9" });
+   });
+
+   it("answers no ref for a location that names none", async () => {
+      const { git } = fakeGit([null]);
+      expect(
+         await new GitPackageSource(git).fetch(
+            "https://github.com/owner/repo",
+            target(),
+         ),
+      ).toEqual({});
    });
 
    it("runs git under LC_ALL=C, so the failure classes it is read by do not depend on the host's locale", async () => {
@@ -169,12 +191,14 @@ describe("GitPackageSource", () => {
          new Error("fatal: Remote branch main not found in upstream origin"),
          null,
       ]);
-      await new GitPackageSource(git).fetch(
+      const fetched = await new GitPackageSource(git).fetch(
          "https://github.com/owner/repo/tree/main",
          target(),
       );
       expect(calls).toHaveLength(2);
       expect(calls[1]["--branch"]).toBeUndefined();
+      // The default branch it fell back to, for the version to record (#2225).
+      expect(fetched).toEqual({ gitRef: "trunk" });
    });
 
    it.each([
