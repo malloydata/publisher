@@ -215,8 +215,8 @@ describe("unarchiving a version whose scope differs from the package's latest", 
    });
 });
 
-describe("the package's scope attribute", () => {
-   it("follows latest when it moves", async () => {
+describe("moving latest to a version of another scope", () => {
+   it("is refused, and latest stays where it was", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
       await server.packages.addPackage("org", {
          name: "sales",
@@ -224,11 +224,116 @@ describe("the package's scope attribute", () => {
       });
       // A store from before 0.27.0 could hold versions of both scopes.
       await rewriteScope(server, "sales", "1.0.0", "version");
-      await server.restart();
-      const restarted = await server.environment("org");
+      const error = await refusal(
+         server.versions.setLatest("org", "sales", { version: "1.0.0" }),
+      );
+      expect(error).toBeInstanceOf(PackageScopeConflictError);
+      expect(errorDetailFields(error)).toEqual({
+         packageScope: "package",
+         requestedScope: "version",
+      });
+      const versions = await server.versionService("org");
+      expect(await versions.latestOf("sales")).toBe("1.1.0");
+      expect(
+         (await server.environment("org")).packageNode("sales")?.scope,
+      ).toBe("package");
+   });
+});
+
+describe("under versionPromotion: explicit, before the first promotion", () => {
+   const explicit = { PUBLISHER_VERSION_PROMOTION: "explicit" };
+
+   it("refuses a publish whose scope differs from an unarchived version's", async () => {
+      server = await bootDomainServer(
+         [{ name: "org", packages: ["anchor"] }],
+         explicit,
+      );
+      await server.packages.addPackage("org", {
+         name: "inventory",
+         location: scoped(server, "inventory", "1.0.0", "package"),
+      });
+      const versions = await server.versionService("org");
+      expect(await versions.latestOf("inventory")).toBeNull();
+
+      const error = await refusal(
+         server.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(server, "inventory", "2.0.0", "version"),
+         }),
+      );
+      expect(error).toBeInstanceOf(PackageScopeConflictError);
+      expect(errorDetailFields(error)).toEqual({
+         packageScope: "package",
+         requestedScope: "version",
+      });
+      expect((error as Error).message).toContain("its version 1.0.0");
+      expect(
+         (await server.versions.listVersions("org", "inventory")).map(
+            (v) => v.id,
+         ),
+      ).toEqual(["1.0.0"]);
+   });
+
+   it("accepts versions of one scope, and the first promotion sets it", async () => {
+      server = await bootDomainServer(
+         [{ name: "org", packages: ["anchor"] }],
+         explicit,
+      );
+      for (const version of ["1.0.0", "2.0.0"]) {
+         await server.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(server, "inventory", version, "version"),
+         });
+      }
+      await server.versions.setLatest("org", "inventory", { version: "2.0.0" });
+      expect(
+         (await server.environment("org")).packageNode("inventory")?.scope,
+      ).toBe("version");
+   });
+
+   it("ignores an archived version of another scope", async () => {
+      server = await bootDomainServer(
+         [{ name: "org", packages: ["anchor"] }],
+         explicit,
+      );
+      for (const version of ["1.0.0", "1.1.0"]) {
+         await server.packages.addPackage("org", {
+            name: "inventory",
+            location: scoped(server, "inventory", version, "package"),
+         });
+      }
+      await server.versions.updateVersion("org", "inventory", "1.0.0", {
+         archived: true,
+      });
+      // A store from before 0.27.0 could hold an archived version of the
+      // other scope; out of service, it holds the package to nothing.
+      await rewriteScope(server, "inventory", "1.0.0", "version");
+      await server.packages.addPackage("org", {
+         name: "inventory",
+         location: scoped(server, "inventory", "2.0.0", "package"),
+      });
+      expect(
+         (await server.versions.listVersions("org", "inventory")).map(
+            (v) => v.id,
+         ),
+      ).toContain("2.0.0");
+   });
+});
+
+describe("the package's scope attribute", () => {
+   it("follows latest when it moves", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["sales"] }]);
+      await server.packages.addPackage("org", {
+         name: "sales",
+         location: scoped(server, "sales", "1.1.0", undefined),
+      });
+      const org = await server.environment("org");
+      expect(org.packageNode("sales")?.scope).toBe("package");
+      // A store from before 0.27.0, rewritten whole: both versions now
+      // declare `version`, which the node learns when latest moves.
+      await rewriteScope(server, "sales", "1.0.0", "version");
+      await rewriteScope(server, "sales", "1.1.0", "version");
       await server.versions.setLatest("org", "sales", { version: "1.0.0" });
-      expect(restarted.packageNode("sales")?.scope).toBe("version");
-      await server.versions.setLatest("org", "sales", { version: "1.1.0" });
-      expect(restarted.packageNode("sales")?.scope).toBe("package");
+      expect(org.packageNode("sales")?.scope).toBe("version");
    });
 });

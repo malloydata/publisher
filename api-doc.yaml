@@ -5490,9 +5490,10 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
-          * PACKAGE_SCOPE_CONFLICT: a publish or an unarchive of a version whose
-            materialization scope differs from the package's `latest` version;
-            `packageScope` and `requestedScope` name the two.
+          * PACKAGE_SCOPE_CONFLICT: a publish, an unarchive, or a move of
+            `latest` to a version whose materialization scope differs from the
+            package's (its `latest` version's; with no `latest`, its unarchived
+            versions'); `packageScope` and `requestedScope` name the two.
           * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
@@ -13780,7 +13781,8 @@ components:
           enum: [package, version]
           description: >-
             With `reason: PACKAGE_SCOPE_CONFLICT`: the package's
-            materialization scope, that of its `latest` version.
+            materialization scope, that of its `latest` version (with no
+            `latest`, that of an unarchived version).
         requestedScope:
           type: string
           enum: [package, version]
@@ -14244,10 +14246,11 @@ components:
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
-              * PACKAGE_SCOPE_CONFLICT (409): a publish, or an unarchive, of
-                a version whose materialization scope (`materialization.scope`,
-                `package` when absent) differs from that of the package's
-                `latest` version. `packageScope` and `requestedScope` name
+              * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
+                move of `latest` to a version whose materialization scope
+                (`materialization.scope`, `package` when absent) differs from
+                that of the package's `latest` version (with no `latest` yet,
+                from that of any unarchived version). `packageScope` and `requestedScope` name
                 the two. To change a package's scope, delete the package and
                 publish it again.
               * PACKAGE_NOT_VERSIONED (409): a package update named a new

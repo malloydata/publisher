@@ -244,9 +244,9 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
-   // 409: a publish or an unarchive of a version whose materialization scope
-   // differs from the package's `latest` (SD-K-D5); `packageScope` and
-   // `requestedScope` name the two.
+   // 409: a publish, an unarchive or a move of `latest` to a version whose
+   // materialization scope differs from the package's (SD-K-D5);
+   // `packageScope` and `requestedScope` name the two.
    | "PACKAGE_SCOPE_CONFLICT"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
@@ -2994,9 +2994,10 @@ export class VersionLoadRefusedError extends Error {
 
 /**
  * A version whose materialization scope differs from the package's (SD-K-D5):
- * `scope` is one package attribute, the scope of its `latest`, so a publish
- * or an unarchive of a version declaring the other scope is refused while
- * the package has a `latest`. 409 `PACKAGE_SCOPE_CONFLICT`, with
+ * `scope` is one package attribute, the scope of its `latest`, so a publish,
+ * an unarchive or a move of `latest` to a version declaring the other scope
+ * is refused (with no `latest`, a publish is compared with the unarchived
+ * versions). 409 `PACKAGE_SCOPE_CONFLICT`, with
  * `packageScope` and `requestedScope`.
  */
 export class PackageScopeConflictError extends Error {

@@ -421,6 +421,19 @@ const NO_RESIDENT = Symbol("no resident");
  * manifest binding. The registry is the authority on which versions exist,
  * the store holds their files, and the cache their compiled models.
  */
+/** 409 `PACKAGE_SCOPE_CONFLICT`, with the advice every refusal ends on. */
+function scopeConflict(
+   message: string,
+   packageScope: PackageScope,
+   requestedScope: PackageScope,
+): PackageScopeConflictError {
+   return new PackageScopeConflictError(
+      `${message} To change the package's scope, delete the package and publish it again.`,
+      packageScope,
+      requestedScope,
+   );
+}
+
 export class VersionService<P = unknown> {
    readonly cache: VersionCache<P>;
    private readonly versionLocks = new Map<string, Mutex>();
@@ -924,7 +937,7 @@ export class VersionService<P = unknown> {
             );
          }
          // `scope` is a package attribute (SD-K-D5): a version that declares
-         // another scope than the package's `latest` is refused.
+         // another scope than the package's is refused.
          await this.refuseScopeChange(
             packageName,
             versionId,
@@ -1623,9 +1636,11 @@ export class VersionService<P = unknown> {
 
    /**
     * Refuse a version of `packageName` that declares another materialization
-    * scope than the package's `latest` (SD-K-D5): 409
-    * `PACKAGE_SCOPE_CONFLICT`. Compared against `latest` only, so a package
-    * with no `latest` yet, or a scope that cannot be read on either side,
+    * scope than the package's (SD-K-D5): 409 `PACKAGE_SCOPE_CONFLICT`. The
+    * package's scope is its `latest`'s; with no `latest` (before the first
+    * promotion under `versionPromotion: explicit`), every unarchived version
+    * other than this one must declare the same scope, so the first promotion
+    * cannot switch it either. A scope that cannot be read on either side
     * refuses nothing; the version that is `latest` is never refused.
     */
    private async refuseScopeChange(
@@ -1635,16 +1650,70 @@ export class VersionService<P = unknown> {
       action: "published" | "put back in service",
    ): Promise<void> {
       if (requested === undefined) return;
-      const latest = await this.latestOf(packageName);
-      if (latest === null || latest === versionId) return;
-      const packageScope = await this.packageScopeOf(packageName);
+      const { latest, versions } = await this.recordsOf(packageName);
+      if (latest === versionId) return;
+      let holder: string | undefined;
+      let packageScope: PackageScope | undefined;
+      if (latest !== null) {
+         holder = `its latest version ${latest}`;
+         packageScope = await this.packageScopeOf(packageName);
+      } else {
+         const peers = [...versions.values()]
+            .filter((v) => !v.archived && v.versionId !== versionId)
+            .sort((a, b) => a.versionId.localeCompare(b.versionId));
+         for (const peer of peers) {
+            const scope = await this.storedScopeOf(peer);
+            if (scope !== undefined && scope !== requested) {
+               holder = `its version ${peer.versionId}`;
+               packageScope = scope;
+               break;
+            }
+         }
+      }
       if (packageScope === undefined || packageScope === requested) return;
-      throw new PackageScopeConflictError(
+      throw scopeConflict(
          `Version ${versionId} of package ${packageName} declares materialization scope "${requested}", ` +
+            `but the package's scope is "${packageScope}", the scope of ${holder}. ` +
+            `A version cannot be ${action} with another scope than the package's: ` +
+            `declare "materialization": { "scope": "${packageScope}" } in its publisher.json.`,
+         packageScope,
+         requested,
+      );
+   }
+
+   /**
+    * A published version's materialization scope, read directly from its
+    * publisher.json: not through publishedManifestOf, whose cache is the
+    * scheduler's.
+    */
+   private storedScopeOf(
+      version: Pick<Version, "packageName" | "dirName">,
+   ): Promise<PackageScope | undefined> {
+      return declaredPackageScope(
+         this.requireStore().versionPath(version.packageName, version.dirName),
+      );
+   }
+
+   /**
+    * Refuse making `target` the package's `latest` when it declares another
+    * materialization scope than the current `latest` (SD-K-D5).
+    */
+   private async refusePromotionScopeChange(target: Version): Promise<void> {
+      const latest = await this.latestOf(target.packageName);
+      if (latest === null || latest === target.versionId) return;
+      const requested = await this.storedScopeOf(target);
+      const packageScope = await this.packageScopeOf(target.packageName);
+      if (
+         requested === undefined ||
+         packageScope === undefined ||
+         requested === packageScope
+      ) {
+         return;
+      }
+      throw scopeConflict(
+         `Version ${target.versionId} of package ${target.packageName} declares materialization scope "${requested}", ` +
             `but the package's scope is "${packageScope}", the scope of its latest version ${latest}. ` +
-            `A version cannot be ${action} with another scope while the package has a latest version: ` +
-            `declare "materialization": { "scope": "${packageScope}" } in its publisher.json. ` +
-            `To change the package's scope, delete the package and publish it again.`,
+            `Making it latest would change the package's scope.`,
          packageScope,
          requested,
       );
@@ -1658,13 +1727,10 @@ export class VersionService<P = unknown> {
    private async notePackageScope(
       latest: Pick<Version, "packageName" | "dirName">,
    ): Promise<void> {
-      const host = this.requireHost();
-      // Read directly, not through publishedManifestOf: what that keeps is
-      // the scheduler's, and filling it here would change when it reads.
-      const scope = await declaredPackageScope(
-         this.requireStore().versionPath(latest.packageName, latest.dirName),
-      );
-      if (scope !== undefined) host.notePackageScope(latest.packageName, scope);
+      const scope = await this.storedScopeOf(latest);
+      if (scope !== undefined) {
+         this.requireHost().notePackageScope(latest.packageName, scope);
+      }
    }
 
    async setArchived(
@@ -2406,6 +2472,7 @@ export class VersionService<P = unknown> {
       // does, so this move never lands while the PATCH runs. (A publish that
       // promotes its version to `latest` holds only that version's lock.)
       return this.requireHost().withPackageLock(packageName, async () => {
+         await this.refusePromotionScopeChange(target);
          let moved: boolean;
          try {
             moved = await this.registry.setLatestVersion(
