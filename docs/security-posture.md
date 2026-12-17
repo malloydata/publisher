@@ -387,10 +387,15 @@ guards and is as exposed as git is to the network it runs in.
 
 - **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
   the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
-  already trusted to name where a package comes from.
+  already trusted to name where a package comes from. Package content does not name an `https://`
+  manifest: a package fetched from a remote location whose `publisher.json` carries an `https://`
+  `manifestLocation` is refused (`400`), since the server would otherwise request that URL, a private
+  address included, at every load. (A `gs://`, `s3://`, Azure or local `manifestLocation` in a package's
+  own `publisher.json` is a known gap, below.)
 - **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
-  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's metadata address,
-  the EC2 and GCP IPv6 metadata addresses, and `metadata.google.internal`, on the first request and on
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's and Oracle's
+  metadata addresses, Azure's WireServer (`168.63.129.16`), the EC2 and GCP IPv6 metadata addresses,
+  the local-use NAT64 prefix (`64:ff9b:1::/48`) and `metadata.google.internal`, on the first request and on
   every redirect hop, whether the address is written or reached by name.
 - **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
   beforehand, so a host that answers one address to a check and another to the connection reaches only
@@ -405,7 +410,11 @@ guards and is as exposed as git is to the network it runs in.
   class (`PACKAGE_FETCH_FAILED`, 424 or 502, for an Azure Blob Storage archive as for the others), and a refused or unreachable build manifest with
   `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
   response body the host gave, so the route is no probe of what an internal host answers; the server log
-  keeps the detail.
+  keeps the detail. A manifest that does not parse answers a fixed "not a JSON manifest" for every source
+  (https, object store or file), never the parser's text, which quotes the body.
+- **Certificates are always checked.** The guarded request sets `rejectUnauthorized: true` itself, so
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, set for anything else, does not turn certificate checks off for the one
+  path that puts a bearer credential in the URL.
 
 ## Row-level access: rows are protected, the schema is not
 
@@ -741,6 +750,8 @@ that rebinds a name to the main port can therefore reach them. The main listener
 not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
 is the same guard on every listener, each with its own allowed list, and those deprecated copies
 removed in v1, so the operations an operator uses exist only where the guard already is.
+
+**10. A package's own `publisher.json` can name a non-https manifest, which the server reads with its own identity.** For a package with no versions, `manifestLocation` is read from the package content and bound at every load, so content can name a `gs://`, `s3://` or Azure blob location (read with the server's own cloud credentials) or a local path (a file read). This predates the https manifest, which is refused (above); reading `manifestLocation` from package content is deprecated, and a later release stops reading it (as `location` already is not), leaving only a request to this server to name one.
 
 ## If isolation gets built
 

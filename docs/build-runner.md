@@ -169,10 +169,9 @@ stays method and path until then.
 signed `https://` URL of a `.zip`, and the `manifestLocation` of a bind an `https://` URL, so a runner with no
 cloud credentials fetches both. A signed URL's query is a credential: it is stored, logged, traced and
 answered without its userinfo, query and fragment, and a package installed from one is published again
-rather than fetched again. The manifest a signed link read is kept in memory, one record for a version or
-an unversioned package: a reload or a memory unload binds from it, and a restart, an archive, an eviction
-from the in-memory cap or a first signed bind that failed transiently leaves none, so the host binds again
-with a fresh link.
+rather than fetched again. The manifest a signed link read is kept in memory only: after a restart the host binds again
+with a fresh link ([the one statement](packages.md#a-signed-link-after-a-restart)), and the bare recorded URL a lazy load
+reads meanwhile is a fallback a later release may refuse.
 
 **What a host does with a failed install.** A failed install or manifest bind carries a status the
 host acts on:

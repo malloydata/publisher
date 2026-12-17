@@ -2237,17 +2237,59 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            The request is malformed, or a `reload=true` of an unversioned
+            package fetched an archive this server will not extract (`reason`
+            `PACKAGE_ARCHIVE_INVALID`: not a zip, corrupt, or holding a
+            symbolic link).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            A `reload=true` of an unversioned package fetched its location again
+            and the archive passed a fixed limit: an `https://` `.zip` download
+            over 2 GiB, or any archive that would expand past 8 GiB or hold
+            more than 100,000 entries. No `reason`; the reload changed nothing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or a `reload=true` of an unversioned package
+            could not fetch its location again: `reason` `PACKAGE_FETCH_FAILED`
+            when the location answered no (nothing there, or its request or
+            credential was refused), or `PACKAGE_RELOAD_UNAVAILABLE` when the
+            package was installed from an `https://` `.zip`, whose recorded
+            location holds no signature: publish it again with a fresh link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            A `reload=true` of an unversioned package could not reach its
+            location (`reason` `PACKAGE_FETCH_FAILED`; send `Retry-After: 5`
+            seconds later). The package keeps serving what it served before.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2324,7 +2366,8 @@ paths:
         `PACKAGE_NOT_VERSIONED`), and nothing of the request is applied: publish that location
         as a version instead (`create-package` with the `location`, and a semantic `version` in
         its publisher.json). A `location` equal to the installed one is a metadata update, and a
-        reload fetches that location again.
+        reload fetches that location again (bar an `https://` `.zip`, whose recorded location holds
+        no signature: that reload is refused with 424 `PACKAGE_RELOAD_UNAVAILABLE`, publish it again).
 
         A supplied `materialization` block REPLACES the one on disk, so re-send every
         field of it you want to keep. Two exceptions are preserved when omitted:
@@ -2395,10 +2438,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           description: >-
-            The `manifestLocation` could not be fetched or bound (`reason`
-            `MANIFEST_UNAVAILABLE`; nothing of it was applied), a bind whose
-            recompile ran out of time (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS)
-            included, or another internal error.
+            The `manifestLocation` could not be bound for a reason of this
+            server's (`reason` `MANIFEST_UNAVAILABLE`; nothing of it was
+            applied): a bind whose recompile ran out of time
+            (PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS), an Azure location read with no
+            server identity, or another internal error. A fetch that failed is a
+            400 or a 503, above.
           content:
             application/json:
               schema:
@@ -5532,8 +5577,9 @@ components:
             package with no versions, which is not installed in place. Publish the
             location as a version instead.
           * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
-            the location it was installed from on reload, which would discard
-            the change. Make it in the package's source and reload.
+            the location it was installed from on reload (an `https://` `.zip`
+            excepted: its reload is refused), which would discard the change.
+            Make it in the package's source and reload.
           * FILE_EXISTS: a create-only report write found a file at the path.
             Choose another path.
           * VERSION_IS_LATEST: the version is the package's `latest` and cannot
@@ -8699,9 +8745,10 @@ components:
             or s3:// URI, an https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once by the
             request that names it. An unload or a reload binds the copy the
-            server kept, without reading the URL; a restart, an archive, an
-            eviction from the in-memory cap or a first signed bind that failed
-            transiently leaves none, so name the URL again), a file:// URL, or
+            server kept, without reading the URL; after a restart the host
+            must bind it again with a fresh link, and reading the bare
+            recorded URL until then is a fallback, not a guarantee: see
+            docs/packages.md, "A signed link after a restart"), a file:// URL, or
             an absolute path on this server (a mounted volume).
             On (re)load the publisher reads it and binds persist references
             (sourceEntityId -> physicalTableName). Null = serve live. A
@@ -13909,12 +13956,14 @@ components:
 
             A location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
             the location answered no or refused the request or its credential,
-            502 when it could not be reached), with PACKAGE_ARCHIVE_INVALID (400)
-            for what a location served that is no package this server loads (an
-            archive it will not extract, or, on an install with no versions, a
-            tree with no publisher.json). A versioned publish of a tree with no
-            publisher.json is PACKAGE_VERSION_MISSING (400): branch on the
-            reason returned.
+            502 when it could not be reached, with `Retry-After: 5`), with
+            PACKAGE_ARCHIVE_INVALID (400) for an archive this server will not
+            extract (not a zip, corrupt, or holding a symbolic link). A tree with
+            no publisher.json is a 400 with no reason on an install with no
+            versions, and PACKAGE_VERSION_MISSING (400) on a versioned publish:
+            branch on the reason returned. A reload of a package installed from
+            an `https://` `.zip` is PACKAGE_RELOAD_UNAVAILABLE (424): publish it
+            again.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -14301,7 +14350,8 @@ components:
                 `location` for a package with no versions; new content from a
                 location is published as a version, not installed in place.
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
-                again from a `location` on reload, which would discard a report
+                again from a `location` on reload (an `https://` `.zip`
+                excepted: its reload is refused), which would discard a report
                 write or a package update's change to its settings.
               * FILE_EXISTS (409): a report write with no `expectedHash` (a
                 create) found a file already at the path; another path may be
@@ -14371,7 +14421,7 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND,
-            PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, INVALID_REQUEST,
+            PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, PACKAGE_RELOAD_UNAVAILABLE, INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
