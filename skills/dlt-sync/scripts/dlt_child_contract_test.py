@@ -395,6 +395,8 @@ class ChildContractTests(unittest.TestCase):
         self.outside = self.root / "cwd"
         for directory in (self.sources, self.staging, self.out, self.staging / "dlt", self.home, self.outside):
             directory.mkdir()
+        for directory in (self.staging, self.out, self.staging / "dlt"):
+            directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
         for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE)):
             (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
