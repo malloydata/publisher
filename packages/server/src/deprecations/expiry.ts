@@ -72,10 +72,10 @@ export function entryProblems(entry: Deprecation, today: string): string[] {
       entry.removeIn !== "1.0.0" &&
       compareReleases(entry.deprecatedIn, CAP_FROM) >= 0
    ) {
-      const [, dMinor] = entry.deprecatedIn.split(".").map(Number);
+      const [dMajor, dMinor] = entry.deprecatedIn.split(".").map(Number);
       const [rMajor, rMinor] = entry.removeIn.split(".").map(Number);
-      const [dMajor] = entry.deprecatedIn.split(".").map(Number);
-      if (rMajor === dMajor && rMinor - dMinor > 2) {
+      // A removal in a later major is past the cap too: only 1.0.0 is exempt.
+      if (rMajor !== dMajor || rMinor - dMinor > 2) {
          problems.push(
             `${at} removeIn is more than two minors past deprecatedIn with nothing to wait on`,
          );

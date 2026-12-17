@@ -195,6 +195,9 @@ describe("the deprecation register", () => {
       it("caps a new entry with nothing to wait on at two minors", () => {
          expect(problems({ removeIn: "0.29.0" })).toEqual([]);
          expect(problems({ removeIn: "0.30.0" })).toHaveLength(1);
+         // Past a major, too; only 1.0.0 is exempt.
+         expect(problems({ removeIn: "1.1.0" })).toHaveLength(1);
+         expect(problems({ removeIn: "1.0.0" })).toEqual([]);
          expect(
             problems({
                removeIn: "0.30.0",
