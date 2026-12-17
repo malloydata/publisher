@@ -499,7 +499,8 @@ export interface MaterializePlan {
    buildsOver?: MaterializeParent;
    /**
     * The planned sources this source's build reaches through a join (at any
-    * depth), rather than extends, declared in its own file: its build copy
+    * depth), rather than extends, declared in its own file or one it imports
+    * (`crossFile`): its build copy
     * re-roots each on its generated build source, so the build reads the
     * joined side's table, not its origin, and orders after it. Their build
     * sources are part of this build's SQL, so a rebuild of a joined side
@@ -520,6 +521,23 @@ export interface JoinedStoredSide {
    sourceName: string;
    /** Its declaration's range, which the build copy replaces. */
    declaration: TermUse;
+   /**
+    * Re-rooted only for the builds that read this source's table: a source
+    * whose build source is the source itself carries its reference joins
+    * to every build that reads it, though its own build reads none of them.
+    * No input of this source's own build, so no edge of it.
+    */
+   carried?: true;
+   /**
+    * Declared in another model file, which the plan's own file imports
+    * (absent: in the plan's own file). Its `declaration` is in that file:
+    * the build copy imports a copy of it with the side re-rooted on the
+    * build source that file's own companion plans.
+    */
+   crossFile?: {
+      /** That file, as an absolute path. */
+      modelFile: string;
+   };
 }
 
 /**
@@ -625,7 +643,9 @@ interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's.
+    * parent's file, a file between or the extension's. For a query over a
+    * `#@ persist` parent, the unstored sources its query reads the parent
+    * through (`mid is parent -> { select: * }`), in the parent's file.
     */
    path: TermUse[];
    /**

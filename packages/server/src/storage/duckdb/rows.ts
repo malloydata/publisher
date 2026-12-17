@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { CatalogDriver } from "../catalog_driver";
+import type { CatalogQueries } from "../catalog_driver";
 import {
    REVISIONED_TABLES,
    RevisionConflictError,
@@ -34,7 +34,7 @@ export function rowTimestamps(row: Row): { createdAt: Date; updatedAt: Date } {
  * assignments, always stamping `updated_at`.
  */
 export async function updateRow(
-   db: CatalogDriver,
+   db: CatalogQueries,
    table: string,
    id: string,
    values: Record<string, unknown>,

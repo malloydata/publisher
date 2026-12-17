@@ -360,6 +360,7 @@ export function catalogAdminConfig(): CatalogAdminConfig | null {
    const secret = settings.get("admin.storage.secret");
    const region = settings.get("admin.storage.region");
    const endpoint = settings.get("admin.storage.endpoint");
+   const accountName = settings.get("admin.storage.accountName");
    let storage: CatalogAdminConfig["storage"];
    switch (provider) {
       case undefined:
@@ -405,6 +406,16 @@ export function catalogAdminConfig(): CatalogAdminConfig | null {
             );
          }
          storage = { gcsConnection: { keyId, secret } };
+         break;
+      case "azure_credential_chain":
+         if (!accountName || !/^[a-z0-9]{3,24}$/.test(accountName)) {
+            throw new Error(
+               "PUBLISHER_ADMIN_STORAGE_PROVIDER=azure_credential_chain needs PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME, the storage account (3 to 24 lowercase letters and digits).",
+            );
+         }
+         storage = {
+            azureConnection: { provider: "credential_chain", accountName },
+         };
          break;
    }
    return {

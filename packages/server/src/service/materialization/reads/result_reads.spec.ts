@@ -26,6 +26,7 @@ source: t is duckdb.sql("SELECT 1 AS id, 'books' AS category, 'toys' AS category
   dimension: cst is cast(amt - 75 as string)
   view: by_cat is { group_by: category; aggregate: c; order_by: category }
   view: by_n is { group_by: category; aggregate: c }
+  view: by_len is { group_by: l is length(category); aggregate: c }
 }
 source: qs is t -> { group_by: category; aggregate: c }
 source: qs_r is qs extend { rename: kind is category }
@@ -484,6 +485,52 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
       );
       expect(later.ordered.comparesNoString).toBe(true);
       expect(paths(later.grouped)).toEqual(["category"]);
+   });
+
+   it("reads a stored stage's output by its own type, not by the expression its build computed it with", async () => {
+      // The view's table holds `l`, a number: a later filter on it
+      // compares no string, whatever `length(category)` read at build time.
+      const stored = { fromStage: 1, orderOnly: 0 };
+      const onLength = await reads(
+         "run: t -> by_len -> { where: l = 5; select: l, c }",
+         stored,
+      );
+      expect(onLength.ordered.comparesNoString).toBe(true);
+      expect(onLength.grouped.comparesNoString).toBe(true);
+      // A later stage evaluated when the table is read reads it as well.
+      const through = await reads(
+         "run: t -> by_len -> { group_by: m is l + 1; aggregate: s is c.sum() } -> { where: m = 6; select: m, s }",
+         stored,
+      );
+      expect(through.ordered.comparesNoString).toBe(true);
+      expect(through.ordered.unresolved).toBe(false);
+   });
+
+   it("still follows a stage evaluated when the table is read, and a stored string", async () => {
+      // Not stored: the stage computes `length(category)` at read time.
+      const live = await reads(
+         "run: t -> by_len -> { where: l = 5; select: l, c }",
+      );
+      expect(paths(live.ordered)).toEqual(["category"]);
+      const stored = { fromStage: 1, orderOnly: 0 };
+      // A stored string compared by a computation over it.
+      const computed = await reads(
+         "run: t -> by_n -> { where: length(category) > 3; select: category, c }",
+         stored,
+      );
+      expect(paths(computed.ordered)).toEqual(["category"]);
+      // A number computed from a stored string by a later, read-time stage.
+      const later = await reads(
+         "run: t -> by_n -> { group_by: n is length(category); aggregate: s is c.sum() } -> { where: n = 5; select: n, s }",
+         stored,
+      );
+      expect(paths(later.ordered)).toEqual(["category"]);
+      // A stored string compared by order.
+      const ranged = await reads(
+         "run: t -> by_n -> { where: category > 'b'; select: category, c }",
+         stored,
+      );
+      expect(paths(ranged.ordered)).toEqual(["category"]);
    });
 
    it("judges a query-shaped source's own query, unless its table is stored", async () => {

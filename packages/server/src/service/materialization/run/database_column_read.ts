@@ -26,7 +26,8 @@ import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
-import { sessionBrokerRefusal } from "../../../errors";
+import { BadRequestError, sessionBrokerRefusal } from "../../../errors";
+import { causeChain } from "../../../driver_errors";
 import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 import { errMessage } from "../../../utils";
 import { TablePath } from "../../quoting";
@@ -690,6 +691,20 @@ export function isBrokerRefusedRead(err: unknown): boolean {
    );
 }
 
+/**
+ * A read Publisher itself refused as a bad request (a `BadRequestError`
+ * anywhere in its cause chain: an extract-bound connection's statement gate
+ * refusing a `DESCRIBE`, say), and not a transient failure or the session
+ * broker's: it gets the same answer every time, so it is never retried.
+ */
+export function isRefusedRead(err: unknown): boolean {
+   return (
+      [...causeChain(err)].some((e) => e instanceof BadRequestError) &&
+      !isBrokerRefusedRead(err) &&
+      !isTransientDatabaseError(err)
+   );
+}
+
 /** Run one batch and record each of its keys' answer. */
 async function readBatch(
    connection: ReadConnection,
@@ -737,6 +752,7 @@ async function readBatch(
             detail,
             ...transient,
             ...(brokerRefused ? { brokerRefused: true as const } : {}),
+            ...(isRefusedRead(err) ? { refused: true as const } : {}),
          });
       }
       return;

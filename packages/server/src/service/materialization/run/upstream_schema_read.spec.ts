@@ -11,6 +11,7 @@ import type { Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { BadRequestError } from "../../../errors";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import { readUpstreamSchemas } from "./upstream_schema_read";
 
@@ -366,6 +367,57 @@ describe("R-13: what the catalog holds, read as a stable reading", () => {
          new Error("catalog unavailable"),
       );
       expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBeGreaterThan(1);
+   });
+
+   // An extract-bound connection's statement gate admits one SELECT, so it
+   // refuses a DESCRIBE or a catalog read with a BadRequestError. That is the
+   // same answer every time: read once, never retried, its reason unchanged.
+   const gateRefusal = () =>
+      new BadRequestError(
+         "A statement on 'w' reads main.t, which it may not: SQL on 'w' reads one SELECT over tables named in full",
+      );
+   /** A failure a retry may clear: the database dropped the connection. */
+   const transientFailure = () =>
+      Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+
+   it("reads a catalog query the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         gateRefusal(),
+      );
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("reads a DuckDB describe the connection's gate refuses as catalog_query_failed, read once", async () => {
+      const { reading, calls } = await readingOf("duckdb", "t", gateRefusal());
+      expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+      expect(calls).toBe(1);
+   });
+
+   it("still retries a transient failure, a catalog query's and a describe's", async () => {
+      for (const dialect of ["standardsql", "duckdb"]) {
+         const { reading, calls } = await readingOf(
+            dialect,
+            dialect === "duckdb" ? "t" : "proj.ds.events",
+            transientFailure(),
+         );
+         expect(reading).toMatchObject({ unread: "catalog_query_failed" });
+         expect(calls).toBeGreaterThan(1);
+      }
+   });
+
+   it("still retries a bad-request error that wraps a transient failure", async () => {
+      const wrapped = new BadRequestError("the read failed", {
+         cause: transientFailure(),
+      });
+      const { calls } = await readingOf(
+         "standardsql",
+         "proj.ds.events",
+         wrapped,
+      );
       expect(calls).toBeGreaterThan(1);
    });
 

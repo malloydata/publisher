@@ -77,12 +77,13 @@ export interface DeclinedScript {
    /** The --host value the script carries, when it carries one. */
    host?: string;
    /**
-    * The value written as `--host=<value>`, which Publisher's own argument
-    * parser does not accept (it matches the whole argv entry `--host` and takes
-    * the next one), so the flag is dropped in silence and the bind falls back
-    * to 0.0.0.0. Carried alongside `reason: "no-host-flag"`, which is what such a
-    * script really is as far as the server is concerned, so a caller can say
-    * which of the two shapes it saw without guessing.
+    * The value written as `--host=<value>` when the server the script names does not read
+    * that form (see {@link JOINED_FLAGS_SINCE}): it matches the whole argv
+    * entry `--host` and takes the next one, so the flag is dropped in silence
+    * and the bind falls back to 0.0.0.0. Carried alongside
+    * `reason: "no-host-flag"`, which is what such a script really is as far as
+    * the server is concerned, so a caller can say which of the two shapes it
+    * saw without guessing.
     */
    joinedHostFlag?: string;
 }
@@ -373,6 +374,40 @@ const BIND_HOST = "127.0.0.1";
  * own package.json.
  */
 export const SERVER_VERSION = "0.18.7";
+
+/** The first release whose server reads `--flag=value`: the server a script runs is the one it names, and an older one drops the joined form and binds 0.0.0.0. Set to 0.27.0, not the first patch that may carry it: a late gate costs a needless warning, an early one hides a LAN exposure. */
+const JOINED_FLAGS_SINCE = "0.27.0";
+
+/**
+ * The version in the `@malloy-publisher/server@<version>` token of a command, or
+ * undefined for none (a tag, a range and `latest` are not versions either).
+ */
+function pinnedServerVersion(script: string): string | undefined {
+   const token = shellTokens(script).find((t) =>
+      t.includes("@malloy-publisher/server"),
+   );
+   return token?.match(
+      /@malloy-publisher\/server@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/,
+   )?.[1];
+}
+
+/**
+ * Whether the server `script` runs reads `--flag=value` as `--flag value`: an
+ * exact version at or above JOINED_FLAGS_SINCE, a prerelease of it not counting
+ * (a canary can predate the change). Anything else, `latest` or no version at
+ * all included, is not known to.
+ */
+function readsJoinedFlags(script: string): boolean {
+   const version = pinnedServerVersion(script);
+   if (version === undefined) return false;
+   const [core, prerelease] = version.split("-");
+   const have = core.split(".").map(Number);
+   const since = JOINED_FLAGS_SINCE.split(".").map(Number);
+   for (let i = 0; i < since.length; i++) {
+      if (have[i] !== since[i]) return have[i] > since[i];
+   }
+   return prerelease === undefined;
+}
 
 /**
  * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
@@ -1482,16 +1517,17 @@ function declineReasonFor(
    if (!isSingleServerInvocation(script)) {
       return { script, reason: "unrecognised-shape" };
    }
-   const host = hostFlagOf(script);
+   const joined = readsJoinedFlags(script);
+   const host = hostFlagOf(script, joined);
    if (host === undefined) {
-      // Publisher's own default is 0.0.0.0, so no flag is not loopback. A
-      // `--host=<value>` counts as no flag here, because that is what it is to
-      // the server: it matches none of its argument branches, is dropped without
-      // a word, and the bind falls back to 0.0.0.0.
-      const joined = joinedHostFlagOf(script);
-      return joined === undefined
+      // Publisher's own default is 0.0.0.0, so no flag is not loopback. Before
+      // JOINED_FLAGS_SINCE a `--host=<value>` counts as no flag here, because
+      // that is what it is to the server: it matches none of its argument
+      // branches, is dropped without a word, and the bind falls back to 0.0.0.0.
+      const dropped = joined ? undefined : joinedHostFlagOf(script);
+      return dropped === undefined
          ? { script, reason: "no-host-flag" }
-         : { script, reason: "no-host-flag", joinedHostFlag: joined };
+         : { script, reason: "no-host-flag", joinedHostFlag: dropped };
    }
    if (!isLoopbackHost(host)) {
       return { script, reason: "non-loopback-host", host };
@@ -1594,6 +1630,7 @@ function matchesGeneratedInvocation(
    envName: string,
    requireInit: boolean,
 ): boolean {
+   const joined = readsJoinedFlags(script);
    const tokens = splitOnShellWhitespace(script);
    const index = tokens.findIndex((token) =>
       unquote(token).startsWith("@malloy-publisher/server"),
@@ -1605,6 +1642,16 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
+      const split = joined ? joinedValueFlag(rest[i]) : undefined;
+      if (split) {
+         // `--flag=value`, which the server reads as `--flag value`.
+         const joinedFlag = GENERATED_FLAG_SPELLINGS[split.flag] ?? split.flag;
+         if (GENERATED_FLAGS[joinedFlag] === undefined || !split.value) {
+            return false;
+         }
+         values.set(joinedFlag, split.value);
+         continue;
+      }
       const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
       if (GENERATED_BOOLEAN_FLAGS.has(flag)) {
          init = init || flag === "--init";
@@ -1612,7 +1659,8 @@ function matchesGeneratedInvocation(
       }
       const accepts = GENERATED_FLAGS[flag];
       if (accepts === undefined) {
-         // A joined `--flag=value`, a positional argument, and a flag this tool
+         // A joined `--flag=value` the named server does not read, a joined
+         // boolean (`--init=true`), a positional argument and a flag this tool
          // does not write all land here.
          return false;
       }
@@ -1828,22 +1876,6 @@ function isSingleServerInvocation(script: string): boolean {
 }
 
 /**
- * The value of the last `--host <value>` in a command line, if it carries one.
- *
- * Whitespace only, because that is the whole of what Publisher accepts: the
- * flag reader in `packages/server/src/settings/settings.ts` looks each argv
- * entry up by its exact name and takes the next entry as its value.
- * `--host=127.0.0.1` is the name of no flag, and an unknown flag is only warned
- * about, so the flag is dropped and PUBLISHER_HOST falls back to "0.0.0.0" for
- * the REST listener. The MCP listener reads MCP_HOST first and defaults to
- * loopback on its own, so a dropped --host exposes REST and leaves MCP where it
- * was.
- *
- * Accepting the `=` form here was worse than useless: it made the one shape that
- * looks private and is not the one shape this tool called safest, suppressing the
- * exposure warning that a script with no --host at all correctly gets.
- */
-/**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
  * setting's flag but a boolean's, plus each retired flag that took a value
@@ -1857,6 +1889,7 @@ function isSingleServerInvocation(script: string): boolean {
  * not, while a flag missing here could take the --host it swallows for a bind.
  */
 export const SERVER_VALUE_FLAGS = new Set([
+   "--role",
    "--port",
    "--host",
    "--rate-limit",
@@ -1889,6 +1922,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--admin-storage-key-id",
    "--admin-storage-region",
    "--admin-storage-endpoint",
+   "--admin-storage-account-name",
    "--query-max-rows",
    "--query-max-response-bytes",
    "--query-default-row-limit",
@@ -1928,6 +1962,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--store-on-unusable",
    "--materialization-scheduler-interval-ms",
    "--allow-s3-credential-chain",
+   "--allow-azure-credential-chain",
    "--logging-level",
    "--shutdown-drain-duration-seconds",
    "--shutdown_drain_duration_seconds",
@@ -2030,7 +2065,17 @@ export function shellTokens(script: string): string[] {
    return tokens;
 }
 
-function hostFlagOf(script: string): string | undefined {
+/**
+ * The value of the last `--host <value>` in a command line, or, when `joined`
+ * (the script names a server that reads it), `--host=<value>`: what the server's flag reader
+ * in `packages/server/src/settings/settings.ts` accepts for a value flag.
+ * Before that release the joined form is the name of no flag, and an unknown
+ * flag is only warned about, so it is dropped and the REST bind falls back to
+ * 0.0.0.0 (the MCP listener defaults to loopback on its own). Accepting it there
+ * would suppress the exposure warning that a script with no --host at all
+ * correctly gets.
+ */
+function hostFlagOf(script: string, joined: boolean): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
    // value is missing swallows `--host` as that value and the server never sees
@@ -2051,6 +2096,12 @@ function hostFlagOf(script: string): string | undefined {
    for (let i = spec + 1; i < tokens.length; i++) {
       const token = tokens[i];
       const next = tokens[i + 1];
+      const split = joined ? joinedValueFlag(token) : undefined;
+      if (split) {
+         // Its value is in the token; an empty one is ignored, as the server does.
+         if (split.flag === "--host" && split.value) value = split.value;
+         continue;
+      }
       // Mirrors the server's flag reader, which takes the next entry only when
       // it is not empty: a value flag followed by nothing, or by the one falsy
       // argv entry there is, consumes nothing.
@@ -2066,7 +2117,7 @@ function hostFlagOf(script: string): string | undefined {
    return value;
 }
 
-/** The value of the last `--host=<value>`, the form the server ignores. */
+/** The value of the last `--host=<value>`, the form a server before JOINED_FLAGS_SINCE ignores. */
 function joinedHostFlagOf(script: string): string | undefined {
    let value: string | undefined;
    for (const match of script.matchAll(
@@ -2075,6 +2126,17 @@ function joinedHostFlagOf(script: string): string | undefined {
       value = match[1].replace(/^["']|["']$/g, "");
    }
    return value;
+}
+
+/** `--flag=value` for a flag in {@link SERVER_VALUE_FLAGS}, the joined form the server reads; its value is the text after the first `=`. */
+function joinedValueFlag(
+   token: string,
+): { flag: string; value: string } | undefined {
+   const eq = token.indexOf("=");
+   const flag = eq === -1 ? undefined : token.slice(0, eq);
+   return flag !== undefined && SERVER_VALUE_FLAGS.has(flag)
+      ? { flag, value: token.slice(eq + 1) }
+      : undefined;
 }
 
 function isLoopbackHost(host: string | undefined): boolean {

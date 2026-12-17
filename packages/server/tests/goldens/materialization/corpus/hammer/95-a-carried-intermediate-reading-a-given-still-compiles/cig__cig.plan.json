@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cig/cig.malloy": [],
-          "rollup@<hammer>/cig/cig.malloy": []
+          "rollup@<hammer>/cig/cig.malloy": [
+            "daily@<hammer>/cig/cig.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/cig/cig.malloy",
@@ -83,6 +85,39 @@
       },
       "rollup@<hammer>/cig/cig.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 7
+              }
+            },
+            "url": "<hammer>/cig/cig.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 14
+                },
+                "start": {
+                  "character": 8,
+                  "line": 12
+                }
+              },
+              "url": "<hammer>/cig/cig.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cig/cig.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -133,7 +168,9 @@
               "sourceID": "daily@<hammer>/cig/cig.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/cig/cig.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cig/cig.malloy"
             }
           ]

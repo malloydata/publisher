@@ -199,7 +199,7 @@ COPY package.json bun.lock api-doc.yaml ./
 # patchedDependencies in package.json point at patches/; bun install refuses to
 # run without the patch files, so they have to arrive before it does.
 COPY patches/ ./patches/
-COPY scripts/add-license-headers.mjs ./scripts/
+COPY scripts/add-license-headers.mjs scripts/generate-api-client.mjs ./scripts/
 COPY packages/server/package.json ./packages/server/package.json
 COPY packages/app/package.json ./packages/app/package.json
 COPY packages/sdk/package.json ./packages/sdk/package.json

@@ -11,7 +11,12 @@
 
 import { describe, expect, it } from "bun:test";
 import path from "path";
+import { Assert, KNOWN_RED_TAG } from "../scenarios/framework";
+import type { ScenarioContext } from "../scenarios/framework";
+import { statusOf } from "./report";
+import { Rest } from "./rest";
 import {
+   closeStep,
    parseMarkdownForTest,
    parseScenarioFile,
    stepMustAssert,
@@ -646,6 +651,51 @@ describe("scenario grammar: package versions", () => {
       });
    });
 
+   it("reads a Rows step: a SELECT on the stopped store, compared to its Expect table", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Stop\n\n## Rows versions\n\n` +
+            "```sql\nSELECT version_id AS version, seq FROM versions ORDER BY seq\n```\n\n" +
+            "Expect:\n\n| version | seq |\n| ------- | --- |\n| 1.0.0 | 1 |\n",
+         "t",
+      );
+      expect(parsed.steps[1]).toMatchObject({
+         kind: "rows",
+         label: "versions",
+         sql: "SELECT version_id AS version, seq FROM versions ORDER BY seq",
+      });
+      expect(
+         (
+            parsed.steps[1] as { expect: { cols: { name: string }[] } }
+         ).expect.cols.map((c) => c.name),
+      ).toEqual(["version", "seq"]);
+   });
+
+   it("refuses an attribute a Rows step does not take", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions (refused)\n\n` +
+               "```sql\nSELECT 1 AS n\n```\n\nExpect:\n\n| n |\n| - |\n| 1 |\n",
+            "t",
+         ),
+      ).toThrow(/refused/);
+   });
+
+   it("refuses a Rows step that writes, or that has no Expect table", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows edit\n\n` +
+               "```sql\nDELETE FROM versions\n```\n\nExpect:\n\n| n |\n| - |\n| 0 |\n",
+            "t",
+         ),
+      ).toThrow(/must be a read/);
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions\n\n` + "```sql\nSELECT 1 AS n\n```\n",
+            "t",
+         ),
+      ).toThrow(/requires an "Expect:" line/);
+   });
+
    it("rejects a malformed store step", () => {
       expect(() =>
          parseMarkdownForTest(`${FRONT}\n## Restart (refused)\n`, "t"),
@@ -714,6 +764,36 @@ describe("scenario grammar: known-red marks", () => {
       ).toThrow(/not tagged known-red/);
    });
 
+   it("refuses known-red= with an empty filter, which would match every check", () => {
+      for (const header of ["Query a (known-red=)", "Query a (known-red= )"]) {
+         expect(() =>
+            parseMarkdownForTest(`${KR_FRONT}\n${query(header)}`, "t"),
+         ).toThrow(/known-red= needs a check-name substring/);
+      }
+   });
+
+   it("never marks the step's own 'asserted nothing' check", () => {
+      // A whole-step mark on a step that recorded nothing: the guard's check is
+      // added after the mark, so it stays enforced.
+      const empty = new Assert("t");
+      closeStep(empty, "query", 0, true);
+      expect(empty.checks).toEqual([
+         expect.objectContaining({
+            name: 'step "query" asserted nothing',
+            ok: false,
+         }),
+      ]);
+      expect(empty.checks[0].knownRed).toBeUndefined();
+
+      // The control: a check the step did record is marked.
+      const recorded = new Assert("t");
+      recorded.fail("a: row 1 col x", "expected 1, got 2");
+      closeStep(recorded, "query", 0, true);
+      expect(recorded.checks.map((c) => [c.name, c.knownRed])).toEqual([
+         ["a: row 1 col x", true],
+      ]);
+   });
+
    it("refuses (known-red) on a section that runs no step", () => {
       expect(() =>
          parseMarkdownForTest(
@@ -721,5 +801,53 @@ describe("scenario grammar: known-red marks", () => {
             "t",
          ),
       ).toThrow(/runs no step/);
+   });
+});
+
+describe("scenario run: a whole-step known-red mark on a query", () => {
+   // Run the fixture's `## Query a (known-red)` against a stub server, the way
+   // run.ts does (a throw becomes "scenario threw" plus `error`), and read the
+   // verdict with the report's own statusOf.
+   const runAgainst = async (
+      answer: () => Response,
+   ): Promise<ReturnType<typeof statusOf>> => {
+      const server = Bun.serve({ port: 0, fetch: answer });
+      try {
+         const scenario = await parseScenarioFile(
+            path.join(import.meta.dir, "__fixtures__", "known-red-query"),
+         );
+         const rest = new Rest(`http://localhost:${server.port}`, "default");
+         const ctx = {
+            usePublisher: async () => rest,
+            restOf: () => rest,
+            envFor: (logical: string) => logical,
+         } as unknown as ScenarioContext;
+         const assert = new Assert(scenario.id);
+         let error: string | undefined;
+         try {
+            await scenario.run(ctx, assert);
+         } catch (e) {
+            error = (e as Error).message;
+            assert.fail("scenario threw", error);
+         }
+         return statusOf({ scenario, assert, error }, KNOWN_RED_TAG);
+      } finally {
+         server.stop(true);
+      }
+   };
+
+   it("reads a wrong answer as KRED", async () => {
+      const result = JSON.stringify([{ x: 2 }]);
+      expect(await runAgainst(() => Response.json({ result }))).toBe(
+         "known-red",
+      );
+   });
+
+   it("reads a query that errors as FAIL", async () => {
+      expect(
+         await runAgainst(() =>
+            Response.json({ error: "boom" }, { status: 500 }),
+         ),
+      ).toBe("fail");
    });
 });

@@ -22,6 +22,7 @@ import {
    isConnectionFailure,
    recordStoreBackend,
 } from "./postgres/catalog_health";
+import { sweepOrphanSecrets } from "./secrets";
 import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
@@ -251,6 +252,14 @@ export class StorageManager {
       }
    }
 
+   /** How the previous process left publisher.db, read at this open; null in memory or before it opens. */
+   private previousCloseAtOpen: PreviousClose | null = null;
+
+   /** How the previous process left publisher.db ({@link previousClose}), as this boot found it; null for a store in memory or not yet open. */
+   previousCloseState(): PreviousClose | null {
+      return this.previousCloseAtOpen;
+   }
+
    /** Whether store.backend=postgres (the URL arrives only then): the catalog's records live in Postgres. */
    usesRemoteCatalog(): boolean {
       return Boolean(this.config.postgresUrl);
@@ -363,8 +372,16 @@ export class StorageManager {
       this.connection = connection;
       this.catalog = catalog;
       if (previous) recordOpen(previous);
+      this.previousCloseAtOpen = previous;
       const lease = this.leases.policy ?? createRunLeasePolicy();
       this.repository = createDuckDBRepository(catalog, lease);
+      // A secret whose row the release before deleted (after a rollback).
+      // Not fatal: the store works with one left over.
+      await sweepOrphanSecrets(catalog).catch((error: unknown) =>
+         logger.warn("Could not remove the secrets of deleted rows", {
+            code: errorCodeOf(error),
+         }),
+      );
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server

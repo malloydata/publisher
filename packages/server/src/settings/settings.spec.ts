@@ -35,7 +35,7 @@ const KEY = { EMBEDDING_API_KEY: "sk-test" };
  */
 const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    frozenConfig: "PUBLISHER_FROZEN_CONFIG",
-   servingApiEnabled: "PUBLISHER_SERVING_API_ENABLED",
+   role: "PUBLISHER_ROLE",
    adminApiEnabled: "PUBLISHER_ADMIN_API_ENABLED",
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
@@ -85,6 +85,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "admin.storage.secret": "PUBLISHER_ADMIN_STORAGE_SECRET",
    "admin.storage.region": "PUBLISHER_ADMIN_STORAGE_REGION",
    "admin.storage.endpoint": "PUBLISHER_ADMIN_STORAGE_ENDPOINT",
+   "admin.storage.accountName": "PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME",
    "query.maxRows": "PUBLISHER_QUERY_MAX_ROWS",
    "query.maxResponseBytes": "PUBLISHER_QUERY_MAX_RESPONSE_BYTES",
    "query.defaultRowLimit": "PUBLISHER_QUERY_DEFAULT_ROW_LIMIT",
@@ -149,6 +150,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "allow.duckdbSetupSql": "PUBLISHER_ALLOW_DUCKDB_SETUP_SQL",
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
+   "allow.azureCredentialChain": "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
    "authorize.bypassSecretPrevious":
       "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
@@ -308,7 +310,7 @@ describe("the registry", () => {
             Settings.load({ env, cwd: "/nonexistent", registry: stripped }),
          );
       // The baseline is this process's own variables without today's names,
-      // so the comparison isolates them: a derived name the runner sets for
+      // so the comparison isolates them: a derived name the build process sets for
       // every suite is in both loads.
       const previous = install(
          Object.fromEntries(
@@ -447,6 +449,40 @@ describe("flags", () => {
       });
    });
 
+   it("reads `--flag=value` for a live value flag, as `--flag value`", () => {
+      for (const role of ["admin", "build"] as const) {
+         withSettings({ argv: [`--role=${role}`] }, () => {
+            expect(settings.get("role")).toBe(role);
+            expect(settings.source("role")).toEqual({
+               kind: "flag",
+               name: "--role",
+            });
+         });
+      }
+      withSettings({ argv: ["--port=4001"] }, () => {
+         expect(settings.get("port")).toBe(4001);
+      });
+      const loaded = Settings.load({
+         argv: ["--role=admin", "--port="],
+         env: {},
+         cwd: "/nonexistent",
+      });
+      expect(loaded.warnings.map((warning) => warning.message)).toEqual([
+         "--port has no value after it, so it is ignored.",
+      ]);
+   });
+
+   it("warns when a flag takes `--flag=value` as its value, as it does a bare flag", () => {
+      const warnings = Settings.load({
+         argv: ["--root", "--role=admin"],
+         env: {},
+         cwd: "/nonexistent",
+      }).warnings.map((warning) => warning.message);
+      expect(warnings).toEqual([
+         "--root took '--role=admin' as its value, so --role=admin is not read as a flag. If --root was meant to have a value of its own, write it after --root.",
+      ]);
+   });
+
    it("warns about a flag it does not know, naming the nearest", () => {
       const warnings = Settings.load({
          argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],
@@ -482,6 +518,277 @@ describe("flags", () => {
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
+   });
+
+   describe("servingApiEnabled, deprecated for role", () => {
+      const ignored = (name: string) =>
+         `${name} is ignored: servingApiEnabled is deprecated, replaced by \`role\`, and \`true\` is the default (\`role: serve\`), so remove the line (see the release notes).`;
+
+      const load = (input: Parameters<typeof Settings.load>[0]) => {
+         const loaded = Settings.load(input);
+         return {
+            role: loaded.errors().length ? undefined : loaded.get("role"),
+            errors: loaded.errors().map((error) => error.message),
+            warned: loaded.warnings.map((w) => w.message),
+         };
+      };
+
+      /** A config file of its own, removed after `run`. */
+      const withConfig = <T>(
+         config: unknown,
+         run: (dir: string, file: string) => T,
+      ): T => {
+         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
+         try {
+            fs.writeFileSync(
+               path.join(dir, "publisher.config.json"),
+               JSON.stringify(config),
+            );
+            return run(dir, path.join(dir, "publisher.config.json"));
+         } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+         }
+      };
+
+      it("reads false as role admin, with a deprecation warning naming role, in each form", () => {
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "false" } }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+         for (const flag of [
+            "--no-serving-api-enabled",
+            "--serving-api-enabled=false",
+            "--no-serving-api-enabled=true",
+         ]) {
+            expect(load({ argv: [flag] })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `${flag} is deprecated: use --role admin instead (role). A later release stops reading it.`,
+               ],
+            });
+         }
+         withConfig({ servingApiEnabled: false }, (dir, file) => {
+            expect(load({ cwd: dir })).toEqual({
+               role: "admin",
+               errors: [],
+               warned: [
+                  `"servingApiEnabled" in ${file} is deprecated: write "role": "admin" instead (role). A later release stops reading it.`,
+               ],
+            });
+         });
+      });
+
+      it("counts the name it was read under in the deprecated-usage list", () => {
+         expect(
+            Settings.load({
+               env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            }).deprecatedNames,
+         ).toEqual(["PUBLISHER_SERVING_API_ENABLED"]);
+      });
+
+      it("warns that true is ignored, in each form, and boots as serve", () => {
+         withConfig({ servingApiEnabled: true }, (dir, file) => {
+            expect(
+               load({
+                  argv: ["--serving-api-enabled", "--serving-api-enabled=yes"],
+                  env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+                  cwd: dir,
+               }),
+            ).toEqual({
+               role: "serve",
+               errors: [],
+               warned: [
+                  ignored("PUBLISHER_SERVING_API_ENABLED"),
+                  ignored("--serving-api-enabled"),
+                  ignored("--serving-api-enabled=yes"),
+                  ignored(`"servingApiEnabled" in ${file}`),
+               ],
+            });
+         });
+      });
+
+      it("fails when it and role disagree, naming both", () => {
+         const failed = load({
+            env: {
+               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "build",
+            },
+         });
+         expect(failed.errors).toEqual([
+            'role is given different values under its old and new names: PUBLISHER_SERVING_API_ENABLED ("false", so "admin") and PUBLISHER_ROLE ("build"). Remove the old one.',
+         ]);
+         withConfig(
+            { servingApiEnabled: false, role: "serve" },
+            (dir, file) => {
+               expect(load({ cwd: dir }).errors).toEqual([
+                  `role is given different values under its old and new names: "servingApiEnabled" in ${file} (false, so "admin") and "role" in ${file} ("serve"). Remove the old one.`,
+               ]);
+            },
+         );
+         // True says to serve, which role admin contradicts.
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is true, but role is admin (from PUBLISHER_ROLE): they disagree, so remove `servingApiEnabled`.",
+         ]);
+      });
+
+      it("accepts it beside a role that agrees, and a role beside a true that does", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toMatchObject({ role: "admin", errors: [] });
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "true",
+                  PUBLISHER_ROLE: "build",
+               },
+            }),
+         ).toMatchObject({ role: "build", errors: [] });
+      });
+
+      it("starts as admin with the one deprecation warning when the old and new names are both set, so a rollback image that reads only the old one still runs admin", () => {
+         expect(
+            load({
+               env: {
+                  PUBLISHER_SERVING_API_ENABLED: "false",
+                  PUBLISHER_ROLE: "admin",
+               },
+            }),
+         ).toEqual({
+            role: "admin",
+            errors: [],
+            warned: [
+               "PUBLISHER_SERVING_API_ENABLED is deprecated: set PUBLISHER_ROLE=admin instead (role). A later release stops reading it.",
+            ],
+         });
+      });
+
+      it("warns that an old switch takes no value when a script writes `--serving-api-enabled false` with a space", () => {
+         const loaded = load({ argv: ["--serving-api-enabled", "false"] });
+         // Read as the switch alone, which is true: serve. The warning says what the script should write.
+         expect(loaded.role).toBe("serve");
+         expect(loaded.errors).toEqual([]);
+         expect(loaded.warned).toContain(
+            '--serving-api-enabled takes no value, so the "false" after it is ignored. To say false, write --no-serving-api-enabled, or better --role admin: servingApiEnabled is deprecated.',
+         );
+         // A switch given alone, or before another flag, says nothing of the kind.
+         expect(
+            load({
+               argv: ["--serving-api-enabled", "--port", "4000"],
+            }).warned.some((message) => message.includes("takes no value")),
+         ).toBe(false);
+      });
+
+      it("reads a ${VAR} in the file as the config reads it, and refuses what is neither true nor false", () => {
+         withConfig({ servingApiEnabled: "${SERVE}" }, (dir, file) => {
+            const named = `"servingApiEnabled" in ${file}`;
+            expect(load({ env: { SERVE: "true" }, cwd: dir })).toMatchObject({
+               role: "serve",
+               warned: [ignored(named)],
+            });
+            expect(load({ env: { SERVE: "false" }, cwd: dir })).toMatchObject({
+               role: "admin",
+               errors: [],
+            });
+            // A variable that is not set cannot be read as either.
+            expect(load({ cwd: dir }).errors).toEqual([
+               `${named} is refused: \`servingApiEnabled\` is deprecated, replaced by \`role\`, and this value is neither true nor false (see the release notes).`,
+            ]);
+         });
+         expect(
+            load({ env: { PUBLISHER_SERVING_API_ENABLED: "maybe" } }).errors,
+         ).toEqual([
+            "PUBLISHER_SERVING_API_ENABLED is refused: `servingApiEnabled` is deprecated, replaced by `role`, and this value is neither true nor false (see the release notes).",
+         ]);
+      });
+
+      it("reads the winning name by the registry's precedence: a flag over a variable over the file", () => {
+         // A flag that says true over a variable that says false: serve.
+         const flagTrue = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+            argv: ["--serving-api-enabled"],
+         });
+         expect(flagTrue.role).toBe("serve");
+         expect(flagTrue.errors).toEqual([]);
+         // A flag that says false over a variable that says true: admin, and
+         // the overridden true is not a disagreement with the role it lost to.
+         const flagFalse = load({
+            env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            argv: ["--no-serving-api-enabled"],
+         });
+         expect(flagFalse.role).toBe("admin");
+         expect(flagFalse.errors).toEqual([]);
+         withConfig({ servingApiEnabled: false }, (dir) => {
+            const loaded = load({
+               cwd: dir,
+               env: { PUBLISHER_SERVING_API_ENABLED: "true" },
+            });
+            expect(loaded.role).toBe("serve");
+            expect(loaded.errors).toEqual([]);
+         });
+         withConfig({ servingApiEnabled: true }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }).role,
+            ).toBe("admin");
+         });
+      });
+
+      it("reads the last of the switches the winning source repeats, as every switch is read", () => {
+         const on = "--serving-api-enabled";
+         const off = "--no-serving-api-enabled";
+         expect(load({ argv: [off, on] })).toMatchObject({
+            role: "serve",
+            errors: [],
+         });
+         expect(load({ argv: [on, off] })).toMatchObject({
+            role: "admin",
+            errors: [],
+         });
+      });
+
+      it("leaves a file's unresolved ${VAR} alone when a flag or variable gives the setting, and refuses it when none does", () => {
+         withConfig({ servingApiEnabled: "${UNSET_SERVE}" }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(
+               load({ cwd: dir, argv: ["--no-serving-api-enabled"] }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(load({ cwd: dir }).errors).toHaveLength(1);
+         });
+      });
+
+      it("says nothing when it is unset or blank", () => {
+         expect(load({ env: { PUBLISHER_SERVING_API_ENABLED: "" } })).toEqual({
+            role: "serve",
+            errors: [],
+            warned: [],
+         });
+         expect(load({})).toEqual({ role: "serve", errors: [], warned: [] });
+      });
    });
 
    it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
@@ -760,11 +1067,11 @@ describe("flags", () => {
 
    it("sets a boolean with its flag alone, and off with --no-", () => {
       withSettings(
-         { argv: ["--init", "--no-mcp-config", "--no-serving-api-enabled"] },
+         { argv: ["--init", "--no-mcp-config", "--no-admin-api-enabled"] },
          () => {
             expect(settings.get("initializeStorage")).toBe(true);
             expect(settings.get("mcp.configFileEnabled")).toBe(false);
-            expect(settings.get("servingApiEnabled")).toBe(false);
+            expect(settings.get("adminApiEnabled")).toBe(false);
          },
       );
    });
@@ -1470,6 +1777,38 @@ describe("step 2: the derived names", () => {
          }
          expect(message).not.toContain("Kubernetes");
       });
+   });
+
+   it("reads --switch=true and --switch=false for a live boolean switch, and refuses any other joined value", () => {
+      const load = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" });
+      const off = load(["--admin-api-enabled=false"]);
+      expect(off.errors()).toEqual([]);
+      expect(off.get("adminApiEnabled")).toBe(false);
+      expect(
+         off.warnings.filter((warning) => /Unknown flag/.test(warning.message)),
+      ).toEqual([]);
+      const on = load(["--no-admin-api-enabled", "--admin-api-enabled=true"]);
+      expect(on.errors()).toEqual([]);
+      expect(on.get("adminApiEnabled")).toBe(true);
+      // The last one wins, as it does for a switch written without a value.
+      expect(
+         load(["--admin-api-enabled=true", "--no-admin-api-enabled"]).get(
+            "adminApiEnabled",
+         ),
+      ).toBe(false);
+      for (const argv of [
+         ["--admin-api-enabled=yes"],
+         ["--admin-api-enabled="],
+         ["--no-admin-api-enabled=false"],
+      ]) {
+         const refused = load(argv)
+            .errors()
+            .map((error) => error.message);
+         expect(refused).toHaveLength(1);
+         expect(refused[0]).toContain(argv[0].split("=")[0]);
+         expect(refused[0]).toContain("true or false");
+      }
    });
 
    it("warns that a boolean flag takes no value, and names the flag that turns it off", () => {

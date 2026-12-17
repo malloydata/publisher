@@ -569,7 +569,7 @@ paths:
         serving API's `drop-storage-materialized-table`, which checks whether
         the package still serves it; that route answers `404
         TABLE_NOT_FOUND` for a table no run record names, which this route
-        drops on an admin-only listener (`servingApiEnabled: false`), where
+        drops on an admin-only listener (`role: admin`), where
         no environment is loaded and nothing refuses it. Its data files
         stay until a snapshot delete reclaims them, which is also the window
         in which the table can still be read at an earlier snapshot.

@@ -17,7 +17,9 @@
  * and the table, as Malloy keeps a table's schema: a load reads a table it has no
  * reading of, and an explicit reload or publish (`refresh`) reads every
  * table again. A read whose catalog query or connection failed is retried
- * with backoff, within one read's timeout. A read that still fails keeps the
+ * with backoff, within one read's timeout, unless Publisher refused its
+ * statement as a bad request (`isRefusedRead`), which a retry would only
+ * repeat. A read that still fails keeps the
  * table's last reading, so a transient failure never moves an address; with
  * none, the table reads what failed (`connection_failed`, `timed_out`,
  * `catalog_query_failed`, `not_read`), and the plan refuses each source that
@@ -43,6 +45,7 @@ import {
 import {
    brokerRetryUntil,
    isBrokerRefusedRead,
+   isRefusedRead,
    readTableColumns,
 } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
@@ -443,7 +446,7 @@ async function readOnce(
    for (const { key, table } of tables) {
       const describe = describeOf(table);
       if (describe !== undefined) {
-         const { reading, transient, detail, brokerRefused } =
+         const { reading, transient, detail, brokerRefused, refused } =
             await describeRelation(
                connections.get(table.connectionName)!,
                describe,
@@ -452,7 +455,9 @@ async function readOnce(
          out.set(key, {
             reading,
             ...("unread" in reading ? { reason: "describe_failed" } : {}),
-            retryable: "unread" in reading && isFailedRead(reading.unread),
+            // A refused describe gets the same refusal every time.
+            retryable:
+               "unread" in reading && isFailedRead(reading.unread) && !refused,
             ...(transient ? { transient } : {}),
             ...(detail !== undefined ? { detail } : {}),
             ...(brokerRefused ? { brokerRefused } : {}),
@@ -498,10 +503,13 @@ async function readOnce(
                ? { brokerRefused: true as const }
                : {}),
             // A read the session broker turned away is retried even past
-            // its statement bound: it never reached the database.
+            // its statement bound: it never reached the database. One
+            // Publisher refused as a bad request is not: it would be
+            // refused again.
             retryable:
-               reason === "catalog_query_failed" ||
-               reason === "connection_failed" ||
+               ((reason === "catalog_query_failed" ||
+                  reason === "connection_failed") &&
+                  !(observed && "refused" in observed && observed.refused)) ||
                (observed !== undefined &&
                   "brokerRefused" in observed &&
                   observed.brokerRefused === true),
@@ -525,6 +533,8 @@ async function describeRelation(
    transient?: boolean;
    detail?: string;
    brokerRefused?: true;
+   /** Refused as a bad request ({@link isRefusedRead}): never retried. */
+   refused?: true;
 }> {
    let timedOut = false;
    let waitingForSession = false;
@@ -570,6 +580,7 @@ async function describeRelation(
          transient: brokerRefused || isTransientDatabaseError(err),
          detail: err instanceof Error ? err.message : String(err),
          ...(brokerRefused ? { brokerRefused: true as const } : {}),
+         ...(!timedOut && isRefusedRead(err) ? { refused: true as const } : {}),
       };
    }
 }

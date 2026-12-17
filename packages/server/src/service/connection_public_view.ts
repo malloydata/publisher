@@ -139,6 +139,15 @@ const AZURE: PublicShape = {
    fileUrl: "scalar",
 };
 
+// A DuckLake catalog's Azure storage; clientSecret omitted.
+const AZURE_STORAGE: PublicShape = {
+   provider: "scalar",
+   chain: "scalar",
+   accountName: "scalar",
+   tenantId: "scalar",
+   clientId: "scalar",
+};
+
 // hostKey is the bastion's PUBLIC key, used to pin it; the client privateKey and
 // its passphrase are omitted.
 const SSH_PROXY: PublicShape = {
@@ -171,6 +180,7 @@ const DUCKLAKE: PublicShape = {
       bucketUrl: "scalar",
       s3Connection: S3,
       gcsConnection: GCS,
+      azureConnection: AZURE_STORAGE,
    },
    catalog: {
       postgresConnection: POSTGRES,
@@ -236,6 +246,7 @@ export const PUBLIC_FIELDS_BY_SCHEMA: Readonly<
    S3Connection: Object.keys(S3),
    GCSConnection: Object.keys(GCS),
    AzureConnection: Object.keys(AZURE),
+   AzureStorageConnection: Object.keys(AZURE_STORAGE),
    SshProxyConfig: Object.keys(SSH_PROXY),
    AttachedDatabase: Object.keys(ATTACHED_DATABASE),
    ConnectionProxy: Object.keys(PROXY),

@@ -3,6 +3,7 @@
 
 /// <reference types="bun-types" />
 
+import { BlobClient, RestError } from "@azure/storage-blob";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
@@ -285,6 +286,12 @@ describe("fetchManifestEntries", () => {
       expect(isManifestNotFound({ $metadata: { httpStatusCode: 404 } })).toBe(
          true,
       );
+      expect(
+         isManifestNotFound(new RestError("missing", { statusCode: 404 })),
+      ).toBe(true);
+      expect(
+         isManifestNotFound(new RestError("denied", { statusCode: 403 })),
+      ).toBe(false);
       expect(isManifestNotFound({ code: 403 })).toBe(false);
       expect(isManifestNotFound({ name: "AccessDenied" })).toBe(false);
       expect(isManifestNotFound({ code: "EACCES" })).toBe(false);
@@ -583,6 +590,87 @@ describe("readLocationBounded on a gs:// location", () => {
    });
 });
 
+describe("an Azure Blob Storage manifest", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation((async (
+         _o?: number,
+         _c?: number,
+         opts?: { abortSignal?: AbortSignal },
+      ) => {
+         seen = opts?.abortSignal;
+         const body = new PassThrough();
+         body.write("{");
+         return { readableStreamBody: body };
+      }) as never);
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded(
+               "https://acct.blob.core.windows.net/packages/contract.json",
+               { maxBytes: 1024, timeoutMs: 100 },
+            ),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         download.mockRestore();
+      }
+   });
+
+   it("reads a manifest, its digest the bytes', and a missing blob as not found", async () => {
+      const { PassThrough } = await import("stream");
+      const body = JSON.stringify({ entries: {} });
+      const names: string[] = [];
+      const download = spyOn(
+         BlobClient.prototype,
+         "download",
+      ).mockImplementation(async function (this: {
+         name: string;
+         containerName: string;
+         accountName: string;
+      }) {
+         names.push(`${this.accountName}/${this.containerName}/${this.name}`);
+         if (this.name.includes("missing")) {
+            throw new RestError("The specified blob does not exist.", {
+               statusCode: 404,
+               code: "BlobNotFound",
+            });
+         }
+         const stream = new PassThrough();
+         stream.end(body);
+         return { readableStreamBody: stream };
+      } as never);
+      try {
+         for (const uri of [
+            "https://acct.blob.core.windows.net/packages/pkg/m.json",
+         ]) {
+            const fetched = await fetchManifestEntries(uri, {
+               timeoutMs: 5_000,
+            });
+            expect(fetched.tableNameManifest).toEqual({});
+            expect(fetched.digest).toBe(
+               createHash("sha256").update(body).digest("hex"),
+            );
+         }
+         expect(names).toEqual(["acct/packages/pkg/m.json"]);
+         const missing = await fetchManifestEntries(
+            "https://acct.blob.core.windows.net/packages/missing.json",
+            { timeoutMs: 5_000 },
+         ).catch((e: unknown) => e);
+         expect(missing).toBeInstanceOf(ManifestUnusableError);
+         expect((missing as ManifestUnusableError).problem).toBe("not_found");
+      } finally {
+         download.mockRestore();
+      }
+   });
+});
+
 describe("fetchManifestEntries with a deadline", () => {
    it("gives up a gs:// fetch at its deadline and aborts the download, not only the wait", async () => {
       const { GoogleAuth } = await import("google-auth-library");
@@ -678,6 +766,19 @@ describe("isTransientManifestFetchError", () => {
       [
          "an S3 SlowDown",
          Object.assign(new Error("Slow Down"), { name: "SlowDown" }),
+      ],
+      [
+         "an Azure ServerBusy",
+         Object.assign(new Error("Server Busy"), {
+            code: "ServerBusy",
+            statusCode: 503,
+         }),
+      ],
+      [
+         "an Azure request that got no answer",
+         Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "REQUEST_SEND_ERROR",
+         }),
       ],
       [
          "a reset connection",

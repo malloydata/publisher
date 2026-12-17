@@ -360,6 +360,13 @@ export type ObservedColumns = (
          * verdict. Internal, never on the API.
          */
         brokerRefused?: true;
+        /**
+         * Publisher refused the read's statement as a bad request
+         * (`isRefusedRead`: an extract-bound connection's statement gate,
+         * say), so reading again gets the same refusal: never retried.
+         * Internal, never on the API.
+         */
+        refused?: true;
      }
 ) & {
    /**

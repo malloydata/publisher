@@ -1,6 +1,6 @@
 ---
 id: a-carried-intermediate-compiles-under-its-files-flags
-tags: serve-correctness, chained, known-red
+tags: serve-correctness, chained
 package: cfl
 ---
 <!--
@@ -59,7 +59,7 @@ source: rollup is daily_public -> {
 }
 ```
 
-## Publish (known-red=upstreams)
+## Publish
 
 expect binding: daily -> orders_pg
 expect binding: rollup -> orders_pg
@@ -83,14 +83,14 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, pkg=cfl, known-red=upstreams)
+## Build (orchestrated, pkg=cfl)
 
 - rollup -> cfl_rollup__g2 (reused)
   reference: daily
 
 ## Bind cfl
 
-## Query rollup (again, known-red)
+## Query rollup (again)
 
 Stale ⇒ computed from `daily`'s stored rows, through the carried `include {}`.
 
@@ -99,16 +99,3 @@ Expect:
 | grand_total:num |
 | --------------- |
 | 375             |
-
-## Note (since=2026-12-12)
-
-> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
-> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
-> its stored parent through a named, non-stored, query-shaped intermediate
-> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
-> over the parent's table, and strict does not refuse it. The docs promise the
-> parent's table is read (materialization-migration.md "What builds the same";
-> materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
-> and the marks when #2635 is fixed and the scenario reports
-> FIXED.

@@ -18,7 +18,7 @@ import { parseRelativeSourceID, parseSourceID } from "../../source_identity";
 import { MalloyError } from "@malloydata/malloy";
 import * as path from "path";
 import { packageRelativeSourceID } from "../text/read_text";
-import { COMPANION_SUFFIXES } from "../domain/table_name";
+import { authorModelOfGenerated } from "../domain/table_name";
 import {
    BadRequestError,
    ChainedShapeNotCarriedError,
@@ -325,34 +325,6 @@ function modelLabelOf(
    } catch {
       return undefined;
    }
-}
-
-/** The suffixes a generated file adds after its author's model file name. */
-const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
-
-/**
- * `label` (a package-relative file) as the author's model it was generated
- * from: `sub/m.malloy.materialize.malloy` and `sub/m.malloy.2.materialize-level.malloy`
- * read `sub/m.malloy`. Any other file is unchanged.
- */
-function authorModelOfGenerated(label: string | undefined): string | undefined {
-   if (label === undefined) return undefined;
-   for (const suffix of GENERATED_SUFFIXES) {
-      if (!label.endsWith(suffix)) continue;
-      const stem = label.slice(0, -suffix.length);
-      // A numbered copy (a level or build file, a chain copy) names its
-      // author first and may name another model after it
-      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
-      // companion's stem is the author's file name whole, dots and all
-      // (`sales.malloy.daily.malloy`).
-      if (!/\.\d+$/.test(stem)) {
-         if (stem.endsWith(".malloy")) return stem;
-         continue;
-      }
-      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
-      if (author !== undefined) return author;
-   }
-   return label;
 }
 
 /**

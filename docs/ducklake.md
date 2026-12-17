@@ -45,7 +45,31 @@ that holds the Parquet data. Publisher reaches it through DuckDB's `ducklake` ex
   `search_path` names. See [Several catalogs in one database](#several-catalogs-in-one-database).
 - `storage.bucketUrl` — the object-storage data path. Required unless the catalog already exists and
   records one; see [A catalog created elsewhere](#a-catalog-created-elsewhere-served-and-built-into).
-- `storage.s3Connection` **or** `storage.gcsConnection` — credentials for the data path.
+- `storage.s3Connection`, `storage.gcsConnection` **or** `storage.azureConnection` — credentials for the
+  data path.
+
+On Azure Blob Storage the data path is written `abfss://<container>@<account>.dfs.core.windows.net/<path>`
+(an ADLS Gen2, hierarchical-namespace, account) and `storage.azureConnection` names the account and how
+requests are signed. No account key, connection string or SAS token is taken:
+
+```jsonc
+"storage": {
+  "bucketUrl": "abfss://ducklake@mylakehouse.dfs.core.windows.net/data",
+  "azureConnection": {
+    "provider": "credential_chain",   // the host's identity: an AKS pod's workload identity
+    "chain": "workload_identity",     // optional; default env;workload_identity
+    "accountName": "mylakehouse"
+  }
+}
+```
+
+`provider: credential_chain` is gated by `allow.azureCredentialChain`, as the S3 chain is by
+`allow.s3CredentialChain`. The default chain, `env;workload_identity`, leaves out `managed_identity`:
+on a host with no managed identity, DuckDB waits about five minutes for that link to fail, on every read
+of the catalog's files, and an interrupt does not end the wait. Name it in `chain` only where the host has
+one. `provider: service_principal` signs as the Microsoft Entra application its
+`tenantId`, `clientId` and `clientSecret` name. The identity needs **Storage Blob Data Contributor** on the
+container to build, and **Storage Blob Data Reader** to serve.
 
 In the Docker image, a local-path `bucketUrl` must be writable by uid 1000, the user the server runs
 as. The image prepares `/publisher/ducklake_data` for it: a new named volume mounted there is seeded
@@ -220,8 +244,9 @@ malloy-publisher --root .
 ```
 
 `PUBLISHER_ADMIN_CATALOG_DATABASE` is the Postgres database your catalogs live in. For files in a cloud
-bucket, add `PUBLISHER_ADMIN_STORAGE_PROVIDER` (`s3`, `s3_credential_chain` or `gcs`) and its key
-variables ([configuration.md](configuration.md)); for a local directory, nothing more. No request carries
+bucket, add `PUBLISHER_ADMIN_STORAGE_PROVIDER` (`s3`, `s3_credential_chain`, `gcs`, or
+`azure_credential_chain` with `PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME`) and its key variables
+([configuration.md](configuration.md)); for a local directory, nothing more. No request carries
 a credential and no response returns one. The listener binds `127.0.0.1` unless `PUBLISHER_ADMIN_HOST`
 says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: it can drop tables, so keep
 it on loopback or behind an authenticating proxy.
@@ -243,10 +268,10 @@ behind a TLS-terminating proxy is always refused, because its `Origin` is `https
 
 **Running it on its own.** The catalog database's role reaches every catalog in it, which is fine when one
 operator owns the server and every catalog. When the server serves other people's environments, keep the
-two apart with two top-level settings, both `true` by default and given in `publisher.config.json`, as a
+two apart with two top-level settings (`adminApiEnabled`, `true` by default, and `role`, `serve` by default), given in `publisher.config.json`, as a
 variable or as a flag ([configuration.md](configuration.md)): the serving deployment sets `"adminApiEnabled": false`, which
 refuses to start if `PUBLISHER_ADMIN_PORT` or `PUBLISHER_ADMIN_CATALOG_DATABASE` is set, and the admin
-deployment sets `"servingApiEnabled": false`, which runs only the admin listener, loads no environments
+deployment sets `"role": "admin"`, which runs only the admin listener, loads no environments
 (watch mode is then absent) and refuses a config that declares any. An admin-only process serves
 `/metrics` on the admin listener, since it has no main API to serve it from.
 
@@ -512,8 +537,7 @@ a stream in batches:
 - A load runs in its own DuckDB session, bounded to `PUBLISHER_ADMIN_MEMORY_LIMIT` of memory (default 1.5 GB,
   or `PUBLISHER_DUCKDB_MEMORY_LIMIT` when that is set and lower, so a load needs both raised to use more) and
   `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` of spill (default 6 GiB) under the system temp directory. A server that runs both the admin listener and the serving API shares its CPU and
-  memory between a load and user queries; run the admin listener on its own (`"servingApiEnabled":
-  false`) when loads are large.
+  memory between a load and user queries; run the admin listener on its own (`"role": "admin"`) when loads are large.
 - A keyed load compares a table's columns in narrow passes rather than one join over every column: the
   keys first, then groups of columns sized so both sides of a group's rows fit in half the session's
   memory. A keyed replace or merge of 10 million rows by 21 columns stays within the 6 GiB spill limit
@@ -603,12 +627,12 @@ be served as the build's. A table DELETE there is refused the same way (from 0.2
 allowed it). While a run record of a package names the table (an extract's generation, or a stored table an
 earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
 whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
-which the admin table DELETE drops on an admin-only listener (`servingApiEnabled: false`), where no environment
+which the admin table DELETE drops on an admin-only listener (`role: admin`), where no environment
 is loaded and nothing refuses it.
 A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
 `destinationSchema`. Only the storage destinations of the environments this server serves count, so an
-admin-only listener (`servingApiEnabled: false`), which loads no environments, refuses nothing, and a
+admin-only listener (`role: admin`), which loads no environments, refuses nothing, and a
 connection that carries `destinationSchema` is not a destination. A destination is on the catalog when its `catalog` names the
 same host, port and database as `PUBLISHER_ADMIN_CATALOG_DATABASE`, whatever role, credentials or form
 (a connection string or fields) it connects with, and has the catalog's name as its `metadataSchema`. A
@@ -731,7 +755,7 @@ when it sets none) is dropped with `drop-storage-materialized-table` while a run
 (an extract's generation, or a stored table an earlier release built there); the admin API's
 `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
 0.26.0) while an environment on that server holds the destination, and drops one no run record names on an
-admin-only listener (`servingApiEnabled: false`). A table in any other schema of the catalog is dropped with
+admin-only listener (`role: admin`). A table in any other schema of the catalog is dropped with
 that admin `DELETE`.
 
 ## Catalog-format compatibility

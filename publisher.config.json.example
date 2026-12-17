@@ -1,6 +1,6 @@
 {
   "frozenConfig": false,
-  "servingApiEnabled": true,
+  "role": "serve",
   "adminApiEnabled": true,
   "port": null,
   "host": null,
@@ -42,7 +42,8 @@
       "keyId": null,
       "secret": null,
       "region": null,
-      "endpoint": null
+      "endpoint": null,
+      "accountName": null
     }
   },
   "query": {
@@ -115,7 +116,8 @@
     "proxyConnections": false,
     "duckdbSetupSql": false,
     "unverifiedSshHostKey": false,
-    "s3CredentialChain": "any"
+    "s3CredentialChain": "any",
+    "azureCredentialChain": "any"
   },
   "authorize": {
     "bypassSecret": null,

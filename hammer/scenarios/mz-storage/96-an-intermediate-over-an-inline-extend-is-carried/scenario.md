@@ -1,6 +1,6 @@
 ---
 id: an-intermediate-over-an-inline-extend-is-carried
-tags: orchestration, chained, build-control, serve-correctness, known-red
+tags: orchestration, chained, build-control, serve-correctness
 package: iie
 ---
 <!--
@@ -73,7 +73,7 @@ source: rollup is hits -> {
 }
 ```
 
-## Publish (known-red=upstreams)
+## Publish
 
 expect binding: daily -> orders_pg
 expect binding: regions_kept -> orders_pg
@@ -99,7 +99,7 @@ Expect:
 | ------------ | ------------- | ---------- |
 | 99           | 10            | 1000       |
 
-## Build (orchestrated, pkg=iie, known-red=upstreams)
+## Build (orchestrated, pkg=iie)
 
 Strict: `rollup` alone over the two stored tables, through the inline extend.
 
@@ -109,7 +109,7 @@ Strict: `rollup` alone over the two stored tables, through the inline extend.
 
 ## Bind iie
 
-## Query rollup (again, known-red)
+## Query rollup (again)
 
 East still 300: read from `daily`'s table.
 
@@ -119,12 +119,3 @@ Expect:
 | ------ | --------------- |
 | east   | 300             |
 | west   | 50              |
-
-## Note (since=2026-12-12)
-
-> known-red, tracked by issue #2635: a build that reads its stored parent
-> through a named, non-stored intermediate (here `hits` over `daily_j`)
-> recomputes the parent from the warehouse instead of reading its table. The
-> checks assert the documented rule unchanged; only the steps marked
-> `(known-red)` may fail. Retire the tag and the marks when #2635's fix lands and
-> the scenario reports FIXED.

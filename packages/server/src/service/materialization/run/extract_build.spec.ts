@@ -11,7 +11,8 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
@@ -580,23 +581,21 @@ describe("a commit whose reply was lost", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message")) tagged = true;
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(
-                  (s) => original.call(this, s, ...rest),
-                  () => original.call(this, sql, ...rest),
-               );
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message")) tagged = true;
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(
+               (s) => original.call(this, s, ...rest),
+               () => original.call(this, sql, ...rest),
+            );
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports the generation when its own commit landed", async () => {
@@ -671,10 +670,7 @@ describe("a commit whose reply was lost", () => {
    it("is extract-generation-unconfirmed when the catalog cannot be read back", async () => {
       const original = DuckDBConnection.prototype.runSQL;
       let lost = false;
-      const spy = spyOn(
-         DuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
+      const spy = spyOnDuckDB("runSQL").mockImplementation(async function (
          this: DuckDBConnection,
          sql: string,
          ...rest: never[]
@@ -793,22 +789,20 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
    ) {
       const original = DuckDBConnection.prototype.runSQL;
       let tagged = false;
-      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
-         async function (
-            this: DuckDBConnection,
-            sql: string,
-            ...rest: never[]
-         ) {
-            if (sql.includes("set_commit_message") && sql.includes(address)) {
-               tagged = true;
-            }
-            if (tagged && sql === "COMMIT") {
-               tagged = false;
-               return then(() => original.call(this, sql, ...rest));
-            }
-            return original.call(this, sql, ...rest);
-         } as typeof original,
-      );
+      return spyOnDuckDB("runSQL").mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (sql.includes("set_commit_message") && sql.includes(address)) {
+            tagged = true;
+         }
+         if (tagged && sql === "COMMIT") {
+            tagged = false;
+            return then(() => original.call(this, sql, ...rest));
+         }
+         return original.call(this, sql, ...rest);
+      } as typeof original);
    }
 
    it("reports a chained generation whose own commit landed though its reply was lost", async () => {

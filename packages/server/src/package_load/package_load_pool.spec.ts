@@ -1853,18 +1853,32 @@ source: orders is duckdb.table('shared_t') extend {
          `source: stuck is duckdb.table('never_answered')\n`,
       );
       let read: AbortSignal | undefined;
-      const { load, tearDown } = await setUp(
+      let readStarted!: () => void;
+      const reading = new Promise<void>((r) => (readStarted = r));
+      const { load, pool, tearDown } = await setUp(
          (tables) => {
             if (!tables.includes("never_answered")) return Promise.resolve();
             read = currentSessionScope()?.signal;
+            readStarted();
             return new Promise<void>(() => {});
          },
          { jobTimeoutMs: 1500 },
       );
+      // The limit stops the job only once the job is waiting on the read: on
+      // a loaded machine the worker can take longer than the limit to reach
+      // it, and a job stopped before it reads has nothing to cancel. A job
+      // that never reads fails on the test's timeout: the failure is caught
+      // as a value, because Bun does not time out a test awaiting
+      // `.rejects` on a promise that never settles.
+      const internals = pool as unknown as {
+         handleJobTimeout: (...args: unknown[]) => void;
+      };
+      const reachLimit = internals.handleJobTimeout.bind(pool);
+      internals.handleJobTimeout = (...args) =>
+         void reading.then(() => reachLimit(...args));
       try {
-         await expect(load(false)).rejects.toBeInstanceOf(
-            PackageLoadTimeoutError,
-         );
+         const failure = await load(false).catch((error: unknown) => error);
+         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
          // The read the job was waiting on is cancelled, so a Postgres
          // statement behind it would be cancelled on the database.
          expect(read).toBeDefined();
@@ -1872,7 +1886,7 @@ source: orders is duckdb.table('shared_t') extend {
       } finally {
          await tearDown();
       }
-   });
+   }, 30_000);
 
    it("answers a job its limit stopped with the timeout, though one of its reads was refused as busy before", async () => {
       fs.writeFileSync(

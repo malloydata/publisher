@@ -122,7 +122,13 @@ header attribute: `## Query rollup (again, known-red)` marks every check the
 step records, `## Publish (known-red=upstreams)` only those whose name contains
 `upstreams`. Mark only what the open bug breaks; every other check in the
 scenario stays enforced, so a regression in it still fails the run. A tagged
-scenario that marks nothing, or a mark without the tag, is refused at load.
+scenario that marks nothing, a mark without the tag, and `known-red=` with no
+substring (which would match every check) are refused at load.
+
+A mark never covers the harness's own guards. A query that errors throws, so
+the scenario reports FAIL whatever its marks say, and a marked step that
+asserts nothing still records `step "<kind>" asserted nothing` as an enforced
+check.
 
 The runner treats that as a first-class status, not a convention:
 

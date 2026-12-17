@@ -378,60 +378,64 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if R.do(f"experiment {name}", "experiment", "start", name, *s) != 0:
         failed = "the edit could not be served as an experiment"
     else:
-        for lab in (f"{name}-1", f"{name}-2"):
-            got = run(lab, only, "--experiment", name) if failed is None and unsure is None else None
-            if got:
-                cand.append(got)
-        for rnd in range(RERUN_ROUNDS + 1):
-            if failed is not None or unsure is not None:
-                break
-            if len(base) > 1:
-                unsure = other_model(R, base)
-                if unsure:
-                    break
-            final = final_round = rnd == RERUN_ROUNDS
-            result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
-            # The base runs are the night's run and its reruns, as R decide's
-            # are its baseline check and its reruns: accept never picks a
-            # second base run by itself (--aa none).
-            code = R.do(f"accept {iid}", "accept", *s,
-                        *(w for b in base for w in ("--baseline", b)), "--aa", "none",
-                        *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
-                        "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
-                        "--result", str(result), *(("--final",) if final else ()),
-                        # The Scorecards it reads go in the routine's record, with the decision made on them.
-                        "--record", str(record_of(R).out))
-            if code == 3:
-                # The check refused to measure (accept's CannotCheck): the
-                # edit is undecided, in accept's own words, and recorded.
-                said = json.loads(result.read_text()).get("detail") if result.is_file() else None
-                unsure = f"the acceptance check could not check: {said or 'it gave no reason (exit 3)'}"
-                break
-            if code not in (0, 1, 4, 5):
-                failed = f"the acceptance check could not run (exit {code})"
-                break
-            r = json.loads(result.read_text()) if result.is_file() else newest_acceptance(cfg.workdir())
-            if code != 4:
-                break
-            tries = r.get("rerunTries") or {}
-            for side, want in (("b", tries.get("baseline") or {}), ("r", tries.get("candidate") or {})):
-                if side == "b" and want and not served_base:
-                    if R.do(f"experiment {base_name}", "experiment", "start", base_name, *s,
-                            "--from", base_commit) != 0:
-                        failed = f"the baseline commit {base_commit[:12]} could not be served as an experiment"
-                        break
-                    served_base = True
-                extra = ("--experiment", base_name if side == "b" else name)
-                for i, qs in enumerate(decide_rules.rerun_plan(want), 1):
-                    got = run(f"{name}-{side}{rnd + 1}-{i}", ",".join(qs), *extra)
-                    if got is None:
-                        break
-                    (base if side == "b" else cand).append(got)
+        try:
+            for lab in (f"{name}-1", f"{name}-2"):
+                got = run(lab, only, "--experiment", name) if failed is None and unsure is None else None
+                if got:
+                    cand.append(got)
+            for rnd in range(RERUN_ROUNDS + 1):
                 if failed is not None or unsure is not None:
                     break
-        R.do(f"stop {name}", "experiment", "stop", name, *s)
-        if served_base:
-            R.do(f"stop {base_name}", "experiment", "stop", base_name, *s)
+                if len(base) > 1:
+                    unsure = other_model(R, base)
+                    if unsure:
+                        break
+                final = final_round = rnd == RERUN_ROUNDS
+                result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
+                # The base runs are the night's run and its reruns, as R decide's
+                # are its baseline check and its reruns: accept never picks a
+                # second base run by itself (--aa none).
+                code = R.do(f"accept {iid}", "accept", *s,
+                            *(w for b in base for w in ("--baseline", b)), "--aa", "none",
+                            *(w for c in cand for w in ("--run", c)), "--targets", ",".join(targets),
+                            "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what,
+                            "--result", str(result), *(("--final",) if final else ()),
+                            # The Scorecards it reads go in the routine's record, with the decision made on them.
+                            "--record", str(record_of(R).out))
+                if code == 3:
+                    # The check refused to measure (accept's CannotCheck): the
+                    # edit is undecided, in accept's own words, and recorded.
+                    said = json.loads(result.read_text()).get("detail") if result.is_file() else None
+                    unsure = f"the acceptance check could not check: {said or 'it gave no reason (exit 3)'}"
+                    break
+                if code not in (0, 1, 4, 5):
+                    failed = f"the acceptance check could not run (exit {code})"
+                    break
+                r = json.loads(result.read_text()) if result.is_file() else newest_acceptance(cfg.workdir())
+                if code != 4:
+                    break
+                tries = r.get("rerunTries") or {}
+                for side, want in (("b", tries.get("baseline") or {}), ("r", tries.get("candidate") or {})):
+                    if side == "b" and want and not served_base:
+                        if R.do(f"experiment {base_name}", "experiment", "start", base_name, *s,
+                                "--from", base_commit) != 0:
+                            failed = f"the baseline commit {base_commit[:12]} could not be served as an experiment"
+                            break
+                        served_base = True
+                    extra = ("--experiment", base_name if side == "b" else name)
+                    for i, qs in enumerate(decide_rules.rerun_plan(want), 1):
+                        got = run(f"{name}-{side}{rnd + 1}-{i}", ",".join(qs), *extra)
+                        if got is None:
+                            break
+                        (base if side == "b" else cand).append(got)
+                    if failed is not None or unsure is not None:
+                        break
+        finally:
+            # On every way out, an error or an interrupt included: an experiment left served holds the
+            # edit beside the main package until someone stops it by hand.
+            R.do(f"stop {name}", "experiment", "stop", name, *s)
+            if served_base:
+                R.do(f"stop {base_name}", "experiment", "stop", base_name, *s)
     out["runs"] = cand
     if len(base) > 1:
         out["baselineRuns"] = base
@@ -710,30 +714,33 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
     if R.do(f"experiment {name}", "experiment", "start", name, *s) != 0:
         failed = "the edit could not be served and built as an experiment"
     else:
-        for r in replays:
-            if failed is not None or early is not None:
-                break
-            # Exit 1 is a replay that ran and found changed rows: a result.
-            if R.do(f"query-replay {r}", "query-replay", *s, "--experiment", name,
-                    "--from", label, "--baseline", label, "--label", r, "--no-share",
-                    "--touched", ",".join(sorted(touched))) not in (0, 1):
-                failed = f"the replay {r} did not run"
-                break
-            if not cid:
-                # The night's replay as values, once: the base every replay of the edit is compared with.
-                base_m = chain.replay_base(st, runs / r, label)
-                if base_m is not None and not st.rows("measurement", run_id=label):
-                    chain.replay_run(st, runs / label)
-                cid = candidate_of(st, base_m.subject_id if base_m is not None else "", cluster, what,
-                                   out["targets"])
-            d, lists = decide_replay(R, st, runs / r, label, out["targets"], cid)
-            decided.append((d, lists))
-            if r == replays[0] and decide.reason_code(d) == "none_from_storage":
-                meta = runs / r / "run.json"
-                mat = (json.loads(meta.read_text()).get("materialization") or {}) if meta.exists() else {}
-                early = (f"no targeted query was answered by a table; "
-                         f"{why_live(target_answers(runs / r, out['targets']), mat.get('serveVerdicts'))}")
-        R.do(f"stop {name}", "experiment", "stop", name, *s)
+        try:
+            for r in replays:
+                if failed is not None or early is not None:
+                    break
+                # Exit 1 is a replay that ran and found changed rows: a result.
+                if R.do(f"query-replay {r}", "query-replay", *s, "--experiment", name,
+                        "--from", label, "--baseline", label, "--label", r, "--no-share",
+                        "--touched", ",".join(sorted(touched))) not in (0, 1):
+                    failed = f"the replay {r} did not run"
+                    break
+                if not cid:
+                    # The night's replay as values, once: the base every replay of the edit is compared with.
+                    base_m = chain.replay_base(st, runs / r, label)
+                    if base_m is not None and not st.rows("measurement", run_id=label):
+                        chain.replay_run(st, runs / label)
+                    cid = candidate_of(st, base_m.subject_id if base_m is not None else "", cluster, what,
+                                       out["targets"])
+                d, lists = decide_replay(R, st, runs / r, label, out["targets"], cid)
+                decided.append((d, lists))
+                if r == replays[0] and decide.reason_code(d) == "none_from_storage":
+                    meta = runs / r / "run.json"
+                    mat = (json.loads(meta.read_text()).get("materialization") or {}) if meta.exists() else {}
+                    early = (f"no targeted query was answered by a table; "
+                             f"{why_live(target_answers(runs / r, out['targets']), mat.get('serveVerdicts'))}")
+        finally:
+            # On every way out, an error or an interrupt included (one_edit says why).
+            R.do(f"stop {name}", "experiment", "stop", name, *s)
     out["runs"] = replays[:len(decided)] if failed is None else replays
     before = len(attempts.read(cfg.set_dir))
     result, rules, effect = "undecided", {}, {}

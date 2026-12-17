@@ -135,55 +135,60 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("Failed to parse"),
       },
    ],
-   servingApiEnabled: [
-      { name: "unset", expect: value(true) },
+   role: [
+      { name: "unset", expect: value("serve") },
       {
-         name: "PUBLISHER_SERVING_API_ENABLED",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         expect: value(false),
+         name: "PUBLISHER_ROLE",
+         env: { PUBLISHER_ROLE: "build" },
+         expect: value("build"),
       },
       {
-         name: "--no-serving-api-enabled",
-         argv: ["--no-serving-api-enabled"],
-         expect: value(false),
+         name: "--role",
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
-         name: "--serving-api-enabled wins over the variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "false" },
-         argv: ["--serving-api-enabled"],
-         expect: value(true),
+         name: "--role wins over the variable",
+         env: { PUBLISHER_ROLE: "build" },
+         argv: ["--role", "admin"],
+         expect: value("admin"),
       },
       {
          name: "the file",
-         file: { servingApiEnabled: false },
-         expect: value(false),
+         file: { role: "build" },
+         expect: value("build"),
       },
       {
          name: "the variable wins over the file",
-         env: { PUBLISHER_SERVING_API_ENABLED: "true" },
-         file: { servingApiEnabled: false },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "serve" },
+         file: { role: "build" },
+         expect: value("serve"),
       },
       {
-         name: "a ${VAR} in the file is read as a boolean",
-         env: { SERVE: "no" },
-         file: { servingApiEnabled: "${SERVE}" },
-         expect: value(false),
+         name: "a ${VAR} in the file",
+         env: { ROLE: "admin" },
+         file: { role: "${ROLE}" },
+         expect: value("admin"),
+      },
+      {
+         name: "any case",
+         env: { PUBLISHER_ROLE: " Build " },
+         expect: value("build"),
       },
       {
          name: "blank",
-         env: { PUBLISHER_SERVING_API_ENABLED: "" },
-         expect: value(true),
+         env: { PUBLISHER_ROLE: "" },
+         expect: value("serve"),
       },
       {
-         name: "an invalid variable",
-         env: { PUBLISHER_SERVING_API_ENABLED: "enabled" },
-         expect: fails("PUBLISHER_SERVING_API_ENABLED"),
+         name: "an unknown role",
+         env: { PUBLISHER_ROLE: "worker" },
+         expect: fails("PUBLISHER_ROLE"),
       },
       {
-         name: "a string in the file",
-         file: { servingApiEnabled: "yes" },
-         expect: fails("servingApiEnabled"),
+         name: "a boolean in the file",
+         file: { role: true },
+         expect: fails("role"),
       },
       {
          name: "an unreadable file fails startup",
@@ -328,6 +333,17 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["C:\\host\\contracts", "d:/kept/"]),
       },
       {
+         name: "an Azure container and a prefix in it",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "https://acct.blob.core.windows.net/contracts/, https://acct.blob.core.windows.net/contracts/v1",
+         },
+         expect: value([
+            "https://acct.blob.core.windows.net/contracts/",
+            "https://acct.blob.core.windows.net/contracts/v1",
+         ]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
@@ -350,6 +366,14 @@ export const CONTRACT: Record<string, Case[]> = {
       ...[
          "gs://host//",
          "gs://host/a//b",
+         // An Azure container with no / after it, a SAS token, a host that is
+         // not an account's, a container name Azure refuses.
+         "https://acct.blob.core.windows.net/contracts",
+         "https://acct.blob.core.windows.net/contracts/?sig=x",
+         "https://example.com/contracts/",
+         "abfss://Contracts@acct.dfs.core.windows.net/",
+         // The ADLS Gen2 form is DuckLake storage's, not a contract's.
+         "abfss://contracts@acct.dfs.core.windows.net/v1",
          "/",
          "//srv",
          "/srv?x",
@@ -1351,6 +1375,39 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "ignored without a provider",
          env: { ...CATALOG, PUBLISHER_ADMIN_STORAGE_REGION: "us-east-1" },
          expect: value(undefined),
+      },
+   ],
+   "admin.storage.accountName": [
+      {
+         name: "azure_credential_chain",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "credibledevlake",
+         },
+         expect: value({
+            azureConnection: {
+               provider: "credential_chain",
+               accountName: "credibledevlake",
+            },
+         }),
+      },
+      {
+         name: "missing under azure_credential_chain fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+      {
+         name: "not an account name fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "Credible-Dev",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
       },
    ],
    "admin.storage.endpoint": [
@@ -2678,6 +2735,19 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("S3_CREDENTIAL_CHAIN_POLICY"),
       },
    ],
+   "allow.azureCredentialChain": [
+      { name: "unset", expect: value("any") },
+      {
+         name: "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "destinations-only" },
+         expect: value("destinations-only"),
+      },
+      {
+         name: "an unknown policy",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "none" },
+         expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
+      },
+   ],
    "authorize.bypassSecret": [
       { name: "unset turns the bypass off", expect: value(false) },
       {
@@ -3482,17 +3552,17 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       }
    };
 
-   it("both APIs off is refused", () => {
+   it("role admin with the admin API off is refused", () => {
       expect(
          check({
             env: {
-               PUBLISHER_SERVING_API_ENABLED: "false",
+               PUBLISHER_ROLE: "admin",
                PUBLISHER_ADMIN_API_ENABLED: "false",
             },
          }),
       ).toEqual(
          fails(
-            "servingApiEnabled and adminApiEnabled are both false, so there is nothing to run.",
+            "role is admin and adminApiEnabled is false, so there is nothing to run.",
          ),
       );
    });
@@ -3509,16 +3579,20 @@ describe("settings contract: the server APIs' cross-setting rules", () => {
       );
    });
 
-   it("serving off needs an admin port", () => {
-      const result = check({ argv: ["--no-serving-api-enabled"] });
+   it("role admin needs an admin port", () => {
+      const result = check({ argv: ["--role", "admin"] });
       expect((result as { fails: string }).fails).toContain(
          "PUBLISHER_ADMIN_PORT is required",
       );
    });
 
-   it("serving off with an admin port starts", () => {
+   it("role admin with an admin port starts", () => {
       expect(
-         check({ argv: ["--no-serving-api-enabled", "--admin_port", "4100"] }),
+         check({ argv: ["--role", "admin", "--admin_port", "4100"] }),
       ).toEqual(value("starts"));
+   });
+
+   it("role build needs no admin port", () => {
+      expect(check({ argv: ["--role", "build"] })).toEqual(value("starts"));
    });
 });
