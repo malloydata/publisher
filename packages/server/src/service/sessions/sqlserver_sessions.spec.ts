@@ -459,8 +459,9 @@ describe("a brokered SQL Server session", () => {
       expect(connection.cancels).toBe(1);
       await tick();
       expect(lease.cancelled).toBe(true);
-      expect(connection.closed).toBe(true);
+      // Destroyed as it comes back, not reused.
       lease.release();
+      expect(connection.closed).toBe(true);
       await member.close();
    });
 });

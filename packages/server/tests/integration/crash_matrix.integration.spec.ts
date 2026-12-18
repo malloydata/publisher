@@ -40,9 +40,6 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
  * boundary has its own package, so one boundary's leftovers cannot satisfy
  * another's oracle.
  *
- * Known failures (a boundary whose oracle fails today) are skipped unless
- * CRASH_MATRIX_KNOWN_FAILURES=1, and name their finding.
- *
  * Debugging: CRASH_ONLY=<id>,<id> runs those boundaries only (the tests of
  * the others then fail for want of an observation), and
  * CRASH_MATRIX_LOG_DIR=<dir> keeps each held server's output and the
@@ -56,9 +53,6 @@ const ENV_NAME = "crash-env";
 const json = { "Content-Type": "application/json" };
 
 setDefaultTimeout(900_000);
-
-const knownFailure =
-   process.env.CRASH_MATRIX_KNOWN_FAILURES === "1" ? it : it.skip;
 
 // ---------------------------------------------------------------------------
 // A real server process
@@ -193,6 +187,9 @@ const envDir = () => path.join(root, "publisher_data", ENV_NAME);
 const pkgApi = (name: string) =>
    `${server.baseUrl}/api/v0/environments/${ENV_NAME}/packages/${name}`;
 
+/** The table the `*-file-db` packages build, at the author's `name=`. */
+const FILE_DB_TABLE = "file_summary";
+
 /** A package folder whose model answers `n`. */
 function packageDir(
    name: string,
@@ -210,14 +207,17 @@ function packageDir(
       }),
    );
    // The packages named `*-file-db` build into the environment's file-backed
-   // DuckDB connection; every other one into its own in-memory sandbox.
-   const connection = name.endsWith("-file-db") ? "filedb" : "duckdb";
+   // DuckDB connection; every other one into its own in-memory sandbox. Their
+   // table has a name of its own: a reclaim keeps any table whose name a
+   // loaded copy of any package is bound to, wherever that copy's table is.
+   const fileDb = name.endsWith("-file-db");
+   const connection = fileDb ? "filedb" : "duckdb";
    fs.writeFileSync(
       path.join(dir, "model.malloy"),
       [
          "##! experimental.persistence",
          `source: base is ${connection}.sql("SELECT ${n} as n")`,
-         `#@ persist name="summary"`,
+         `#@ persist name="${fileDb ? FILE_DB_TABLE : "summary"}"`,
          "source: summary is base -> { group_by: n }",
          "",
       ].join("\n"),
@@ -642,10 +642,19 @@ const boundaries: Boundary[] = [
                status: r.status,
             }));
             const settled = await runStatus(id, interrupted[0]?.id ?? "none");
-            // What the run's build left in a file-backed connection.
-            const tables = id.endsWith("-file-db")
-               ? await fileDbTables()
-               : undefined;
+            // A query loads the version, which derives its build plan.
+            const served = await answer(id);
+            // What the run's build left in a file-backed connection, once
+            // the reclaim of swept runs that load starts in the background
+            // has had its time.
+            let tables: string[] | undefined;
+            if (id.endsWith("-file-db")) {
+               await pollUntil(
+                  async () =>
+                     !(tables = await fileDbTables()).includes(FILE_DB_TABLE),
+                  30_000,
+               );
+            }
             const rebuild = await startBuild(id);
             const rebuilt = rebuild.id
                ? await settleBuild(id, rebuild.id)
@@ -653,7 +662,7 @@ const boundaries: Boundary[] = [
             return {
                interrupted,
                error: settled.error ?? null,
-               served: await answer(id),
+               served,
                tables,
                rebuildStatus: rebuild.status,
                rebuilt,
@@ -1020,17 +1029,15 @@ describe("crash matrix: run", () => {
       },
    );
 
-   // F10: a crash between MANIFEST_ROWS_READY and MANIFEST_FILE_READY fails
-   // the run at the next open. Its table sits at the author's `name=`, which
-   // the reclaim of swept runs keeps (Reclaimer.reclaimSweptRunTables), so it
-   // stays in a file-backed connection, owned by no run.
-   knownFailure(
-      "run-rows-ready-file-db (F10): the interrupted run's tables are reclaimed",
-      () => {
-         const s = seen["run-rows-ready-file-db"];
-         expect(s.tables).toEqual([]);
-      },
-   );
+   // F10 (fixed): a crash between MANIFEST_ROWS_READY and MANIFEST_FILE_READY
+   // fails the run at the next open. Its table sits at the author's `name=`,
+   // and its manifest names it, so the reclaim of swept runs the package's
+   // load starts drops it (Reclaimer.reclaimSweptRunTables): no committed
+   // run names it.
+   it("run-rows-ready-file-db (F10): the interrupted run's tables are reclaimed", () => {
+      const s = seen["run-rows-ready-file-db"];
+      expect(s.tables).toEqual([]);
+   });
 
    it("run-file-ready: a run that reached MANIFEST_FILE_READY stays so, and the next build is accepted", () => {
       const s = seen["run-file-ready"];

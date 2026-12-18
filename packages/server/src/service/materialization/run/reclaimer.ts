@@ -480,10 +480,19 @@ const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
 
 /**
  * The tables swept auto-run `m` recorded writing that a reclaim of swept
- * runs drops ({@link Reclaimer.reclaimSweptRunTables}): Publisher-named ones,
- * since a table at an author's `name=` may have stood before the run wrote
- * it, and no extract generation, which only its version's reclaim drops.
- * Empty for any other run.
+ * runs drops ({@link Reclaimer.reclaimSweptRunTables}), never an extract
+ * generation, which only its version's reclaim drops:
+ * - a Publisher-named one, which no one but Publisher writes;
+ * - one at an author's `name=` that the run's own manifest names: the run
+ *   reached MANIFEST_ROWS_READY, so it built that table, after the
+ *   ownership check found the name free or this package's
+ *   (table_ownership.ts). A run swept before then may never have reached
+ *   the check, and the name may hold a table it did not write: kept.
+ *
+ * The keep rules of the reclaim still hold for each: a table a committed
+ * run names (the one the previous good build swapped onto the same name
+ * among them), one an active run writes, and one a loaded copy or a
+ * registered manifest binds. Empty for any other run.
  */
 function sweptTablesOwed(m: Materialization): WriteTarget[] {
    if (
@@ -493,9 +502,14 @@ function sweptTablesOwed(m: Materialization): WriteTarget[] {
    ) {
       return [];
    }
+   const built = new Set(
+      Object.values(m.manifest?.entries ?? {}).map(recordedTableKey),
+   );
    return writeTargetsIn(m.metadata ?? null).filter(
       (t) =>
-         hasReservedTableSuffix(t.physicalTableName) && !isExtractGeneration(t),
+         !isExtractGeneration(t) &&
+         (hasReservedTableSuffix(t.physicalTableName) ||
+            built.has(recordedTableKey(t))),
    );
 }
 
