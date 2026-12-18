@@ -44,6 +44,13 @@ export interface Limits {
     * computes the reach, so any is a load that fell back to this thread.
     */
    persistedIndexMainThreadReach: number;
+   /**
+    * Candidate event-loop time in blocks of 50 ms or more, per quiet load of
+    * the extract-heavy fixture, over the baseline's, at most...
+    */
+   extractBlockedRatio: number;
+   /** ...once the candidate's is above this (ms per load). */
+   extractBlockedFloorMs: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -87,6 +94,11 @@ export interface RunEnv {
 //  - persisted indexed load (mat-index): 0.18.11 compiles persisted
 //    structs on the main thread (buildIdOf, one per model file); 0.18.10,
 //    which has no reach, and the worker-side reach compile none.
+//  - extract-heavy load (gen-extract, 40 extracts over one source), blocked
+//    ms per load in blocks >= 50 ms, measured on a laptop, not yet on the
+//    runner (README.md has the figures): the binder that translated the
+//    shared source again for every extract and every use is many times the
+//    baseline. The same 1.4x above a 200 ms floor as the indexed load.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -99,6 +111,8 @@ export const DEFAULT_LIMITS: Limits = {
    largeIndexedBlockedRatio: 1.4,
    largeIndexedBlockedFloorMs: 200,
    persistedIndexMainThreadReach: 0,
+   extractBlockedRatio: 1.4,
+   extractBlockedFloorMs: 200,
 };
 
 export type Outcome = "pass" | "fail" | "invalid";
@@ -226,6 +240,11 @@ export function judge(
          if (r.largeIndexedLoad?.fixture && !r.largeIndexedLoad.ok) {
             problems.push(
                `the quiet loads of ${r.largeIndexedLoad.fixture} did not succeed`,
+            );
+         }
+         if (r.extractLoad?.fixture && !r.extractLoad.ok) {
+            problems.push(
+               `the quiet loads of ${r.extractLoad.fixture} did not succeed`,
             );
          }
          if (problems.length) {
@@ -450,6 +469,72 @@ export function judge(
       );
    }
 
+   const withExtracts = (rs: StormResult[]) =>
+      rs.filter((r) => r.extractLoad?.ok);
+   const bExtract = withExtracts(baseline);
+   const cExtract = withExtracts(candidate);
+   const extractName = "event-loop blocking per extract-heavy load vs baseline";
+   const skipped = candidate.find((r) => r.extractLoad?.skipped)?.extractLoad
+      .skipped;
+   const overDeadline = (rs: StormResult[]) =>
+      rs.find((r) => r.extractLoad?.deadlineMs !== undefined)?.extractLoad
+         .deadlineMs;
+   const cOver = overDeadline(cExtract);
+   const bOver = overDeadline(bExtract);
+   if (bExtract.length > 0 && cExtract.length > 0 && (cOver || bOver)) {
+      // A load past the deadline has no per-load figure to compare; it is
+      // slower than anything that finished.
+      checks.push({
+         name: extractName,
+         kind: "relative",
+         outcome: cOver && !bOver ? "fail" : "pass",
+         value: cOver
+            ? `a candidate load ran past ${ms(cOver)}` +
+              (bOver ? `, as a baseline load did` : "")
+            : `a baseline load ran past ${ms(bOver!)}; the candidate's did not`,
+         limit: `<= ${x(limits.extractBlockedRatio)} (above ${ms(limits.extractBlockedFloorMs)})`,
+         detail: cOver
+            ? "a quiet load of the extract-heavy fixture did not answer within its deadline"
+            : undefined,
+      });
+   } else if (bExtract.length > 0 && cExtract.length > 0) {
+      const bBlocked = med(
+         bExtract,
+         (r) => r.extractLoad.blockedMsOver50PerLoad,
+      );
+      const cBlocked = med(
+         cExtract,
+         (r) => r.extractLoad.blockedMsOver50PerLoad,
+      );
+      const blockedRatio = cBlocked / Math.max(1, bBlocked);
+      const load = cExtract[0].extractLoad;
+      checks.push({
+         name: extractName,
+         kind: "relative",
+         outcome:
+            blockedRatio > limits.extractBlockedRatio &&
+            cBlocked > limits.extractBlockedFloorMs
+               ? "fail"
+               : "pass",
+         value: `${x(blockedRatio)} (${ms(cBlocked)} vs ${ms(bBlocked)} per load)`,
+         limit: `<= ${x(limits.extractBlockedRatio)} (above ${ms(limits.extractBlockedFloorMs)})`,
+         detail:
+            `time in blocks >= 50 ms over ${load.loads} quiet loads of ${load.fixture} (${load.extracts} extracts); ` +
+            `main-thread Malloy compiles per load ${med(bExtract, (r) => r.extractLoad.compilesPerLoad)} vs ` +
+            `${med(cExtract, (r) => r.extractLoad.compilesPerLoad)}`,
+      });
+   } else if (env.baselineRange) {
+      checks.push(notAgainstAnchor(extractName, "relative"));
+   } else if (skipped) {
+      checks.push({
+         name: extractName,
+         kind: "relative",
+         outcome: "pass",
+         value: `not run: ${skipped}`,
+         limit: "n/a",
+      });
+   }
+
    const outcome: Outcome = checks.some((c) => c.outcome === "invalid")
       ? "invalid"
       : checks.some((c) => c.outcome === "fail")
@@ -558,6 +643,11 @@ export function summarize(
    row("large indexed load, blocked per load", (r) =>
       r.largeIndexedLoad?.ok
          ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
+         : "n/a",
+   );
+   row("extract-heavy load, blocked per load", (r) =>
+      r.extractLoad?.ok
+         ? `${r.extractLoad.blockedMsOver50PerLoad} ms (CPU ${r.extractLoad.mainThreadCpuMsPerLoad} ms, ${r.extractLoad.compilesPerLoad} compiles)`
          : "n/a",
    );
    row("persisted indexed load, main-thread reach compiles", (r) =>

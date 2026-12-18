@@ -193,10 +193,24 @@ async function main(): Promise<number> {
          `left out against the anchor release (its storm was calibrated without them): ${notWithAnchor.join(", ")}`,
       );
    }
+   // A fixture this machine cannot run (no Postgres for the extract-heavy
+   // one) stays in, unloaded: the storm records why, and its check reads
+   // "not run" with the reason instead of vanishing from the verdict.
+   const skippedOnAll = (n: string) =>
+      Object.values(loaded).every((p) => p.skipped?.[n] !== undefined);
+   for (const n of set.fixtures.map((f) => f.name).filter(skippedOnAll)) {
+      console.log(
+         `not run (${Object.values(loaded)[0].skipped[n]}): ${n}'s check`,
+      );
+   }
    const only = set.fixtures
       .map((f) => f.name)
       .filter((n) => !notWithAnchor.includes(n))
-      .filter((n) => Object.values(loaded).every((p) => p.loaded.includes(n)));
+      .filter(
+         (n) =>
+            skippedOnAll(n) ||
+            Object.values(loaded).every((p) => p.loaded.includes(n)),
+      );
    const dropped = set.fixtures
       .map((f) => f.name)
       .filter((n) => !only.includes(n) && !notWithAnchor.includes(n));
