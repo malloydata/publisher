@@ -194,14 +194,14 @@ with a `Test gate` job: a checkout with full history, then the local action `.gi
   a base commit X, tested together with X, is not reused even after X is reverted on `main`. The run
   and its jobs and steps are read through the Actions API (`actions: read`), not from check runs by
   name, which any token with `checks: write` could post. Each workflow names only jobs that test:
-  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `Docker smoke test`,
+  `build.yml` the Linux groups, `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher`, `Docker smoke test`,
   `npx test` and `bun-direct test` (in a run that tested, those two are `runtime_test`), and
   `app-playwright.yml` the shards. The two gates, `Platform: (ubuntu-latest)` and
   `Playwright (packages/app)`, also pass on the skip path, so they prove nothing for reuse.
 
 When it skips:
 
-- `Typecheck`, `Lint and check formatting` and `Docker smoke test` are skipped by their `if:`, which
+- `Typecheck`, `Lint and check formatting`, `dlt child contract`, `dlt run against Publisher` and `Docker smoke test` are skipped by their `if:`, which
   a required check counts as passed.
 - `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
   A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
