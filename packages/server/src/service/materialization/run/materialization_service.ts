@@ -866,12 +866,16 @@ export class MaterializationService {
          // own signal stays the build's: its cleanup (a staging table's
          // DROP, the swap) must still run after a cancel, which a scope
          // signal would refuse; `signal: undefined` keeps a caller's out too.
+         // The scope names the run's environment, as an extract's does, so a
+         // DuckDB attach made under it reserves from the `build` pool of the
+         // connection of that name in that environment.
          buildOneSource: (options) =>
             withSessionScope(
                {
                   lane: "build",
                   path: "build",
                   reservations: new Map(),
+                  environment: options.environment.getEnvironmentName(),
                   signal: undefined,
                },
                () => buildSource(options),
