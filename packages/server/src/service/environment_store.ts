@@ -141,6 +141,7 @@ import {
 import { trackBackgroundWork } from "./background_work";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
+import { PROCESS_BOOT_ID } from "../boot_id";
 import { destinationSessionsReady } from "./destination_sessions";
 import {
    duckDBMemoryOvercommit,
@@ -3318,6 +3319,7 @@ export class EnvironmentStore
          frozenConfig: isPublisherConfigFrozen(),
          operationalState,
          version: SERVER_VERSION,
+         bootId: PROCESS_BOOT_ID,
       };
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
