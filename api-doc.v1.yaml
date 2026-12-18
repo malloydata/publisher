@@ -1367,8 +1367,12 @@ paths:
         record keeps the content hash of what was fetched) and loaded, and answers 201; `{versionId}` must equal the
         `version` the fetched `publisher.json` declares, or the request answers 400 `INVALID_REQUEST`, and a server-made
         id (`<root>+edit.N`, `<root>+republish.N`) is never `PUT` by a client. A version it holds is never fetched
-        again: its content is the content its record's hash names, and a `location` other than the recorded one answers
-        400 `INVALID_REQUEST` (`location` is immutable). If the held version is not loaded (evicted, or `:unload`), the
+        again: its content is the content its record's hash names, so content changed at its location since is not
+        seen, the held content stands, and 409 `VERSION_CONFLICT` is a fetch's answer only. The `location` is compared
+        with the recorded one in its recorded form, which drops a signed `https://` link's signature, so a freshly
+        signed link to the same object matches; any other answers 400 `INVALID_REQUEST` (`location` is immutable).
+        `strict` governs only the load that publishes a version this server lacks, which captures the contract; a held
+        version loads against the contract it already holds, and nothing is captured again. If the held version is not loaded (evicted, or `:unload`), the
         `PUT` loads it from its stored content, as a hydrate when the compiled-model store has an entry, and answers
         200 when it is `ready`, or 424 `VERSION_LOAD_FAILED`; there is no `:load`. An author's publish sends no
         `serving` and is strict, the default: it loads strictly, captures the input contract (read it with `GET
@@ -1381,8 +1385,8 @@ paths:
         operation as a rebind for every caller it admits, a runner included, which is allowed: it changes only this
         server's copy of the version. A new version moves `latestVersionId` by `ServerStatus.versionPromotion`; a version
         this server already holds never moves it, unless the package has no `latest`. A live package answers 409
-        `PACKAGE_IS_LIVE`, and a declared version that differs from a stored one only by letter case or leading zeros
-        409 `VERSION_CONFLICT`. Synchronous: it answers when the publish or placement commits and the version is
+        `PACKAGE_IS_LIVE`, and a fetched version whose declared id differs from a stored one only by letter case or
+        leading zeros 409 `VERSION_CONFLICT`. Synchronous: it answers when the publish or placement commits and the version is
         `ready`, under the publish deadline, and 503 with `Retry-After` under memory back-pressure; a host that times
         out reads the outcome back from `/status`."
       parameters:
@@ -1396,7 +1400,9 @@ paths:
               $ref: "#/components/schemas/Version"
       responses:
         "200":
-          description: The version was already here with this content (and, on a placement, this serving state).
+          description: "This server already held the version: nothing was fetched, the version is `ready` (loaded from
+            its stored content if it was not loaded), and it serves the serving state the request's `serving` names or,
+            with none, the state it held."
           content:
             application/json:
               schema:
@@ -4202,7 +4208,8 @@ components:
         default: true
       description: "How the version `PUT` loads: `true`, the default, loads strictly and captures the input contract, as an
         author's publish does; `false` is a host's placement, which loads against the contract its `serving` names.
-        Explicit only: no body field makes a load lenient."
+        Explicit only: no body field makes a load lenient. It governs only the load that publishes a version this
+        server lacks; a version it already holds loads against the contract it holds, whatever `strict` says."
     dryRun:
       name: dryRun
       in: query
