@@ -308,10 +308,11 @@ The `publisher_db_session*` instruments (the session rows below) keep their name
   `contractLocation`, expect `load-contract-absent` (`capture_set_aside`) on `/status` as the bind
   answers, and the bind to take as long as a package load; send `contractLocation` to keep it
   checked.
-- On 0.26.x, read `publisher_deprecated_usage_total` for each label 0.27.0 removes:
-  `environment_reload`, `storage_destination_routes`, `console_alias`, `strict_upstreams`,
-  `drop_tables_false`, `package_inline_fields` and `watch_mode_routes`. A label that is not zero
-  names a caller that 0.27.0 breaks.
+- On 0.26.x, read `publisher_deprecated_usage_total` for `environment_reload` and
+  `console_alias`, the two of 0.27.0's removals that 0.26.x counts. A label that is not zero
+  names a caller that 0.27.0 breaks. The other five removals (`storage_destination_routes`,
+  `strict_upstreams`, `drop_tables_false`, `package_inline_fields` and `watch_mode_routes`) have no
+  counter on 0.26.x: find their callers in your own logs and configuration, using the rows above.
 - **Startup warnings.** Start 0.26.x with the configuration you will upgrade (the same flags,
   variables and `publisher.config.json`) and read its startup warnings. Do it on a copy of the
   server root, or with `initializeStorage` off: it is a real start. Each warning fails startup in
