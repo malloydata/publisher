@@ -4782,6 +4782,7 @@ components:
       required:
         - sourceEntityId
         - tableName
+        - generation
       properties:
         sourceEntityId:
           type: string
