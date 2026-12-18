@@ -629,6 +629,7 @@ export type ReclaimPass =
    | "version_archived"
    | "owed"
    | "version_deleted"
+   | "package_deleted"
    | "startup"
    | "swept";
 

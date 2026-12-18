@@ -559,7 +559,7 @@ describe("--init", () => {
       expect(await db.all("SELECT * FROM catalog_edges")).toHaveLength(1);
    });
 
-   it("keeps the stored field keyphrases through --init (migration 29)", async () => {
+   it("keeps the stored field keyphrases through --init (migration 30)", async () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(

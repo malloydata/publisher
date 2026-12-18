@@ -300,6 +300,13 @@ aggregate: revenue
 order_by: region
 ```
 
+**End `order_by:` with something unique per row when the order matters.** Rows that tie on every `order_by:` column come back in whatever order the database picks, and that order can change between runs. With `limit:`, it can change which rows you get. Add the `group_by:` fields last, or, in a `select:` query, a key you also select (`order_by:` names only fields in the output):
+```malloy
+group_by: species
+aggregate: n is count()
+order_by: n desc, species
+```
+
 ## Field Selection Tips
 
 When the model exposes both a human-readable name and an internal code/ID (e.g., `aircraft_model_name` vs `aircraft_model_code`, `customer_name` vs `customer_id`), **prefer the human-readable one** for anything the user will see (group-bys in charts, labels, breakdowns). Check the `#(doc)` field descriptions in the model to disambiguate.

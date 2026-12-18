@@ -14,7 +14,7 @@
 import type { Migration } from "./migration";
 
 export const fieldKeyphrases: Migration = {
-   id: 29,
+   id: 30,
    name: "field_keyphrases",
    compatibleWithPrior: true,
    statements: [

@@ -365,7 +365,16 @@ export type PackageVersionErrorReason =
    // A publish whose package name differs only in letter case from a
    // package the environment holds (SD-A6): the two would share a folder on
    // a case-insensitive file system.
-   | "PACKAGE_NAME_CASE_CONFLICT";
+   | "PACKAGE_NAME_CASE_CONFLICT"
+   // A package or environment delete that could not reclaim what it owns
+   // (a warehouse table whose drop failed or whose owner could not be
+   // read, or a build still running): nothing was removed, and a retry
+   // finishes it (SD-N7, SD-A7, SD-F7).
+   | "DELETE_INCOMPLETE"
+   // An environment delete whose folder is also another registered
+   // environment's (`Prod` and `prod` on a case-insensitive file system):
+   // removing it would remove the other's files.
+   | "ENVIRONMENT_FOLDER_SHARED";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -383,6 +392,8 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_ARCHIVED: 410,
       INVALID_REQUEST: 400,
       PACKAGE_NAME_CASE_CONFLICT: 409,
+      DELETE_INCOMPLETE: 503,
+      ENVIRONMENT_FOLDER_SHARED: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */

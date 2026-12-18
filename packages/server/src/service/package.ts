@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "./package_sources/github_url";
+import type { FetchedManifest } from "./materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
@@ -754,7 +755,41 @@ interface ReloadAllModelsOptions {
    refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
+/**
+ * What the environment knows of one copy's binding while the binding is split
+ * per copy (docs/design/server-domain.md §1.5): mutable fields of the copy,
+ * written by the environment under the version slot's lock, that live and die
+ * with it. They replace the environment's side tables keyed by the copy, and
+ * move to the VersionSlot's Binding with SD-P6.
+ */
+export interface CopyBindingFacts {
+   /**
+    * The manifest it last bound, as fetched: what a refused bind's restore
+    * binds again (restoreBinding), since the URI may hold another build by
+    * then.
+    */
+   boundManifest?: { uri: string; manifest: FetchedManifest };
+   /**
+    * The signature of what it last bound from the store, so a settle
+    * rebinds only when the store moved since (settleSharedBindings).
+    */
+   storeBindingRead?: string;
+   /** A loaded version already settled once it became findable. */
+   settled: boolean;
+   /**
+    * It loaded unchecked because the contract store could not be read: it is
+    * re-checked on the timer, as a missing table's refusal is, until a load
+    * reads the store.
+    */
+   storeUnread: boolean;
+}
+
 export class Package implements LoadGatedPackage {
+   /** See {@link CopyBindingFacts}. */
+   readonly bindingFacts: CopyBindingFacts = {
+      settled: false,
+      storeUnread: false,
+   };
    private readonly environmentName: string;
    private packageName: string;
    private packageMetadata: ApiPackage;
@@ -2835,6 +2870,7 @@ export class Package implements LoadGatedPackage {
       const contract = this.inputs?.contract;
       if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
+         this.noteNothingServable(at);
          return;
       }
       this.inputVerdicts = verdictsOf(
@@ -2858,25 +2894,7 @@ export class Package implements LoadGatedPackage {
       const refused = [...this.inputVerdicts.values()].filter(
          (v) => v.verdict === "refused",
       );
-      // Every source refused: the version stays loaded, serving nothing
-      // (load-nothing-servable, Appendix A).
-      this.inputFindings = this.inputFindings.filter(
-         (f) => f.code !== "load-nothing-servable",
-      );
-      if (refused.length > 0 && this.servesNothing()) {
-         this.inputFindings.push(
-            finishFinding(
-               nothingServable(),
-               {
-                  environment: this.environmentName,
-                  package: this.packageName,
-                  versionId: this.getVersionId(),
-               },
-               at,
-               this.findingPhase,
-            ),
-         );
-      }
+      this.noteNothingServable(at);
       if (refused.length > 0) {
          logger.warn(
             "A published version refuses the sources of inputs that fail their check",
@@ -2939,10 +2957,27 @@ export class Package implements LoadGatedPackage {
          next.set(key, coverVerdict(verdict, next.get(key)));
       }
       this.inputVerdicts = next;
+      this.noteNothingServable(at, "load");
+      return true;
+   }
+
+   /**
+    * `load-nothing-servable` (Appendix A), in place of any earlier one, when
+    * something is refused (an input, or a model file an accepted version's
+    * load refused) and every part is: the version stays loaded, serving
+    * nothing. `phase` defaults to this copy's finding phase.
+    */
+   private noteNothingServable(
+      at: Date,
+      phase: "load" | "query" = this.findingPhase,
+   ): void {
       this.inputFindings = this.inputFindings.filter(
          (f) => f.code !== "load-nothing-servable",
       );
-      if (this.refusedInputCount() > 0 && this.servesNothing()) {
+      if (
+         (this.refusedInputCount() > 0 || this.refusedModelCount() > 0) &&
+         this.servesNothing()
+      ) {
          this.inputFindings.push(
             finishFinding(
                nothingServable(),
@@ -2952,13 +2987,26 @@ export class Package implements LoadGatedPackage {
                   versionId: this.getVersionId(),
                },
                at,
+               phase,
             ),
          );
       }
-      return true;
    }
 
-   /** Whether every source and named query of this copy's models is refused. */
+   /** The model files an accepted version's load refused (`MODEL_REFUSED`). */
+   private refusedModelCount(): number {
+      let n = 0;
+      for (const model of this.models.values()) {
+         if (model.getCompilationError() instanceof ModelRefusedError) n++;
+      }
+      return n;
+   }
+
+   /**
+    * Whether every source and named query of this copy's models is refused:
+    * by its input, or with its model file. A copy whose every model file
+    * that compiled declares none serves nothing once a file is refused.
+    */
    private servesNothing(): boolean {
       let total = 0;
       for (const model of this.models.values()) {
@@ -2977,7 +3025,8 @@ export class Package implements LoadGatedPackage {
             }
          }
       }
-      return total > 0 && this.refusedSources().length >= total;
+      if (total === 0) return this.refusedModelCount() > 0;
+      return this.refusedSources().length >= total;
    }
 
    /** Each input's verdict (docs/inputs.md, §3), by handle key; undefined when nothing is refused here. */

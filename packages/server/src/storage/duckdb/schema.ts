@@ -6,7 +6,7 @@ import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
 import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
-import { fieldKeyphrases } from "../migrations/0029_field_keyphrases";
+import { fieldKeyphrases } from "../migrations/0030_field_keyphrases";
 import {
    declaredShape,
    isForeignLedger,
