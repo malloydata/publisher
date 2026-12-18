@@ -5852,7 +5852,6 @@ export class ExtractBinder {
       // added statement is compiled, against the translation every other
       // compile of the text shares.
       const model = await this.ownTextModel(d, scan)
-         // malloy-text: the build source over the extract's own query, an identifier
          .extendModel(
             `source: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.compileQueryName)}\n`,
          )
