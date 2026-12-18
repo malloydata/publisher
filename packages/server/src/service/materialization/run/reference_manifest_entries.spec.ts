@@ -775,3 +775,63 @@ describe("builtAddress over a reference that names another table or build", () =
       expect(carried.up.builtAddress).toBeUndefined();
    });
 });
+
+describe("a reference's generation", () => {
+   const ref = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+      builtAt: "2026-11-20T00:05:00.000Z",
+   };
+
+   it("is carried onto the seeded entry as it came, and changes nothing else", () => {
+      const without = referenceManifestToEntries([ref]);
+      const withIt = referenceManifestToEntries([{ ...ref, generation: 7 }]);
+      expect(withIt.up).toEqual({ ...without.up, generation: 7 });
+      expect(without.up.generation).toBeUndefined();
+   });
+
+   /** A committer whose newest local manifest holds `local`. */
+   const committerWith = (local: Record<string, ManifestEntry>) => {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => local;
+      return committer;
+   };
+
+   it("is never taken from this worker's own entry onto another build of the table", async () => {
+      const local: ManifestEntry = {
+         ...ref,
+         builtAt: "2026-11-19T00:00:00.000Z",
+         generation: 3,
+      };
+      const carried = referenceManifestToEntries([ref]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(carried.up.builtAt).toBe(ref.builtAt);
+      expect(carried.up.generation).toBeUndefined();
+   });
+
+   it("keeps this worker's own for the same build, and the reference's over it", async () => {
+      const local: ManifestEntry = { ...ref, generation: 3 };
+      const same = referenceManifestToEntries([ref]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         same,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(same.up.generation).toBe(3);
+      const named = referenceManifestToEntries([{ ...ref, generation: 4 }]);
+      await committerWith({ up: local }).resolveReferencesFromStore(
+         named,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(named.up.generation).toBe(4);
+   });
+});

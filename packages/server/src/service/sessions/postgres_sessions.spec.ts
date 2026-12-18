@@ -30,6 +30,7 @@ import {
 } from "./postgres_sessions";
 import { withSessionScope } from "./scope";
 import { laneSettingsSQL } from "./postgres_sessions";
+import { PooledPostgresConnection } from "@malloydata/db-postgres";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentPooledPostgresConnection,
@@ -494,6 +495,95 @@ describe.skipIf(!url)("a brokered Postgres statement", () => {
          await pool.end();
       }
    });
+
+   it("ends a row stream whose statement ignores the cancel once its session is closed, and gives its lease back", async () => {
+      const broker = new SessionBroker(
+         () => ({
+            queryPoolSize: 2,
+            buildPoolSize: 2,
+            total: 64,
+            waitMs: 5_000,
+            queueMax: 10,
+            idleMs: 10_000,
+            maxLifetimeMs: 0,
+            loginsPerSecond: 100,
+            loginBurst: 100,
+            breaker: true,
+         }),
+         undefined,
+         undefined,
+         { roundTripMs: 50 },
+      );
+      const driver = postgresSessionDriver({
+         clientConfig: { connectionString: url },
+         setup: async () => undefined,
+      });
+      const member = broker.register<PgSession>({
+         groupKey: "ignores-cancel",
+         connectionName: "pg",
+         reuse: true,
+         // The statement never hears of the cancel: only the close after
+         // the broker's round trip can stop it.
+         driver: { ...driver, cancel: async () => undefined },
+      });
+      const pool = new BrokeredPgPool(member);
+      class OverBroker extends PooledPostgresConnection {
+         async getPool() {
+            return pool as never;
+         }
+      }
+      const connection = new OverBroker({ name: "pg" });
+      const controller = new AbortController();
+      const watcher = new Client({ connectionString: url });
+      await watcher.connect();
+      const marker = `ignored_cancel_${process.pid}_${Date.now()}`;
+      try {
+         const reading = withSessionScope(
+            { signal: controller.signal },
+            async () => {
+               for await (const row of connection.runSQLStream(
+                  `SELECT pg_sleep(30) AS ${marker}`,
+               )) {
+                  void row;
+               }
+            },
+         ).then(
+            () => "ended",
+            (err: unknown) => err,
+         );
+         // Aborted only once the statement runs on the database.
+         const running = async () =>
+            (
+               await watcher.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+                  [`%${marker}%`],
+               )
+            ).rows.length;
+         const until = Date.now() + 5_000;
+         while ((await running()) === 0 && Date.now() < until) {
+            await new Promise((r) => setTimeout(r, 20));
+         }
+         expect(await running()).toBe(1);
+         expect(broker.status()[0]?.inUse).toBe(1);
+         const started = Date.now();
+         controller.abort();
+         const outcome = await Promise.race([
+            reading,
+            new Promise((r) => setTimeout(() => r("hung"), 3_000)),
+         ]);
+         expect(outcome).toBeInstanceOf(Error);
+         expect(Date.now() - started).toBeLessThan(3_000);
+         // The stream's release gave the lease back.
+         expect(broker.status()[0]?.inUse).toBe(0);
+      } finally {
+         await watcher.end();
+         // A lease never given back would hold the pool's end for good.
+         await Promise.race([
+            pool.end(),
+            new Promise((r) => setTimeout(r, 2_000)),
+         ]);
+      }
+   }, 20_000);
 
    it("keeps a catalog read's lane timeout when a .sql() read runs the setup again", async () => {
       class Exposed extends EnvironmentPooledPostgresConnection {

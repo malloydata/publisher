@@ -4661,7 +4661,7 @@ export class EnvironmentStore
       await fs.promises.mkdir(absoluteTargetPath, { recursive: true });
 
       if (!packages || packages.length === 0) {
-         throw new PackageNotFoundError(
+         throw new BadRequestError(
             `No packages found for environment ${environmentName}`,
          );
       }
@@ -4674,11 +4674,11 @@ export class EnvironmentStore
 
       for (const _package of packages) {
          if (!_package.name) {
-            throw new PackageNotFoundError(`Package has no name specified`);
+            throw new BadRequestError(`Package has no name specified`);
          }
 
          if (!_package.location) {
-            throw new PackageNotFoundError(
+            throw new BadRequestError(
                `Package ${_package.name} has no location specified`,
             );
          }

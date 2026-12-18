@@ -894,7 +894,7 @@ export class InstructedBuild {
          run.rebuiltToVerify?.has(sourceEntityId) === true,
       );
       // Before the entry is reported, so its contract carries what they found.
-      const entry = withContractKeys(
+      const checked = withContractKeys(
          withLeaves,
          await checkBuiltKeys(
             run,
@@ -904,6 +904,7 @@ export class InstructedBuild {
             withLeaves,
          ),
       );
+      const entry = withInstructedGeneration(checked, instruction);
       run.builtSources.push(persistSource.name);
       reportSourceBuilt(
          {
@@ -2470,6 +2471,21 @@ async function readableRollupBase(
       );
    }
    return baseAddress;
+}
+
+/**
+ * `entry` with the generation its instruction named, written back as it
+ * came. An entry's generation is the build that last wrote its table, so a
+ * refresh that applied nothing (`refresh: "none"`) carries none. Optional:
+ * an instruction without one writes an entry without one. Nothing reads it.
+ */
+export function withInstructedGeneration(
+   entry: ManifestEntry,
+   instruction: Pick<BuildInstruction, "generation">,
+): ManifestEntry {
+   return instruction.generation !== undefined && entry.refresh !== "none"
+      ? { ...entry, generation: instruction.generation }
+      : entry;
 }
 
 /**

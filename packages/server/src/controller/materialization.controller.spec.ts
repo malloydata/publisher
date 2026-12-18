@@ -328,6 +328,66 @@ describe("MaterializationController.createMaterialization validation", () => {
       expect(String((err as Error).message)).toContain("'builtAddress'");
    });
 
+   it("carries a reference's generation, and drops one that is not a generation, never refusing it", async () => {
+      const body = (generation: unknown) => ({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "downstream_v1",
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: "b1",
+                  physicalTableName: "upstream_table",
+                  generation,
+               },
+            ],
+         },
+      });
+      const refsOf = async (raw: unknown) =>
+         ((await parse(body(raw))) as { referenceManifest: unknown[] })
+            .referenceManifest;
+      expect(await refsOf(7)).toEqual([
+         {
+            sourceEntityId: "b1",
+            physicalTableName: "upstream_table",
+            generation: 7,
+         },
+      ]);
+      for (const bad of [undefined, null, 0, 1.5, "7", {}]) {
+         expect(await refsOf(bad)).toEqual([
+            { sourceEntityId: "b1", physicalTableName: "upstream_table" },
+         ]);
+      }
+   });
+
+   it("forwards a stored table's instruction generation as it came, and none when absent", async () => {
+      const parsed = await parse({
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: "b1",
+                  materializedTableId: "mt-1",
+                  physicalTableName: "orders_v1",
+                  generation: 12,
+               },
+               {
+                  sourceEntityId: "b2",
+                  materializedTableId: "mt-2",
+                  physicalTableName: "events_v1",
+               },
+            ],
+         },
+      });
+      expect(parsed.buildInstructions?.[0]).toMatchObject({ generation: 12 });
+      expect("generation" in (parsed.buildInstructions?.[1] as object)).toBe(
+         false,
+      );
+   });
+
    it("carries a reference's dataAsOf, builtAt and contract, drops the retired schema, and refuses a malformed instant", async () => {
       const body = (ref: Record<string, unknown>) => ({
          buildInstructions: {

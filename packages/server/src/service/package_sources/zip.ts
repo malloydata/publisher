@@ -27,6 +27,9 @@ export interface ExtractLimits {
    maxEntries: number;
 }
 
+/** The most an archive download may write, whatever the scheme: past it the download stops and the install is refused. */
+export const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
+
 export const EXTRACT_LIMITS: ExtractLimits = {
    // Four times the 2 GiB archive cap: room for a well-compressed package, not for a bomb.
    maxBytes: 8 * 1024 ** 3,
@@ -90,6 +93,31 @@ export async function writeBody(
       throw error;
    }
    await out.close();
+}
+
+/** `body` as it streams, failing with a 413 once it passes `maxBytes`, so an endless response stops at the cap; what an extract may then write is bounded by `EXTRACT_LIMITS`. */
+export function capped(
+   body: ReadableStream<Uint8Array>,
+   named: string,
+   maxBytes: number = MAX_ARCHIVE_BYTES,
+): ReadableStream<Uint8Array> {
+   let total = 0;
+   return body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+         transform(chunk, controller) {
+            total += chunk.byteLength;
+            if (total > maxBytes) {
+               controller.error(
+                  new ArchiveTooLargeError(
+                     `The package archive at ${named} is over the ${maxBytes}-byte limit (a fixed limit).`,
+                  ),
+               );
+               return;
+            }
+            controller.enqueue(chunk);
+         },
+      }),
+   );
 }
 
 /**

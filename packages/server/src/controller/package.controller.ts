@@ -789,7 +789,7 @@ export class PackageController {
                   return {
                      ...pkg.getPackageMetadata(),
                      location: redactLocation(bodyLocation, {
-                        keepGitHubRef: true,
+                        recorded: true,
                      }),
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
