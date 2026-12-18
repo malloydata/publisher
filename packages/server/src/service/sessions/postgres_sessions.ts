@@ -13,6 +13,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { pgConninfoParams } from "../postgres_conninfo";
 import { Client, type ClientConfig, type QueryResult } from "pg";
+import { markSessionSetupFailure } from "../../errors";
 import { settings } from "../../settings";
 import type { BrokerMember, Lease, SessionDriver } from "./broker";
 import { sessionBroker } from "./instance";
@@ -269,7 +270,9 @@ export function postgresSessionDriver(
          });
          try {
             await client.connect();
-            await spec.setup(client);
+            await spec.setup(client).catch((err: unknown) => {
+               throw markSessionSetupFailure(err);
+            });
          } catch (err) {
             session.closed = true;
             client.end().catch(() => undefined);
@@ -285,7 +288,9 @@ export function postgresSessionDriver(
          // setting itself: the next borrower would read '' where a fresh
          // session reads null. A session that set one is closed instead.
          if (session.customSet) throw new CustomSettingLeftError();
-         await spec.setup(session.client);
+         await spec.setup(session.client).catch((err: unknown) => {
+            throw markSessionSetupFailure(err);
+         });
          session.laneSettings = undefined;
       },
       async lend(session, lane, path, options) {
@@ -296,7 +301,11 @@ export function postgresSessionDriver(
             options?.statementTimeoutMs,
             spec.buildStatementTimeoutMs,
          );
-         await session.client.query(sql);
+         // The caller's statement has not run: a failure here is the
+         // session's, whatever its SQLSTATE (#2664).
+         await session.client.query(sql).catch((err: unknown) => {
+            throw markSessionSetupFailure(err);
+         });
          session.laneSettings = sql;
       },
       cancel: (session) => sendCancel(session.client),

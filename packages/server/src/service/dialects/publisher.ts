@@ -9,6 +9,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { isAxiosError } from "axios";
+import { redactLocation } from "../../redaction";
 import { settings } from "../../settings";
 import type {
    ApiConnection,
@@ -67,7 +68,7 @@ function validatePublisherShape(connection: ApiConnection): void {
    }
    // Reject a malformed connectionUri at config load: deep in the request
    // path the error can echo the raw value, leaking embedded credentials
-   // (`redactUrlCredentials` returns an unparseable URI unchanged). Never
+   // (an unparseable URI would be echoed as written). Never
    // include the raw connectionUri in these messages; the scheme is safe.
    let parsedUri: URL;
    try {
@@ -139,23 +140,6 @@ export function refusedProxyCredentials(
 const PUBLISHER_INTROSPECTION_TIMEOUT_MS = 60_000;
 
 /**
- * Strip userinfo (`user:pass@`) from a URL before it reaches a log or error
- * message. `connectionUri` comes from config and may embed credentials; the
- * bearer token travels only in the header.
- */
-function redactUrlCredentials(url: string): string {
-   try {
-      const parsed = new URL(url);
-      parsed.username = "";
-      parsed.password = "";
-      return parsed.toString();
-   } catch {
-      // Unparseable: nothing to redact.
-      return url;
-   }
-}
-
-/**
  * Publisher proxy connections introspect against the remote dataplane, which
  * serves the same connection API, so discovery is a GET passthrough returning
  * the same Schema/Table shapes verbatim.
@@ -206,7 +190,7 @@ async function fetchFromPublisherDataplane<T>(
             ? `timed out after ${PUBLISHER_INTROSPECTION_TIMEOUT_MS}ms`
             : (error as Error).message;
       throw new Error(
-         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
+         `Publisher dataplane request to ${redactLocation(url, { userinfoOnly: true })} failed ` +
             `for connection "${connection.name}": ${reason}`,
          // Keeps fetch's socket code reachable, so a dataplane that refused
          // the connection answers 502 CONNECTION_FAILED rather than 500.
@@ -221,7 +205,7 @@ async function fetchFromPublisherDataplane<T>(
          .then((b) => b.text)
          .catch(() => "");
       throw new PublisherDataplaneError(
-         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
+         `Publisher dataplane request to ${redactLocation(url, { userinfoOnly: true })} failed ` +
             `(${response.status}): ${body.slice(0, 200)}`,
          response.status,
          body,
