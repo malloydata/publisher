@@ -63,7 +63,7 @@ describe("the tier vocabulary", () => {
 describe("the rollup vocabulary", () => {
    it("produces rollup as a rollup's origin, and no longer reads preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
-      expect(originOf(undefined)).toBe("persist");
+      expect(originOf(undefined)).toBe("materialize");
       expect(isRollupOrigin("preaggregate")).toBe(false);
       expect(isRollupOrigin("rollup")).toBe(true);
       expect(isRollupOrigin("persist")).toBe(false);
@@ -84,7 +84,6 @@ describe("the rollup vocabulary", () => {
          "QueryPathNearby",
       ]) {
          expect(enumOf(schema, "origin")).toEqual([
-            "persist",
             "materialize",
             "view",
             "query",

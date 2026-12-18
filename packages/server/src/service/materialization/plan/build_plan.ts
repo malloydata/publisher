@@ -4145,7 +4145,9 @@ function withRefusalOrigins(
       if (table) return originOfTable(table.kind, sourceID);
       const declared = notices[sourceID]?.origin;
       if (declared) return declared;
-      return originOfNotBuiltCode(notices[sourceID]?.code ?? "") ?? "persist";
+      return (
+         originOfNotBuiltCode(notices[sourceID]?.code ?? "") ?? "materialize"
+      );
    };
    return {
       ...plan,

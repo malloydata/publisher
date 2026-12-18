@@ -994,7 +994,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                         sourceID: source.sourceID,
                         name: source.name,
                         sourceEntityId: plan[source.sourceID].sourceEntityId,
-                        origin: "persist" as const,
+                        origin: "materialize" as const,
                      },
                   ] as const,
             ),

@@ -882,7 +882,7 @@ the specs are the source of truth for these shapes and their wording.
 
 The target's plan entry (v0 `PersistSourcePlan`, v1 `BuildPlanEntry`, whose `mechanism` is
 `extract`) carries `extract` (`ExtractPlan`). Its `origin` (v0) or `kind` (v1) names the target's
-kind: `query` for a named query, `view` for a view, `persist` for a
+kind: `query` for a named query, `view` for a view, `materialize` for a
 query-shaped source.
 
 | Field | | Meaning |

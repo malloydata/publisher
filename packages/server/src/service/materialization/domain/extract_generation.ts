@@ -557,7 +557,7 @@ export function extractTargetFormOf(
 
 /**
  * The plan's mechanism for an extract (`origin` in v0): `query` for a named
- * query, `view` for a view, `persist` for a query-shaped source.
+ * query, `view` for a view, `materialize` for a query-shaped source.
  */
 export function extractOriginOf(
    planned: Pick<PlannedExtract, "targetKind">,
@@ -565,7 +565,7 @@ export function extractOriginOf(
    return planned.targetKind === "view"
       ? "view"
       : planned.targetKind === "source"
-        ? "persist"
+        ? "materialize"
         : "query";
 }
 

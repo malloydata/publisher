@@ -146,7 +146,7 @@ info:
     while Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of
     what it hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes` (a skill file's `digest` and `size` keep the names the MCP skills extension gives them); a boolean has no `is`
     prefix. One word, one meaning: `origin` is provenance (what made the object), `kind` is what it is (a persisted
-    source's `persist`, `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
+    source's `materialize`, `view`, `query` or `rollup`), `live` is the pseudo-version and, as a serving value, an answer read from the source
     warehouse rather than a stored table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest`
     is a run's manifest, or an external file of the same entries that `manifestLocation` names; a report's structure is
     its `layout`. A connection's own settings keep their warehouse's words.
@@ -6329,7 +6329,7 @@ components:
         query: the named query, `<source> -> <view>`, or the source's own.
         Carried on the target's `BuildPlanEntry` as `extract`. That entry's
         mechanism (`origin` in v0, `kind` in v1) names the target's kind:
-        `query` for a named query, `view` for a view, `persist` for a
+        `query` for a named query, `view` for a view, `materialize` for a
         query-shaped source. What makes it an extract is this block, and what
         makes it never live is `neverLive`, which a host must not infer from
         either. `#(extract)` annotates only a query-shaped target, never a
@@ -7928,7 +7928,7 @@ components:
               type: string
             kind:
               $ref: "#/components/schemas/StoredKind"
-              description: "What declared the source, as on `BuildPlanEntry.kind`: `persist`, `materialize`, `view`, `query`, or
+              description: "What declared the source, as on `BuildPlanEntry.kind`: `materialize`, `view`, `query`, or
                 `rollup` for a synthesized rollup."
             tableId:
               type: string
@@ -8412,17 +8412,14 @@ components:
     StoredKind:
       type: string
       enum:
-        - persist
         - materialize
         - view
         - query
         - rollup
-      description: "What declared a stored source: `persist`, not produced for a source since 0.25.0, which reads `#@ persist`
-        on a source as `#(materialize)` (it remains for a query-shaped-source extract, below); `materialize`, a source
-        carrying `#(materialize)` or `#@ persist`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
-        server synthesized from `#(rollup)` annotations. An extract's entry reports
-        its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
-        `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
+      description: "What declared a stored source: `materialize`, a source carrying `#(materialize)`; `view` or `query`,
+        a persisted view or named query; or `rollup`, a rollup the server synthesized from `#(rollup)` annotations. An
+        extract's entry reports its target's kind: `query` for a named query, `view` for a view, and `materialize` for a
+        query-shaped source (`ExtractPlan` says which entry is an extract). v0 reports this
         as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
 
     ServeVerdict:
@@ -8606,10 +8603,9 @@ components:
           type: string
         kind:
           $ref: "#/components/schemas/StoredKind"
-          description: "What declared the source: `materialize`, a `#(materialize)` or `#@ persist` on it (a source's
-            `#@ persist` is read as `#(materialize)` since 0.25.0); `view` or `query`, a persisted view or named query;
-            `rollup`, a rollup the server synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures;
-            or `persist`, a query-shaped-source extract (see `StoredKind`). All but an extract build alike; an extract
+          description: "What declared the source: `materialize`, a `#(materialize)` on it, or a query-shaped-source
+            extract (see `StoredKind`); `view` or `query`, a persisted view or named query; `rollup`, a rollup the server
+            synthesized from `#(rollup)` annotations on `rollup.baseSourceName`'s measures. All but an extract build alike; an extract
             builds into its destination under an extract generation (`ExtractPlan`), never under a stored source's
             instructions."
         tableName:
@@ -9442,7 +9438,7 @@ components:
       description: One declared `#(materialize)`/`#(extract)` source (or a mechanism read as one) refused at compile time, and why. It is computed from the same tier-appropriate
         eligibility check the build enforces, so a source reported refused is refused for the tier it would actually
         build under. A refusal of a source whose `kind` is `rollup` can coexist with an entry for the same source
-        in `BuildPlan.sources`; for a `persist` source a refusal means it is absent from `sources`.
+        in `BuildPlan.sources`; for a `materialize` source a refusal means it is absent from `sources`.
       required:
         - sourceName
         - tier
@@ -11582,7 +11578,6 @@ components:
               kind:
                 type: string
                 enum:
-                  - persist
                   - materialize
                   - view
                   - query

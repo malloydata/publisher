@@ -1258,7 +1258,7 @@ kind, as:
 ```json
 {
   "sourceName": "carriers_s",
-  "origin": "persist",
+  "origin": "materialize",
   "tier": "database",
   "verdict": "live",
   "reason": "served_copy",
@@ -1329,7 +1329,7 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `bound`, `
 | Field         | Meaning                                                                                                                                                                                                                                       |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`        | The declared name: the source's, the view's, or the named query's. A rollup's is the name the plan generated, with `source` (its base) and `grain`.                                                                                            |
-| `kind`        | `persist`, `materialize`, `view`, `query` or `rollup`.                                                                                                                                                                                        |
+| `kind`        | `materialize`, `view`, `query` or `rollup`.                                                                                                                                                                                                   |
 | `source`      | A view's source, or a rollup's base.                                                                                                                                                                                                          |
 | `sourceID`    | `name@modelPath`, package-relative on every surface: the `buildPlan` key with its file URL read relative to the package.                                                                                                                                                                    |
 | `modelPath`   | The model that declares it.                                                                                                                                                                                                                   |

@@ -1216,11 +1216,11 @@ describe("the extracts contract", () => {
          );
       }
       expect(flat(v1.StoredKind.description)).toContain(
-         "so `persist` also marks a query-shaped-source extract",
+         "`materialize` for a query-shaped source (`ExtractPlan` says which entry is an extract)",
       );
       const v0Plan = v0.PersistSourcePlan.properties?.origin?.description;
       expect(flat(v0Plan)).toContain(
-         "so `persist` also marks a query-shaped-source extract",
+         "`materialize` for a query-shaped source (`extract` says which entry is an extract)",
       );
       const d = flat(docs);
       const row = (begin: string) =>

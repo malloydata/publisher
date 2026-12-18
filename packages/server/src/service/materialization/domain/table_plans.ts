@@ -941,20 +941,25 @@ type TableKind = Exclude<StoredTableKind, "query">;
 /**
  * The mechanism that declared a stored table, in its annotation's words: the
  * `origin` the wire reports on a plan entry, a refusal record, a storage
- * binding and the path report. `persist` is `#@ persist` on a source,
- * `materialize` is `#(materialize)`, `view` and `query` are `#@ persist` on
- * a view or a named query, and `rollup` is a `#(rollup)` rollup.
+ * binding and the path report. `materialize` is a stored source, `view` and
+ * `query` a persisted view or named query, and `rollup` a `#(rollup)`
+ * rollup. A `persist` table reports `materialize`.
  */
-export type TableOrigin = Exclude<StoredTableKind, "pair">;
+export type TableOrigin = Exclude<Exclude<StoredTableKind, "pair">, "persist">;
 
 /** Whether an `origin` names a rollup. */
 export function isRollupOrigin(origin: string | null | undefined): boolean {
    return origin === "rollup";
 }
 
-/** An `origin` as read off a plan or an entry: absent as `persist`. */
-export function originOf(origin: TableOrigin | null | undefined): TableOrigin {
-   return origin ?? "persist";
+/**
+ * An `origin` as read off a plan or an entry. Absent, or `persist` on an
+ * entry a release before 0.28.0 stored, is `materialize`.
+ */
+export function originOf(origin: string | null | undefined): TableOrigin {
+   return origin === null || origin === undefined || origin === "persist"
+      ? "materialize"
+      : (origin as TableOrigin);
 }
 
 /** A table's origin, from its kind and its sourceID (a view's or a query's). */
@@ -965,15 +970,12 @@ export function originOfTable(
    switch (kind) {
       case "rollup":
          return "rollup";
-      case "materialize":
-      case "pair":
-         return "materialize";
       case "query":
          return "query";
       case "view":
          return isPersistedQuerySourceID(sourceID) ? "query" : "view";
       default:
-         return "persist";
+         return "materialize";
    }
 }
 

@@ -120,7 +120,7 @@ describe("a package's extracts in its build plan", () => {
          exactCompare: ["name"],
       });
       const source = plan.sources["sales@a.malloy"];
-      expect(source.origin).toBe("persist");
+      expect(source.origin).toBe("materialize");
       expect(source.extract).toEqual({
          target: "credible.sales",
          address: "sales__x0123456789abcdef",

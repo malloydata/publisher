@@ -21,36 +21,6 @@ import type { Deprecation } from "./types";
 const SERVICE = "service" as const;
 
 export const DEPRECATIONS = [
-   // ── Gated on Credible's service, slipped to 0.28.0 ─────────────────────────
-   {
-      id: "persist-origin",
-      kind: "deprecation",
-      surface: "api-value",
-      oldForm: "`origin`/`kind` `persist` on plans, entries and bindings",
-      replacement: "`materialize`",
-      stage: "accepted",
-      deprecatedIn: "0.27.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: 'the app\'s `"persist"` kind checks (17 files, RerunScopeDialog.tsx among them)',
-         slips: [
-            {
-               from: "0.27.0",
-               to: "0.28.0",
-               date: "2026-12-17",
-               reason:
-                  "deprecated with the register in 0.27.0; removal follows the #@ persist refusal in 0.28.0 (Kyle approved option A on 2026-12-17; the plan had targeted removal in 0.27.0)",
-               approvedBy: "Kyle Nesbit",
-            },
-         ],
-      },
-      uses: [],
-      uncountedBecause:
-         "a value the server writes: it cannot see whether a client reads it",
-      docs: "docs/materialization.md",
-   },
-
    // ── Gated, kept until 1.0.0 unless pulled forward ─────────────────────────
    {
       id: "projects-routes",

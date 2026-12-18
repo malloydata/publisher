@@ -56,7 +56,7 @@ const shape = {
 
 const planned = (
    name: string,
-   origin: PlannedTable["origin"] = "persist",
+   origin: PlannedTable["origin"] = "materialize",
 ): PlannedTable => ({
    sourceID: `${name}@file:///m.malloy`,
    name,
@@ -79,7 +79,7 @@ function catalog(
 const storageOf = (name: string): ServedCopyTable => ({
    sourceName: name,
    sourceIDs: [`${name}@file:///m.malloy`],
-   origin: "persist",
+   origin: "materialize",
    tablePath: `lake.t_${name}`,
 });
 

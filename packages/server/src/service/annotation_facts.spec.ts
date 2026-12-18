@@ -328,7 +328,7 @@ describe("materialization read from a plan entry", () => {
             graphs: [],
             sources: {
                "q_src@a/m.malloy": entry({
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   extract: {} as never,
                }),
@@ -376,7 +376,7 @@ describe("materialization read from a plan entry", () => {
                // tells it from `y`'s.
                x: entry({
                   name: "other",
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   modelPath: "n.malloy",
                }),
@@ -389,7 +389,7 @@ describe("materialization read from a plan entry", () => {
                // `materialize`; z's refresh tells it from w's.
                z: entry({
                   name: "s",
-                  origin: "persist",
+                  origin: "materialize",
                   refresh: "incremental",
                   modelPath: "m.malloy",
                }),
