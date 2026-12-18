@@ -46,6 +46,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { addressMoved } from "../domain/binding";
+import { isGeneration } from "../domain/generation";
 import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
@@ -399,6 +400,10 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The build that last wrote its table.
+               ...(isGeneration(entry.generation)
+                  ? { generation: entry.generation }
+                  : {}),
                // The address its build ran at: a bind declines it filed
                // under another (`address_moved`).
                ...(entry.builtAddress !== undefined
@@ -654,6 +659,11 @@ export class ManifestCommitter {
                // Which build of an incremental table it is, for an extension
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+               // The build that last wrote it, which a run that carries it
+               // keeps.
+               ...(e.generation !== undefined
+                  ? { generation: e.generation }
+                  : {}),
                // The address it was built at, held to its key below.
                ...(e.builtAddress !== undefined
                   ? { builtAddress: e.builtAddress }
