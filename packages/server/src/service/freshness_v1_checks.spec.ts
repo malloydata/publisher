@@ -154,7 +154,7 @@ source: hourly is ${OTHER} -> { group_by: category; aggregate: total is amount.s
 
    it("folds an extension's own keys into the table it follows for one release, and warns", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="30m" freshness.fallback="refuse"
 source: ext is daily extend { dimension: z is 1 }
@@ -402,29 +402,25 @@ source: reader is base extend { dimension: big is amount > 0 }
       }
    });
 
-   it("does not fire on a #(materialize) query over a stored source, which the plan records no edge to the base's table for", async () => {
+   it("fires on a #(materialize) query over a stored source, through its edge to the base's table", async () => {
       const pkg = await load(`${HEAD}
 #(materialize) freshness.window="24h"
 source: base is ${ROWS} -> { select: * }
 #(materialize) freshness.window="1h"
 source: reader is base -> { group_by: category; aggregate: total is amount.sum() }
 `);
-      // The reader is planned, not refused, and its build records no edge
-      // to base: the checks read links off the plan's edges, so none fires.
+      // The reader's build reads base's table, so the plan records the edge
+      // and the check reads the link off it.
       const plan = pkg.getBuildPlan();
-      const reader = Object.entries(plan?.sources ?? {}).find(
-         ([, s]) => s.name === "reader",
-      );
-      expect(reader).toBeDefined();
-      expect(
-         Object.values(plan?.refusedSources ?? {}).map((s) => s.name),
-      ).not.toContain("reader");
+      const idOf = (name: string) =>
+         Object.entries(plan?.sources ?? {}).find(
+            ([, s]) => s.name === name,
+         )?.[0];
       const node = plan?.graphs
          ?.flatMap((g) => g.nodes.flat())
-         .find((n) => n.sourceID === reader![0]);
-      expect(node).toBeDefined();
-      expect(node?.dependsOn ?? []).toEqual([]);
-      expect(warnings(pkg, READER_FRESHER)).toEqual([]);
+         .find((n) => n.sourceID === idOf("reader"));
+      expect(node?.dependsOn).toEqual([idOf("base")!]);
+      expect(warnings(pkg, READER_FRESHER)).toHaveLength(1);
    });
 
    it("warns through a persisted view and a named query", async () => {
@@ -506,7 +502,7 @@ source: plain is ${ROWS} extend {
 
    it("warns the extension that writes a key, not one that extends it and writes none", async () => {
       const pkg = await load(`${HEAD}
-#@ persist
+#(materialize)
 source: p is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #@ freshness.window="1h"
 source: e is p extend { dimension: z is 1 }
@@ -543,7 +539,7 @@ source: m is e extend { dimension: q is 1 }
 
    it("does not warn an extension that writes no key", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h"
+#(materialize) freshness.window="1h"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 source: ext is daily extend { dimension: z is 1 }
 `);

@@ -815,8 +815,8 @@ source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
    for (const [parent, child, reads] of [
       ["#@ persist", "#@ persist", true],
       ["#@ persist", "#(materialize)", true],
-      ["#(materialize)", "#(materialize)", false],
-      ["#(materialize)", "#@ persist", false],
+      ["#(materialize)", "#(materialize)", true],
+      ["#(materialize)", "#@ persist", true],
    ] as const) {
       it(`${child} over ${parent}: ${reads ? "reads its table" : "built from the warehouse"}`, async () => {
          const { c } = await packages.plan({
@@ -842,6 +842,27 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       });
       expect(dependsOf(c).b).toEqual(["a"]);
+   });
+
+   // A query over a `#(materialize)` parent reads the parent's build source,
+   // so its build SQL, and its address, is that read: pinned for the flip.
+   it("addresses #(materialize) over #(materialize) by its read of the parent's table", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${RAW}#(materialize) name="rt_a"
+source: a is raw -> { select: cat, amt }
+#(materialize) name="rt_b"
+source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan;
+      expect(
+         Object.values(plan?.sources ?? {})
+            .map((s) => [s.name, s.sourceEntityId.slice(0, 12)])
+            .sort(),
+      ).toEqual([
+         ["a", "812d9294b12f"],
+         ["b", "f2dba9ab9cb3"],
+      ]);
    });
 
    it("keeps main's address for #@ persist over #@ persist", async () => {

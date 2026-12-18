@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#@ persist` source whose query reads a stored `#@ persist` parent
- * through sources that are not stored (`mid is daily -> { select: * }`,
+ * A stored source whose query reads a stored parent, spelled `#@ persist` or
+ * `#(materialize)`, through sources that are not stored (`mid is daily -> { select: * }`,
  * `rollup is mid -> { … }`) is built over the parent's table, as the direct
  * form (`rollup is daily -> { … }`) is: the build copy carries the sources
  * between them as written, over the parent re-rooted on its build source.
@@ -14,10 +14,13 @@
  * manifest entry: it read the parent's table (`builtFrom`, `upstreamReuse`),
  * and its answer is live's. A strict (orchestrated) build of the rollup
  * alone, with no table for the parent, is refused naming it, as on 0.24.x,
- * where it recomputed the parent silently from 0.25.0.
+ * where it recomputed the parent silently from 0.25.0. The plan names the
+ * parent in the rollup's `dependsOn`, and the rollup's `CREATE TABLE` reads
+ * the parent's table, never the warehouse.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as path from "path";
 import { unrecordedAudit } from "../../access_record";
 import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
@@ -45,8 +48,11 @@ const WAREHOUSE = {
    duckdbConnection: { setupSQL: "SELECT 1" },
 } as const;
 
+/** How each source is declared stored. */
+type Spelling = "#@ persist" | "#(materialize)";
+
 /** `daily`, stored, with `where` (if any) on its own `extend`. */
-function head(where = ""): string {
+function head(spelling: Spelling, where = ""): string {
    return `##! experimental { persistence }
 source: orders is warehouse.sql("""
   SELECT * FROM (VALUES
@@ -56,7 +62,7 @@ source: orders is warehouse.sql("""
   ) AS t(order_date, amount)
 """)
 
-#@ persist name="ir_daily"
+${spelling} name="ir_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -66,7 +72,7 @@ source: daily is orders -> {
 
 function rollupOver(base: string): string {
    return `
-#@ persist name="ir_rollup"
+#(materialize) name="ir_rollup"
 source: rollup is ${base} -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -84,25 +90,27 @@ ${tail}`,
    };
 }
 
-/** Each shape, and the grand total live answers for it. */
-const SHAPES: {
+/** Each shape over a parent of `spelling`, and the grand total live answers for it. */
+const shapesOf = (
+   spelling: Spelling,
+): {
    label: string;
    text: string | Record<string, string>;
    total: number;
-}[] = [
+}[] => [
    {
       label: "the direct form (rollup is daily -> …)",
-      text: `${head()}${rollupOver("daily")}`,
+      text: `${head(spelling)}${rollupOver("daily")}`,
       total: 385,
    },
    {
       label: "a select: * intermediate",
-      text: `${head()}source: mid is daily -> { select: * }\n${ROLLUP}`,
+      text: `${head(spelling)}source: mid is daily -> { select: * }\n${ROLLUP}`,
       total: 385,
    },
    {
       label: "a filtered intermediate",
-      text: `${head()}source: mid is daily -> {
+      text: `${head(spelling)}source: mid is daily -> {
   where: total_amount > 100
   select: *
 }
@@ -111,7 +119,7 @@ ${ROLLUP}`,
    },
    {
       label: "two intermediates",
-      text: `${head()}source: wide is daily -> { select: * } extend {
+      text: `${head(spelling)}source: wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 source: mid is wide -> { select: order_date, total_amount, big_day }
@@ -120,13 +128,13 @@ ${ROLLUP}`,
    },
    {
       label: "an intermediate over a filtered parent",
-      text: `${head("total_amount > 100")}source: mid is daily -> { select: * }\n${ROLLUP}`,
+      text: `${head(spelling, "total_amount > 100")}source: mid is daily -> { select: * }\n${ROLLUP}`,
       total: 375,
    },
    {
       label: "an intermediate declared in the imported parent's file",
       text: acrossFiles(
-         `${head()}source: mid is daily -> { select: * }\n`,
+         `${head(spelling)}source: mid is daily -> { select: * }\n`,
          ROLLUP,
       ),
       total: 385,
@@ -134,15 +142,17 @@ ${ROLLUP}`,
    {
       label: "an intermediate in its own file over an imported parent",
       text: acrossFiles(
-         head(),
+         head(spelling),
          `source: mid is daily -> { select: * }\n${ROLLUP}`,
       ),
       total: 385,
    },
 ];
 
-for (const shape of SHAPES) {
-   describe(`a #@ persist query over a stored parent through ${shape.label}`, () => {
+for (const [spelling, shape] of (
+   ["#@ persist", "#(materialize)"] as const
+).flatMap((s) => shapesOf(s).map((shape) => [s, shape] as const))) {
+   describe(`a stored query over a ${spelling} parent through ${shape.label}`, () => {
       let root: string;
       let envPath: string;
       let db: DuckDBConnection;
@@ -251,7 +261,34 @@ for (const shape of SHAPES) {
 
       it("builds the rollup over the parent's table", async () => {
          expect(await total()).toBe(shape.total);
-         const built = await build();
+         const pkg = await env.getPackage(parsePackageName("pa"), false);
+         const plan = pkg.getBuildPlan();
+         const idOf = (name: string) =>
+            Object.values(plan.sources).find((p) => p.name === name)!.sourceID;
+         const rollupNode = plan.graphs
+            .flatMap((g) => g.nodes.flat())
+            .find((n) => n.sourceID === idOf("rollup"));
+         expect(rollupNode?.dependsOn).toEqual([idOf("daily")]);
+         // Every statement the warehouse runs, to read the rollup's CREATE.
+         const statements: string[] = [];
+         const common = Object.getPrototypeOf(MalloyDuckDB.prototype) as {
+            runSQL: (sql: string, options?: unknown) => Promise<unknown>;
+         };
+         const runSQL = common.runSQL;
+         const spy = spyOn(common, "runSQL").mockImplementation(async function (
+            this: unknown,
+            sql: string,
+            options?: unknown,
+         ) {
+            statements.push(sql);
+            return runSQL.call(this, sql, options);
+         });
+         let built: Materialization;
+         try {
+            built = await build();
+         } finally {
+            spy.mockRestore();
+         }
          expect(built.status).toBe("MANIFEST_FILE_READY");
          const entries = Object.values(built.manifest?.entries ?? {});
          const daily = entries.find((e) => e.sourceName === "daily");
@@ -261,6 +298,11 @@ for (const shape of SHAPES) {
             reuse: rollup?.upstreamReuse,
             from: (rollup?.builtFrom ?? []).map((u) => u.physicalTableName),
          }).toEqual({ reuse: "reused", from: [daily!.physicalTableName] });
+         const create = statements.find((s) =>
+            /^CREATE TABLE "ir_rollup/.test(s),
+         );
+         expect(create).toContain(`FROM "${daily!.physicalTableName}"`);
+         expect(create).not.toContain("VALUES");
          expect(await total()).toBe(shape.total);
       }, 120_000);
    });

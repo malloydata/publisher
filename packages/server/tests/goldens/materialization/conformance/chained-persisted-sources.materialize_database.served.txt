@@ -20,7 +20,7 @@ import "raw.malloy"
 source: orders_base is duckdb.virtual('8c2bf9a494a8b47b9c6c6a775e60743cfd4d9aff10c10303af8020ffa8b5b370')::orders_base__served
 
 #(materialize)
-source: orders_rollup is duckdb.virtual('885c3a22adcd8bbaf839648f46134db6cfa303fb7775d64d4823cc2c419da9fe')::orders_rollup__served
+source: orders_rollup is duckdb.virtual('202664934aaffbb9650a550282e4fa1cacea869f8ec153cfea348fd0df64d6d2')::orders_rollup__served
 
 // ==== <pkg>/rollup.malloy
 ##! experimental { persistence }
@@ -34,4 +34,4 @@ type: orders_rollup_x__served is {
 import "base.malloy"
 
 #(materialize)
-source: orders_rollup_x is duckdb.virtual('8c121a419b30f0213986a811a8456baaf58a05e2036b4f6d49e49c490f2cb390')::orders_rollup_x__served
+source: orders_rollup_x is duckdb.virtual('1a3bd096ce3e172e51ef090da9010d44e52124adb5bbda8e7d1db495cb03c91b')::orders_rollup_x__served

@@ -2456,9 +2456,10 @@ async function crossFileParents(
       let entryID = entry.sourceID;
       let pathBelow = below;
       const via: CrossFileParent["via"] = [];
-      // A query over another file's `#@ persist` source reads its table when
-      // that table is the source's own output, as Malloy's own persistence
-      // read it; otherwise it is built from the warehouse, never refused.
+      // A query over another file's stored source reads its table: a
+      // `#(materialize)` source's, or a `#@ persist` one's when that table is
+      // the source's own output, as Malloy's own persistence read it;
+      // otherwise it is built from the warehouse, never refused.
       const synonym = queryHop === true;
       const refuse = (at: string | undefined, why: string) => {
          if (synonym) return;
@@ -2504,15 +2505,15 @@ async function crossFileParents(
             if (!synonym) refused.push(found.refuse);
             break;
          }
-         // A query hop reads the parent's table only when that table is the
-         // parent's own output and its build leaves no current-time term out
-         // (which the query would consume); otherwise it builds from the
-         // warehouse.
+         // A query hop reads the parent's table unless the parent is a
+         // `#@ persist` source whose table is not its own output, or its
+         // build leaves a current-time term out (which the query would
+         // consume); then it builds from the warehouse.
          if (
             found &&
             synonym &&
             (!(
-               found.parent.plan.persistSynonym &&
+               !found.parent.plan.persistSynonym ||
                storesOwnOutput(found.parent.plan)
             ) ||
                !!found.plan.buildsOver?.mode.leftOutParentTerms?.length)
