@@ -5,6 +5,8 @@ import { describe, expect, it } from "bun:test";
 import { checkExtractInstructions } from "./extract_instructions";
 import {
    entryGeneration,
+   generationAddress,
+   generationMinter,
    instructionGeneration,
    isGeneration,
    nextGeneration,
@@ -30,6 +32,34 @@ describe("one generation rule for stored tables and extracts", () => {
       for (const g of [0, -1, 1.5, "3", null, undefined, Number.NaN]) {
          expect(isGeneration(g)).toBe(false);
       }
+   });
+
+   it("counts a stored entry's generation at its builtAddress and an extract's at its extract.address", () => {
+      expect(generationAddress(stored(3, "m_built"))).toBe("m_built");
+      expect(
+         generationAddress({
+            builtAddress: "ignored",
+            extract: { address: "x__x0123" },
+         }),
+      ).toBe("x__x0123");
+      // An entry that names neither counts nowhere: no other is its build.
+      expect(generationAddress({})).toBeUndefined();
+      expect(generationAddress({ builtAddress: "" })).toBeUndefined();
+   });
+
+   it("mints a standalone run's generation per built address", () => {
+      const mint = generationMinter([
+         stored(3, "m_a"),
+         stored(5, "m_a"),
+         // Filed under m_a, built at m_b: counts at m_b alone.
+         { ...stored(9, "m_b"), sourceEntityId: "m_a" },
+         // Written before generations: counts nowhere.
+         { sourceEntityId: "m_c", physicalTableName: "t", builtAddress: "m_c" },
+      ]);
+      expect(mint("m_a")).toBe(6);
+      expect(mint("m_b")).toBe(10);
+      expect(mint("m_c")).toBe(1);
+      expect(mint("m_new")).toBe(1);
    });
 
    it("reads a stored entry's top-level generation, and none from an entry written before generations", () => {
