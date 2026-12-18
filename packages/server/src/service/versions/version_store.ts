@@ -15,7 +15,10 @@ import {
    safeJoinUnderRoot,
 } from "../../path_safety";
 import { noteLoadFailure } from "../package_load_deadline";
-import { hashPackageTree } from "./package_content_hash";
+import {
+   hashPackageTreeWithFiles,
+   type VersionFiles,
+} from "./package_content_hash";
 import { isSemver, versionDirName } from "../../semver";
 import {
    type PackageManifestRead,
@@ -98,6 +101,11 @@ export interface StagedVersion {
    versionId: string;
    dirName: string;
    contentHash: string;
+   /**
+    * Its file manifest, read in the same pass as `contentHash`: what a
+    * stored source that reads one of its files folds. Not kept yet.
+    */
+   files?: VersionFiles;
    /** The `description` of the version's own publisher.json. */
    description: string | null;
    /** The ref a GitHub clone came from (PackageFetched.gitRef). */
@@ -157,12 +165,16 @@ export class VersionStore {
       try {
          const fetched = await downloader(stagingPath);
          const manifest = await readManifestVersion(stagingPath);
+         // One read of every file for both.
+         const { contentHash, files } =
+            await hashPackageTreeWithFiles(stagingPath);
          return {
             packageName,
             stagingPath,
             versionId: manifest.versionId,
             dirName: versionDirName(manifest.versionId),
-            contentHash: await hashPackageTree(stagingPath),
+            contentHash,
+            files,
             description: manifest.description,
             ...(fetched?.gitRef !== undefined
                ? { gitRef: fetched.gitRef }
