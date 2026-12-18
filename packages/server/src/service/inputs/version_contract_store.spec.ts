@@ -2649,6 +2649,51 @@ describe("what a version's binding check reports", () => {
       await recheck.mock.results[0]?.value;
    }, 60_000);
 
+   it("backs the query-started re-check off when one refuses nothing new, on a version already holding a refusal", async () => {
+      // Two sources: `t` loses a contract column, `u` stays healthy.
+      const dir = path.join(root, "sources", "two-1.0.0");
+      writePackageFiles(
+         dir,
+         {
+            "data/t.csv": "id,label,extra\n1,a,x\n",
+            "data/u.csv": "id,label\n1,a\n",
+            "model.malloy":
+               "source: t is duckdb.table('data/t.csv')\nsource: u is duckdb.table('data/u.csv')\n",
+         },
+         { manifest: { name: PKG, version: "1.0.0" } },
+      );
+      await publish(await newEnvironment(), dir);
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "data", "t.csv"),
+         "id,label\n1,a\n",
+      );
+      const env = await newEnvironment();
+      // The timer stays out of the way.
+      quickRefusedRechecks(env, 3_600_000);
+      const holding = await version(env, "1.0.0");
+      expect(holding.refusedInputCount()).toBe(1);
+      const served = () => env.getVersionService()!.cache.peek(PKG, "1.0.0")!;
+      // A user's own type mistake on the healthy source: the warehouse
+      // rejects the cast of its values.
+      const mistake = "run: u -> { aggregate: s is sum(label::number) }";
+      const recheck = spyOn(env, "recheckVersion");
+      const failed = await run(served(), mistake).catch((e: unknown) => e);
+      expect(String(failed)).toMatch(/Conversion Error/);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      const first = (await recheck.mock.results[0]?.value) as Package;
+      // The same refusal as before, and nothing new.
+      expect(first.refusedInputCount()).toBe(1);
+      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
+         .queryRecheckAt;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      // A minute and more later, the same mistake: backed off, it starts
+      // no re-check.
+      at.set(key, Date.now() - 61_000);
+      await run(served(), mistake).catch(() => undefined);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      recheck.mockRestore();
+   }, 60_000);
+
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(

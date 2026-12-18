@@ -4,7 +4,7 @@
 import type { PackageFetched } from "./package_sources";
 import { recordDeprecatedFindings } from "../deprecation_notes";
 import type { InputVerdict } from "./inputs/refusal";
-import { coverVerdict, ownRefusalOf } from "./inputs/verdict";
+import { coverVerdict, ownRefusalOf, refusesAnyNew } from "./inputs/verdict";
 import { type BindingRecord, recordVerdicts } from "./inputs/binding_record";
 import { recordInputCheckDuration } from "./inputs/inputs_metrics";
 import { settings } from "../settings";
@@ -5291,6 +5291,7 @@ export class Environment {
       }
       const started = performance.now();
       const key = versionInputsKey(packageName, versionId);
+      const before = versions.cache.peek(packageName, versionId);
       const loaded = await this.withPackageLock(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
             const resident = versions.cache.peek(packageName, versionId);
@@ -5365,12 +5366,17 @@ export class Environment {
       // A re-check that could not read all it checks backs the query trigger
       // off, so a query failing for the whole of an incident does not reload
       // the version every minute, as does a query-started re-check that
-      // refuses nothing: the warehouse's rejection was not an input's drift
-      // (a typo, a table no input holds), and the next such query would
-      // reload the version for nothing again. One that completes and
-      // refuses, or any other trigger's that completes, resets it.
+      // refuses nothing the copy it replaced did not: the warehouse's
+      // rejection was not an input's drift (a typo, a type mistake, a table
+      // no input holds), and the next such query would reload the version
+      // for nothing again. One that completes and refuses something new, or
+      // any other trigger's that completes, resets it.
       if (
-         (trigger === "query" && loaded.refusedInputCount() === 0) ||
+         (trigger === "query" &&
+            !refusesAnyNew(
+               before?.getInputVerdicts(),
+               loaded.getInputVerdicts(),
+            )) ||
          loaded
             .getInputFindings()
             .some((f) => f.code === "load-check-incomplete")

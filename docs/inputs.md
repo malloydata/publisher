@@ -552,8 +552,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
   matches", "Cannot compare values of type" and "Conversion Error", Postgres's SQLSTATE 42883 and
   42804, BigQuery's "No matching signature", Snowflake's "Numeric value … is not recognized"), makes
   Publisher re-check the version's inputs, at most once a minute per version. A re-check that
-  refuses nothing backs that limit off, doubling to every 30 minutes, since the rejection was the
-  query's own mistake (a typo, a cast of a literal) and not drift. A query refused with 409 never
+  refuses nothing the version did not already refuse backs that limit off, doubling to every 30
+  minutes, since the rejection was the query's own mistake (a typo, a cast of a literal) and not
+  drift. A query refused with 409 never
   reaches the warehouse, so it starts none; the timer above heals what it refused. A finding from
   this re-check carries `phase: query`.
 - **On the clock:** at `dataAsOf + freshness.max` of each bound stored table or extract generation,
