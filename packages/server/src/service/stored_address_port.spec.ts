@@ -122,6 +122,67 @@ describe("a build's plan computes each table's text address", () => {
       expect(two.stored).not.toBe(one.stored);
    });
 
+   describe("hashes the given a source reads, through selective imports", () => {
+      const b = (k: string) =>
+         `##! experimental.givens\ngiven: K :: number is ${k}`;
+      const C = `##! experimental.givens\ngiven: K :: number is 99\nsource: x is ${ROWS}`;
+      const both = async (
+         model: string,
+         files: Record<string, string> = {},
+      ): Promise<{ text: [string, string]; today: [string, string] }> => {
+         const at = (k: string) =>
+            packageOf({
+               "b.malloy": b(k),
+               "c.malloy": C,
+               ...files,
+               "m.malloy": model,
+            });
+         const one = await at("2");
+         const two = await at("3");
+         const address = async (pkg: typeof one) => {
+            const compiled = await compilePackageBuildPlan(pkg);
+            const id = Object.keys(compiled.tables).find(
+               (k) => compiled.tables[k].source.name === "stored",
+            ) as string;
+            return [
+               compiled.textAddresses?.[id] as string,
+               compiled.addresses?.[id] as string,
+            ];
+         };
+         const [t1, a1] = await address(one);
+         const [t2, a2] = await address(two);
+         return { text: [t1, t2], today: [a1, a2] };
+      };
+
+      it("past a file whose unselected given shares its name", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { x } from "c.malloy"\nimport { K } from "b.malloy"\n#(materialize)\nsource: stored is ${ROWS} -> { group_by: k is amount * $K }`,
+         );
+         // What the build computes moves, and so must the text address.
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+
+      it("under a rename", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { J is K } from "b.malloy"\n#(materialize)\nsource: stored is ${ROWS} -> { group_by: k is amount * $J }`,
+         );
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+
+      it("read by an ancestor in another file", async () => {
+         const moved = await both(
+            `##! experimental.givens\nimport { src } from "a.malloy"\n#(materialize)\nsource: stored is src -> { group_by: k }`,
+            {
+               "a.malloy": `##! experimental.givens\nimport "b.malloy"\nsource: src is ${ROWS} extend { dimension: k is amount * $K }`,
+            },
+         );
+         expect(moved.today[1]).not.toBe(moved.today[0]);
+         expect(moved.text[1]).not.toBe(moved.text[0]);
+      });
+   });
+
    it("follows an input written in place to the source it refines", async () => {
       const model = (parent: string) => `
 #(materialize)
