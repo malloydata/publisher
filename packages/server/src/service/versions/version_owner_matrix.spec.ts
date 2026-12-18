@@ -18,12 +18,14 @@
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
+import fsp from "fs/promises";
 import path from "path";
 import {
    bootDomainServer,
    type DomainServer,
 } from "../../test_helpers/domain_harness";
 import { parsePackageName } from "../identity";
+import type { ManifestPreread } from "../materialization";
 
 let server: DomainServer | undefined;
 afterEach(async () => {
@@ -192,7 +194,21 @@ describe("the owner matrix", () => {
    // undone, and the memory-only state is no longer reachable this way.
    // Whether the bind binds the copy served or a copy it loads itself (one
    // bound as it loads, which marks leniently), it adopts strictly.
-   async function bindWithRowWriteFailing(): Promise<unknown> {
+   /** A request's read of a signed manifest URL: bound from it, never fetched. */
+   function signedRead(): ManifestPreread {
+      return {
+         location: manifestFile(),
+         read: async () => ({
+            tableNameManifest: {},
+            extractEntries: {},
+            digest: "signed",
+         }),
+      };
+   }
+
+   async function withRowWriteFailing(
+      bind: () => Promise<unknown>,
+   ): Promise<unknown> {
       const repository = (
          server!.store as unknown as {
             storageManager: { getRepository(): Record<string, unknown> };
@@ -205,11 +221,7 @@ describe("the owner matrix", () => {
          throw new Error("store busy");
       });
       try {
-         const refused = await server!.versions
-            .setManifest("org", "sales", "1.0.0", {
-               manifestLocation: manifestFile(),
-            })
-            .catch((error: unknown) => error);
+         const refused = await bind().catch((error: unknown) => error);
          await server!.settle();
          // The injected failure ran: without it the row write would succeed.
          expect(markSpy).toHaveBeenCalled();
@@ -217,6 +229,14 @@ describe("the owner matrix", () => {
       } finally {
          markSpy.mockRestore();
       }
+   }
+
+   function bindWithRowWriteFailing(): Promise<unknown> {
+      return withRowWriteFailing(() =>
+         server!.versions.setManifest("org", "sales", "1.0.0", {
+            manifestLocation: manifestFile(),
+         }),
+      );
    }
 
    it("a bind whose host-owned row write fails is refused and leaves the version standalone everywhere", async () => {
@@ -232,6 +252,52 @@ describe("the owner matrix", () => {
       const org = await server!.environment("org");
       org.getVersionService()!.cache.evict("sales", "1.0.0");
       expect(await bindWithRowWriteFailing()).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a signed-read bind of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      const preread = signedRead();
+      const refused = await withRowWriteFailing(() =>
+         versions.setManifest(
+            "sales",
+            "1.0.0",
+            preread.location,
+            undefined,
+            undefined,
+            preread,
+         ),
+      );
+      expect(refused).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a re-publish naming a signed read, of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const versions = (await server!.environment("org")).getVersionService()!;
+      versions.cache.evict("sales", "1.0.0");
+      const preread = signedRead();
+      const refused = await withRowWriteFailing(() =>
+         versions.publish(
+            "sales",
+            async (stagingPath) => {
+               await fsp.cp(server!.source("sales", "1.0.0"), stagingPath, {
+                  recursive: true,
+               });
+            },
+            {
+               sourceLocation: server!.source("sales", "1.0.0"),
+               manifestLocation: preread.location,
+               manifestPreread: preread,
+               promotion: "on-publish",
+            },
+         ),
+      );
+      expect(refused).toBeInstanceOf(Error);
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 

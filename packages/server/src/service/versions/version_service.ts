@@ -1595,10 +1595,13 @@ export class VersionService<P = unknown> {
                      (host.boundManifestOf(loaded) !== newManifest ||
                         options.manifestPreread)
                   ) {
+                     // A copy loaded around the row's write, which may carry
+                     // the mark its load's bind gave it: it leaves the cache
+                     // when the adopt fails, as an adopted one does below.
                      await this.adoptingOrUndone(
                         packageName,
                         existing,
-                        undefined,
+                        loaded,
                         () =>
                            host.bindVersionManifest(loaded, newManifest, {
                               strictOwner: true,
