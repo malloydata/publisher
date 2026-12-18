@@ -2089,11 +2089,12 @@ function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
  * synonym) the model reaches in a file under a dot-directory, read in that
  * file's own compile. No model list holds such a file, so nothing plans
  * them: each valid one warns `materialize-not-built`, is refused
- * `dot_directory`, and is answered live, and an extension or downstream over it is refused. A reached source served
- * through a stored table still votes its freshness into it. Its lines are still
- * validated as a model's own are: a malformed one (both annotations on one
- * source, an invalid key) fails the load, and its `#@` line findings
- * (deprecated keys, a line that does not parse) are reported.
+ * `dot_directory`, and is answered live. An extension or downstream over it
+ * is refused. A reached source served through a stored table still votes its
+ * freshness into it. Its lines are still validated as a model's own are: a
+ * malformed one (both annotations on one source, an invalid key) fails the
+ * load, and its `#@` line findings (deprecated keys, a line that does not
+ * parse) are reported.
  */
 async function dotDirectoryFindings(
    parts: BuildPlanParts,
