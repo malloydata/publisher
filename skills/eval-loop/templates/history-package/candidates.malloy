@@ -14,7 +14,9 @@ source: candidate_reopened is workflow_event -> {
 source: candidate_standing_event is workflow_event extend {
   where: from_table = 'candidate_event'
   join_one: ro is candidate_reopened on ro.candidate_id = candidate_id
-  where: event != 'reopened' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
+  // serve_owed and owed_served say whether R served the model after a decision (record.py SERVE_EVENTS),
+  // not where the candidate got to.
+  where: event != 'reopened' and event != 'serve_owed' and event != 'owed_served' and (ro.reopened_at is null or `at` >= ro.reopened_at or event = 'open')
 }
 
 #(doc) Each candidate the history shows: one the boxes recorded (it names its base Subject) only once a full measurement of it exists. `facts_pending`: an event of it is stored that is newer than its stored facts (its last_event_at): another run's folder decided it (a confirm of a published change, written on a machine that holds that run only), and its facts are filled only over the whole record (fill_facts.py).
@@ -24,7 +26,7 @@ source: candidate_shown is candidate extend {
     group_by: candidate_id
     aggregate:
       runs is count() { where: from_table = 'candidate_run' }
-      newest_event_at is max(`at`) { where: from_table = 'candidate_event' }
+      newest_event_at is max(`at`) { where: from_table = 'candidate_event' and event != 'serve_owed' and event != 'owed_served' }
   } on cr.candidate_id = candidate_id
   where: (base_subject_id ?? '') = '' or cr.runs > 0
   dimension: facts_pending is (cr.newest_event_at > last_event_at) ?? false
@@ -62,6 +64,7 @@ source: first_change is candidate_named -> {
 source: candidate_events is workflow_event extend {
   where: from_table = 'candidate_event'
   primary_key: `key`
+  where: event != 'serve_owed' and event != 'owed_served'
   #(doc) One candidate's life, oldest first, filtered by candidate_id.
   view: life is {
     select: event, `at`, reason, metric, `before`, `after`, basis, pr_number, pr_url, version

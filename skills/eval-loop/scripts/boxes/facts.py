@@ -279,6 +279,8 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     # Decide: where each change stands, and the kept ones numbered across each target.
     events: dict[str, list[dict[str, Any]]] = {}
     for e in sorted(read("candidate_event"), key=decide_rules.event_order):
+        if e["event"] in decide_rules.SERVE_EVENTS:
+            continue
         events.setdefault(e["candidate_id"], []).append(e)
     cands = {c["candidate_id"]: c for c in read("candidate")}
     kept_by_target: dict[str, list[dict[str, Any]]] = {}

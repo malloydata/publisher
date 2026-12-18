@@ -122,7 +122,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 49 |  |
 | `workflow` | `workflow_run_id` | 83 |  |
-| `workflow_event` | kind and the kind's key | 53 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
+| `workflow_event` | kind and the kind's key | 56 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
 
@@ -189,7 +189,14 @@ older shape is refused, never read in part or converted: start a new record.
     undecided one too. A latency confirm stores its Comparison and decision
     the same way, instrument `replay` (`latency-data.md`), and the search
     check instrument `search`. A candidate's outcome events say the same with
-    the reason (`workflow_event`, from_table `candidate_event`).
+    the reason (`workflow_event`, from_table `candidate_event`). When R could not serve a model the run
+    goes on from (after a decision, or the kept edits after it answered
+    questions on the model before them), it stores `serve_owed`: the git
+    `tree` to serve, the `side` the serve command is asked for, and the
+    tree the `files` held then. It stores `owed_served` once it serves it.
+    Both carry the debt's id in `reason`. Every command that serves or
+    measures serves an owed model first, or refuses. A resume reads them,
+    so it owes the same serve. The app does not show them.
   - Per check: its result, reasons and numbers, each split's tallies and
     each side's runs (`check`, and `check_item` rows of kinds `check_try_split`
     and `check_try_run`), and the Comparison of its two sides. Each
