@@ -3046,8 +3046,8 @@ export class MaterializationService {
     * between the read and the write, and the next load would bind a table
     * rebuilt from another definition. The settle writer (RunLifecycle)
     * stays outside it: it merges into the settling run's own record, which
-    * is active, and an active run's passes are never relied on. Called with
-    * that lock held.
+    * is active, and an active run's passes are never relied on, so an
+    * active run is left alone. Called with that lock held.
     */
    private async forgetUniquenessPassesLocked(
       environmentId: string,
@@ -3061,6 +3061,10 @@ export class MaterializationService {
          [];
       for (const run of runs) {
          if (run.id === deletedId) continue;
+         // An active run's passes are never relied on, and it writes its own
+         // record without this lock (TableClaims.recordReseed): rewritten
+         // whole from this read, it could lose what that write records.
+         if (isActiveRun(run.status)) continue;
          const metadata = withoutUniquenessPasses(run.metadata);
          if (metadata) {
             await this.repository.updateMaterialization(run.id, { metadata });
