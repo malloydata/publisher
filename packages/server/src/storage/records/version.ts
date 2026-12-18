@@ -22,7 +22,12 @@ export interface Version {
    dirName: string;
    /** SHA-256 (hex) over the version's files at publish. */
    contentHash: string;
-   /** The location it was published from, exactly as given; re-fetched from. */
+   /**
+    * The location it was published from, as `redactLocation` records it: a URL's userinfo,
+    * query and fragment are dropped (a GitHub location keeps its ref). Re-fetched from, except an
+    * https `.zip` (signed or not), which is refused, not fetched: a signed one's record holds no
+    * signature, so an operator republishes the version from either form when its folder is missing.
+    */
    sourceLocation: string | null;
    /** The build manifest the version is bound to; null serves live. */
    manifestPath: string | null;
@@ -50,6 +55,12 @@ export interface Version {
    /** The description from the version's own publisher.json. */
    description: string | null;
    gitCommitSha: string | null;
+   /**
+    * The branch or tag a GitHub `/tree/<ref>` location was cloned at: the
+    * ref it names, or the default branch the clone fell back to when that
+    * ref is no branch or tag (#2225). Null for any other location, and for
+    * a version published before 0.27.0.
+    */
    gitRef: string | null;
    createdAt: Date;
    updatedAt: Date;
@@ -82,5 +93,8 @@ export type NewVersion = Pick<
    | "manifestPath"
    | "description"
 > &
-   /** Whether the publish bound a host manifest; false when absent. */
-   Partial<Pick<Version, "hostOwned">>;
+   /**
+    * Whether the publish bound a host manifest, false when absent; and the
+    * ref a GitHub clone came from, null when absent.
+    */
+   Partial<Pick<Version, "hostOwned" | "gitRef">>;

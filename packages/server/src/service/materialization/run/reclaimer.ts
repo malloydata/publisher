@@ -68,7 +68,7 @@ import {
    WRITES_TARGETS_KEY,
    writeTargetsIn,
    type WriteTarget,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type {
    MaterializationEnvironment,
    MaterializationPackage,
@@ -95,8 +95,9 @@ import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { packageOwner } from "./table_mark_sql";
 import {
-   ownedElsewhere,
+   markedElsewhere,
    markedFor,
+   probeAt,
    tableExistsAt,
    type TableHolder,
    withOwnedNameLockOrRefuse,
@@ -122,7 +123,7 @@ import {
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import { destinationSchemaOf } from "../domain/storage_table_path";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 import { ManifestUnusableError } from "./manifest_loader";
 
 /**
@@ -682,11 +683,14 @@ function tablesStillReferenced(
 }
 
 /**
- * Whether a run's entry is left in place without a drop: another committed
- * run still references its table, or another package has marked the table as
- * its own since this run built it (it holds that package's `name=` now), so
- * it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). Logged either way.
+ * Whether a run's entry is left in place without a drop: `kept` when another
+ * committed run still references its table, or another package has marked
+ * the table as its own since this run built it (it holds that package's
+ * `name=` now), so it is no longer this package's to drop: retired, not owed
+ * (table_ownership.ts). `owed` when the ownership probe could not be read
+ * (its catalog connection busy or refusing): the drop waits for a sweep that
+ * can read it, since the table may be another package's by now. `drop`
+ * otherwise. Logged either way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -695,7 +699,7 @@ async function keptInPlace(
    stillReferenced: Set<string>,
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
-): Promise<boolean> {
+): Promise<"kept" | "owed" | "drop"> {
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
@@ -714,7 +718,7 @@ async function keptInPlace(
             destinationName: destForKey,
          },
       );
-      return true;
+      return "kept";
    }
    if (verdict === "may_be_served") {
       logger.info("Keeping a table a reclaim would drop: it may be served", {
@@ -723,18 +727,26 @@ async function keptInPlace(
          destinationName: destForKey,
          guard: "may_be_served",
       });
-      return true;
+      return "kept";
    }
-   const markedBy = await atTableSite(
-      {
-         connectionName,
-         ...(entryDestination(entry)
-            ? { storageDestinationName: entryDestination(entry) }
-            : {}),
-      },
-      siteContext,
-      (site) => ownedElsewhere(site, physicalTableName, owner),
-   ).catch(() => undefined);
+   const { markedBy, unread } =
+      (await atTableSite(
+         {
+            connectionName,
+            ...(entryDestination(entry)
+               ? { storageDestinationName: entryDestination(entry) }
+               : {}),
+         },
+         siteContext,
+         (site) => markedElsewhere(site, physicalTableName, owner),
+      ).catch(
+         // Reaching the site failed before the probe ran (a destination
+         // session or attach that would not open, a connection that would
+         // not resolve): ownership is unread too, so the drop stays owed.
+         (err: unknown): { markedBy?: string; unread?: string } => ({
+            unread: errMessage(err),
+         }),
+      )) ?? {};
    if (markedBy !== undefined) {
       logger.warn(
          "Skipping drop: another package has built and marked this table since",
@@ -745,9 +757,21 @@ async function keptInPlace(
             markedBy,
          },
       );
-      return true;
+      return "kept";
    }
-   return false;
+   if (unread !== undefined) {
+      logger.warn(
+         "Keeping a table a reclaim would drop: its ownership could not be read, so it stays owed",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+            error: unread,
+         },
+      );
+      return "owed";
+   }
+   return "drop";
 }
 
 /**
@@ -2467,7 +2491,6 @@ export class Reclaimer {
       const {
          environment,
          environmentName,
-         environmentId,
          packageName,
          connectionName,
          connection,
@@ -2507,7 +2530,7 @@ export class Reclaimer {
          // reads from the catalog wherever the name resolved: a renamed,
          // moved or copied table carries its source's mark (markedFor).
          holder = markedFor(
-            await site.run(ownedTableProbeSql(segments, site.dialect)),
+            await probeAt(site, ownedTableProbeSql(segments, site.dialect)),
             owner,
          );
       } catch (err) {
@@ -2548,10 +2571,12 @@ export class Reclaimer {
       if (holder.state === "unmarked" && !evidence.namedRecordsIt) {
          throw unverified(
             materializationId === undefined
-               ? `it carries no Publisher ownership mark. Pass the ` +
+               ? `it carries no Publisher ownership mark this route can ` +
+                    `match to where the table is. Pass the ` +
                     `materializationId of the run that built it, while that ` +
                     `run's record exists`
-               : `it carries no Publisher ownership mark, and run ` +
+               : `it carries no Publisher ownership mark this route can ` +
+                    `match to where the table is, and run ` +
                     `${materializationId} does not record it on this connection`,
          );
       }
@@ -2612,13 +2637,6 @@ export class Reclaimer {
             );
          }
       }
-      await this.forgetBoundaries(environmentId, [
-         {
-            sourceEntityId: leftoversOf ?? "",
-            connectionName,
-            physicalTableName,
-         },
-      ]);
       return "dropped";
    }
 
@@ -2680,17 +2698,20 @@ export class Reclaimer {
             continue;
          }
 
-         if (
-            await keptInPlace(
-               entry,
-               connectionName,
-               physicalTableName,
-               stillReferenced,
-               reach,
-               materializationId,
-            )
-         ) {
+         const kept = await keptInPlace(
+            entry,
+            connectionName,
+            physicalTableName,
+            stillReferenced,
+            reach,
+            materializationId,
+         );
+         if (kept === "kept") {
             skipped?.push(entry);
+            continue;
+         }
+         if (kept === "owed") {
+            owed.push(entry);
             continue;
          }
 
@@ -2749,7 +2770,7 @@ export class Reclaimer {
     *    `reader` reads built it for the same source, on the same connection
     *    and in the same destination. A host-instructed run's tables are the
     *    host's, and never count.
-    * 3. No other package has marked it as its own since (`ownedElsewhere`,
+    * 3. No other package has marked it as its own since (`markedElsewhere`,
     *    checked by the drop).
     * 4. The source is served from this run: its entry for the source is
     *    what `reader` serves now. Judged against what is served, not the
@@ -3397,16 +3418,6 @@ export class Reclaimer {
             physicalTableName: entry.physicalTableName,
          });
       }
-      // A dropped table's incremental boundary describes nothing now.
-      // Owed, or left in place by the drop: not dropped.
-      await this.forgetBoundaries(
-         environmentId,
-         toDrop.filter(
-            (e) =>
-               !owedKeys.has(entryRenamedKey(e)) &&
-               !skippedKeys.has(entryRenamedKey(e)),
-         ),
-      );
       const listed = keptAfter(run, runs, reader, kept);
       // A kept table dropped by hand is no longer listed.
       const present = listed.tables.filter(
@@ -3546,32 +3557,6 @@ export class Reclaimer {
          }
       }
       return { recordedOn, decided, retried, reclaimable, kept };
-   }
-
-   /** Forget the incremental boundaries of dropped tables; best-effort. */
-   private async forgetBoundaries(
-      environmentId: string,
-      dropped: ManifestEntry[],
-   ): Promise<void> {
-      for (const entry of dropped) {
-         await this.repository
-            .deleteIncrementalLedgerEntry(environmentId, {
-               connectionName: entry.connectionName ?? "",
-               ...(entryDestination(entry)
-                  ? { storageDestinationName: entryDestination(entry) }
-                  : {}),
-               physicalTableName: entry.physicalTableName,
-            })
-            .catch((err) =>
-               logger.warn(
-                  "Could not forget the incremental boundary of a dropped table",
-                  {
-                     physicalTableName: entry.physicalTableName,
-                     code: errorCodeOf(err),
-                  },
-               ),
-            );
-      }
    }
 
    /**

@@ -2,9 +2,22 @@
   "internal": {
     "annotationFindings": [
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 4
+            },
+            "start": {
+              "character": 0,
+              "line": 4
+            }
+          },
+          "url": "<hammer>/xjs/counts.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "counts.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"xjs_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -12,9 +25,22 @@
         "subject": "counts"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 28,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<hammer>/xjs/daily.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "daily.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"xjs_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -22,9 +48,22 @@
         "subject": "daily"
       },
       {
+        "at": {
+          "range": {
+            "end": {
+              "character": 29,
+              "line": 3
+            },
+            "start": {
+              "character": 0,
+              "line": 3
+            }
+          },
+          "url": "<hammer>/xjs/rollup.malloy"
+        },
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
         "model": "rollup.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"xjs_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",

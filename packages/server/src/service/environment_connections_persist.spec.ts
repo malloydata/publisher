@@ -1,11 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { Mutex } from "async-mutex";
 import {
    BadRequestError,
    ConnectionSaveError,
@@ -19,6 +18,7 @@ import {
 import { ConnectionService } from "./connection_service";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
+import { type Lock, locks } from "./locks";
 import { installSettings } from "../test_helpers/settings_env";
 import { parseEnvironmentName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
@@ -177,6 +177,43 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
       expect((await repository.getEnvironmentByName(ENV))!.revision).toBe(
          before,
       );
+   });
+
+   it("a create stores its readme as the row's description however slowly README.md reads, so a reload moves no revision", async () => {
+      const first = await openStore();
+      // A slow disk (a loaded CI runner): the environment's README.md read
+      // lands after its row is written unless the create waits for it.
+      const readFile = fs.promises.readFile;
+      const slowReadme = spyOn(fs.promises, "readFile").mockImplementation(
+         (async (file: fs.PathLike, ...rest: unknown[]) => {
+            if (String(file).endsWith("README.md")) {
+               await new Promise((resolve) => setTimeout(resolve, 200));
+            }
+            return (readFile as (...a: unknown[]) => Promise<unknown>)(
+               file,
+               ...rest,
+            );
+         }) as never,
+      );
+      try {
+         await first.addEnvironment({
+            name: ENV,
+            connections: [pg("a")],
+            readme: "same",
+         } as never);
+      } finally {
+         slowReadme.mockRestore();
+      }
+      const repository = first.storageManager.getRepository();
+      const created = (await repository.getEnvironmentByName(ENV))!;
+      // Past any read still in flight, as the reload in CI was.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      const reloaded = (await repository.getEnvironmentByName(ENV))!;
+      expect([created.description, reloaded.revision]).toEqual([
+         "same",
+         created.revision,
+      ]);
    });
 
    it("a change that does not save leaves README.md and memory as they were", async () => {
@@ -526,7 +563,7 @@ describe("environment connection list persistence", () => {
          this: Environment,
          fn: () => Promise<T>,
       ): Promise<T> {
-         const mutex = (this as unknown as { connectionMutex: Mutex })
+         const mutex = (this as unknown as { connectionMutex: Lock })
             .connectionMutex;
          if (mutex.isLocked()) postBlocked();
          return originalExclusive.call(this, fn) as Promise<T>;
@@ -542,7 +579,14 @@ describe("environment connection list persistence", () => {
       repository.applyEnvironmentChange = async (environmentId, change) => {
          if (armed) {
             armed = false;
-            post = service.addConnection(ENV, "b", pg("b"));
+            // Its own request: it holds nothing the PATCH holds.
+            post = new Promise<void>((resolve, reject) =>
+               locks.detach(() =>
+                  service
+                     .addConnection(ENV, "b", pg("b"))
+                     .then(resolve, reject),
+               ),
+            );
             await Promise.race([post, blocked]);
          }
          return originalApply.call(repository, environmentId, change);

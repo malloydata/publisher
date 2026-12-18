@@ -359,7 +359,7 @@ For a speed edit:
    reads the changed source. Every row stays the same.
 3. The latency keep rule decides it (`latency-concepts.md`, "The keep rule").
 
-A `#(rollup)`, a `#(materialize)`, a `#@ persist` on a view or query, and an
+A `#(rollup)`, a `#(materialize)` (on a source, a view or a query), and an
 `#(extract)` on a view or named query change no name and no doc, so no fresh
 answer run is needed. An extract that rewrites a source with a column list
 drops fields, so it takes the ordinary acceptance check too

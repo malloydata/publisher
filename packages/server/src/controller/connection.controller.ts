@@ -332,8 +332,9 @@ function classifyDriverFailure(
  * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
  * names does not exist (404: a Postgres table, or a Snowflake object other
  * than the connection's own database or schema, which Snowflake also answers
- * for one the role cannot see), or -- Postgres and BigQuery only --
- * rejected the statement itself (400 with the driver's message).
+ * for one the role cannot see), or -- Postgres and BigQuery, and Snowflake
+ * for the rows a statement read -- rejected the statement itself (400 with
+ * the driver's message).
  *
  * `home` is read when the connection that ran the statement was resolved,
  * not here: an update can replace the config while the old connection still

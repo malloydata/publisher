@@ -32,7 +32,11 @@ import {
    recordedSchemaPaths,
 } from "../../../src/service/dialects/ducklake_catalog";
 import { listStorageTables } from "../../../src/service/materialization/run/storage_admin";
-import { ownedTableComment } from "../../../src/service/materialization/run/table_ownership";
+import { headTableName } from "../../../src/service/materialization/run/extract_catalog";
+import {
+   ownedTableComment,
+   ownedTableMarkStatement,
+} from "../../../src/service/materialization/run/table_ownership";
 import type { components } from "../../../src/api";
 
 const SUPERUSER = process.env.PUBLISHER_TEST_ADMIN_SUPERUSER;
@@ -352,6 +356,19 @@ describe.skipIf(!SUPERUSER)(
             ),
          );
          expect(replaced.created).toBe(false);
+         // The engine resolves `Orders` to `orders`, so a replace spelled
+         // another way would rename the table: refused, the table kept as stored.
+         const renamed = await refusal(
+            admin.putTable("ds_owned", "sales", "Orders", { source }, false),
+         );
+         expect([renamed.status, renamed.reason, renamed.detail]).toEqual([
+            409,
+            "TABLE_NAME_CASE_CONFLICT",
+            { storedName: "orders" },
+         ]);
+         expect(
+            (await admin.listTables("ds_owned", "sales")).map((t) => t.name),
+         ).toEqual(["orders"]);
       });
 
       it("refuses an object outside the data path, a look-alike sibling prefix included", async () => {
@@ -866,7 +883,7 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         it("writes a table whose mark another comment replaced, and an extract's", async () => {
+         it("writes a table whose mark another comment replaced, and a generation table an earlier release built (`extract <address> g<n>`)", async () => {
             for (const [table, comment] of [
                ["owned_replaced", "just a note"],
                ["owned_extract", "extract a1b2c3 g4"],
@@ -886,6 +903,35 @@ describe.skipIf(!SUPERUSER)(
                      await attempt();
                   }
                   expect(await rows(table)).toBeGreaterThan(0);
+               } finally {
+                  await admin.deleteTable("ds_standalone", "stage", table);
+               }
+            }
+         });
+
+         it("refuses a write into an extract's generation table and its head table, marked as a build marks them", async () => {
+            const site = { destinationName: "ds_standalone", schema: "stage" };
+            for (const table of [
+               "events__x0123456789abcdef__g1",
+               headTableName("events__x0123456789abcdef"),
+            ]) {
+               await rawSql("ds_standalone", [
+                  `CREATE TABLE ds_standalone.stage.${table} AS SELECT 1 AS id, 10 AS amount UNION ALL SELECT 2, 20`,
+                  ownedTableMarkStatement(site, table, "env/pkg"),
+               ]);
+               try {
+                  for (const attempt of writes(table, "id,amount\n9,90\n", [
+                     await parquet(table),
+                  ])) {
+                     const error = await refusal(attempt());
+                     expect([error.status, error.reason]).toEqual([
+                        409,
+                        "TABLE_OWNED_ELSEWHERE",
+                     ]);
+                     expect(error.detail).toBeUndefined();
+                     expect(error.message).toContain("env/pkg");
+                  }
+                  expect(await rows(table)).toBe(2);
                } finally {
                   await admin.deleteTable("ds_standalone", "stage", table);
                }

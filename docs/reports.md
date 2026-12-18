@@ -1049,9 +1049,9 @@ everywhere else. A tile's `query` is an expression, so send it as `{"query": "ru
 `text` tiles, which have nothing to run.
 [ai-agents.md](ai-agents.md) has the REST playbook.
 
-**Deprecated aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` still
-opens: a file that is there opens at its path, and otherwise a unique basename redirects to the report's
-path. It is removed in a later release. The `…/dashboards` and `…/notebooks` API routes are removed: list
+**Removed aliases.** An old Console link `/<env>/<pkg>/dashboards/<name>` or `/notebooks/<name>` is a
+path like any other since 0.27.0: a report at that path opens, and a basename no longer redirects to a
+report elsewhere, so link to the report's own path. The `…/dashboards` and `…/notebooks` API routes are removed: list
 with `GET …/reports`, read one by its path with `GET …/reports/{path}`, and run a `.malloynb`'s code cell
 as a tile is run, its `run:` statement as `query` and the `.malloynb`'s path as the model. That works over REST and
 in the `show_report` panel; MCP `execute_query` does not take a `.malloynb` path.
@@ -1120,7 +1120,7 @@ down; so does a resize. Nothing is pulled up to fill a gap until you ask: **Arra
 holds **Pack tiles upward**, which slides every tile up into the space above it, and **Let tiles flow**,
 which clears every tile's place and keeps its size. While a tile of a placed report is selected, the
 rows and columns show faintly behind the tiles, so empty space reads as somewhere to put one; with
-Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. The
+Option/Alt held, the arrow keys move the selected tile one cell; a step into the tile beside it swaps the two, and anything else it lands on is pushed down. On a grid report whose tiles flow (no `row`/`col`), Option/Alt with Left or Up moves the selected tile one place earlier and Right or Down one place later, keeping the rows' shape, as a drag does. The
 fewest rows offered are 3 for a chart (it needs room to draw its plot), 2 for value cards or a table, and 1
 for a text tile; which a query tile is comes from what it draws. A row of
 value cards in a tile set shorter than it needs is drawn compact (smaller figures, tighter cards, more

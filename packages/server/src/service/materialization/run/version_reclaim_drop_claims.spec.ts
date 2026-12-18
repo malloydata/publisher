@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { MaterializationConflictError } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import { WRITES_TABLES_KEY } from "../../versions/materialization_scope";
+import { WRITES_TABLES_KEY } from "../domain/serving_line";
 import { leafKey } from "../domain/physical_table";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";

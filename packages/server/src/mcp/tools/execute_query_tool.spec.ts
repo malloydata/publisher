@@ -143,6 +143,7 @@ function storeWhoseQueryThrows(error: unknown): Partial<EnvironmentStore> {
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async () => {
                      throw error;
@@ -195,6 +196,7 @@ function storeCapturingMetadata(
                   getCompilationError: () => undefined,
                   isFileOnSurface: () => true,
                   carriesReportTag: () => false,
+                  assertFileOnSurface: () => {},
                   getModel: async () => ({}),
                   runQuery: async (
                      _audit: unknown,
@@ -542,13 +544,12 @@ describe("execute_query includeHiddenFilesAndSources", () => {
    it("is not offered, and true is ignored, unless the config turns it on", async () => {
       // No config file is what every server without the block gets, an
       // eval's included: an agent answering over the curated surface must not
-      // be able to leave it. A non-boolean value is warned about and ignored.
+      // be able to leave it. A non-boolean value fails startup instead, which
+      // the settings contract covers.
       for (const mcp of [
          undefined,
          {},
          { includeHiddenFilesAndSources: false },
-         { includeHiddenFilesAndSources: "true" },
-         "on",
       ]) {
          for (const call of calls) {
             const { store, capturedPrivileges } = storeCapturingMetadata();
@@ -730,6 +731,7 @@ describe("execute_query on a package with published versions", () => {
                         getCompilationError: () => undefined,
                         isFileOnSurface: () => true,
                         carriesReportTag: () => false,
+                        assertFileOnSurface: () => {},
                         getModel: async () => ({}),
                         runQuery: async () => {
                            if (options.queryError) throw options.queryError;

@@ -33,6 +33,7 @@ import { MaterializationStatus } from "../domain/types";
 import { VALID_TRANSITIONS } from "./run_status";
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
+import { locks } from "../../locks";
 import {
    trackedRunIds,
    LEASE_RENEW_INTERVAL_MS,
@@ -383,147 +384,163 @@ export class RunLifecycle {
       trackedRunIds.add(id);
       const endHeartbeat = this.heartbeat(id, abortController);
 
-      const settled = run(abortController.signal)
-         .catch(async (err) => {
-            // Per-source failures arrive already redacted. A whole-run throw has
-            // no connection to redact against but can still echo a DSN, so
-            // redactSecrets (which needs none) is the floor for log and record,
-            // storage paths included: the record is read back by callers.
-            // A DuckDB INTERNAL or FATAL error's text is withheld, as a
-            // source's is.
-            const message =
-               withheldFatalMessage(err) ?? redactSecrets(errMessage(err));
-            const cancelled = abortController.signal.aborted;
-            const next = cancelled ? "CANCELLED" : "FAILED";
-            const code = errorCodeOf(err);
-            // Whether retrying the run could help, for a consumer that
-            // decides on retries. A run that built nothing also records each
-            // source's own answer, in its manifest's `failures`; any other
-            // failed run commits no manifest. Omitted when unclassified, and
-            // for a cancel, which was asked for.
-            const retryable = cancelled ? undefined : classifyRunFailure(err);
-            // Publisher never serves or binds it: every reader that binds or
-            // reuses a run counts MANIFEST_FILE_READY runs only. A host may
-            // still bind the sources it reused, from its own records.
-            const failed = cancelled ? undefined : failedRunManifestOf(err);
-            const extra: Record<string, unknown> = {
-               ...(retryable !== undefined
-                  ? { errorRetryable: retryable }
-                  : {}),
-               // A cancel that raced a genuine failure records "Cancelled" as
-               // the run's error, and the logs carry only its code: the real
-               // message is kept here, on the record.
-               ...(cancelled && !isOwnCancellation(err)
-                  ? { errorAtCancel: message }
-                  : {}),
-               // Refused sources its `failures` does not report (one beside
-               // another source's failure on its address), as a committed
-               // run records them.
-               ...(failed?.refusedSources
-                  ? { refusedSources: failed.refusedSources }
-                  : {}),
-            };
-            // A background throw answers no request, so log it (with the
-            // stack's frames) or it is invisible in the server's output,
-            // unless the run's own `materialization.run.finished` reported it
-            // already. Its code, never its message: a whole-run failure joins
-            // its sources' driver errors, which can quote SQL or a value. The
-            // message is on the run's record either way.
-            const report = () => {
-               if (runFailureReported(err)) return;
-               if (cancelled) {
-                  logger.info("Materialization run cancelled", {
-                     runId: id,
-                     code,
-                  });
-               } else {
-                  logger.error("Materialization run failed", {
-                     runId: id,
-                     code,
-                     stack: stackFrames(err),
-                  });
-               }
-            };
-            try {
-               // Read only for the metadata the settle merges into. A failed
-               // read never costs the status write, which would leave the run
-               // active and block the package's next one.
-               let metadata: Record<string, unknown> | undefined;
-               if (Object.keys(extra).length > 0) {
+      // The run holds nothing its starter holds (a publish's or a route's
+      // locks): it takes its own, by rank.
+      let settled!: Promise<void>;
+      locks.detach(
+         () =>
+            (settled = run(abortController.signal)
+               .catch(async (err) => {
+                  // Per-source failures arrive already redacted. A whole-run throw has
+                  // no connection to redact against but can still echo a DSN, so
+                  // redactSecrets (which needs none) is the floor for log and record,
+                  // storage paths included: the record is read back by callers.
+                  // A DuckDB INTERNAL or FATAL error's text is withheld, as a
+                  // source's is.
+                  const message =
+                     withheldFatalMessage(err) ??
+                     redactSecrets(errMessage(err));
+                  const cancelled = abortController.signal.aborted;
+                  const next = cancelled ? "CANCELLED" : "FAILED";
+                  const code = errorCodeOf(err);
+                  // Whether retrying the run could help, for a consumer that
+                  // decides on retries. A run that built nothing also records each
+                  // source's own answer, in its manifest's `failures`; any other
+                  // failed run commits no manifest. Omitted when unclassified, and
+                  // for a cancel, which was asked for.
+                  const retryable = cancelled
+                     ? undefined
+                     : classifyRunFailure(err);
+                  // Publisher never serves or binds it: every reader that binds or
+                  // reuses a run counts MANIFEST_FILE_READY runs only. A host may
+                  // still bind the sources it reused, from its own records.
+                  const failed = cancelled
+                     ? undefined
+                     : failedRunManifestOf(err);
+                  const extra: Record<string, unknown> = {
+                     ...(retryable !== undefined
+                        ? { errorRetryable: retryable }
+                        : {}),
+                     // A cancel that raced a genuine failure records "Cancelled" as
+                     // the run's error, and the logs carry only its code: the real
+                     // message is kept here, on the record.
+                     ...(cancelled && !isOwnCancellation(err)
+                        ? { errorAtCancel: message }
+                        : {}),
+                     // Refused sources its `failures` does not report (one beside
+                     // another source's failure on its address), as a committed
+                     // run records them.
+                     ...(failed?.refusedSources
+                        ? { refusedSources: failed.refusedSources }
+                        : {}),
+                  };
+                  // A background throw answers no request, so log it (with the
+                  // stack's frames) or it is invisible in the server's output,
+                  // unless the run's own `materialization.run.finished` reported it
+                  // already. Its code, never its message: a whole-run failure joins
+                  // its sources' driver errors, which can quote SQL or a value. The
+                  // message is on the run's record either way.
+                  const report = () => {
+                     if (runFailureReported(err)) return;
+                     if (cancelled) {
+                        logger.info("Materialization run cancelled", {
+                           runId: id,
+                           code,
+                        });
+                     } else {
+                        logger.error("Materialization run failed", {
+                           runId: id,
+                           code,
+                           stack: stackFrames(err),
+                        });
+                     }
+                  };
                   try {
-                     const current =
-                        await this.repository().getMaterializationById(id);
-                     metadata = { ...(current?.metadata ?? {}), ...extra };
-                  } catch (readErr) {
-                     logger.warn(
-                        "Could not read a run's record; recording its status without its metadata",
-                        { runId: id, code: errorCodeOf(readErr) },
-                     );
-                  }
-               }
-               // The settle is a transition like any other: a record already
-               // terminal (this run's manifest committed before a late throw,
-               // or another process stopped it) is kept, and the late throw
-               // is not reported as the run's failure.
-               const settled =
-                  await this.repository().updateMaterializationFrom(
-                     id,
-                     {
-                        status: next,
-                        completedAt: new Date(),
-                        error: cancelled ? "Cancelled" : message,
-                        ...(metadata ? { metadata } : {}),
-                        ...(failed
-                           ? {
-                                // No `builtAt`: nothing was built. The
-                                // run's `completedAt` says when it ended.
-                                manifest: {
-                                   entries: {},
-                                   failures: failed.failures,
-                                   strict: false,
-                                },
-                             }
-                           : {}),
-                     },
-                     statusesInto(next),
-                  );
-               if (settled !== null) {
-                  report();
-               } else {
-                  const now = await this.repository()
-                     .getMaterializationById(id)
-                     .catch(() => undefined);
-                  logger.warn(
-                     now
-                        ? "Materialization run threw after its status was recorded; keeping it"
-                        : "Materialization run threw after its record was deleted",
-                     {
+                     // Read only for the metadata the settle merges into. A failed
+                     // read never costs the status write, which would leave the run
+                     // active and block the package's next one.
+                     let metadata: Record<string, unknown> | undefined;
+                     if (Object.keys(extra).length > 0) {
+                        try {
+                           const current =
+                              await this.repository().getMaterializationById(
+                                 id,
+                              );
+                           metadata = {
+                              ...(current?.metadata ?? {}),
+                              ...extra,
+                           };
+                        } catch (readErr) {
+                           logger.warn(
+                              "Could not read a run's record; recording its status without its metadata",
+                              { runId: id, code: errorCodeOf(readErr) },
+                           );
+                        }
+                     }
+                     // The settle is a transition like any other: a record already
+                     // terminal (this run's manifest committed before a late throw,
+                     // or another process stopped it) is kept, and the late throw
+                     // is not reported as the run's failure.
+                     const settled =
+                        await this.repository().updateMaterializationFrom(
+                           id,
+                           {
+                              status: next,
+                              completedAt: new Date(),
+                              error: cancelled ? "Cancelled" : message,
+                              ...(metadata ? { metadata } : {}),
+                              ...(failed
+                                 ? {
+                                      // No `builtAt`: nothing was built. The
+                                      // run's `completedAt` says when it ended.
+                                      manifest: {
+                                         entries: {},
+                                         failures: failed.failures,
+                                         strict: false,
+                                      },
+                                   }
+                                 : {}),
+                           },
+                           statusesInto(next),
+                        );
+                     if (settled !== null) {
+                        report();
+                     } else {
+                        const now = await this.repository()
+                           .getMaterializationById(id)
+                           .catch(() => undefined);
+                        logger.warn(
+                           now
+                              ? "Materialization run threw after its status was recorded; keeping it"
+                              : "Materialization run threw after its record was deleted",
+                           {
+                              runId: id,
+                              ...(now ? { status: now.status } : {}),
+                              code,
+                              stack: stackFrames(err),
+                           },
+                        );
+                     }
+                  } catch (transitionErr) {
+                     report();
+                     logger.error("Failed to record materialization failure", {
                         runId: id,
-                        ...(now ? { status: now.status } : {}),
                         code,
-                        stack: stackFrames(err),
-                     },
-                  );
-               }
-            } catch (transitionErr) {
-               report();
-               logger.error("Failed to record materialization failure", {
-                  runId: id,
-                  code,
-                  transitionErrorCode: errorCodeOf(transitionErr),
-               });
-            }
-         })
-         .finally(() => {
-            endHeartbeat();
-            trackedRunIds.delete(id);
-            this.stopWatches.get(id)?.();
-            this.stopWatches.delete(id);
-            this.runningAbortControllers.delete(id);
-            this.runningPackages.delete(id);
-            this.retiring.delete(id);
-            onSettled?.();
-         });
+                        transitionErrorCode: errorCodeOf(transitionErr),
+                     });
+                  }
+               })
+               .finally(() => {
+                  endHeartbeat();
+                  trackedRunIds.delete(id);
+                  this.stopWatches.get(id)?.();
+                  this.stopWatches.delete(id);
+                  this.runningAbortControllers.delete(id);
+                  this.runningPackages.delete(id);
+                  this.retiring.delete(id);
+                  onSettled?.();
+               })),
+      );
       if (owner) this.runningPackages.set(id, { ...owner, settled });
    }
 }

@@ -350,7 +350,7 @@ export function resolveAdminAllowedHosts(
 
 /**
  * The admin app; `catalogs` is null when no catalog database is configured, and
- * `watchMode` is null with serving off, which loads no environments to watch.
+ * `watchMode` is null with `role: admin`, which loads no environments to watch.
  * `metrics` serves `/metrics` when the admin listener is the process's only
  * one; in-process, the main API already serves the same registry.
  * `loadProblems` is what strict readiness fails on, and `unrecoverable` what

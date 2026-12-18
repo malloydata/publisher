@@ -10,7 +10,8 @@
       "package-databases.spec.ts",
       "package-materializations.spec.ts",
       "package-models.spec.ts",
-      "report-routes.spec.ts"
+      "report-routes.spec.ts",
+      "watched-environment.spec.ts"
    ],
    "2": [
       "builder-documents.spec.ts",

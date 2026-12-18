@@ -108,6 +108,19 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
+   // 424 or 502: a package location (an https, gs:// or s3:// one) could not
+   // be fetched. 424: it answered no (nothing is there, or the request or its
+   // credential was refused), which a retry does not change until the
+   // location or its credential does; the caller re-signs or fixes it. 502:
+   // it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS
+   // error), which a retry may clear. The message says which.
+   | "PACKAGE_FETCH_FAILED"
+   // 400: an archive this server will not extract (not a zip, corrupt, or
+   // holding a symbolic link). Never retried.
+   | "PACKAGE_ARCHIVE_INVALID"
+   // 404: the environment, or the package, the request names is not served.
+   | "ENVIRONMENT_NOT_FOUND"
+   | "PACKAGE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -244,6 +257,10 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 409: a publish, an unarchive or a move of `latest` to a version whose
+   // materialization scope differs from the package's (SD-K-D5);
+   // `packageScope` and `requestedScope` name the two.
+   | "PACKAGE_SCOPE_CONFLICT"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -309,6 +326,9 @@ export type ErrorReason =
    // 409: simulated materialization is on (`materialize.simulate`), so the
    // server makes no materialization write; a restart without it does.
    | "SIMULATION_ACTIVE"
+   // 403: this process runs as a `build` process (`role`), which serves only the
+   // routes a host drives; the request belongs on a serving process.
+   | "ROLE_NOT_SERVING"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -337,7 +357,15 @@ export type PackageVersionErrorReason =
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
-   | "VERSION_ARCHIVED";
+   | "VERSION_ARCHIVED"
+   // 400: a malformed request: a package location that is no valid URL,
+   // or a manifest bind's body or location no manifest can be at;
+   // resending it unchanged fails the same way.
+   | "INVALID_REQUEST"
+   // A publish whose package name differs only in letter case from a
+   // package the environment holds (SD-A6): the two would share a folder on
+   // a case-insensitive file system.
+   | "PACKAGE_NAME_CASE_CONFLICT";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -353,6 +381,8 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
+      INVALID_REQUEST: 400,
+      PACKAGE_NAME_CASE_CONFLICT: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -499,6 +529,81 @@ const POSTGRES_STATEMENT_SQLSTATES = new Set([
 const POSTGRES_UNDEFINED_TABLE = "42P01";
 
 /**
+ * SQLSTATEs outside class 42 that only the statement raises (#1405): the rows
+ * it reads refuse an operation it asks for (class 22: a cast of a value the
+ * type does not take, a division by zero, a number or a date out of range),
+ * a scalar subquery returns more than one row (21000), or the statement is
+ * too complex to run (54001). Rows that arrive later fail a model that
+ * compiled, as a dropped column does. None is the connection's fault: the
+ * only setup SQL a Postgres session runs is Publisher's own (its statement
+ * timeout and lane settings), and a Snowflake session runs none.
+ *
+ * A failure in a session's setup is never read as the statement's, whatever
+ * its code ({@link markSessionSetupFailure}, #2664): it stays the 502 of the
+ * connection's fault.
+ *
+ * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
+ * its own error number). Left out: 0A000 (feature_not_supported), which a
+ * setting such as a serializable isolation level on a hot standby raises on
+ * the caller's statement, and the generic 22000 and 42000, which Snowflake
+ * also answers for a session with no current database and for compilation
+ * errors at large.
+ */
+const STATEMENT_DATA_SQLSTATES = new Set([
+   "22P02", // invalid_text_representation: Postgres's cast of a bad value
+   "22018", // invalid_character_value_for_cast: Snowflake's and Postgres's
+   "22012", // division_by_zero
+   "22003", // numeric_value_out_of_range
+   "22007", // invalid_datetime_format
+   "22008", // datetime_field_overflow
+   "21000", // cardinality_violation: a scalar subquery's second row
+   "54001", // statement_too_complex
+]);
+
+/**
+ * Errors a database session's setup raised, before the caller's statement ran
+ * (#2664): Postgres's `connectionSetup` (its time zone, Publisher's own
+ * setupSQL) and lane settings, and a DuckDB connection's baseline and
+ * author-written setupSQL. The setup is the connection's, so whatever SQLSTATE
+ * it carries, {@link statementRejection} leaves it to the 502 that pages.
+ *
+ * SQL Server is not covered: Malloy's connector sends the connection's
+ * setupSQL in the same batch as the statement, so a failure in it cannot be
+ * told from the statement's. Extend statementRejection to SQL Server only
+ * once that setup runs on its own.
+ */
+const SESSION_SETUP = Symbol("publisher.sessionSetupFailure");
+
+/**
+ * Mark `error` as raised by a session's setup, and return it, to rethrow.
+ * The mark is on the error itself, a driver's own instance: a thrown
+ * non-object, or a frozen error, is returned unmarked.
+ */
+export function markSessionSetupFailure<T>(error: T): T {
+   if (
+      typeof error === "object" &&
+      error !== null &&
+      Object.isExtensible(error)
+   ) {
+      Object.defineProperty(error, SESSION_SETUP, { value: true });
+   }
+   return error;
+}
+
+/** Whether `error`, or anything in its cause chain, a session's setup raised. */
+export function isSessionSetupFailure(error: unknown): boolean {
+   for (const current of causeChain(error)) {
+      if ((current as { [SESSION_SETUP]?: unknown })[SESSION_SETUP] === true) {
+         return true;
+      }
+   }
+   return false;
+}
+
+/** snowflake-sdk's error for a statement the warehouse failed: `sqlState` is the SQLSTATE. */
+const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
+
+/**
  * The one wording of 42P01 that means a table is physically absent. Postgres
  * raises the same code for `missing FROM-clause entry for table "x"` -- an
  * alias the statement never declared, with every real table present -- and
@@ -510,14 +615,19 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * The error to answer with when Postgres rejected the caller's statement:
  * 404 TABLE_NOT_FOUND for a missing table (so the router does not retry it
  * elsewhere), otherwise 400 with the driver's message, which names only the
- * caller's own identifiers. Undefined for anything else.
+ * caller's own identifiers, or, for a value the statement read that a cast
+ * refused, that value. Undefined for anything else.
  *
  * Code and message come from the same error in the `cause` chain, since a
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
- * session and is never raised by the caller's SELECT.
+ * session and is never raised by the caller's SELECT. So is an error the
+ * session's setup raised ({@link markSessionSetupFailure}): the setup is the
+ * connection's.
  *
- * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
- * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
+ * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
+ * authorized", and its 42000 is any compilation error); MySQL's driver loses
+ * it.
  * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
@@ -528,6 +638,7 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
 export function statementRejection(
    error: unknown,
 ): InvalidArgumentError | TableNotFoundError | undefined {
+   if (isSessionSetupFailure(error)) return undefined;
    for (const current of causeChain(error)) {
       const { code, severity } = current as Error & {
          code?: unknown;
@@ -537,16 +648,51 @@ export function statementRejection(
       if (isBigQueryInvalidQuery(current)) {
          return new InvalidArgumentError(current.message);
       }
-      if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
+      if (snowflakeStatementData(current)) {
+         return statementDataRejection(current.message);
+      }
+      if (
+         typeof code !== "string" ||
+         !(
+            POSTGRES_STATEMENT_SQLSTATES.has(code) ||
+            STATEMENT_DATA_SQLSTATES.has(code)
+         )
+      ) {
          continue;
       }
       const message = current.message;
+      if (STATEMENT_DATA_SQLSTATES.has(code)) {
+         return statementDataRejection(message);
+      }
       return code === POSTGRES_UNDEFINED_TABLE &&
          POSTGRES_RELATION_MISSING.test(message)
          ? new TableNotFoundError(message)
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/** What the access record says for an error {@link isStatementDataRejection} names. */
+export const STATEMENT_DATA_RECORDED_TEXT =
+   "The database refused a value the statement read.";
+
+function statementDataRejection(message: string): InvalidArgumentError {
+   return new StatementDataRejection(message);
+}
+
+/** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
+export function isStatementDataRejection(error: unknown): boolean {
+   return error instanceof StatementDataRejection;
+}
+
+/** Whether `error` is Snowflake failing the statement over the data it read. */
+function snowflakeStatementData(error: Error): boolean {
+   const { sqlState } = error as Error & { sqlState?: unknown };
+   return (
+      error.name === SNOWFLAKE_STATEMENT_FAILED &&
+      typeof sqlState === "string" &&
+      STATEMENT_DATA_SQLSTATES.has(sqlState)
+   );
 }
 
 /** Whether `error` is BigQuery's rejection of the statement itself. */
@@ -768,6 +914,10 @@ export interface ErrorDetailFields {
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
    activeVersion?: string;
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope of the package's `latest`. */
+   packageScope?: "package" | "version";
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope the refused version declares. */
+   requestedScope?: "package" | "version";
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -943,6 +1093,11 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const scopes = row.scopes?.(e);
+   if (scopes !== undefined) {
+      fields.packageScope = scopes.packageScope;
+      fields.requestedScope = scopes.requestedScope;
+   }
    const active = row.active?.(e);
    if (active !== undefined) {
       fields.activeMaterializationId = active.materializationId;
@@ -1265,6 +1420,16 @@ export class InvalidArgumentError extends BadRequestError {
 }
 
 /**
+ * A 400 {@link statementRejection} answers for a statement the database
+ * refused over the rows it read: a class, not a module-level set of errors
+ * (SD-K-D2). Its message can quote the value a cast refused, and a given's
+ * value is a literal in the statement, so the access record keeps
+ * {@link STATEMENT_DATA_RECORDED_TEXT} for it, as it keeps a connection
+ * error's generic text; the caller is answered the message.
+ */
+class StatementDataRejection extends InvalidArgumentError {}
+
+/**
  * A dashboard write was refused because the text does not compile; the message
  * names each problem with its line and column. A subclass so telemetry counts
  * a Malloy mistake apart from an API misuse without parsing message text.
@@ -1349,6 +1514,58 @@ export class PackageNotFoundError extends Error {
 
    constructor(message: string, options?: ErrorOptions) {
       super(message, options);
+   }
+}
+
+/**
+ * A package location (an https, gs:// or s3:// one) that could not be
+ * fetched. 424 `PACKAGE_FETCH_FAILED` when it `refused` (nothing is there, or
+ * the request or its credential was refused), 502 when it was `unreachable`
+ * (a retry may clear it). The message names the class and never the upstream
+ * status or errno, which a caller could use to probe what the host answers;
+ * the cause carries them to the log.
+ */
+export class PackageFetchFailedError extends Error {
+   get kind(): "package_fetch_failed" {
+      return "package_fetch_failed";
+   }
+
+   constructor(
+      message: string,
+      readonly failure: "refused" | "unreachable",
+      options?: ErrorOptions,
+   ) {
+      super(message, options);
+      this.name = "PackageFetchFailedError";
+   }
+}
+
+/**
+ * The words a location failure answers with, by class, for a message that
+ * names no upstream status or errno.
+ */
+export function fetchFailureWords(
+   failure: "refused" | "unreachable",
+   /** The error behind it: this server's own refusals are worded as its own. */
+   cause?: unknown,
+): string {
+   const code = (cause as { code?: unknown } | null | undefined)?.code;
+   if (code === "ERR_ADDRESS_FORBIDDEN" || code === "REDIRECT") {
+      return "this server will not fetch it: the address or the redirect is one it refuses, so a fresh signature changes nothing";
+   }
+   return failure === "refused"
+      ? "the location did not serve it: nothing is there, or the request or its credential was refused"
+      : "the location could not be reached, so it may serve it on a retry";
+}
+
+/**
+ * An archive this server will not extract: not a zip, corrupt, or holding a
+ * symbolic link. 400 `PACKAGE_ARCHIVE_INVALID`; the same archive fails the
+ * same way, so it is never retried.
+ */
+export class PackageArchiveInvalidError extends BadRequestError {
+   override get kind(): "package_archive_invalid" {
+      return "package_archive_invalid";
    }
 }
 
@@ -1513,8 +1730,9 @@ export class ConnectionFailedError extends ConnectionError {
 }
 
 /**
- * A caller's own login to its database did not finish within
- * `sessions.waitMs`: the database is slow or unreachable, not short of
+ * A caller's own login to its database did not finish within the caller's
+ * wait (`sessions.waitMs`, or a load's, publish's or bind's own deadline):
+ * the database is slow or unreachable, not short of
  * sessions, so it is answered as the database being unreachable
  * (`CONNECTION_FAILED`), with this server-authored message, rather than as
  * `CONNECTION_POOL_EXHAUSTED`. The login carries on; its session goes to the
@@ -1525,9 +1743,14 @@ export class SessionLoginTimeoutError extends ConnectionError {
       return "session_login_timeout";
    }
 
-   constructor(connectionName: string, waitMs: number) {
+   /** `limit` names the wait that ran out. */
+   constructor(
+      connectionName: string,
+      waitMs: number,
+      limit = "sessions.waitMs",
+   ) {
       super(
-         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (sessions.waitMs)`,
+         `Connection '${connectionName}' did not finish logging in to its database within ${waitMs / 1000} s (${limit})`,
          { callerSafe: true },
       );
       this.name = "SessionLoginTimeoutError";
@@ -1659,16 +1882,23 @@ export function sessionBrokerRefusal(
 
 /**
  * Why the session broker had no session for a statement
- * (docs/database-sessions.md §5): the connection and lane it asked for, its
- * database's cap now, the sessions in use and the statements waiting there,
- * how long it waited, and what it was waiting on (`cause`): `queue_full`,
- * `cap`, `breaker` (the cap lowered after a refused login), `lane` (its
- * lane's ceiling, or another lane's floor), `statements`, `login_rate` or
- * `total` (the server-wide cap).
+ * (docs/database-sessions.md §5): the connection and lane it asked for
+ * (`metadata` for a catalog read, on the connection's catalog connection),
+ * that pool's size in force (`cap`), the sessions in use and the statements
+ * waiting in it, how long it waited, and what it was waiting on (`cause`):
+ * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
+ * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
+ * `statements` stay in the type for the deprecation window and are never
+ * produced.
  */
 export interface SessionPoolExhaustion {
    connection: string;
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
    lane: "query" | "metadata" | "build";
+   /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
+   class: "query" | "build";
+   /** Present, true, for a catalog read: refused by the connection's catalog connection. */
+   catalogConnection?: true;
    cap: number;
    inUse: number;
    waiting: number;
@@ -1838,19 +2068,29 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
-   const head = `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} lane`;
+   const head =
+      pool.lane === "metadata"
+         ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
+         : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} pool`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
          : pool.cause === "breaker" && pool.waitedMs === 0
            ? "the database refused this server's last login for lack of connections, so no other is tried until its cool-down ends"
            : `none came free within ${pool.waitedMs / 1000} s`;
+   if (pool.cause === "login_rate") {
+      // A login token, not a pool slot, ran out: the pool may have room.
+      return `${head}: no login to the database was left in the connection's login rate (sessions.loginsPerSecond, sessions.loginBurst). Retry after the Retry-After, once a login token is free.`;
+   }
+   if (pool.cause === "breaker") {
+      return `${head}: ${why}. Retry after the Retry-After.`;
+   }
    if (pool.cause === "total") {
       // Other databases hold this server's sessions: fewer statements on
       // this one would not help.
       return `${head}: this server's sessions across every database (sessions.total, PUBLISHER_SESSIONS_TOTAL) are all in use, and ${why}. Retry once other databases' work finishes, or ask the operator to raise PUBLISHER_SESSIONS_TOTAL.`;
    }
-   return `${head}: this server opens at most ${pool.cap} on its database, across every connection that reaches it, and ${why}. Retry once fewer statements are running on that database.`;
+   return `${head}: this server holds at most ${pool.cap} in that pool of the connection, and ${why}. Retry once fewer statements are running on that connection.`;
 }
 
 /**
@@ -2444,6 +2684,24 @@ export class SimulationActiveError extends Error {
 }
 
 /**
+ * A main-API request refused because this process's `role` is `build`, which
+ * answers only the routes a host drives (routes/role_guard.ts): 403
+ * `ROLE_NOT_SERVING`.
+ */
+export class RoleNotServingError extends Error {
+   get kind(): "role_not_serving" {
+      return "role_not_serving";
+   }
+
+   constructor(method: string, path: string) {
+      super(
+         `${method} ${path} is refused: this process runs with role "build", which serves no queries and only the routes a host drives. Send it to a process with role "serve".`,
+      );
+      this.name = "RoleNotServingError";
+   }
+}
+
+/**
  * A request refused access to a source (403, `reason: ACCESS_DENIED`): an
  * unsatisfied `#(authorize)`, or a gate that could not apply at all. An
  * `#(access_filter)` matching no row is not this; that is a 200 with empty
@@ -2979,6 +3237,29 @@ export class VersionLoadRefusedError extends Error {
    }
 }
 
+/**
+ * A version whose materialization scope differs from the package's (SD-K-D5):
+ * `scope` is one package attribute, the scope of its `latest`, so a publish,
+ * an unarchive or a move of `latest` to a version declaring the other scope
+ * is refused (with no `latest`, a publish is compared with the unarchived
+ * versions). 409 `PACKAGE_SCOPE_CONFLICT`, with
+ * `packageScope` and `requestedScope`.
+ */
+export class PackageScopeConflictError extends Error {
+   get kind(): "package_scope_conflict" {
+      return "package_scope_conflict";
+   }
+
+   constructor(
+      message: string,
+      readonly packageScope: "package" | "version",
+      readonly requestedScope: "package" | "version",
+   ) {
+      super(message);
+      this.name = "PackageScopeConflictError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3095,9 +3376,11 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location (400), or what is there does not parse or is not a manifest
- * (422). Otherwise the server's (a fetch that timed out or was refused, or a
- * bind that threw on a manifest that read): 500. Every one answers `reason`
+ * location, or a fetch the location refused (400), or what is there does not
+ * parse or is not a manifest (422). A fetch that could not reach the location
+ * is 503 with a `Retry-After`, as a transient database error is. Both are
+ * told apart by the classifier a package location's fetch uses. Otherwise the
+ * server's (a bind that threw on a manifest that read): 500. Every one answers `reason`
  * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
@@ -3121,8 +3404,20 @@ export class ManifestBindFailedError extends Error {
        * 503, since the same manifest may bind in a moment.
        */
       readonly transient: boolean = false,
+      /**
+       * The fetch failed (nothing was applied): 400 when the location
+       * `refused` the read, 503 when it was `unreachable`. The message says
+       * which and never the upstream status or errno.
+       */
+      readonly fetchFailure?: "refused" | "unreachable",
    ) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
+      const failure =
+         fetchFailure ?? (problem === "not_found" ? "refused" : undefined);
+      const detail = failure
+         ? fetchFailureWords(failure, cause)
+         : cause instanceof Error
+           ? cause.message
+           : String(cause);
       super(
          `The build manifest ${manifestLocation} could not be bound ` +
             `(${detail}), so it was not applied: the package serves what ` +
@@ -3626,6 +3921,16 @@ export class PayloadTooLargeError extends Error {
 }
 
 /**
+ * A package archive past a limit no setting changes (2 GiB to download, 8 GiB
+ * or 100,000 entries to extract): still 413, but it is not told to raise a cap.
+ */
+export class ArchiveTooLargeError extends PayloadTooLargeError {
+   override get kind(): "archive_too_large" {
+      return "archive_too_large";
+   }
+}
+
+/**
  * A response that could not be serialized at all. Still 413, but distinct so
  * callers are not told to raise a cap: no cap makes it serialize.
  */
@@ -3747,6 +4052,7 @@ type CompileRefusedKind =
    | "unparseable_text";
 type BadRequestKind =
    | "bad_request"
+   | "package_archive_invalid"
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
@@ -3784,7 +4090,10 @@ type ServiceUnavailableKind =
    | "extract_catalog_unreadable"
    | "extract_declarations_unreadable"
    | PackageAdmissionKind;
-type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
+type PayloadTooLargeKind =
+   | "payload_too_large"
+   | "response_unserializable"
+   | "archive_too_large";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
@@ -3794,6 +4103,7 @@ interface ErrorByKind {
    build_plan_refreshing: BuildPlanRefreshingError;
    version_registry_unbound: VersionRegistryUnboundError;
    bad_request: BadRequestError;
+   package_archive_invalid: PackageArchiveInvalidError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
@@ -3854,12 +4164,14 @@ interface ErrorByKind {
    frozen_config: FrozenConfigError;
    builtin_environment: BuiltinEnvironmentError;
    simulation_active: SimulationActiveError;
+   role_not_serving: RoleNotServingError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
+   package_scope_conflict: PackageScopeConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
@@ -3872,6 +4184,7 @@ interface ErrorByKind {
    installed_from_location: InstalledFromLocationError;
    write_rolled_back: WriteRolledBackError;
    manifest_bind_failed: ManifestBindFailedError;
+   package_fetch_failed: PackageFetchFailedError;
    write_rollback_failed: WriteRollbackFailedError;
    connection_save: ConnectionSaveError;
    write_verify: WriteVerifyError;
@@ -3888,6 +4201,7 @@ interface ErrorByKind {
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
    response_unserializable: ResponseUnserializableError;
+   archive_too_large: ArchiveTooLargeError;
    query_timeout: QueryTimeoutError;
    query_cancelled: QueryCancelledError;
    package_load_timeout: PackageLoadTimeoutError;
@@ -3929,6 +4243,7 @@ const ERROR_CLASSES: {
    build_plan_refreshing: BuildPlanRefreshingError,
    version_registry_unbound: VersionRegistryUnboundError,
    bad_request: BadRequestError,
+   package_archive_invalid: PackageArchiveInvalidError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
@@ -3989,12 +4304,14 @@ const ERROR_CLASSES: {
    frozen_config: FrozenConfigError,
    builtin_environment: BuiltinEnvironmentError,
    simulation_active: SimulationActiveError,
+   role_not_serving: RoleNotServingError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
+   package_scope_conflict: PackageScopeConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
@@ -4007,6 +4324,7 @@ const ERROR_CLASSES: {
    installed_from_location: InstalledFromLocationError,
    write_rolled_back: WriteRolledBackError,
    manifest_bind_failed: ManifestBindFailedError,
+   package_fetch_failed: PackageFetchFailedError,
    write_rollback_failed: WriteRollbackFailedError,
    connection_save: ConnectionSaveError,
    write_verify: WriteVerifyError,
@@ -4023,6 +4341,7 @@ const ERROR_CLASSES: {
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
    response_unserializable: ResponseUnserializableError,
+   archive_too_large: ArchiveTooLargeError,
    query_timeout: QueryTimeoutError,
    query_cancelled: QueryCancelledError,
    package_load_timeout: PackageLoadTimeoutError,
@@ -4133,6 +4452,13 @@ export interface ErrorMapping<E> {
    active?: (
       error: E,
    ) => { materializationId: string; version?: string } | undefined;
+   /** The HTTP body's `packageScope` and `requestedScope`, beside `reason: PACKAGE_SCOPE_CONFLICT`. */
+   scopes?: (error: E) =>
+      | {
+           packageScope: "package" | "version";
+           requestedScope: "package" | "version";
+        }
+      | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4232,8 +4558,9 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
-   // distinguish a rejected statement from a transport failure.
+   // Postgres and BigQuery, and Snowflake's data exceptions, see
+   // statementRejection), because ConnectionError does not distinguish a
+   // rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
    log: (error: ConnectionError): LogLine | undefined =>
@@ -4264,6 +4591,33 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   package_archive_invalid: {
+      status: 400,
+      reason: "PACKAGE_ARCHIVE_INVALID",
+      // Raised by a route that names a location, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive.",
+         ],
+      },
+   },
+   package_fetch_failed: {
+      status: (error) => (error.failure === "refused" ? 424 : 502),
+      reason: "PACKAGE_FETCH_FAILED",
+      // As a manifest's unreachable 503 says: a retry may clear it.
+      headers: (error) =>
+         error.failure === "unreachable" ? { "Retry-After": "5" } : undefined,
+      // Raised by a route that names a location, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly.",
+         ],
+      },
+   },
    extract_declarations_refused: {
       ...BAD_REQUEST,
       extractFindings: (error) => error.findings,
@@ -4422,6 +4776,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   role_not_serving: {
+      status: 403,
+      reason: "ROLE_NOT_SERVING",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: this process is a build process and serves no queries, so retrying fails the same way.",
+            "Send the request to a process started with role serve.",
+         ],
+      },
+   },
    access_denied: {
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller
@@ -4438,10 +4803,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
+      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
+   package_not_found: {
+      ...NOT_FOUND,
+      reason: "PACKAGE_NOT_FOUND",
+      mcpSetup: "package",
+   },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
@@ -4712,7 +5082,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing.",
+            "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server.",
          ],
       },
    },
@@ -4792,6 +5162,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   package_scope_conflict: {
+      status: 409,
+      reason: "PACKAGE_SCOPE_CONFLICT",
+      scopes: (error) => ({
+         packageScope: error.packageScope,
+         requestedScope: error.requestedScope,
+      }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
+         ],
+      },
+   },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
@@ -4958,18 +5342,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Logged where the bind failed, with its cause.
    manifest_bind_failed: {
       status: (error) =>
-         error.problem === "not_found"
-            ? 400
-            : error.problem === "invalid"
-              ? 422
-              : error.transient
+         error.problem === "invalid"
+            ? 422
+            : error.problem === "not_found" || error.fetchFailure === "refused"
+              ? 400
+              : error.fetchFailure === "unreachable" || error.transient
                 ? 503
                 : 500,
       reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
-         error.transient ? { "Retry-After": "5" } : undefined,
+         error.transient || error.fetchFailure === "unreachable"
+            ? { "Retry-After": "5" }
+            : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
@@ -5003,7 +5389,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
+            "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",
@@ -5080,6 +5466,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             NOT_TRANSIENT_CHANGE_QUERY,
             "Raising the byte cap will not help, because the response cannot be serialized at any cap. Shrink it instead: project fewer columns, add a LIMIT, or filter out the wide values.",
+         ],
+      },
+   },
+   archive_too_large: {
+      ...TOO_LARGE,
+      mcp: {
+         // Not TOO_LARGE's "raise the cap": an archive's limits are fixed.
+         advice: "fixed",
+         suggestions: [
+            "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
          ],
       },
    },

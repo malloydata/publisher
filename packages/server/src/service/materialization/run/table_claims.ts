@@ -18,17 +18,19 @@ import { logger } from "../../../logger";
 import type { RunStore } from "../host";
 import {
    isVersionOwnedRun,
+   RESEEDED_TABLES_KEY,
+   reseedsIn,
    SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
    type WriteTarget,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { assertNoOwnedNameHeld } from "./table_ownership";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one
@@ -37,7 +39,7 @@ import { readRunHistory } from "../../versions/run_history";
  * package, in-process: one publisher owns its store.
  */
 export class TableClaims {
-   private readonly tableLock = new KeyedLock();
+   private readonly tableLock = new KeyedLock("tableSet");
    /**
     * The tables a version reclaim is dropping, per package (`env|package`),
     * by {@link leafKey}, counted: registered and cleared under the table
@@ -218,6 +220,29 @@ export class TableClaims {
             id,
             instructions,
          );
+      });
+   }
+
+   /**
+    * Record, on run `id`, that it rebuilt `physicalTableName` in full
+    * (RESEEDED_TABLES_KEY, materialization_scope.ts), just before the
+    * rebuild's swap writes the served name. Not under the package's table
+    * lock: it is written from inside a build, which may hold an owned-name
+    * lock, and that lock comes after the table lock (run/README.md). While a
+    * run builds, only it writes its own record: markSuperseded and
+    * markHeldElsewhere write only runs whose manifests name entries, which a
+    * building run's does not yet.
+    */
+   async recordReseed(id: string, physicalTableName: string): Promise<void> {
+      const run = await this.repository().getMaterializationById(id);
+      await this.repository().updateMaterialization(id, {
+         metadata: {
+            ...(run?.metadata ?? {}),
+            [RESEEDED_TABLES_KEY]: [
+               ...reseedsIn(run?.metadata ?? null),
+               { table: physicalTableName, at: new Date().toISOString() },
+            ],
+         },
       });
    }
 

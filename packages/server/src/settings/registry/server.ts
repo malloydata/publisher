@@ -16,18 +16,12 @@ export const server = [
       aliases: { file: ["frozenConfig"], today: { file: "truthy" } },
    }),
    setting({
-      key: "servingApiEnabled",
-      type: boolean(),
-      default: true,
+      key: "role",
+      type: oneOf(["serve", "build", "admin"]),
+      default: "serve",
       description:
-         "Run the main API and MCP, and the environments they serve; off runs only the admin API.",
-      notes: "The top-level `servingApiEnabled` setting ([below](#server-settings-top-level-of-publisherconfigjson)); overrides the config file.",
-      aliases: {
-         env: ["PUBLISHER_SERVING_API_ENABLED"],
-         flags: ["--serving-api-enabled", "--no-serving-api-enabled"],
-         file: ["servingApiEnabled"],
-         today: { file: "boolean-or-reference" },
-      },
+         "What this process is: serve (the main API, MCP and the Console), build (a build host that serves no queries) or admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve).",
+      notes: "`serve` runs the main API, MCP and the Console, and the environments they serve. `build` runs the main API with only the routes a host drives, listed under [Process roles](#process-roles), and answers every other main-API route `403` with `reason: ROLE_NOT_SERVING`; it mounts neither MCP nor the Console, and it refuses `PUBLISHER_ADMIN_CATALOG_DATABASE` and the admin API's port beside it. `admin` runs only the admin API (catalogs, tables, loads): it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares environments. It names the API the process serves, not a privilege: it grants nothing over `serve`, and a local or sandbox process never sets it, since `serve` already runs the admin API on its own port once `PUBLISHER_ADMIN_PORT` is set. `adminApiEnabled` is separate and applies to every role. Replaces `servingApiEnabled`, which still works but is deprecated: `servingApiEnabled: false` is read as `role: admin` with a warning, `true` only warns, and a `servingApiEnabled` that disagrees with a `role` that is set fails startup. Keep `servingApiEnabled: false` (or `PUBLISHER_SERVING_API_ENABLED=false`) beside `role: admin` until no rollback target predates 0.26.3, or roll an admin process back only to an image that reads `role`: an older image ignores `role` and defaults `servingApiEnabled` to true, so it would start the main API and MCP beside the admin listener while holding the catalog credential. Set together, the two start as admin with one deprecation warning.",
    }),
    setting({
       key: "adminApiEnabled",

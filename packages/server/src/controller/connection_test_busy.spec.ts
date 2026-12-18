@@ -31,6 +31,8 @@ function refusal(): ConnectionPoolExhaustedError {
    return ConnectionPoolExhaustedError.forSessions({
       connection: postgres.name,
       lane: "metadata",
+      class: "query",
+      catalogConnection: true,
       cap: 4,
       inUse: 4,
       waiting: 1,

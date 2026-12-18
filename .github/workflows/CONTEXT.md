@@ -359,7 +359,7 @@ it is the merge base and not the tag.
   | Event | Jobs |
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
-  | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
+  | schedule (`21 7 * * *` today) | `plan`, then `deprecation-gate`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
   | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
@@ -391,11 +391,21 @@ was staged).
   and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
   fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
+- **`deprecation-gate`** runs before both stage jobs, which need it: it checks out the planned
+  commit and runs `PUBLISHER_RELEASE_VERSION=<version> bun test
+  ./packages/server/src/deprecations/expiry.spec.ts`, which fails while a register entry is at or past
+  its `removeIn`. A failure stages no package and no image; the fix is the removal or a dated slip
+  (`docs/deprecations.md`). A resume skips it with the stage jobs, and a release with no Publisher
+  version passes it. It installs nothing and holds no key.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
-  tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
+  tags: it builds, pushes, signs and verifies the image, and returns the signed digest. With
+  `update_description` it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
+  page on Docker Hub, with a one-line description naming Credible, so the page is written with the
+  image and says what that commit's README says. A canary leaves the page alone; a failed write
+  leaves the image as it is.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
@@ -474,7 +484,8 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
-  (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
+  (`docker-image.yml`'s jobs run in it; their Docker Hub description step needs the token's
+  Read, Write, Delete scope); **`ci-evidence`** holds the CI evidence App's key. Both
   admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
   post a mark that counts.
 - The "Next release" issue is written with `GITHUB_TOKEN`, which reads the gate runs (`actions: read`) and

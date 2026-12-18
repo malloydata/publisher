@@ -20,7 +20,6 @@ import { fileURLToPath } from "url";
 import {
    isAzureBlobObject,
    isAzureBlobURL,
-   isAzureNotFound,
    parseAzureBlobLocation,
 } from "../azure_blob";
 import {
@@ -29,6 +28,10 @@ import {
    readLocationBounded,
 } from "../materialization";
 import { errorCodeOf } from "../../error_code";
+import {
+   classifyFetchFailure,
+   isNotFoundRead,
+} from "../package_sources/https_fetch";
 import { logger } from "../../logger";
 import { assertTestSeam } from "../../test_seam";
 import {
@@ -339,7 +342,7 @@ export async function readContractLocation(
       }
       // Nothing at the location is the caller's to fix; anything else (a
       // timeout, the network, credentials) is the server's.
-      if (isNotFound(error)) {
+      if (isNotFoundRead(error)) {
          throw new ContractLocationUnreadableError(
             `No contract at ${location}.`,
          );
@@ -455,55 +458,14 @@ async function readRetryingTransient(location: string): Promise<Uint8Array> {
    }
 }
 
-/** Network failures a read may clear by trying again. */
-const TRANSIENT_NETWORK_CODES = new Set([
-   "ECONNRESET",
-   "ECONNREFUSED",
-   "ETIMEDOUT",
-   "EPIPE",
-   "EAI_AGAIN",
-   "ENETUNREACH",
-   "EHOSTUNREACH",
-   "UND_ERR_SOCKET",
-   "UND_ERR_CONNECT_TIMEOUT",
-   // @azure/core-rest-pipeline, when the request never got an answer
-   "REQUEST_SEND_ERROR",
-]);
-
 /**
- * Whether a failed read may succeed if tried again: a timeout (the bounded
- * read's own, or the network's), a dropped or refused connection, or an
- * object store's 408, 429 or 5xx (GCS's numeric `code`, S3's
- * `$metadata.httpStatusCode` or `$retryable`, Azure's `statusCode`).
+ * Whether a failed read may succeed if tried again: what the one classifier
+ * (classifyFetchFailure) reads as unreachable, whatever the store.
  */
 export function isTransientRead(error: unknown): boolean {
-   if (error instanceof LocationTooLargeError || isNotFound(error)) {
-      return false;
-   }
-   const e = error as {
-      code?: unknown;
-      name?: unknown;
-      message?: unknown;
-      statusCode?: unknown;
-      $retryable?: unknown;
-      $metadata?: { httpStatusCode?: unknown };
-   } | null;
-   if (!e) return false;
-   const status =
-      typeof e.code === "number"
-         ? e.code
-         : (e.$metadata?.httpStatusCode ?? e.statusCode);
-   if (typeof status === "number") {
-      return status === 408 || status === 429 || status >= 500;
-   }
-   if (e.$retryable !== undefined) return true;
-   if (typeof e.code === "string" && TRANSIENT_NETWORK_CODES.has(e.code)) {
-      return true;
-   }
    return (
-      e.name === "TimeoutError" ||
-      (typeof e.message === "string" &&
-         /^Timed out after \d+ms reading /.test(e.message))
+      !(error instanceof LocationTooLargeError) &&
+      classifyFetchFailure(error) === "unreachable"
    );
 }
 
@@ -512,21 +474,3 @@ const CONTRACT_READ_TIMEOUT_MS = 30_000;
 
 /** The largest contract read; a contract is a few columns per table. */
 const CONTRACT_MAX_BYTES = 64 * 1024 * 1024;
-
-/** Whether `error` says nothing is at the location (a file, or an object store's object or bucket). */
-function isNotFound(error: unknown): boolean {
-   const e = error as {
-      code?: unknown;
-      name?: unknown;
-      $metadata?: { httpStatusCode?: unknown };
-   } | null;
-   return (
-      e?.code === "ENOENT" ||
-      e?.code === "ENOTDIR" ||
-      e?.code === 404 ||
-      e?.name === "NoSuchKey" ||
-      e?.name === "NoSuchBucket" ||
-      e?.$metadata?.httpStatusCode === 404 ||
-      isAzureNotFound(error)
-   );
-}
