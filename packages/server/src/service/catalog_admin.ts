@@ -701,15 +701,26 @@ export class CatalogAdmin {
       // one, so a create that lost the race to another would be handed the
       // winner's catalog as its own. Creates of one name therefore run one at a
       // time, each checking for the catalog under the lock.
-      await this.withCatalogCreateLock(name, async (assertHeld) => {
-         const owner = await this.withCatalogDatabase(async (pg) => {
-            if (await this.catalogExists(pg, name)) throw exists();
-            return this.schemaOwner(pg, name);
-         });
+      await this.withCatalogCreateLock(name, async (assertHeld, drop) => {
+         const { owner, provisioned } = await this.withCatalogDatabase(
+            async (pg) => {
+               if (await this.catalogExists(pg, name)) throw exists();
+               return {
+                  owner: await this.schemaOwner(pg, name),
+                  // A schema an orchestrator made for it: a failed create
+                  // leaves it as it found it.
+                  provisioned: await this.schemaExists(pg, name),
+               };
+            },
+         );
          const { session, dispose, workDir } = createIsolatedBuildSession(
             `admin_create_${name}`,
          );
          let attached = false;
+         // The catalog this create's own ATTACH made, so a failure after it
+         // removes it: a half-made catalog would refuse a retry as existing.
+         let made = false;
+         let failed = false;
          try {
             await applySessionResourceLimits(session, {
                tempDirectory: workDir,
@@ -727,6 +738,7 @@ export class CatalogAdmin {
                   // catalog it just made, and is surfaced as it is.
                   onAttached: () => {
                      attached = true;
+                     made = true;
                   },
                },
             );
@@ -736,7 +748,11 @@ export class CatalogAdmin {
             const recorded = await this.withCatalogDatabase((pg) =>
                this.metadata(pg, name),
             );
-            if ((recorded.encrypted === "true") !== encrypted) throw exists();
+            if ((recorded.encrypted === "true") !== encrypted) {
+               // Another's, not this create's: left as it is.
+               made = false;
+               throw exists();
+            }
             await setOptions(session, name, { limit, grace });
             for (const schema of schemaNames) {
                await session.runSQL(
@@ -744,6 +760,7 @@ export class CatalogAdmin {
                );
             }
          } catch (error) {
+            failed = true;
             // An attach that failed because a catalog appeared after the check:
             // DuckLake's own create race, or a catalog made with settings this
             // attach cannot open it with.
@@ -767,10 +784,63 @@ export class CatalogAdmin {
             throw this.redacted(error);
          } finally {
             await dispose();
+            // After the session that attached it is gone, still under the
+            // create lock, so no other create meets it half-made.
+            if (failed && made) {
+               await this.removeFailedCreate(name, owner, provisioned, drop);
+            }
          }
       });
       logger.info("Created a DuckLake catalog", { catalog: name, encrypted });
       return this.getCatalog(name);
+   }
+
+   /**
+    * Remove the catalog a failed create made: DuckLake's metadata tables in
+    * the catalog database, and their schema unless it was there before (an
+    * orchestrator's, provisioned for the catalog). It holds no table of its
+    * own yet, so no data file names it. As the schema's owner, as the attach
+    * acted. A removal that fails is logged; the create's own error is what
+    * surfaces.
+    */
+   private async removeFailedCreate(
+      name: string,
+      owner: string | undefined,
+      provisioned: boolean,
+      execute: (
+         text: string,
+         values?: unknown[],
+      ) => Promise<Record<string, unknown>[]>,
+   ): Promise<void> {
+      const schema = pgIdent(name);
+      try {
+         const tables = await execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename LIKE 'ducklake\\_%'",
+            [name],
+         );
+         const statements = provisioned
+            ? tables.map(
+                 (t) =>
+                    `DROP TABLE IF EXISTS ${schema}.${pgIdent(String(t.tablename))}`,
+              )
+            : [`DROP SCHEMA IF EXISTS ${schema} CASCADE`];
+         await execute(
+            [
+               "BEGIN",
+               ...(owner ? [`SET LOCAL ROLE ${pgIdent(owner)}`] : []),
+               ...statements,
+               "COMMIT",
+            ].join("; "),
+         );
+         logger.info("Removed the catalog a failed create made", {
+            catalog: name,
+         });
+      } catch (error) {
+         logger.warn("Could not remove the catalog a failed create made", {
+            catalog: name,
+            error: redactSecrets(errMessage(error), "operator"),
+         });
+      }
    }
 
    async updateCatalog(
@@ -1316,7 +1386,13 @@ export class CatalogAdmin {
     */
    private async withCatalogCreateLock<T>(
       name: string,
-      fn: (assertHeld: () => Promise<void>) => Promise<T>,
+      fn: (
+         assertHeld: () => Promise<void>,
+         execute: (
+            text: string,
+            values?: unknown[],
+         ) => Promise<Record<string, unknown>[]>,
+      ) => Promise<T>,
    ): Promise<T> {
       const wait = CREATE_WAIT_MILLIS;
       let lost = false;
@@ -1368,16 +1444,25 @@ export class CatalogAdmin {
             });
             throw gone();
          }
-         return await fn(async () => {
-            if (lost) throw gone();
-            try {
-               await client.query("SELECT 1");
-            } catch {
-               lost = true;
-               throw gone();
-            }
-            if (lost) throw gone();
-         });
+         return await fn(
+            async () => {
+               if (lost) throw gone();
+               try {
+                  await client.query("SELECT 1");
+               } catch {
+                  lost = true;
+                  throw gone();
+               }
+               if (lost) throw gone();
+            },
+            async (text, values) => {
+               if (lost) throw gone();
+               const result = await client.query(text, values);
+               // A multi-statement query answers one result per statement.
+               const last = Array.isArray(result) ? result.at(-1) : result;
+               return (last?.rows ?? []) as Record<string, unknown>[];
+            },
+         );
       } finally {
          // Ending the session frees its lock. end() on a connection that
          // stopped answering never settles: its socket is destroyed instead.
@@ -2512,6 +2597,16 @@ export class CatalogAdmin {
       } finally {
          await dispose();
       }
+   }
+
+   private async schemaExists(
+      pg: (sql: string) => Promise<Record<string, unknown>[]>,
+      name: string,
+   ): Promise<boolean> {
+      const found = await pg(
+         `SELECT 1 FROM pg_namespace WHERE nspname = '${escapeSQL(name)}'`,
+      );
+      return found.length > 0;
    }
 
    private async catalogExists(
