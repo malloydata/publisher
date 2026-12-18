@@ -1083,6 +1083,38 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("1.0.0")).toBe(111);
    });
 
+   it("a publish of a deleted version's id keeps the deleted version's run that still owes a table, and the version's next reclaim drops it", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      // The delete's cleanup is held back, so the publish reclaims first.
+      const release = env.registerVersionBuild(PKG, "1.0.0");
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+
+      // The drop before the publish fails (as when the table's ownership
+      // cannot be read): the run naming the table is kept, and so is it
+      // when the publish clears the deleted version's other runs.
+      service = newService(env, (real) => ({
+         dropManifestEntries: async (...args) =>
+            args[3] === v1.id ? args[5] : real.dropManifestEntries(...args),
+      }));
+      await publish("1.0.0", 11, "version");
+      release();
+      await Promise.all(reclaims);
+      expect(await tablesIn(env)).toContain(TABLE_V1);
+      expect(await statusOf(v1.id)).toBe("MANIFEST_FILE_READY");
+      // The new content never binds the old table: it answers live.
+      await tamper(TABLE_V1, 99);
+      expect(await answerOf("1.0.0")).toBe(11);
+
+      // The version's next reclaim drops it, and the run with it.
+      service = newService(env);
+      await env.getVersionService()!.setLatest(PKG, "2.0.0");
+      await archive("1.0.0");
+      expect(await tablesIn(env)).not.toContain(TABLE_V1);
+      expect(await statusOf(v1.id)).toBeNull();
+   });
+
    it("deleting a versioned package stops each version's own running auto-run and leaves an orchestrated run running", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
