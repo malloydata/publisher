@@ -277,11 +277,23 @@ describe("the generation an instructed build writes back", () => {
       }
    });
 
-   it("is none for an incremental refresh that applied nothing, which did not write the table", () => {
+   it("keeps the generation of the build that last wrote the table for a refresh that applied nothing", () => {
+      const skipped: ManifestEntry = {
+         ...built,
+         refresh: "none",
+         generation: 2,
+      };
+      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual(
+         skipped,
+      );
+   });
+
+   it("is the instruction's for a refresh that applied nothing over a build it cannot prove", () => {
       const skipped: ManifestEntry = { ...built, refresh: "none" };
-      const entry = withInstructedGeneration(skipped, { generation: 4 });
-      expect(entry).toEqual(skipped);
-      expect("generation" in entry).toBe(false);
+      expect(withInstructedGeneration(skipped, { generation: 4 })).toEqual({
+         ...skipped,
+         generation: 4,
+      });
    });
 
    it("is none when the instruction names none", () => {

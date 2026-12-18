@@ -20,6 +20,7 @@
  * {@link BindingLifecycle.dispose}.
  */
 
+import type { BoundBuild } from "./domain/types";
 import { outsideQueryPin } from "../extracts/extract_pin";
 import {
    digestSharedConnections,
@@ -2692,10 +2693,7 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /** See host.ts, `boundIncrementalEntries`. */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   > {
+   boundIncrementalEntries(): ReadonlyMap<string, BoundBuild> {
       return incrementalEntriesOf([
          ...Object.entries(this.extractEntries),
          ...Object.entries(this.databaseEntries ?? {}),

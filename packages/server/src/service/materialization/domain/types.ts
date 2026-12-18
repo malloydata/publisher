@@ -121,6 +121,16 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
 
+/**
+ * Which build an entry is, as an incremental run reads it off a bound
+ * entry: when it finished, its ledger, its generation and the address it
+ * was built at.
+ */
+export type BoundBuild = Pick<
+   ManifestEntry,
+   "builtAt" | "ledger" | "generation" | "builtAddress"
+>;
+
 /** Whether `entry` was built before the run started, so the run only carried it forward. */
 export function builtBefore(
    entry: Pick<ManifestEntry, "builtAt"> | undefined,
