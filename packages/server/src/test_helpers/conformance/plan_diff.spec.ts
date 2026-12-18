@@ -112,6 +112,7 @@ describe("diffPlans", () => {
          "E15_storage_over_pair_table_planned",
          "F1_address_scheme_changed",
          "F2_parent_edge_added",
+         "F3_shared_address_split",
          "unexpected",
       ]);
    });
@@ -1928,6 +1929,58 @@ describe("F1: across the address flip", () => {
          { flip: true },
       );
       expect(classes(rows)).toContain("unexpected");
+   });
+
+   /** Two sources at one base address, `other` naming the shared table. */
+   const split = (candidateOther: Partial<SnapshotSource>) => {
+      const other = "other@<pkg>/m.malloy";
+      return diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", tableName: "pkg__other" }),
+               [other]: source({ name: "other", tableName: "pkg__other" }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  tableName: "pkg__base",
+               }),
+               [other]: source({
+                  name: "other",
+                  tableName: "pkg__other",
+                  ...candidateOther,
+               }),
+            },
+         }),
+         { flip: true },
+      );
+   };
+
+   it("expects a table name a shared address that split moves", () => {
+      const rows = split({ textAddress: "c".repeat(64) });
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F1_address_scheme_changed",
+         "F3_shared_address_split",
+      ]);
+      expect(onlyExpected(rows)).toBe(true);
+   });
+
+   it("refuses a table name that moves while the address is still shared", () => {
+      const rows = split({ textAddress: TEXT });
+      expect(classes(rows)).toContain("unexpected");
+      expect(classes(rows)).not.toContain("F3_shared_address_split");
+   });
+
+   it("refuses a table name that moves with no address shared on the base", () => {
+      const rows = flip({ textAddress: TEXT, tableName: "t2" });
+      expect(classes(rows)).toContain("unexpected");
+      expect(classes(rows)).not.toContain("F3_shared_address_split");
    });
 
    it("is not claimed without the flip's comparison", () => {

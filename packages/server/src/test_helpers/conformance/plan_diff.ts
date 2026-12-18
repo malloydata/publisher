@@ -59,6 +59,7 @@ export const DIFF_CLASSES = [
    "E15_storage_over_pair_table_planned",
    "F1_address_scheme_changed",
    "F2_parent_edge_added",
+   "F3_shared_address_split",
    "unexpected",
 ] as const;
 
@@ -159,9 +160,13 @@ function compared(fact: keyof SnapshotSource, value: unknown): unknown {
  * adds, to a source both plans hold that is the named input its query
  * reads (`inputName`), is F2: the flip's release also gives an in-place
  * input's source its edge to the parent it reads. Any other added edge is
- * classed as without the flip. Every other fact (the compiler key, the build
- * SQL, the table name, the incremental declaration and fold, a lost edge)
- * must be byte-identical.
+ * classed as without the flip. A table name that moves because the source
+ * shared its base address with a source of another text, and now has an
+ * address of its own (the design's "shared addresses that split"), is F3:
+ * the source keeps its own readable name, and the one that named the shared
+ * table keeps it. Every other fact (the compiler key, the build SQL, the
+ * table name, the incremental declaration and fold, a lost edge) must be
+ * byte-identical.
  */
 export interface DiffOptions {
    flip?: boolean;
@@ -211,6 +216,7 @@ export function diffPlans(
             // F1 is the flip's, whatever planner either side runs.
             row.class === "F1_address_scheme_changed" ||
             row.class === "F2_parent_edge_added" ||
+            row.class === "F3_shared_address_split" ||
             row.class === "E13_unbound_parameter_refused" ||
             row.class === "E14_unkeyable_refused_by_name" ||
             row.class === "E15_storage_over_pair_table_planned"
@@ -641,7 +647,11 @@ function diffSource(
                       : fact === "tableName" &&
                           namesUnderivedOnBase(base, candidate)
                         ? "E14_unkeyable_refused_by_name"
-                        : "unexpected",
+                        : fact === "tableName" &&
+                            options.flip &&
+                            splitFromSharedAddress(id, base, candidate)
+                          ? "F3_shared_address_split"
+                          : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -713,6 +723,33 @@ function diffSource(
                 },
       );
    }
+}
+
+/**
+ * Whether source `id` shared its base address with another source the base
+ * plans, and on the candidate is at an address none of them is: a table it
+ * shared, by SQL, with a source of another text, which is its own now.
+ */
+function splitFromSharedAddress(
+   id: string,
+   base: PlanSnapshot,
+   candidate: PlanSnapshot,
+): boolean {
+   const b = base.sources[id];
+   const c = candidate.sources[id];
+   if (!b || !c) return false;
+   const sharers = Object.entries(base.sources).filter(
+      ([other, s]) => other !== id && s.sourceEntityId === b.sourceEntityId,
+   );
+   if (sharers.length === 0) return false;
+   const address = (s: SnapshotSource) =>
+      s.addressScheme !== undefined ? s.sourceEntityId : s.textAddress;
+   const own = address(c);
+   if (own === undefined) return false;
+   return sharers.every(([other]) => {
+      const now = candidate.sources[other];
+      return now === undefined || address(now) !== own;
+   });
 }
 
 /**
