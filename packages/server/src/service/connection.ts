@@ -868,7 +868,7 @@ function azureExtensionSpelling(
 }
 
 /** The environment and connection an attachment belongs to. */
-interface AttachmentOwner {
+export interface AttachmentOwner {
    environment: string;
    connection: string;
 }
@@ -878,7 +878,7 @@ interface AttachmentOwner {
  * and attachment: readable, with a digest of the three so two owners whose
  * names sanitize alike still get two secrets.
  */
-function azureSecretName(owner: AttachmentOwner, name: string): string {
+export function azureSecretName(owner: AttachmentOwner, name: string): string {
    const digest = createHash("sha256")
       .update(JSON.stringify([owner.environment, owner.connection, name]))
       .digest("hex")
