@@ -156,7 +156,10 @@ async function settlesWithin(
    }
 }
 
-function binderOver(name: string): { binder: ExtractBinder; dir: string } {
+function binderOver(
+   name: string,
+   environment: ExtractEnvironment = env,
+): { binder: ExtractBinder; dir: string } {
    const dir = path.join(tmp, name);
    fs.mkdirSync(dir, { recursive: true });
    fs.writeFileSync(path.join(dir, "spine.malloy"), spine(FIELDS, 10));
@@ -165,7 +168,7 @@ function binderOver(name: string): { binder: ExtractBinder; dir: string } {
    }
    const binder = new ExtractBinder(
       { packageName: name, packagePath: dir },
-      env,
+      environment,
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
@@ -354,6 +357,27 @@ describe("a package of many extracts over one large source", () => {
          const holding = await marks("no_turns");
          expect(turnBetweenEach(holding.reroot)).toBe(false);
          expect(turnBetweenEach(holding.plan)).toBe(false);
+      } finally {
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   }, 120_000);
+});
+
+describe("a load's describes of many extracts at once", () => {
+   it("start each compile on a turn of its own", async () => {
+      // Several describes run at once; each compiles its query on this
+      // thread before it asks its origin, and those compiles take turns.
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      try {
+         const { binder } = binderOver("describe_turns", {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         });
+         const marks = await turnsAtEachCall(binder, "compileGenerated", () =>
+            binder.scan().catch(() => undefined),
+         );
+         expect(marks.length).toBeGreaterThan(1);
+         expect(turnBetweenEach(marks)).toBe(true);
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
       }

@@ -87,10 +87,7 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
-import {
-   createEventLoopYielder,
-   type EventLoopYielder,
-} from "../event_loop_yield";
+import { createEventLoopYielder } from "../event_loop_yield";
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
@@ -3095,6 +3092,9 @@ export function extractBinderOf(
    return extractRerooterOf(config) as ExtractBinder | undefined;
 }
 
+/** Runs a describe's compile in its turn: after the compiles queued before it, and a budget check of its own. */
+type CompileInTurn = <T>(compile: () => Promise<T>) => Promise<T>;
+
 /**
  * `d`'s shared definitions and its own query statement, split where the
  * scan recorded the statement it appended; undefined, to translate the text
@@ -4768,10 +4768,20 @@ export class ExtractBinder {
       into: ReadonlySet<string>,
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
-      // Each describe compiles its query on this thread, and several start
-      // at once: each checks the shared budget just before its compile, so a
-      // package of many extracts never holds the event loop for the set.
+      // Each describe compiles its query on this thread, and several run at
+      // once. Their compiles take turns, each after its own budget check, so
+      // two never start back to back past the budget; the describes at their
+      // origins stay concurrent.
       const yielder = createEventLoopYielder();
+      let compiling: Promise<unknown> = Promise.resolve();
+      const inTurn: CompileInTurn = (compile) => {
+         const turn = compiling.then(async () => {
+            await yielder.maybeYield();
+            return compile();
+         });
+         compiling = turn.catch(() => undefined);
+         return turn;
+      };
       return runBounded(
          declarations.map(
             (declaration) => () =>
@@ -4780,7 +4790,7 @@ export class ExtractBinder {
                   scan,
                   into,
                   describes,
-                  yielder,
+                  inTurn,
                ),
          ),
          LOAD_DESCRIBE_CONCURRENCY,
@@ -4815,7 +4825,7 @@ export class ExtractBinder {
       scan: ExtractScan,
       into: ReadonlySet<string>,
       describes: Describes,
-      yielder?: EventLoopYielder,
+      inTurn?: CompileInTurn,
    ): Promise<GeneratedDescription | undefined> {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
@@ -4886,8 +4896,9 @@ export class ExtractBinder {
       let query: PreparedQuery;
       let facts: ReturnType<typeof compileFactsNow>;
       try {
-         await yielder?.maybeYield();
-         query = await this.compileGenerated(d, scan);
+         query = await (inTurn
+            ? inTurn(() => this.compileGenerated(d, scan))
+            : this.compileGenerated(d, scan));
          facts = compileFactsNow(query);
       } catch (error) {
          return failed(error);
