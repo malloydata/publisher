@@ -28,6 +28,7 @@ import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
 import type { Version } from "../../../storage/DatabaseInterface";
 import { newestVersions, scopeOf } from "./schedule_eligibility";
+import { locks } from "../../locks";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -109,8 +110,9 @@ export class MaterializationScheduler {
    public start(): void {
       this.stopped = false;
       if (this.timer !== null) return;
+      // A timer is an adapter: each tick starts holding nothing.
       this.timer = setInterval(() => {
-         void this.tick();
+         locks.detach(() => this.tick());
       }, this.config.tickIntervalMs);
       (
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
@@ -327,7 +329,12 @@ export class MaterializationScheduler {
       /** Whether it is its package's newest active version. */
       newest: boolean,
    ): Promise<string | null> {
-      if (version.manifestPath || version.hostOwned) return null;
+      if (
+         version.manifestPath ||
+         (env.isVersionHostOwned?.(version) ?? version.hostOwned)
+      ) {
+         return null;
+      }
       const loaded = env.peekVersion(version.packageName, version.versionId);
       if (loaded) {
          const cron = this.schedulableCron(loaded);

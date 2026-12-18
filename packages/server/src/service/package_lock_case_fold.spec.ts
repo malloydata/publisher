@@ -14,6 +14,7 @@ import os from "os";
 import path from "path";
 import { Environment } from "./environment";
 import { VersionService } from "./versions/version_service";
+import { standaloneVersionSlots } from "../test_helpers/version_slots";
 
 /** Whether `second` runs while `first` holds its lock. */
 async function overlaps(
@@ -67,6 +68,9 @@ describe("package locks fold the package name", () => {
       const versions = new VersionService<unknown>(
          {} as ConstructorParameters<typeof VersionService>[0],
          "env",
+         undefined,
+         // The slots a version's locks live on (SD-Q14).
+         standaloneVersionSlots() as never,
       );
       expect(
          await overlaps(

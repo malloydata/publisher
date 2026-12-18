@@ -110,6 +110,7 @@ import {
    trackBackgroundWork,
    trackBackgroundWorkAfter,
 } from "./service/background_work";
+import { locks } from "./service/locks";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -535,11 +536,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setVersionArchivedHook(
       (environmentName, packageName, versionId) => {
          // Counted for the memory governor until its drops settle.
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.reclaimVersionTables(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.reclaimVersionTables(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },
@@ -548,15 +551,36 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
    );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
+   // Moving `latest` stops the builds of the package's shared tables for
+   // every other version (SD-F9(ii)).
+   environmentStore.addLatestMovedListener(
+      (environmentName, packageName, latest) =>
+         materializationService.abortNonLatestPackageBuilds(
+            environmentName,
+            packageName,
+            latest,
+         ),
+   );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
       (environmentName, packageName, versionId) => {
-         void trackBackgroundWork(() =>
-            materializationService.reclaimer.cleanUpDeletedVersion(
-               environmentName,
-               packageName,
-               versionId,
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               materializationService.reclaimer.cleanUpDeletedVersion(
+                  environmentName,
+                  packageName,
+                  versionId,
+               ),
             ),
          );
       },

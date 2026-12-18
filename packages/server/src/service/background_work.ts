@@ -3,6 +3,7 @@
 
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
+import { locks } from "./locks";
 
 /**
  * Package work that holds no query slot and no package-load entry: dry-run
@@ -38,13 +39,15 @@ export function trackBackgroundWorkAfter(
    after: Promise<unknown>,
    fn: () => Promise<unknown>,
 ): void {
-   void after.then(
-      () =>
-         trackBackgroundWork(fn).catch((error: unknown) =>
-            logger.warn("Background work failed", {
-               code: errorCodeOf(error),
-            }),
-         ),
-      () => undefined,
+   locks.detach(() =>
+      after.then(
+         () =>
+            trackBackgroundWork(fn).catch((error: unknown) =>
+               logger.warn("Background work failed", {
+                  code: errorCodeOf(error),
+               }),
+            ),
+         () => undefined,
+      ),
    );
 }

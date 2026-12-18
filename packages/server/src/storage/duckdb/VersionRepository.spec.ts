@@ -8,6 +8,7 @@ import {
    type PackageVersionErrorReason,
 } from "../../errors";
 import { NewVersion } from "../DatabaseInterface";
+import { locks } from "../../service/locks";
 import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import type { ResourceRepository } from "../DatabaseInterface";
@@ -620,7 +621,8 @@ describe("VersionRepository", () => {
       // A row the backfill never reached reads as host-owned while it names
       // a manifest, and a clear keeps that rather than dropping it.
       await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
-      await db.run("UPDATE versions SET host_owned = NULL");
+      // Such a row predates `owner` too (migration 0029).
+      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
       expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
          true,
       );
@@ -629,7 +631,7 @@ describe("VersionRepository", () => {
       ).toMatchObject({ manifestPath: null, hostOwned: true });
       // And one that named none stays not host-owned.
       await db.run(
-         "UPDATE versions SET host_owned = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
+         "UPDATE versions SET host_owned = NULL, owner = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
       );
       expect(
          (await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", null))
@@ -695,9 +697,15 @@ describe("VersionRepository", () => {
          let racing: Promise<unknown> | undefined;
          const raceAfter = (q: string) => {
             if (!racing && /^DELETE FROM versions WHERE/.test(q.trim())) {
-               racing = repo
-                  .commitPublish(newVersion("2.0.0"), always)
-                  .catch((err: unknown) => err);
+               // Its own request: started detached, as a request of its own
+               // holds none of the delete's locks.
+               racing = new Promise<unknown>((resolve) =>
+                  locks.detach(() =>
+                     repo
+                        .commitPublish(newVersion("2.0.0"), always)
+                        .then(resolve, resolve),
+                  ),
+               );
             }
          };
          const runUnlocked = conn.runUnlocked.bind(db);
@@ -747,9 +755,15 @@ describe("VersionRepository", () => {
                !racing &&
                /^DELETE FROM versions WHERE environment_id = \?$/.test(q.trim())
             ) {
-               racing = repo
-                  .commitPublish(newVersion("2.0.0"), always)
-                  .catch((err: unknown) => err);
+               // Its own request: started detached, as a request of its own
+               // holds none of the delete's locks.
+               racing = new Promise<unknown>((resolve) =>
+                  locks.detach(() =>
+                     repo
+                        .commitPublish(newVersion("2.0.0"), always)
+                        .then(resolve, resolve),
+                  ),
+               );
             }
          };
          const runUnlocked = conn.runUnlocked.bind(db);
@@ -913,6 +927,7 @@ describe("versions schema upgrade", () => {
          "origin",
          "parent_version",
          "pinned",
+         "owner",
       ]);
 
       const repo = createDuckDBRepository(db);
@@ -938,8 +953,10 @@ describe("versions schema upgrade", () => {
       }
       await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", "s3://m.json");
       // As a store that predates the column holds it once it is added: NULL,
-      // and with no ledger, so the next boot runs migration 0016's backfill.
-      await db.run("UPDATE versions SET host_owned = NULL");
+      // and with no ledger, so the next boot runs migration 0016's backfill
+      // (and 0029's after it, a store that predates `host_owned` having no
+      // `owner` either).
+      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
       await forgetMigrationLedger(db);
       // 3.0.0 a host built (and cleared, so it names no manifest); 4.0.0
       // only this server did.

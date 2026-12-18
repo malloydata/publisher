@@ -52,7 +52,12 @@ import {
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
 import { redactConnectionSecrets } from "./connection_redaction";
-import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
 import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 
 /**
@@ -583,10 +588,15 @@ async function describeRelation(
       const result = await withStatementDeadline(
          timeoutMs,
          () =>
-            inMetadataLane("upstream", () =>
-               connection.runSQL(describe, {
-                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-               }),
+            withSessionWaitDeadline(
+               timeoutMs,
+               () =>
+                  inMetadataLane("upstream", () =>
+                     connection.runSQL(describe, {
+                        rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                     }),
+                  ),
+               WAIT_DEADLINE_GRACE_MS,
             ),
          (waiting) => {
             timedOut = true;

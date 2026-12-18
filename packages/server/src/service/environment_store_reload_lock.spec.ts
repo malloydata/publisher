@@ -64,16 +64,26 @@ describe("concurrent reloads of one environment", () => {
       expect(builds).toHaveBeenCalledTimes(2);
    });
 
-   it("leaves no mutex behind once every caller has finished", async () => {
+   // SD-P2a (SD-Q14): the lock is a field of the environment's node, which
+   // lives as long as the environment: nothing is left held once every caller
+   // has finished, and the next reload takes the same lock.
+   it("leaves the environment's lock free once every caller has finished", async () => {
       const name = parseEnvironmentName(ENV);
+      const nodes = (
+         store as unknown as {
+            environmentNodes: {
+               nodes: Map<string, { lock: { isLocked(): boolean } }>;
+            };
+         }
+      ).environmentNodes.nodes;
       await Promise.all([
          store!.getEnvironment(name, true),
          store!.getEnvironment(name, true),
       ]);
-      await Promise.resolve();
-      const mutexes = (
-         store as unknown as { environmentMutexes: Map<string, unknown> }
-      ).environmentMutexes;
-      expect(mutexes.has(ENV)).toBe(false);
+      const node = nodes.get(ENV)!;
+      expect(node.lock.isLocked()).toBe(false);
+      await store!.getEnvironment(name, true);
+      expect(nodes.get(ENV)).toBe(node);
+      expect(node.lock.isLocked()).toBe(false);
    });
 });

@@ -81,11 +81,13 @@ async function facade(models: () => Map<string, unknown> = () => new Map()) {
             throw ConnectionPoolExhaustedError.forSessions({
                connection: "duckdb",
                lane: "metadata",
+               class: "query",
+               catalogConnection: true,
                cap: 3,
                inUse: 1,
                waiting: 1,
                waitedMs: 50,
-               cause: "lane",
+               cause: "cap",
             });
          }
          if (!state.readable) {

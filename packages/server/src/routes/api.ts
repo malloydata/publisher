@@ -28,7 +28,10 @@ import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
 import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
-import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
+import {
+   loadFindingsAnswer,
+   setPackagePatchDeprecationHeaders,
+} from "../controller/package.controller";
 import {
    AdmissionRefusedError,
    BadRequestError,
@@ -105,7 +108,12 @@ export function registerApiRoutes(
 function registerStatusAndThemeRoutes(
    app: express.Express,
    apiPrefix: string,
-   { environmentStore, themeStore, themeController }: AppServices,
+   {
+      environmentStore,
+      themeStore,
+      themeController,
+      watchModeController,
+   }: AppServices,
 ): void {
    app.get(
       `${apiPrefix}/status`,
@@ -123,7 +131,14 @@ function registerStatusAndThemeRoutes(
          const theme = themeStore.isReady()
             ? await themeStore.get()
             : undefined;
-         return { ...status, theme: theme ?? {} };
+         // The Console's answer to "is this environment watched": absent
+         // when nothing is.
+         const watch = watchModeController.current();
+         return {
+            ...status,
+            theme: theme ?? {},
+            ...(watch.enabled && { watchedEnvironment: watch.environmentName }),
+         };
       }),
    );
 
@@ -668,6 +683,9 @@ function registerPackageRoutes(
             return {
                ...(await environment.describePackage(added)),
                ...added.inputsAnswer(),
+               // What the load refused, so a host tells "some files refused"
+               // from "nothing servable" (docs/inputs.md, §4, §5).
+               ...loadFindingsAnswer(added),
             };
          },
          { cancelOnDisconnect: true },

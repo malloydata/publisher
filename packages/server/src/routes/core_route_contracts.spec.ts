@@ -125,6 +125,13 @@ describe("GET /status", () => {
             get: async () => ({ defaultMode: "dark" }),
             isReady: () => storageReady,
          },
+         watchModeController: {
+            current: () => ({
+               enabled: false,
+               environmentName: "",
+               watchingPath: "",
+            }),
+         },
       });
 
    it.each([

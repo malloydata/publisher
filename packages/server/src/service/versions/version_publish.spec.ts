@@ -20,6 +20,7 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -76,6 +77,7 @@ function host(): VersionHost<Loaded> {
       },
       downloaderFor: (_packageName, location) => copyFrom(location),
       admit: () => {},
+      ...standaloneVersionSlots(),
       withPackageLock: (_packageName, fn) => packageLock.runExclusive(fn),
       assertNoPackageCaseConflict: async () => {},
       isWatchMounted: async () => watchMounted,
@@ -203,6 +205,16 @@ describe("VersionService.publish", () => {
       expect(versionDirs()).toEqual(["1.0.0"]);
       expect(svc.cache.peek(PKG, "1.0.0")).toBe(result.loaded);
       expect(log).toEqual(["load sales@1.0.0", "retire unversioned sales"]);
+   });
+
+   it("records a local source path as written, even one that holds `://`, which a restore fetches again", async () => {
+      const spelled = "/tmp/team://sales";
+      const result = await service().publish(
+         PKG,
+         copyFrom(source("v1", { version: "1.0.0" })),
+         { sourceLocation: spelled, promotion: "on-publish" },
+      );
+      expect(result.version.sourceLocation).toBe(spelled);
    });
 
    it("moves an unversioned tree aside for the first version, and drops it once committed", async () => {
