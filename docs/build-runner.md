@@ -179,13 +179,15 @@ slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-o
 | `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
 | `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version, its upstream entries in its serving fields, and its `contractLocation` |
 | `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
+| `GET …/runs/{runId}/manifest` | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker |
 | `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
 
 A v1 runner has no build-plan route (the host reads the plan from a Publisher that holds the version
 and records it on the run at start, and the finalize uses the recorded plan), no rebind
 `PATCH …/versions/{versionId}`, so no `archived` or `pinned`, and nothing that writes another version or
-environment. It gets its upstream entries in the placement, not in `buildInstructions.referenceManifest`,
-which v1's run create does not carry.
+environment. It gets its upstream entries in the placement, not in `buildInstructions.upstreamTables`
+(v1's form of v0's `referenceManifest`), which v1's run create does not carry; an extract instruction's
+`extract.base.entry` and `extract.upstreams` are the one exception.
 
 This is closest to option (b), except that the host ends the process rather than the process exiting
 when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
