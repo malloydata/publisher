@@ -136,6 +136,45 @@ describe("deriveDatabaseServeBindings", () => {
       ]);
    });
 
+   it("adds a captured list or struct holding a zoned timestamp, which the plan cannot spell either", () => {
+      const [binding] = derive({
+         entry: {
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "region", type: "VARCHAR" },
+               { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+               {
+                  name: "visit",
+                  type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+               },
+               { name: "naive", type: "TIMESTAMP[]" },
+               { name: "m", type: "MAP(VARCHAR, TIMESTAMP WITH TIME ZONE)" },
+            ],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "id", type: "BIGINT" },
+         { name: "region", type: "VARCHAR" },
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+         {
+            name: "visit",
+            type: 'STRUCT("t" TIMESTAMP WITH TIME ZONE, "s" VARCHAR)',
+         },
+      ]);
+   });
+
+   it("binds a table whose every column is a captured zoned timestamp, though the plan spells none", () => {
+      const [binding] = derive({
+         plan: { storedColumns: [] },
+         entry: {
+            schema: [{ name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" }],
+         },
+      });
+      expect(binding?.schema).toEqual([
+         { name: "seen", type: "TIMESTAMP WITH TIME ZONE[]" },
+      ]);
+   });
+
    it("reads a zoned timestamp from the captured warehouse types when the build captured no columns (a Postgres table, whose name its schema reader refuses)", () => {
       const [binding] = derive({
          entry: {
