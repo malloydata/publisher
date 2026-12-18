@@ -778,6 +778,36 @@ describe("a stored timeframe truncation (decision 3)", () => {
       );
    });
 
+   it("restores a renamed date stored as a timestamp ahead of the renames that give its old name back", () => {
+      const reroot = (column: Reroot["columns"][number]) =>
+         rerootDeclaration(
+            "daily is raw -> { group_by: d is ts::date } extend {\n  rename: on_day is d\n}",
+            {
+               ...target,
+               sourceName: "daily",
+               typeName: "daily__served",
+               storedDimensions: [],
+               outputNames: ["d"],
+               columns: [column],
+            },
+         );
+      expect(
+         reroot({ name: "on_day", type: "TIMESTAMP", castTo: "date" }),
+      ).toBe(
+         "daily is x.virtual('h')::daily__served extend {\n  private rename:\n    on_day__stored is on_day\n  dimension:\n    on_day is on_day__stored::\"DATE\"\n} extend { rename: d is on_day } extend {\n  rename: on_day is d\n}",
+      );
+      expect(
+         reroot({
+            name: "on_day",
+            type: "TIMESTAMP",
+            castTo: "date",
+            timeframe: "month",
+         }),
+      ).toBe(
+         "daily is x.virtual('h')::daily__served extend {\n  private rename:\n    on_day__stored is on_day\n  dimension:\n    on_day is (on_day__stored::\"DATE\").month\n} extend { rename: d is on_day } extend {\n  rename: on_day is d\n}",
+      );
+   });
+
    it("picks an internal name no field of the model uses", () => {
       const out = rerootDeclaration(
          "east is orders extend { dimension: m is d.month }",
