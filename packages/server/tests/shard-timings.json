@@ -1051,7 +1051,6 @@
     "src/service/run_error_status.spec.ts": 89,
     "src/service/same_catalog_tables.spec.ts": 5,
     "src/service/secret_free_digest.spec.ts": 4215,
-    "src/service/secure_givens.spec.ts": 2,
     "src/service/serve_verdict_package.spec.ts": 3618,
     "src/service/session_resource_limits.spec.ts": 268,
     "src/service/sessions/attach_release_on_drain.spec.ts": 1688,

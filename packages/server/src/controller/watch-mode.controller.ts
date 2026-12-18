@@ -5,7 +5,6 @@ import { recordPackageReload } from "../package_state_metrics";
 import chokidar, { FSWatcher } from "chokidar";
 import { EventEmitter } from "events";
 import path from "path";
-import { components } from "../api";
 import { EnvironmentNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { assertSafePackageName } from "../path_safety";
@@ -19,7 +18,12 @@ import {
 } from "../service/skills/package_workflows";
 import { refuseUnderSimulation } from "../service/simulation";
 
-type WatchStatusRes = components["schemas"]["WatchStatus"];
+/** The admin API's `WatchMode` (`admin-api-doc.yaml`): empty strings when off. */
+type WatchStatusRes = {
+   enabled: boolean;
+   environmentName: string;
+   watchingPath: string;
+};
 
 // Package assets: they trigger a live-reload event but no recompile.
 const ASSET_EXTS = new Set([

@@ -905,6 +905,24 @@ class Promotion(unittest.TestCase):
         self.assertEqual(stored["golden"]["status"], "provisional")
         self.assertIn("disagree", r["promotionNotes"][0])
 
+    def test_the_canonical_query_again_is_no_second_derivation(self):
+        """A verifyQuery that is the canonical query, comments and spacing aside, agrees with itself by
+        construction: it stays provisional and says why, and with nothing promoted the run exits non-zero."""
+        case = self.case(canonicalQuery="run: t -> {\n  aggregate: n is count()\n}",
+                         verification={"primaryAxis": "a", "variesAxis": "b",
+                                       "verifyQuery": "// the same\nrun: t -> { aggregate: n is count() }  -- again"})
+        r, stored = self.run_promote(case)
+        self.assertEqual(r["promoted"], [])
+        self.assertEqual(stored["golden"]["status"], "provisional")
+        self.assertEqual(r["promotionNotes"], [f"q1: not promoted, {verify_goldens.SAME_QUERY}"])
+        self.assertFalse((self.tmp / "gold" / "q1.json").exists())
+        # A record an earlier run stored of the two being the same is refused too.
+        self.write_record([{"x": 42}], [{"x": 42}])
+        rec = json.loads((self.tmp / "gold" / "q1.json").read_text())
+        rec.update(truthQuery="run: t -> x", verifyQuery="run:  t -> x")
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(rec))
+        self.assertEqual(promotion_blocker(self.case(**self.SECOND), self.tmp), verify_goldens.SAME_QUERY)
+
     def promote_rows(self, key, truth, second):
         case = self.case(kind="rows", value=key,
                          verification={"primaryAxis": "a", "variesAxis": "b",

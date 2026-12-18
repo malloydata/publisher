@@ -261,7 +261,7 @@ trace row. The first row that holds decides.
 | Cause | Recognised by | Owner |
 |---|---|---|
 | `copy_gives_another_answer` | it came back only on a published source built on the route's source, where the route's query gives another value | model |
-| `server_cut` | the trace says the server's model picked it, and the response left it out (`later_source`, `target_limit`) | retrieval |
+| `server_cut` | the trace says the server's model picked it, and the response left it out (`left_out`) | retrieval |
 | `needs_absence` | the route's query tests a joined field for null, and it is the field missing | model |
 | `not_indexed` | a target asked for it, and a sentence of its doc is not in the index: the trace reports it, or no model is configured and the sentence holds a rule word | model |
 | `sibling_won` | a target asked for it, and a field of the same name on another source was served | model |

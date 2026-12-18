@@ -933,11 +933,11 @@ describe("a version's serving state", () => {
       });
    });
 
-   it("lists each version's /status entry slim while inline fields are off", async () => {
+   it("lists each version's /status entry slim, even with the retired inline setting on", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await withSettings(
-         { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" } },
+         { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } },
          async () => {
             const [entry] = (await env.listVersionEntries()).get(PKG)!;
             expect(Object.keys(entry).sort()).toEqual(

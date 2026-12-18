@@ -35,6 +35,16 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def port_free(port: int) -> None:
+    """Refuse a port something already listens on. It asks by connecting, not by binding: a bind can fail on a
+    port a stopped server left in TIME_WAIT, and can pass beside a server bound to every address."""
+    with socket.socket() as s:
+        s.settimeout(2)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            raise AssertionError(f"port {port} is already in use, so a query would be answered by whatever holds "
+                                 f"it. Fix: stop that server, or set HISTORY_PORTS to two free ports.")
+
+
 def need_server(case: type[unittest.TestCase] | unittest.TestCase) -> None:
     """Skip when the server is not built, or when nothing here can write the Parquet store it reads
     (neither the `duckdb` command nor `uv`), unless the run says it must be there."""
@@ -61,6 +71,10 @@ class Served:
     def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None):
         ports = os.environ.get("HISTORY_PORTS")
         self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
+        # wait() takes any "serving" on the port as this server's. If another server holds the port, this
+        # one exits and every query goes to the other, which answers from rows of its own.
+        for port in (self.port, self.mcp):
+            port_free(port)
         root.mkdir(parents=True, exist_ok=True)
         self.package = build_package(root / "history")
         self.fixtures = dict(fixtures or {})
@@ -76,7 +90,13 @@ class Served:
              "--root", str(root), "--config", str(root / "publisher.config.json"), "--watch-env", "default",
              "--no-mcp-config-file-enabled"],
             cwd=root, env=env, stdout=self._out, stderr=subprocess.STDOUT)
-        self.wait()
+        try:
+            self.wait()
+        except BaseException:
+            # The caller never gets this server to stop: a package that did not load is the answer, and the
+            # server must not stay on its port to answer the next run from this tree's files.
+            self.stop()
+            raise
 
     def wait(self, seconds: float = 300) -> None:
         """Until the server serves the package. A CI runner is slow to start it, so the wait is long and
@@ -149,36 +169,56 @@ def build_package(home: pathlib.Path) -> pathlib.Path:
     return home
 
 
-def store(out: pathlib.Path, rows: pathlib.Path) -> pathlib.Path:
+def store(out: pathlib.Path, rows: pathlib.Path, refill: bool = True) -> pathlib.Path:
     """R's batches in `out` stored by the real local writer (record.local_load) in `rows`, as R push stores
-    them; or, when `out` is a local store already (its tables' Parquet files), a copy of it. Needs DuckDB (the `duckdb` command, or uv): skipped with neither."""
+    them; or, when `out` is a local store already (its tables' Parquet files), a copy of it, with any batches
+    beside them merged in (`fill_facts.py <a Parquet store> --to <folder>` writes the fact tables as batches
+    and copies the other tables' Parquet files). Needs DuckDB (the `duckdb` command, or uv): skipped with
+    neither."""
     import record
     if not (shutil.which("duckdb") or shutil.which("uv")):
         raise unittest.SkipTest("neither the DuckDB CLI nor uv: the stored record is Parquet")
     shutil.rmtree(rows, ignore_errors=True)
-    if any(out.glob("*.parquet")) and not any(out.glob(f"{record.PREFIX}*__*.csv")):
-        shutil.copytree(out, rows)  # a local store already: its tables as they are
+    if any(out.glob("*.parquet")):
+        rows.mkdir(parents=True)
+        for f in out.glob("*.parquet"):   # a local store already: its tables as they are
+            shutil.copy2(f, rows / f.name)
     record.local_load(rows, sorted(out.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
+    if refill:   # without it, the facts are what R's commands wrote as they went
+        fill(rows)
     return rows
+
+
+def fill(rows: pathlib.Path) -> None:
+    """The stored facts of the record in `rows` (a local store) filled, as `R end` fills a local record: the
+    model reads them, and a fixture written row by row holds none of its own. A filled record is unchanged."""
+    import tempfile
+    import record
+    with tempfile.TemporaryDirectory() as t:
+        filled = pathlib.Path(t) / "filled"
+        record.fill_facts(rows, to=filled)
+        record.local_load(rows, sorted(filled.glob(f"{record.PREFIX}*__*.csv"), key=record.name_order))
 
 
 _SHARED: dict[str, Any] = {}
 
 
-def model_rows(out: pathlib.Path, query: str, model: str = "history.malloy") -> list[dict[str, Any]]:
+def model_rows(out: pathlib.Path, query: str, model: str = "history.malloy", refill: bool = True) -> list[dict[str, Any]]:
     """`query` through the history model over what R stored in `out` (model_views)."""
-    return model_views(out, [query], model)[0]
+    return model_views(out, [query], model, refill)[0]
 
 
-def model_views(out: pathlib.Path, queries: list[str], model: str = "history.malloy") -> list[list[dict[str, Any]]]:
+def model_views(out: pathlib.Path, queries: list[str], model: str = "history.malloy",
+                refill: bool = True) -> list[list[dict[str, Any]]]:
     """Each query through the history model over what R stored in `out`: one Publisher for the whole test run,
     started on first use and stopped when the run ends, serving one package whose rows are `out`'s. For the
-    tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures."""
-    server, name = served(out)
+    tests beside the writers (record_test, history_model_test); history_malloy_test serves its own fixtures.
+    `refill` False serves the facts R's commands wrote, as they are, not filled again (store)."""
+    server, name = served(out, refill)
     return [server.rows(name, q, model) for q in queries]
 
 
-def served(out: pathlib.Path) -> tuple[Served, str]:
+def served(out: pathlib.Path, refill: bool = True) -> tuple[Served, str]:
     """The one Publisher of the test run (model_views), with what R stored in `out` as a fixture of its own:
     (the server, the fixture's name). `server.use(name)` makes its rows the package's."""
     need_server(unittest.TestCase)
@@ -192,7 +232,7 @@ def served(out: pathlib.Path) -> tuple[Served, str]:
     server: Served = _SHARED["server"]
     _SHARED["n"] += 1
     name = f"r{_SHARED['n']}"
-    server.fixtures[name] = store(out, _SHARED["root"] / name)
+    server.fixtures[name] = store(out, _SHARED["root"] / name, refill)
     return server, name
 
 

@@ -69,7 +69,6 @@ function environment(): Record<string, unknown> & {
       planRefreshes: queue,
       queue,
       loadsInFlight: new PackageLoadTracker(),
-      settleStatusSnapshot: () => undefined,
    });
    return host;
 }

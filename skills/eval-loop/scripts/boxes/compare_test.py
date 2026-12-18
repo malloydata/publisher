@@ -21,6 +21,18 @@ class Refuses(unittest.TestCase):
         with self.assertRaisesRegex(compare.CompareRefused, r"instrument \(base 'search', candidate 'answer'\)"):
             compare.compare(scorecard([]), scorecard([], instrument="answer"))
 
+    def test_two_servers_with_an_unreported_search_mode_are_refused(self):
+        # A hosted answer names no retriever, so its Scorecard's mode is "". Across two servers the difference
+        # could be the engine's, and nothing says which.
+        def on(server, mode):
+            return scorecard([("q", "first_search", 1.0)], search_mode=mode,
+                             totals={"search_outcome_score": 1.0, "settings": {"server": server}})
+        with self.assertRaisesRegex(compare.CompareRefused, r"different engines .*base reported no mode"):
+            compare.compare(on("https://host/mcp", ""), on("http://localhost:4040/mcp", ""))
+        # One server: compared. Two servers that both say how they ranked: compared.
+        self.assertIsNone(compare.same_way(on("https://host/mcp", ""), on("https://host/mcp", "")))
+        self.assertIsNone(compare.same_way(on("https://host/mcp", "semantic"), on("http://l/mcp", "semantic")))
+
 
 class Moves(unittest.TestCase):
     def test_a_search_item_moves_by_its_search_outcome_then_by_the_mean_of_its_tries(self):

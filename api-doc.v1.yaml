@@ -6130,6 +6130,8 @@ components:
         a host or a user. `details` is typed per reason where a client acts on it."
       required:
         - status
+        - retry
+        - scope
         - reason
         - message
         - requestId
@@ -6150,6 +6152,22 @@ components:
           x-audience: [host, public]
           type: string
           description: What went wrong, for a person.
+        retry:
+          x-audience: [host, public]
+          type: string
+          enum: [none, same_target, other_replica]
+          description: "Whether to send the request again, and where; decide a retry on this and `scope`, never on `reason`.
+            `none`: do not send it again, here or to another copy, until something changes (the request, the package, a
+            credential, the configuration, or, with `scope: copy`, this copy's state, which an operator settles). `same_target`: the same request to the same target can succeed later,
+            after the `Retry-After` when one is sent; with `scope: copy`, another copy may answer it sooner.
+            `other_replica`: this copy cannot answer it now; send it to another copy."
+        scope:
+          x-audience: host
+          type: string
+          enum: [copy, all]
+          description: "Whose the failure is. `copy`: this copy's own state (its memory, its sessions, its disk, a load only it
+            ran), so another copy may answer differently. `all`: the request, the package, or a dependency every copy shares
+            (the database, the object store), so every copy answers the same."
         details:
           x-audience: [host, public]
           type: object
@@ -10818,7 +10836,6 @@ components:
         - modelPath
         - name
         - joinOnly
-        - agentHidden
         - queryable
       properties:
         modelPath:
@@ -10834,11 +10851,6 @@ components:
         doc:
           type: string
           description: The source's own `#(doc)` text, when it has any.
-        agentHidden:
-          type: boolean
-          deprecated: true
-          description: Always false since 0.23.0, when `#(agent-hidden)` stopped having any effect; removed no earlier than
-            0.24.0.
         queryable:
           type: boolean
           description: Whether this server runs a query against the source directly. False for a source outside the package's
