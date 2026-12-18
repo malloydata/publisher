@@ -14,6 +14,7 @@ import {
    contractAbsent,
    contractUnreadable,
    storedTableWidened,
+   tableEntryMissing,
    finishFinding,
    modelRefused,
    incompleteInputCount,
@@ -2826,10 +2827,73 @@ export class Package implements LoadGatedPackage {
 
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
-      const widened = this.storedWidenedFindings();
-      return widened.length > 0
-         ? [...this.inputFindings, ...widened]
+      const bound = [
+         ...this.storedWidenedFindings(),
+         ...this.entryMissingFindings(),
+      ];
+      return bound.length > 0
+         ? [...this.inputFindings, ...bound]
          : this.inputFindings;
+   }
+
+   /**
+    * When each stored table {@link entryMissingFindings} reports was first
+    * found missing from the bound manifest, by address: its `detectedAt`
+    * holds across reads, and the entry goes once the table is bound.
+    */
+   private entryMissingSince = new Map<string, Date>();
+
+   /**
+    * `load-table-entry-missing` for each stored table the build plan holds
+    * that a host's bound manifest binds no table for (its serve verdict is
+    * `awaiting_build`): its source answers by its `freshness.fallback`, and
+    * this is the one place `/status` says so. None while no host's manifest
+    * is bound: a standalone server's run store binds what it has built.
+    */
+   private entryMissingFindings(): LoadFinding[] {
+      const state = this.mz.binding.bindingState();
+      if (
+         state.manifestBindingStatus !== "bound" ||
+         state.boundManifestUri === null
+      ) {
+         this.entryMissingSince.clear();
+         return [];
+      }
+      const sources = this.mz.plan.buildPlan?.sources ?? {};
+      const since = new Map<string, Date>();
+      const findings: LoadFinding[] = [];
+      for (const verdict of this.mz.verdicts.verdicts()) {
+         if (
+            verdict.tier !== "database" ||
+            verdict.verdict !== "awaiting_build"
+         )
+            continue;
+         const planned = sources[verdict.sourceID];
+         if (!planned?.sourceEntityId) continue;
+         const at =
+            this.entryMissingSince.get(planned.sourceEntityId) ?? new Date();
+         since.set(planned.sourceEntityId, at);
+         findings.push(
+            finishFinding(
+               tableEntryMissing({
+                  sourceName: verdict.sourceName,
+                  sourceEntityId: planned.sourceEntityId,
+                  connectionName: planned.connectionName,
+                  ...(planned.authorTableName
+                     ? { tableName: planned.authorTableName }
+                     : {}),
+               }),
+               {
+                  environment: this.environmentName,
+                  package: this.packageName,
+                  versionId: this.getVersionId(),
+               },
+               at,
+            ),
+         );
+      }
+      this.entryMissingSince = since;
+      return findings;
    }
 
    /**

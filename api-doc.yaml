@@ -6413,8 +6413,10 @@ components:
             nothing.
             Each finding is the caller's form: no operator `detail`, no
             `location`, and no model or table names in `message` or `why`
-            (the operator's detail is in the server log). Absent when every
-            checked version's inputs match.
+            (the operator's detail is in the server log), except the
+            host-only `manifestEntry` of a `load-table-entry-missing`
+            finding, which names the stored table a host's bound manifest
+            left out. Absent when every checked version's inputs match.
           items:
             type: object
             required: [environment, package, findings]
@@ -7499,7 +7501,12 @@ components:
             `load-table-withdrawn` (a `refuse` stored table was taken out of
             serving for drift or an incompatibility), `load-table-key-conflict`
             (two manifest entries claim one compiler key of two stored sources
-            with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
+            with the same SQL; the host must send one), `load-table-entry-missing`
+            (warn, since 0.27.1: a host's manifest is bound to the version and
+            binds no table for a stored table its build plan holds, so its
+            source answers by its `freshness.fallback`; `manifestEntry` names
+            it, and the finding clears once a bound manifest binds a table for
+            it), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
@@ -7581,6 +7588,27 @@ components:
             connection reports. On `load-type-field-remapped`, `capturedBy`:
             the release that captured the contract, when it recorded one. On
             `load-contract-large`, `columns` and `tables`.
+        manifestEntry:
+          x-audience: host
+          type: object
+          description: >-
+            Host-only. On `load-table-entry-missing`: the stored table the
+            bound manifest binds no table for. `sourceName` is the source as
+            the model names it, `sourceEntityId` its address (the key a
+            manifest entry is filed under), `connectionName` its connection,
+            and, for a rollup, `tableName`, the `name=` its author wrote
+            (`PersistSourcePlan.authorTableName`), when it writes one. Unlike `detail`, kept on `/status` and a publish answer,
+            since a host acts on it; a gateway strips it from its callers.
+          required: [sourceName, sourceEntityId]
+          properties:
+            sourceName:
+              type: string
+            sourceEntityId:
+              type: string
+            connectionName:
+              type: string
+            tableName:
+              type: string
     InferredContract:
       type: object
       description: >-

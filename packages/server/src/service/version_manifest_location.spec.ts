@@ -1564,3 +1564,64 @@ describe("the registry row's host mark", () => {
       expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
    });
 });
+
+describe("a stored table a host's bound manifest leaves out", () => {
+   /** The `/status` findings of `load-table-entry-missing` for version 1.0.0. */
+   const entryMissing = () =>
+      env
+         .inputFindingsForStatus()
+         .filter((v) => v.versionId === "1.0.0")
+         .flatMap((v) => v.findings)
+         .filter((f) => f.code === "load-table-entry-missing");
+
+   it("is a /status finding naming the source and its address in host-only fields, cleared by a bind that includes it", async () => {
+      const id = await publishLive("1.0.0");
+      // Standalone, the run store binds what it has built: no finding.
+      expect(entryMissing()).toEqual([]);
+
+      const empty = path.join(root, "empty.json");
+      fs.writeFileSync(
+         empty,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         }),
+      );
+      await versions().setManifest(PKG, "1.0.0", empty);
+      const [finding, ...rest] = entryMissing();
+      expect(rest).toEqual([]);
+      expect(finding).toMatchObject({
+         scope: "source",
+         severity: "warn",
+         manifestEntry: {
+            sourceName: "summary",
+            sourceEntityId: id,
+            connectionName: "duckdb",
+         },
+      });
+      // The caller's form names nothing but in the host-only field.
+      expect(finding.detail).toBeUndefined();
+      expect(finding.location).toBeUndefined();
+      expect(`${finding.message} ${finding.why}`).not.toContain("summary");
+      expect(`${finding.message} ${finding.why}`).not.toContain(id);
+      // Read again, it is the same finding, found at the same time.
+      expect(entryMissing()).toEqual([finding]);
+
+      // A later bind whose manifest includes the entry clears it.
+      const pkg = await loadedVersion("1.0.0");
+      const duckdb = await pkg
+         .getMalloyConfig()
+         .connections.lookupConnection("duckdb");
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_host AS SELECT 1 AS a, 42::BIGINT AS n`,
+      );
+      await versions().setManifest(
+         PKG,
+         "1.0.0",
+         writeManifest("host.json", id, "summary_host"),
+      );
+      expect(tableOf(pkg, id)).toBe('"summary_host"');
+      expect(entryMissing()).toEqual([]);
+   });
+});
