@@ -14092,7 +14092,7 @@ components:
             reason, from the same open set as `RefusedSource.reason`. Absent
             otherwise.
         capType:
-          x-audience: host
+          x-audience: [host, public]
           type: string
           description: >-
             On a 413 for a query result over a cap: which cap. `rows`

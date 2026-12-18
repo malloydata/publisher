@@ -9797,7 +9797,7 @@ components:
         - capType
       properties:
         capType:
-          x-audience: host
+          x-audience: [host, public]
           type: string
           enum:
             - rows
