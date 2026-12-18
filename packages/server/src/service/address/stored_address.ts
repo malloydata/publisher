@@ -73,6 +73,8 @@ export type UpstreamColumns = readonly { name: string; nativeType: string }[];
 export type PackageFileInput =
    | { path: string; size: number; sha256: string }
    | { path: string; refused: true }
+   /** A read of a published version no file of its manifest matches: the version's id. */
+   | { path: string; versionId: string }
    | { path: string };
 
 export interface StoredAddressInput {
@@ -169,7 +171,9 @@ export function storedTextAddress(
                           ? [f.path, f.size, f.sha256]
                           : "refused" in f
                             ? [f.path, "refused"]
-                            : [f.path],
+                            : "versionId" in f
+                              ? [f.path, "version", f.versionId]
+                              : [f.path],
                     )
                     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
               ],

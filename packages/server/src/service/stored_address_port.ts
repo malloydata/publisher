@@ -111,9 +111,14 @@ export async function storedAddressPortOf(pkg: {
          // other connection's path is not one of the package's files.
          if (connectionName !== SANDBOX_CONNECTION) return [];
          return packagePatternsOf(root, written).flatMap((pattern) => {
-            if (!byContent) return [{ path: pattern }];
+            const versionId = pkg.versionId;
+            if (!byContent || versionId === undefined) {
+               return [{ path: pattern }];
+            }
             // Every file the pattern covers, by content; one that could not
-            // be named, by path; a pattern that covers none, by its text.
+            // be named, by path. A pattern that covers none still reads
+            // something (a name the file system folds in case, a glob it
+            // spells otherwise): the version's id stands for it.
             const { entries, refused } = selectFiles(manifest, pattern);
             const named = [
                ...entries.map(([file, size, sha256]) => ({
@@ -126,7 +131,7 @@ export async function storedAddressPortOf(pkg: {
                   refused: true as const,
                })),
             ];
-            return named.length > 0 ? named : [{ path: pattern }];
+            return named.length > 0 ? named : [{ path: pattern, versionId }];
          });
       },
       packageConnection: SANDBOX_CONNECTION,

@@ -11,6 +11,9 @@
 import { PostgresConnection } from "@malloydata/db-postgres";
 import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
    DIGEST_IDENTITY_PREFIX,
    UnknownConnectionKeys,
@@ -33,6 +36,17 @@ import {
    type VersionFiles,
 } from "./versions/package_content_hash";
 import { packageFilesIdentity } from "./extracts/extract_binding";
+
+/** Whether the temporary directory's file system folds case, as macOS's does by default. */
+function caseInsensitive(): boolean {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "case-"));
+   try {
+      fs.writeFileSync(path.join(dir, "a"), "");
+      return fs.existsSync(path.join(dir, "A"));
+   } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+   }
+}
 
 const packages = textAddressPackages();
 afterEach(async () => {
@@ -291,6 +305,36 @@ source: orders is duckdb.table('${read}') extend { measure: n is count() }
          { path: "data/link.csv", refused: true },
       ]);
    });
+
+   it("folds the version id for a read no file of the manifest matches", async () => {
+      const pkg = await packageOf(
+         { "m.malloy": model("data/o.csv"), "data/o.csv": "id\n1\n" },
+         "1.0.0",
+         true,
+      );
+      const port = await (
+         pkg.storedAddressPort as () => ReturnType<typeof storedAddressPortOf>
+      )();
+      // A case-insensitive file system reads data/o.csv for it.
+      expect(await port.packageFiles("duckdb", "'DATA/O.CSV'")).toEqual([
+         { path: "DATA/O.CSV", versionId: "1.0.0" },
+      ]);
+   });
+
+   it.if(caseInsensitive())(
+      "moves with a file a case-folded read reads",
+      async () => {
+         const read = (csv: string, versionId: string) =>
+            packageOf(
+               { "m.malloy": model("DATA/O.CSV"), "data/o.csv": csv },
+               versionId,
+               true,
+            ).then(textAddresses);
+         expect((await read("id\n2\n", "2.0.0")).orders).not.toBe(
+            (await read("id\n1\n", "1.0.0")).orders,
+         );
+      },
+   );
 
    it("names a file by path in a package that is not a published version", async () => {
       const pkg = await packageOf({

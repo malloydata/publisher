@@ -53,6 +53,7 @@ describe("storedTextAddress (publisher-stored/1)", () => {
          { tableFold: "name=a.b" },
          { upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]] },
          { packageFiles: [{ path: "data/o.csv" }] },
+         { packageFiles: [{ path: "data/o.csv", versionId: "1.0.0" }] },
          { versionId: "1.0.0" },
       ];
       const all = moved.map(address);

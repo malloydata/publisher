@@ -55,6 +55,7 @@ export interface StoredTextData {
 export type PackageFileData =
    | { path: string; size: number; sha256: string }
    | { path: string; refused: true }
+   | { path: string; versionId: string }
    | { path: string };
 
 /**
