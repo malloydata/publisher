@@ -4921,6 +4921,16 @@ def pay_owed(a, st: State, then: str) -> None:
     anything else is an edit made since, which no tree of this run holds. With a serve command the files
     are not what is served. Files that hold the owed model already are not taken as served: the server is
     asked to read them (unconfirmed_write)."""
+    old = {k: st[k] for k in ("kept_unserved", "serve_owed") if st.get(k)}
+    if old:
+        # Written by an older loop, which kept a debt under these keys; this loop does not read them.
+        key, val = next(iter(old.items()))
+        who = val if isinstance(val, str) else (val.get("id") if isinstance(val, dict) else val)
+        what = f"the kept edits of {who}" if key == "kept_unserved" else f"the model the run goes on from after {who}"
+        raise Refused(f"this run's state was written by an older loop and owes a serve ({key}: {json.dumps(val)}) "
+                      f"that this loop does not read, so {then} would run on another model.",
+                      f"serve {what} by hand and remove the {key} key from {st.path}; or R check --abandon, "
+                      f"or start a new run")
     owed = st.get("owed")
     if not owed:
         return

@@ -1998,6 +1998,27 @@ class ModelChangeTest(ModelRepoBase):
         self.assertEqual(model.read_text(), "source: s is the open edit\n")
         self.assertEqual((self.set / "cases.jsonl").read_text(), before)
 
+    def test_a_debt_an_older_loop_kept_is_refused_not_dropped(self):
+        """A run in progress across the upgrade could hold a debt under the older loop's keys (kept_unserved, or
+        serve_owed in its old shape). This loop does not read them, so the next measurement ran on the model
+        before the kept edits. Now every command that serves or measures refuses until it is cleared."""
+        self.candidate()
+        st = record.State.load(self.out)
+        cid = st.cands()["1"]["id"]
+        st["kept_unserved"] = cid
+        st.save()
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        msg = self.refused("measure")
+        self.assertIn("written by an older loop and owes a serve (kept_unserved", msg)
+        self.assertIn(f"serve the kept edits of {cid} by hand and remove the kept_unserved key", msg)
+        self.assertIn("written by an older loop", self.refused("end", "--status", "done"))
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs, "nothing measured")
+        st = record.State.load(self.out)
+        st.pop("kept_unserved")
+        st["serve_owed"] = {"id": cid, "when": "next"}
+        st.save()
+        self.assertIn("owes a serve (serve_owed", self.refused("measure"))
+
     def test_a_resume_from_rows_owes_the_kept_edits_the_state_owed(self):
         """R served the model before the kept edits and could not serve them again, so R owed them; then the
         run was resumed from its rows, with no state.json. The debt lived only in the state, so the resume
