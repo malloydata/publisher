@@ -175,7 +175,8 @@ slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-o
 | `GET /health`, `/health/liveness`, `/health/readiness` | Kubernetes probes |
 | `GET /metrics` | the observability bar |
 | `GET /api/v1/status` | read-only; its `bootId` tells the host at once that a runner restarted and lost its run |
-| `PATCH …/environments/{environmentName}` | the environment push |
+| `POST /api/v1/environments` | the environment push: a fresh runner starts with an empty catalog, so it creates its environment |
+| `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
 | `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version, its upstream entries in its serving fields, and its `contractLocation` |
 | `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
 | `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
