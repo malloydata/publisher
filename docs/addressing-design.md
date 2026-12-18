@@ -37,19 +37,16 @@ SPDX-License-Identifier: MIT
 >     `builtAddress` in 0.26.0. The changelog keeps its release numbers.
 >   - **Names.** "Kyle" is written as "the maintainer", and "my recommendation" as "the author's
 >     recommendation".
->   - **Decision status.** These edits record the decisions above. The "pending" wording elsewhere in
->     the body is rev 11's.
+>   - **Decision status.** These edits record the decisions above.
 >     - "## Decisions for Kyle" becomes "## Decisions".
 >     - The §4.5 heading reads "D13 and D14 (not taken, 2026-12-17)". A decision line opens the
 >       section, and rev 11's options follow for the record.
->     - The "Pending Kyle" line of the decisions list records which items were taken.
+>     - The decisions list records which items were taken.
 >     - Notes marked _[2026-12-17 decision: …]_ (or _[2026-12-17: …]_) are added in several places:
 >       - the status block;
->       - three rows of §4.3's table of offered items: the hold, release-gated workers, and
->         refuse/extract priority;
->       - §4.3's general host rules, on newest-release builds;
+>       - two rows of §4.3's table of offered items: the hold and refuse/extract priority;
 >       - two places in §4.4;
->       - §6's gate list and PR sequence.
+>       - §6's gate list.
 >     - The §4.4 bullet on the offered hold stays as rev 11's text, marked superseded.
 >   - **Control-plane internals.** Rev 11 cited the hosted control plane's private source: file
 >     names, line numbers, a commit, internal symbol and table names, and a working-notes path. This
@@ -58,13 +55,18 @@ SPDX-License-Identifier: MIT
 >     force.
 > - **Not re-checked.** Code references are to the commits rev 11 names, not to today's `main`. A path
 >   under `scratchpad/` names a working file that is not in the repository.
+> - **Revision 12 (2026-12-18) is edited as the design of record.** It folds in the maintainer's
+>   decisions of 2026-12-18 and the code being built for them: D6's storage, and D16 to D29. The
+>   changelog and the decisions list at the end record them. Its new references name the tree they
+>   were checked on: `origin/main` at `4bba7f6481`, or a branch not yet merged, by name and commit.
 
-## Where it stands (2026-12-17)
+## Where it stands (2026-12-18)
 
 **Every decision is taken.**
 
 - On 2026-12-14 the maintainer approved D6 revised: package files are hashed by content in published
-  versions, and by path otherwise.
+  versions, and by path otherwise. On 2026-12-18 he settled where those hashes live (a version-row
+  column, verified when the files are written to disk) and took D16 to D29 (the decisions list).
 - The same day he approved D15 and the `stored-built-by-other-principal` warning.
 - **On 2026-12-17 he decided that neither D13 nor D14 is taken.** That supersedes their 2026-12-14
   approval.
@@ -81,7 +83,7 @@ SPDX-License-Identifier: MIT
 | --- | --- | --- |
 | G1 | Release skew cannot refuse an unchanged table (the skew branch) | **Done.** #2607 (C2, contract release skew), released in 0.26.0 |
 | G2 | The service team has answered the host questions | **Done.** Answered 2026-12-14; see §7, "G2, answered by the service team" |
-| G3 | Address 2 is complete: the new address is computed beside the old one, unused | **Not started.** Address 1, its prerequisite, is not started either |
+| G3 | Address 2 is complete: the new address is computed beside the old one, unused | **In progress.** Address 1 and Address 2 are built on `feat/0280-address-2` (at `dff1353a8e`), not yet merged; they ship together as PR-1 (§6) |
 | G4 | The control plane's rollback-window hold on superseded drops has shipped | **Dropped: the hold is not built** (2026-12-17). G4 applied only if D13 or D14 was taken, and neither is. A rollback rebuilds cold (§4.4) |
 
 **The host's rollout items** (from the host, 2026-12-17):
@@ -89,8 +91,8 @@ SPDX-License-Identifier: MIT
 - **Refuse-declared sources and extracts first in the rebuild order: in progress on the host.**
   After an upgrade, the replan pass first takes the versions that hold an extract, or a stored
   source declared `refuse` or `stale_ok`.
-- **Builds only on newest-release workers: not needed, and not being built.** The host's
-  replan-after-upgrade pass is an accepted alternative to rev 11's rule (§4.3).
+- **Builds are not release-gated (D29).** The host's replan-after-upgrade pass rebuilds, once, what
+  an old-release worker built during the roll (§4.3).
 - **The only item remaining before the cut:** the host's written no-rollback statement, covering
   runners and serving workers together.
 
@@ -103,8 +105,10 @@ a second time, cold, and every incremental reseeds again. That cost is accepted 
 **Placement in 0.28.0.**
 
 - Address 3, the flip, carries D6 and D15. D13 and D14 are not taken.
-- K-E, which sets a stored table's generation to its build, lands with or after Address 3, never
-  before. Generations are numbered per address (§5).
+- D6's version-row column, its verification and link normalization (D16) land with 0.28.0, not in
+  a 0.27.x patch, so a rollback to 0.27.x stays safe.
+- K-E, which sets a stored table's generation to its build, is its own PR after Address 3, never
+  before (D27). Generations are numbered per built address (§5).
 - Malloy stays pinned for the flip release (D5).
 - DuckDB 2.0.1 ships in 0.29.0, never with the flip, so that rolling back the engine never forces a
   second cold rebuild.
@@ -115,7 +119,8 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
 
 ---
 
-> **Status:** design, revision 11 (round 7). No code yet. It records the maintainer's decisions of 2026-12-13.
+> **Status:** design, revision 12. Address 1 and Address 2 are being built (§6). It records the
+> maintainer's decisions of 2026-12-13, 2026-12-14 and 2026-12-18.
 >
 > - The flip is a **cold rebuild**. Every stored table rebuilds once. Nothing carries old tables
 >   across.
@@ -128,9 +133,12 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
 > it, are summarized in the changelog at the end.
 >
 > **References.** Code references are to `origin/main` at `deec2f85b` (line numbers re-checked at
-> `f48061250`) and to the local skew branch `fix/contract-release-skew` (`scratchpad/skew`). Paths
-> are under `packages/server/src/service/` unless they start with `docs/` or `packages/`. New public
-> names are placeholders: the final names come with the PR (D7).
+> `f48061250`) and to the local skew branch `fix/contract-release-skew` (`scratchpad/skew`).
+> Revision 12's references say their tree: `origin/main` at `4bba7f6481`; `feat/0280-address-2` at
+> `dff1353a8e` (Address 1 and 2); `fix/0280-parent-chain-edges` at `75868b59f1` (the parent-chain
+> fix); `chore/0280-hash-primitives` at `283da1ec0f` (the hash ratchet). Paths are under
+> `packages/server/src/service/` unless they start with `docs/` or `packages/`. New public names are
+> placeholders: the final names come with the PR (D7).
 
 ## 0. The change
 
@@ -150,12 +158,8 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
   spells a type.
 - Extract addresses stay byte-identical.
 - Every stored address moves once, at 0.28.0, and each stored table rebuilds once, staggered (§4).
-  Two exceptions are pending the maintainer:
-  - incrementals that carry their ledger across (D13);
-  - refuse-declared sources that keep serving their old table until rebuilt (D14).
-
-  Without them, every incremental reseeds in full and every refuse-declared source is dark until
-  rebuilt.
+  Nothing is carried across (D13 and D14 are not taken, §4.5): every incremental reseeds in full,
+  and every refuse-declared source is dark until rebuilt.
 - From then on, a Malloy, driver or catalog-reader release that changes only the shape of the SQL or
   a type's spelling rebuilds nothing.
 
@@ -168,11 +172,36 @@ gated the earlier persist flip, which shipped in #2085 and #2395.
 | Scheme tag (§2) | `publisher-stored/1` | same | same | `publisher-extract/1` |
 | Environment and package | yes (D2, required) | yes | yes | yes |
 | Connection | the source's: name plus **stored identity** (§1.3) | the source's | the base's | `into=` plus each read connection's name and dataset identity |
-| Text | the declaration body, canonical, without its own name; plus each ancestor's `[name, canonical text]` (extends, joins, `import` renames, named-query heads, `%{}` and `.sql()` text, `given:` declarations) | view or query text plus its source's closure | the author's grain and measures, plus the base's closure | query text plus ancestors |
+| Text | the declaration body, canonical, without its own name; plus each ancestor's `[name, canonical text]` (extends, joins, `import` renames, named-query heads, an input written in place (D23), `%{}` and `.sql()` text, the `given:` declarations it reads, resolved across the full import closure (D22)) | view or query text plus its source's closure | the canonical parsed annotation, grain and measures (D25), plus the base's closure | query text plus ancestors |
 | Table fold | `name=` where a same-build source names another table (as today) | as today | as today | n/a |
 | Upstream fold (§1.2) | columns the compiled source reads, each type spelled by `addressSpelling/1` | same | same | none |
-| Package files | a file inside the package: path, size and sha256; any other file: its path (D6, revised) | same | same | path, size and sha256 |
-| Dialect epoch (§2) | only when not the default | same | same | same |
+| Package files | a file inside an immutable published version: path, size and sha256 from the version's manifest, every file a glob, list or directory read covers, a refused file by its path, and past the caps the version id; any other file: its path (D6) | same | same | path, size and sha256 |
+| Dialect epoch (§2) | only when not the default; the map starts empty (D26) | same | same | same |
+
+**One walk for both kinds (D24).** The text closure is the extract's ancestor walk, lifted into
+`extracts/` and shared: `walkAncestry` and `storedDeclarationTexts` (`extracts/extract_scan.ts`
+l.2581 and l.3907, on `feat/0280-address-2`). Extract addresses stay byte-identical; the
+`extract_name.spec.ts` pins prove it. The `given:` texts resolve through the full import closure,
+breadth first, the nearest declaration first (`givenText`, l.3958 there), as the walk reaches an
+ancestor's file through any depth of imports (D22).
+
+**In-place inputs (D23).** A query source whose input is written in place
+(`pq is pa extend {…} -> {…}`) is followed to the source it refines through
+`SourceMap.queryInputSourceID` (`materialization/text/source_map.ts` l.277, on
+`fix/0280-parent-chain-edges`). The walk hashes that source as an ancestor, so a change to `pa`
+moves `pq`'s address. The fix moves no address of its own, since today's address hashes the
+inlined SQL; it is breaking only because `dependsOn` gains parents. It rides the flip (§6).
+
+**Rollups (D25).** A rollup hashes its parsed annotation in canonical form: its grain dimensions and
+its measures' names, each sorted (`text_addresses.ts` l.80–88, on `feat/0280-address-2`), not the
+annotation as written. A respelled annotation that declares the same rollup moves nothing.
+
+**Untextable fails closed (D21).** A table gets no text address when its declaration's text was not
+read, its connection did not resolve, it has no column-reads entry, or the input its compiled query
+reads is not among its text's ancestors (`textAddressesOf`, `materialization/plan/text_addresses.ts`
+l.261–284, on `feat/0280-address-2`). Before the flip that is recorded beside the plan. At the flip
+an untextable table fails closed: it is refused with its reason, and is never given an address
+that could miss an input.
 
 **Not inputs:**
 
@@ -193,8 +222,8 @@ covered by §2 and §3.3.
 **Why package scope is required (D2).** Without it, two packages with the same text would share a
 table. That would be wrong whenever their files differ. This drops today's sharing across packages.
 
-**D6 revised (pending the maintainer): a file inside an immutable published version is hashed by content.**
-This closes a regression.
+**D6: a file inside an immutable published version is hashed by content.** This closes a
+regression.
 
 - **Today**, a package's own DuckDB sandbox is opened with `workingDirectory` set to the package
   path (`package.ts` l.593–598, `buildPackageSandbox`; `duckdb_lockdown.ts` l.299–313). For a
@@ -205,17 +234,51 @@ This closes a regression.
 - **The regression.** The address drops both the version and the digest. With files hashed by path
   only, version 2 with a changed `data/orders.parquet` at the same path would get version 1's
   address, and serve version 1's table. Stored would not equal live.
-- **The fix, for immutable published versions only.**
-  - A file that resolves inside a published version's directory is hashed by path, size and sha256,
-    reusing the extract's package-file hashing (`extract_binding.ts` l.1013–1132).
-  - The hashes are computed **once, at publish**, and stored with the version. The version is
-    immutable, so they never change, and no load re-reads the files.
+- **The manifest, for immutable published versions only.**
+  - At publish, the version's file manifest is taken: each regular file's path, size and sha256.
+    Address 2 takes it in the same read as `contentHash` (`hashPackageTreeWithFiles` and
+    `versionFilesOf`, `versions/package_content_hash.ts` l.42 and l.147, on
+    `feat/0280-address-2`); from 0.28.0 it is taken over the normalized tree (D16, below). Each
+    file's entry, `[path, size, sha256]`, is byte-identical to what the extract's
+    `packageFilesIdentity` folds for it (`extracts/extract_binding.ts` l.1079, on `origin/main`).
+  - A source that reads a package file folds the manifest's entry for it. A glob, a list or a
+    directory read folds **every** file it covers, matched with the extract's `globRe`
+    (`selectFiles`, `versions/version_file_hashes.ts` l.32, on `feat/0280-address-2`).
+  - **A refused file** (one that is not a regular file) is recorded in the manifest by its path,
+    with its reason, and folds by its path. A refusal never folds the version id.
   - A version whose files are unchanged still shares its tables with the previous one, which the
     control plane relies on (§1.1a). A changed file moves the address.
-  - **Past the caps.** A version whose package files exceed the extract hashing caps (file count or
-    total bytes) folds its **version id** into the address of each source that reads a package file,
-    in place of the hashes. That gives up cross-version sharing for those sources, never
-    correctness.
+  - **Past the caps.** A version whose package files exceed the extract's caps (10,000 files or
+    4 GiB, `package_content_hash.ts` l.138–140) folds its **version id** into the address of each
+    source that reads a package file, in place of the hashes. That gives up cross-version sharing
+    for those sources, never correctness.
+- **Where the manifest lives (D6-storage).** A column of the version's row in publisher.db,
+  `versions.files`, added by migration 0030 (`storage/migrations/0030_version_files.ts`, on
+  `feat/0280-address-2`). The database records what was published, and the files on disk are held
+  to it.
+  - The files are verified against it each time they are written to disk: at publish of an id that
+    already exists, at restore, and at re-fetch (`verifyFiles`, `versions/version_service.ts`
+    l.3580; `fetchForRestore`, `versions/version_store.ts` l.365; both on `feat/0280-address-2`).
+    No load re-reads the files.
+  - **A mismatch fails closed.** A publish answers `VERSION_CONFLICT`; a restore or re-fetch leaves
+    the version missing.
+  - **Older versions are backfilled on first verify.** A version published before migration 0030
+    has no manifest. The first time its files are written to disk, the manifest read then is kept,
+    once. Until then its sources fold its version id.
+  - It lands with 0.28.0, not in a 0.27.x patch, so a rollback to 0.27.x never meets the column.
+    Address 2 codes against a storage interface (`VersionFileStore`).
+- **Links are normalized at publish (D16).** In staging, after `contentHash` is taken and before
+  the version is placed:
+  - a link that resolves inside the package becomes a plain file (or directory), a copy of its
+    target;
+  - a link out of the package, or a dangling one, is dropped, with a package warning naming its
+    path, never its target;
+  - `contentHash` is taken **before** normalizing, so re-publishing a configured package that holds
+    a link keeps its hash and never answers `VERSION_CONFLICT`;
+  - the manifest is taken **after**, so it sees plain files only, and its verification runs over
+    the normalized tree;
+  - a version placed before 0.28.0 keeps its links, and its manifest records each as refused,
+    without opening it.
 - **Unversioned, watch-mode and local-directory packages keep path hashing.** Their files are mutable
   and may be large. A data change there is freshness's job, as it is for any stored source over
   changing data. Path hashing loses nothing there, because such a package has one live copy and no
@@ -224,7 +287,13 @@ This closes a regression.
 - **Specs:**
   - two published versions with one data file changed get different addresses;
   - two with identical files get the same address;
+  - a glob read over a changed file moves the address;
+  - a refused file folds its path, not the version id;
   - a version past the caps folds its version id;
+  - a file changed on disk after publish fails its restore;
+  - a version with no manifest is backfilled on its first verify;
+  - an in-package link is placed as a plain file, a dangling or outside link is dropped with a
+    warning, and `contentHash` is unchanged by either;
   - a watch-mode package hashes paths.
 
 ### 1.1a Hard constraints from the control plane (G2, 2026-12-14)
@@ -263,12 +332,19 @@ and Address 2 adds a spec for each.
   - **The D3 `digest:` fallback must not use it.** It uses the driver's secret-free digest
     (`secretFreeDigest`) with the fingerprint ignored. Otherwise a D3 source would inherit the
     environment-wide churn.
+    - **Where the driver digest comes from (D20).** It is captured once, in
+      `applyConnectionFingerprint`, before the fingerprint replaces `getDigest`
+      (`recordDriverDigest`, called at `connection.ts` l.1766 and defined at
+      `secret_free_digest.ts` l.298, on `feat/0280-address-2`; the function is at
+      `connection.ts` l.1764 on `origin/main`). The stored identity reads that capture.
+    - A connection edit builds new connection instances, each captured afresh, so the capture
+      cannot go stale.
   - **Service gap:** the control plane does not replan after a connection edit. Under 0.28, a
     connection edit moves only that connection's addresses, so a replan is cheap and should be
     added. Today it is skipped.
-  - **D15 (new, pending the maintainer): who supplies the per-connection identity.**
+  - **D15 (taken: option a): who supplies the per-connection identity.**
     - (a) **Publisher derives it** from the connection's own non-secret configuration, through the
-      six classes of §1.3. This works in OSS with no host. **Recommended.**
+      six classes of §1.3. This works in OSS with no host. **Taken.**
     - (b) **The host sends a per-connection fingerprint**, and Publisher uses it as that connection's
       identity, verbatim, in place of (a). Under (b) the host fingerprint is the address input, not
       `metadata`.
@@ -302,7 +378,10 @@ behaviour (`plan/addressing.ts` l.331–348, the upstream fold), and it is kept.
 - Hosts see it as a new address and a new table. Incrementals reseed.
 - `addressSpelling/1` stops a mere respelling of the same type (`TIMESTAMPTZ` against
   `TIMESTAMP WITH TIME ZONE`) from counting as a retype.
-- A column added or dropped beside the columns the source reads moves nothing.
+- A column added or dropped beside the columns the source reads moves nothing. A table-shaped
+  stored source reads every column of its table, since a build of it stores every field, so a
+  column added to that table does move its address, correctly. "Beside" applies to query-shaped
+  sources and the sources they read.
 
 **Columns.** The fold covers each upstream table's columns that the compiled source reads.
 
@@ -311,6 +390,10 @@ behaviour (`plan/addressing.ts` l.331–348, the upstream fold), and it is kept.
   (`expandedFieldUsage`, `activeJoins`), restricted to one source.
 - Where the walk cannot attribute a table, it folds every column. For a `.sql()` read, it folds the
   read's whole output schema. That is a new fold input, introduced at the flip.
+- **A `.sql()` read's types (D19)** come from the compiled struct's fields, never from a query
+  against the warehouse: each column's `rawType` where Malloy kept the warehouse's own, else its
+  Malloy type, spelled through `addressSpelling/1` in the read's dialect (`sqlOutputOf`,
+  `materialization/plan/text_addresses.ts` l.129, on `feat/0280-address-2`).
 - Field usage is computed by Malloy. So the fold is free of the SQL, but not of Malloy: a Malloy
   release that refines field usage moves the address. The `addresses.v0.28.0.json` fixture (§3.4)
   catches that. It is handled as an epoch bump.
@@ -374,7 +457,7 @@ principal is not in the address, so:
   - the 0.28 upgrade guide;
   - the OpenAPI descriptions of the `principal`-class fields, so the Console's connection editor
     shows it.
-- **Proposed guard (pending the maintainer).** Record a fingerprint of the building principal on each manifest
+- **Guard (taken, as a warning only).** Record a fingerprint of the building principal on each manifest
   entry, outside the address. When the connection's current principal differs from the builder's,
   raise a package warning, `stored-built-by-other-principal` (the name comes with the PR). The
   warning rebuilds nothing and refuses nothing. It makes a silent constraint visible at the moment
@@ -458,6 +541,29 @@ and it fails closed.
 - Resizing a warehouse or rotating a principal moves nothing.
 - C3's as-of re-root reuses the address.
 
+### 1.6 The five hash primitives (D17)
+
+Every address input above, and every other derived hash in the server, is composed from five
+primitives. Each has one implementation and one encoding.
+
+| Primitive | What it is | Where (on `feat/0280-address-2`) |
+| --- | --- | --- |
+| One hash and one canonical encoding | `sha256Hex`, `canonicalJson` (keys sorted by code unit), `digest([schemeTag, ...parts])` and `short(hex, n)`; one file entry is `[path, size, sha256hex]` | `address/digest.ts` (`digest` at l.44) |
+| The per-version file manifest | D6's manifest, read in the same pass as `contentHash` | `versions/package_content_hash.ts`, `versions/version_file_hashes.ts` |
+| The connection's stored identity | `storedIdentity/1` over the six classes (§1.3) | `address/stored_identity.ts` |
+| The source text closure | the shared ancestor walk (D24) | `storedDeclarationTexts`, `extracts/extract_scan.ts` |
+| The frozen type spelling | `addressSpelling/1` (§1.2) | `address/address_spelling.ts` |
+
+- `publisher-stored/1` is `digest()` over a preimage of these (`storedTextAddress`,
+  `address/stored_address.ts` l.120), so a stored address keeps the 64-hex shape of §1.1a.
+- `digest()` equals `JSON.stringify` on a preimage of arrays and primitives, so the extract address,
+  re-expressed through it, stays byte-identical.
+- **A ratchet holds the rest to the primitives.** `packages/server/src/hash_ratchet.spec.ts` counts,
+  per file, a hash call of its own, a canonical encoder of its own, and a preimage framed by hand.
+  Each deliberate exception (a persisted or wire value, a physical name, Malloy's compiler key) is
+  on its allowlist with its reason. A new site fails, and a count that drops must be lowered. Its
+  design doc, `docs/design/hashing.md`, is in progress (both on `chore/0280-hash-primitives`).
+
 ## 2. The scheme version
 
 **Where the version lives.**
@@ -465,6 +571,9 @@ and it fails closed.
 - **The hash preimage** holds `publisher-stored/1` and `publisher-extract/1`.
 - **An epoch map** keyed by connection type (`{ postgres: 2 }`). An epoch is hashed only when it is
   not the default.
+  - **The map starts empty (D26)** at the flip: every dialect is at its default, so no epoch is
+    hashed (`DIALECT_EPOCHS`, frozen, `address/stored_address.ts` l.48, on `feat/0280-address-2`).
+    A bump is a new entry there, never an edit elsewhere.
 - **The wire** carries `PersistSourcePlan.addressScheme` and `ManifestEntry.addressScheme`, for
   example `stored/1+postgres.2`.
 
@@ -574,9 +683,15 @@ like the flip. Revisit if one becomes frequent.
   - For one release, 0.28's leftover sweep reads the run store's recorded entries for each physical
     table it builds, and drops the staging and backup names derived from their old keys.
   - The sweep runs **only after that source's A2 build commits**, never before. Until then, a
-    stranded `_o<A1>` backup may be the last served copy. During a rolling deploy it may also be an
-    in-flight 0.27 staging table. Dropping it is safe only because hosts build only from 0.28
-    workers (§4.3).
+    stranded `_o<A1>` backup may be the last served copy.
+  - The sweep finds old-key names only where one physical table is built under both addresses,
+    that is, where physical names are reused across addresses. Standalone Publisher runs one
+    replica, so no 0.27 build runs beside its 0.28 builds. A host that names tables from the
+    address, as the control plane does, builds the A2 table under a new name with no old-key
+    records, so the sweep finds nothing there.
+  - Builds are not release-gated (D29). So a host that reuses physical names and rolls replicas
+    must drain 0.27 builds before a 0.28 build runs, or the sweep may drop an in-flight 0.27
+    staging table.
   - This only reads old records. It does not adopt them.
   - Operators should still drain builds before upgrading.
 
@@ -676,15 +791,16 @@ contract check applies on top. So a pre-edit table is never served under a post-
 - During a roll, replicas on the new release decline old-address entries (`NOT_IN_PLAN`) and answer
   live, while replicas on the old release keep serving the old tables.
 
-**Gaps on their side, and what they offer to build** (the host's part of the rollout; recommended:
-all five, before the 0.28 flip):
+**Gaps on their side, and what they offer to build** (the host's part of the rollout). The
+refuse/extract priority is in progress, the caps and held fires can follow the flip, and the hold
+and release-gated workers are not built:
 
 | Gap today | What they offer |
 | --- | --- |
 | Old tables have no retention, so a rollback rebuilds cold | **A rollback-window hold** on superseded drops _[2026-12-17 decision: not built]_ |
 | No cap on replan runs in flight, and no per-warehouse pacing | **Per-connection (or per-database) rebuild caps**, ordered by read volume |
 | Ordinary refresh fires, publishes and reruns rebuild cold outside the throttle | **Held fires** for versions awaiting replan |
-| The build worker is chosen with no release check | **Release-gated build workers** (newest release only) _[2026-12-17 decision: not built; the replan after the roll is the accepted alternative (below)]_ |
+| The build worker is chosen with no release check | **Release-gated build workers** (newest release only). Not built (D29): the replan after the roll (below) |
 | Refuse-declared sources and extracts go dark until rebuilt | **Refuse/extract priority** in the replan order (§4.3, items 2–3) _[2026-12-17: in progress on the host]_ |
 
 Also from their list:
@@ -697,20 +813,18 @@ Also from their list:
 
 - Spread the rebuild per package over the schedule window, rate-limited per warehouse connection.
 - Order it as above, within and across packages.
-- Run builds only from 0.28 workers once the flip starts.
+- **Builds are not release-gated (D29).** A host need not run builds only from 0.28 workers.
   - During a rolling deploy, 0.27 and 0.28 workers compute different addresses for one physical
     table.
   - With Malloy pinned (D5) the SQL is the same, so either build's contents equal live.
   - But an incremental refreshed alternately by both versions reseeds on every alternation.
-  - _[2026-12-17 decision: the control plane meets this a different way, accepted as an alternative to the rule above.]_
-    - **The rule it replaces.** It does not gate build workers by release.
-    - **What it does instead.** Its replan-after-upgrade pass waits until every serving worker
-      reports the same release. Then it replans every version whose plan was stamped by a
-      different release, where the stamp records the release of the worker that planned it.
-    - **The result.** A table that an old-release worker builds during the roll is rebuilt once,
-      after the roll. That costs one duplicate build for anything built during the roll, which takes
-      minutes.
-    - **The bound.** Reseeding on alternation, the concern above, lasts only as long as the roll.
+  - **What bounds it: a replan after the roll.** The host's replan-after-upgrade pass waits until
+    every serving worker reports the same release. Then it replans every version whose plan was
+    stamped by a different release, where the stamp records the release of the worker that planned
+    it.
+    - A table that an old-release worker builds during the roll is rebuilt once, after the roll.
+      That costs one duplicate build for anything built during the roll, which takes minutes.
+    - Reseeding on alternation lasts only as long as the roll.
 - The host reclaims nothing until the A2 builds commit, and then only by physical table.
 - **A host that reuses physical names across addresses** (as standalone Publisher does) must delete
   every A1 *entry* naming a table once that table's A2 build commits. Otherwise, once a 0.28.x
@@ -845,19 +959,36 @@ general adoption the maintainer rejected (D1) stays out. D13 is still part of it
     the corpus.
   - The host verifies that READY indexes are reused, which is item 7 on their own list.
 
-- **K-E generations.** Generations are numbered per address, so A2 starts a new sequence. A host
-  must not compare generations across the flip.
+- **K-E generations (D27).** K-E, a stored table's generation set to its build, is its own PR
+  (PR-5), after the flip. How addresses and generations relate:
+  - **The counter is scoped to the built address (W1).** A stored entry's generation counts within
+    its `builtAddress`, which may differ from the `sourceEntityId` it is filed under; an extract's
+    within its `extract.address`. Every comparison pairs the generation with that address.
+  - A2 therefore starts a new sequence for every stored table. A host must not compare generations
+    across addresses, and so never across the flip.
+  - Every stored table is rebuilt at its A2 address by a build that writes a generation, so no
+    pre-K-E stored entry binds after 0.28.0.
+- **The access record's `tableId` (D28).** A path report names each table by its `tableId`, the
+  plan's `sourceEntityId` (`materialization/serve/query_path.ts` l.1115 and l.1133, on
+  `origin/main`). So every stored table's `tableId` in access records changes at the flip, and a
+  join of access records across it does not match. The upgrade guide says so.
+- **Parents in `dependsOn` (D23).** The parent-chain fix adds each in-place input's source, and the
+  grandparents Malloy reports, to `SourceBuild.dependsOn`. It moves no address; it rides the flip,
+  so the flip's plan-diff run lists it as an expected diff.
 - **Drop guard and reclaim.** Both match by physical or leaf name (`reclaimer.ts` l.1550–1560).
   Archived manifests still hold A1 entries naming the same physical tables, and those still count as
   in use. No change is needed.
 - **Freshness.** Every stored table's `builtAt` is new after its rebuild. Until then the source is
   answered live.
-- **`builtFrom` and contracts.**
+- **`builtFrom` and contracts (D18).**
   - After the rebuild, every `builtFrom` names A2.
-  - `contractDigest` (`domain/column_contract.ts` l.448) hashes each column's `spelledType`. An
-    upstream rebuilt by a release that respells a type moves it, and its readers rebuild. That
-    over-invalidates, which is safe.
-  - A release-aware comparison is a possible later refinement. It is not part of this work.
+  - `contractDigest` (`materialization/domain/column_contract.ts` l.435, on `origin/main`) hashes
+    each column's `spelledType`, so today a release that respells a type moves it.
+  - **At the flip it spells types through `addressSpelling/1`** (Address 3, in PR-3). Its value
+    changes once. Every table rebuilds at the flip and rewrites its `builtFrom`, so the change costs
+    no extra rebuild. From then on a release that extends `releaseSpelling` no longer moves
+    `builtFrom` digests, and the server has one type speller for anything compared across releases.
+  - Credible needs no change. The upgrade guide has a line.
 - **The over-stored proof** (`plan/over_stored_proof.ts`). Its address-equality check becomes
   tautological under text addresses. The comparison of compiler key and SQL within the variant
   compile becomes the mandatory check.
@@ -871,7 +1002,11 @@ general adoption the maintainer rejected (D1) stays out. D13 is still part of it
 **Wire changes** (names come with the PR):
 
 - `addressScheme` on the plan and on manifest entries;
-- the step-reason value `address_scheme_changed`.
+- the step-reason value `address_scheme_changed`;
+- the `package-link-dropped` package warning (D16).
+
+**Values that change once, at the flip:** every stored `sourceEntityId`; every `contractDigest`
+(D18); every stored table's `tableId` in access records (D28).
 
 **Changed meaning.** A stored `sourceEntityId` is package-scoped and Malloy-independent. The
 build-plan route says "its connection's identity", not "digest".
@@ -883,7 +1018,9 @@ build-plan route says "its connection's identity", not "digest".
 | Authors | Every stored table rebuilds once after the upgrade. Incrementals reseed. Until rebuilt, a source answers live, and a source declared `freshness.fallback="refuse"` refuses. |
 | Operators | Size and stagger the rebuild (§4.2, §4.3). Drain builds before upgrading. Rollback to 0.27.x rebuilds everything again. |
 | Operators | The principal is no longer part of a stored table's identity. A connection whose principals see different rows must not use stored tables, or must be split into separate connections. |
-| Hosts | Plan ids change. Stagger the rebuild per package and connection, in dependency order, with refuse-declared sources first. After each A2 build commits, delete that table's old-address entries; reclaim tables only by physical table. Do not run builds from 0.27 workers once the flip starts. Before rolling back to a 0.27.x without #2557, stop echoing ledgers. The `fingerprint` no longer feeds stored addresses. |
+| Operators | `tableId` values in access records change at the flip, so a join of access records across the upgrade does not match a table to itself. |
+| Authors | A link inside a published package is placed as a plain file. A link out of the package, or a dangling one, is dropped with a `package-link-dropped` warning. |
+| Hosts | Plan ids change. Stagger the rebuild per package and connection, in dependency order, with refuse-declared sources first. After each A2 build commits, delete that table's old-address entries; reclaim tables only by physical table. Builds need not be release-gated: replan every version after the roll, so a table a 0.27 worker built during it is rebuilt once. `builtFrom[].contractDigest` values change once, with no host change needed. Before rolling back to a 0.27.x without #2557, stop echoing ledgers. The `fingerprint` no longer feeds stored addresses. |
 | Everyone | From now on, a Malloy upgrade rebuilds stored tables only when a release note names an epoch bump for that dialect. |
 
 **PR sequence.** The release gates:
@@ -891,35 +1028,50 @@ build-plan route says "its connection's identity", not "digest".
 - **G1:** the skew branch is merged.
 - **G2:** the service team has answered (below).
 - **G3:** Address 2 is complete.
-- **G4 (pending the maintainer; only if D13 or D14 is taken):** the control plane's rollback-window hold on superseded drops
+- **G4 (only if D13 or D14 were taken):** the control plane's rollback-window hold on superseded drops
   has shipped. D13's copy and D14's serving both need the old table to still exist.
   _[2026-12-17 decision: neither D13 nor D14 is taken, so G4 is not a gate, and the hold is not built. The gates are G1–G3.]_
 
 If G1, G2 or G4 slips, the flip moves to 0.29. Nothing else in 0.28 depends on it.
 
-1. **Address 1: one module** (0.27.x, no behaviour change).
-   - Moves `connectionIdentityOf` and the extract hash into a shared module.
-   - Pins extract addresses byte-identical.
-   - Fixes `extract_name.ts`'s header.
-2. **Address 2: computed, not used** (0.27.x).
-   - Adds `sourceColumnReads`, `addressSpelling/1`, `connectionDefaults/1`, stored identity with
-     its six classes, and the text address.
+1. **PR-1, "Address 2": Address 1 and Address 2 together** (a patch, before or after 0.27.1;
+   completes G3). Built on `feat/0280-address-2`.
+   - **Address 1: one module, no behaviour change.** The module is `service/address/`. It moves
+     `connectionIdentityOf` and the extract hash there, pins extract addresses byte-identical, and
+     fixes `extract_name.ts`'s header.
+   - **Address 2: computed, not used.** Adds the hash primitives' first module,
+     `address/digest.ts` (D17); `sourceColumnReads`, `addressSpelling/1`, `connectionDefaults/1`,
+     stored identity with its six classes and the D20 capture; the shared walk (D24); and the text
+     address, with its untextable reasons (D21), carried beside today's address.
+   - Computes D6's manifest at publish, in the same read as `contentHash`, coded against a storage
+     interface.
    - Adds the deletion oracle, the mutation specs, the golden CI rule, the givens invariant, the
-     mandatory compiler-key check, and the corpus rebuild-count spec.
+     mandatory compiler-key check, the corpus rebuild-count spec, and the flip's plan-diff class.
    - Adds a structural spec that **only the shared address module produces production addresses**:
      - no other module calls `makeDigest` or `createHash` to produce a `sourceEntityId` or an extract
        address;
      - every plan, build, bind and serve path takes the address from the plan.
      - The spec is an import and AST check over `packages/server/src` outside test helpers.
-3. **Address 3: the flip** (0.28.0, breaking).
-   - `sourceEntityId` becomes the text address. The digest and `namesColumn` fold code is deleted.
-   - Adds the `address_scheme_changed` reason, the one-release leftover sweep, and the
-     sticky-name reclaim spec.
+   - The hash ratchet (D17) lands on top of it.
+2. **D6's storage, with the 0.28.0 breaking PRs, never in a 0.27.x patch.** The version-row column
+   (migration 0030), verification when files are written to disk, the backfill, and link
+   normalization at publish (D16).
+3. **PR-3, "the flip": Address 3** (0.28.0, breaking, after 0.27.1 and PR-1).
+   - `sourceEntityId` becomes the text address, and an untextable table fails closed (D21). The
+     digest and `namesColumn` fold code is deleted.
+   - Carries the parent-chain fix (D23, `fix/0280-parent-chain-edges`), so the one cold rebuild
+     covers both, and its `dependsOn` change is an expected diff in the flip's plan-diff run.
+   - Moves `contractDigest` onto `addressSpelling/1` (D18).
+   - Adds the `address_scheme_changed` reason, the one-release leftover sweep, the sticky-name
+     reclaim spec, and the `stored-built-by-other-principal` warning.
    - Updates the operator-constraint docs, the upgrade guide and the README's "Connection identity"
      row.
-   - Re-baselines the goldens once, and captures `addresses.v0.28.0.json` and `stored.v0.28.0/`.
+   - Re-baselines the goldens once.
+4. **PR-5, K-E** (0.28.0, breaking, after PR-3; D27). Its wire note comes first. Its last commit
+   captures `addresses.v0.28.0.json` and `stored.v0.28.0/`, so they hold 0.28.0's final addresses,
+   edges and generation-bearing manifest. If K-E slips past the cut, the captures move to PR-3.
 
-There is no fourth PR: nothing transitional is left to delete. _[2026-12-17 decision: D13 and D14 are not taken, so their transitional pieces are never built, and no removal PR is needed.]_
+There is no removal PR: D13 and D14 are not taken, so nothing transitional is built, and nothing is left to delete.
 
 **Net line estimate** (order of magnitude): about **+800 to +1,100 source**, +1,600 specs and
 fixtures, and +350 docs.
@@ -933,11 +1085,11 @@ fixtures, and +350 docs.
 | The mandatory compiler-key check in `over_stored_proof.ts` | +50 |
 | `addressScheme` wire fields (`api-doc.yaml`, SDK types) | +50 |
 | The `address_scheme_changed` reason, the leftover sweep, the rename lookup by identity | +100 |
-| The proposed principal-mismatch warning (if taken) | +80 |
-| D13, the ledger map and `seedFrom` copy (if taken) | +300 to +400 |
-| D14, refuse sources keep serving their old table (if taken) | +150 |
+| The principal-mismatch warning | +80 |
+| D13, the ledger map and `seedFrom` copy (not taken) | +300 to +400 |
+| D14, refuse sources keep serving their old table (not taken) | +150 |
 | `builtAs` and its exception to `builtAddress` (only with D14) | +60 |
-| Package-file content hashing (reusing the extract's) | +60 |
+| The per-version file manifest, its version-row column and verification (D6), link normalization (D16) | +450 to +600 |
 | Deleted: the `namesColumn` fold, `canonicalType`, the digest preimage | −150 to −250 |
 
 The deletion is modest. The connection digest stays for the compiler key (BuildID) and for the D3
@@ -954,13 +1106,15 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 | R3 | A release changes results without a bump | The CI rule, the two captures, nightly hammer |
 | R4 | A host reclaims by entry and drops a rebuilt table that shares the physical name | G2 answer. Hammer fault injection |
 | R5 | The flip's cost or live load is larger than planned | The corpus count spec and the per-deployment sizing (§4.2). Staggering (§4.3) |
-| R6 | A principal-dependent connection serves one principal's rows to another | The operator constraint (§1.3) in the docs, release notes and OpenAPI; the proposed principal-mismatch warning; G2 question 6 |
-| R7 | A rolling deploy alternates builds between 0.27 and 0.28 workers | Release-gated build workers and held fires (offered by the service team) (§4.3) |
+| R6 | A principal-dependent connection serves one principal's rows to another | The operator constraint (§1.3) in the docs, release notes and OpenAPI; the principal-mismatch warning; G2 question 6 |
+| R7 | A rolling deploy alternates builds between 0.27 and 0.28 workers | The host's replan after the roll, which bounds it to the roll (D29); held fires (§4.3) |
 | R11 | An environment-wide fingerprint makes any connection edit rebuild every table | Per-connection identity derived by Publisher (D15). The fingerprint is ignored by the address |
 | R12 | A full reindex at the flip OOM-loops the host's index pipeline | Indexes are not re-embedded for `address_scheme_changed` rebuilds. Index fingerprints are pinned unchanged (§5) |
 | R8 | A rollback doubles the cost, or binds a stale A1 entry | Stated plainly. The flip is planned as one-way. Hosts delete A1 entries after each commit |
 | R9 | A Malloy change to field usage moves addresses | The address capture fails on the bump. Epoch bump |
 | R10 | Engine semantics change under identical SQL | Not covered, as today |
+| R13 | A published version's files on disk differ from what was published, or a link reaches content the hash names only by its target | Links normalized at publish (D16); files verified against the version-row manifest whenever written to disk, failing closed (D6) |
+| R14 | An address misses an input the build reads | An untextable table fails closed (D21); in-place inputs followed (D23); givens resolved across the import closure (D22); the deletion oracle |
 
 **G2, answered by the service team (2026-12-14):**
 
@@ -1044,10 +1198,20 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
   - D13's reseed count accounts for the environment-wide fingerprint.
   - D13 and D14 moved into §4.5.
   - The full decisions list.
+- **Revision 12** (the maintainer's decisions of 2026-12-18, and the code built for them):
+  - D6's manifest: per-file entries byte-identical to the extract's, every file a glob, list or
+    directory read covers, refusals by path, kept in a version-row column (migration 0030) and
+    verified when written to disk, failing closed, with a backfill. It lands with 0.28.0.
+  - D16 to D29 added: link normalization at publish, the five hash primitives, `contractDigest` on
+    `addressSpelling/1`, `.sql()` read types, the driver-digest capture, untextable tables, givens
+    across the import closure, in-place inputs, one shared walk, canonical rollups, an empty epoch
+    map, K-E as its own PR, access-record `tableId`s, and no release-gated builds.
+  - A table-shaped source's fold covers every column of its table.
+  - The PR sequence follows the 0.28.0 grouping (PR-1, PR-3, PR-5). R13 and R14 added.
 
 ## Decisions
 
-**Taken** (the maintainer, 2026-12-13 and 2026-12-14):
+**Taken** (the maintainer, 2026-12-13, 2026-12-14 and 2026-12-18):
 
 - **D1** A cold rebuild at the flip. General adoption is out.
 - **D2** Package scope. Required.
@@ -1055,19 +1219,54 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
   host fingerprint.
 - **D4** Epochs per dialect.
 - **D5** Pin Malloy for 0.28.0.
-- **D6** Files are hashed by path. The original form; see the pending revision below.
+- **D6** Package files inside an immutable published version are hashed by path, size and sha256 at
+  publish, byte-identical to the extract's `packageFilesIdentity`, with the version id folded in
+  past the caps. Glob, list and directory reads fold every file they cover. A refused file is
+  recorded by its path and never folds the version id. Unversioned packages hash by path (§1.1).
+  - **D6-storage.** The manifest is a version-row column in publisher.db (migration 0030). Files
+    are verified against it when written to disk (publish, restore, re-fetch), not on every load,
+    and a mismatch fails closed. Older versions are backfilled on first verify. It lands with
+    0.28.0.
 - **D7** Names come with the PR.
+- **D8** Not a decision any more: the namer keeps its physical name automatically.
 - **D9** Removed (moot under D1).
 - **D10** The principal is never hashed; session fields are. The operator constraint is documented.
 - **D11** Gated on G1–G3, with a fallback to 0.29.
 - **D12** Dropped. A fold bump is a staggered rebuild.
-- **D8** Not a decision any more: the namer keeps its physical name automatically.
+- **D15** Publisher derives the per-connection identity, under a frozen `storedIdentity/1` (§1.1a).
+- **The principal-mismatch warning** (`stored-built-by-other-principal`), as a warning only.
+- **D16** Package links are normalized at publish, in 0.28.0. A link inside the package becomes a
+  plain file; a link out of the package, or a dangling one, is dropped with a warning.
+  `contentHash` is taken before normalizing; the manifest sees plain files only (§1.1).
+- **D17** Five hash primitives: one hash function and canonical encoding (`address/digest.ts`), the
+  per-version file manifest, the connection's stored identity (`storedIdentity/1`), the source text
+  closure, and the frozen type spelling (`addressSpelling/1`). A ratchet with an exception
+  allowlist holds the rest to them (§1.6).
+- **D18** `contractDigest` moves onto `addressSpelling/1` at the flip (PR-3). Its value changes
+  once; Credible needs no change; the upgrade guide has a line (§5).
+- **D19** A `.sql()` read's output types come from the compiled struct's fields: `rawType` when
+  present, else the Malloy type, spelled through `addressSpelling/1` (§1.2).
+- **D20** The D3 driver digest is captured once in `applyConnectionFingerprint`, before the
+  fingerprint replaces `getDigest`. A connection edit builds new instances, so it cannot go stale
+  (§1.1a).
+- **D21** A table whose compiled input is not among its text ancestors, or that has no column-reads
+  entry, is untextable, and fails closed at the flip (§1.1).
+- **D22** Givens resolve across the full import closure (§1.1).
+- **D23** In-place inputs are followed through `SourceMap.queryInputSourceID`. No address moves;
+  `dependsOn` gains parents. It rides the flip (§1.1, §5).
+- **D24** One shared extract ancestor walk, in `extracts/`, with byte-identical extract addresses
+  (§1.1).
+- **D25** Rollups hash the canonical parsed annotation: grain plus measures (§1.1).
+- **D26** The dialect epoch map starts empty (§2).
+- **D27** K-E is its own PR (PR-5), after the flip. Its generation counter is scoped to the built
+  address (W1, §5).
+- **D28** Access-record `tableId`s change at the flip; the upgrade guide says so (§5, §6).
+- **D29** Builds are not release-gated. The host's replan after the roll is the accepted
+  alternative (§4.3).
 
-**Pending the maintainer at rev 11.** D6 (revised), D15 and the warning were approved on 2026-12-14. G4, D13 and D14 were approved on 2026-12-14, then reversed on 2026-12-17: none is taken (§4.5). Each item keeps the author's recommendation as written:
+**Not taken** (approved 2026-12-14, reversed 2026-12-17; §4.5). Each keeps the author's
+recommendation as rev 11 wrote it:
 
-- **D6 (revised).** Hash package files by content for immutable published versions, computed at
-  publish, with the version id folded in past the caps. Other packages keep path hashing (§1.1).
-  **Recommended: yes.** It closes the regression where version 2 serves version 1's table.
 - **G4.** If D13 or D14 is taken, gate 0.28.0 on the control plane's rollback-window hold.
   **Recommended: yes**, if either is taken.
 - **D13.** Carry incremental ledgers across the flip through `previousSourceEntityId`, with the full
@@ -1076,7 +1275,3 @@ The adoption design (revisions 2–5) was roughly 1,500 lines more source. All o
 - **D14.** Refuse-declared sources keep serving their old table until rebuilt, through
   `builtAddress` plus a `builtAs` exception, transitional (§4.5). **Recommended: yes.** It turns an
   outage into a freshness-bounded window.
-- **D15.** Publisher derives the per-connection identity, under a frozen `storedIdentity/1`.
-  **Recommended: yes**, rather than a per-connection fingerprint sent by the host.
-- **The principal-mismatch warning** (`stored-built-by-other-principal`). **Recommended: yes**, as a
-  warning only.
