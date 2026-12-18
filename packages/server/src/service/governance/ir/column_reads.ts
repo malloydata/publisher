@@ -215,6 +215,26 @@ export class ColumnReads {
       }
    }
 
+   /**
+    * Add the reads of one source of a compiled model, by name: its own
+    * reads (its filters, joins, key, views and query) and every field of
+    * it, as a build of it stores. A named query adds its query's reads.
+    * Nothing else of the model is walked.
+    */
+   addSource(modelDef: unknown, name: string): void {
+      if (!isObj(modelDef) || !isObj(modelDef.contents)) return;
+      const contents = modelDef.contents as Record<string, unknown>;
+      const entry = contents[name];
+      if (!isObj(entry)) return;
+      if (entry.type === "query") {
+         this.walkQuery(entry, contents, name, 0);
+         return;
+      }
+      if (!isSourceStruct(entry)) return;
+      this.walkStruct(entry, contents, name, 0);
+      this.surface(entry, contents, name, 0);
+   }
+
    /** The input a relation struct is, created on first sight; undefined for a non-relation. */
    private relationOf(struct: Obj, sourceName: string): InputRead | undefined {
       const connectionName = struct.connection;

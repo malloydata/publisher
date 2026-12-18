@@ -14,7 +14,7 @@
  * input, and 3 when the run itself fails; a `live` row is printed for review,
  * not failed.
  *
- *   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--profile <p>] [--allow <file.json>] [--json]
+ *   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir> [--profile <p>] [--allow <file.json>] [--flip] [--json]
  *
  * plans the package with the base checkout at `<root>` and with this one, and
  * classes each difference in the build plans (see scripts/README.md).
@@ -53,7 +53,7 @@ const USAGE = `usage:
       Answer each query live and served; one row per query.
   bun scripts/v1-cutover-conformance.ts --plan-diff --base-publisher <root> --package <dir>
       [--profile address-dest=<true|false>]
-      [--allow <file.json>] [--json]
+      [--allow <file.json>] [--flip] [--json]
       Plan the package with the base Publisher checkout at <root> and with this
       one, and class each difference (E1..E10 expected from a v1 to a v2 planner, or unexpected). Exits 0
       when only expected classes differ, 1 on an unexpected difference, 2 when
@@ -61,7 +61,9 @@ const USAGE = `usage:
       --profile is the settings profile passed to both sides; only a base
       release reads it (address-dest= is retired here). --allow names a JSON list of {package, sourceID, class,
       digest} rows accepted by hand (digest as a row prints it): an exactly
-      matching row is marked accepted and does not fail the diff.
+      matching row is marked accepted and does not fail the diff. --flip
+      compares across the address flip: the candidate's address is its text
+      address, its move is F1, and every other fact must be byte-identical.
   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir> [--profile <p>]
       Print this checkout's build plan of the package as JSON (one side of a
       plan-diff).
@@ -133,6 +135,7 @@ async function planDiffMode(): Promise<never> {
          baseRoot,
          candidateRoot: path.resolve(import.meta.dir, "../../.."),
          packageDir,
+         flip: flag("flip"),
       });
    } catch (error) {
       console.error(
