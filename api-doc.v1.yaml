@@ -1438,7 +1438,9 @@ paths:
             `COMPILE_ERROR`, `PACKAGE_VERSION_MISSING`, `PACKAGE_VERSION_INVALID`."
         "403":
           $ref: "#/components/responses/Forbidden"
-          description: "Refused by policy. `reason`: `READ_ONLY`."
+          description: "Refused by policy: under `resources.readOnly`, a `PUT` that would publish a version or apply
+            serving state. A `PUT` that writes nothing (a held version, with no `serving` or the held one) only loads,
+            and is answered under read-only too. `reason`: `READ_ONLY`."
         "404":
           $ref: "#/components/responses/NotFound"
           description: "Something the request names does not exist. `reason`: `NOT_FOUND`, `ENVIRONMENT_NOT_FOUND`, `PACKAGE_NOT_FOUND`."
@@ -10322,7 +10324,8 @@ components:
           type: boolean
           description: "Whether `resources.readOnly` is on, so every environment, connection, package, version and report write
             answers 403 `READ_ONLY`. Runs, `:reload` and `:unload` stay available: they change what is built or
-            served, not the catalog."
+            served, not the catalog. So does a version `PUT` that writes nothing, on a version this server holds with no
+            `serving` or the serving state it holds: it only loads the version, the replacement for `:load`."
         versionPromotion:
           type: string
           enum:
