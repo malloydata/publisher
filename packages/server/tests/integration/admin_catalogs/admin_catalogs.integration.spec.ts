@@ -356,6 +356,19 @@ describe.skipIf(!SUPERUSER)(
             ),
          );
          expect(replaced.created).toBe(false);
+         // The engine resolves `Orders` to `orders`, so a replace spelled
+         // another way would rename the table: refused, the table kept as stored.
+         const renamed = await refusal(
+            admin.putTable("ds_owned", "sales", "Orders", { source }, false),
+         );
+         expect([renamed.status, renamed.reason, renamed.detail]).toEqual([
+            409,
+            "TABLE_NAME_CASE_CONFLICT",
+            { storedName: "orders" },
+         ]);
+         expect(
+            (await admin.listTables("ds_owned", "sales")).map((t) => t.name),
+         ).toEqual(["orders"]);
       });
 
       it("refuses an object outside the data path, a look-alike sibling prefix included", async () => {

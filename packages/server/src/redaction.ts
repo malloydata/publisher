@@ -638,6 +638,8 @@ function redactStorageUrls(s: string): string {
    // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
    return s.replace(STORAGE_URL_PATTERN, (url) => {
       if (/^https?:/i.test(url) && !isStorageHttpUrl(url)) return url;
+      // redactLocation's own placeholder for text it could not parse (the match stops before its `>`).
+      if (/^https?:\/\/<unparsed$/i.test(url)) return url;
       const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
       return REDACTED_STORAGE_URL + trailing;
    });
@@ -797,6 +799,95 @@ export function initFailedLine(message: string): string {
    return `PUBLISHER_INIT_FAILED error=${JSON.stringify(
       redactSecrets(message, "operator"),
    )}\n`;
+}
+
+/** `userinfoOnly` and `keepGitHubRef` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
+export interface LocationScope {
+   anyScheme?: boolean;
+   userinfoOnly?: boolean;
+   keepGitHubRef?: boolean;
+   /** Name text the parser rejects by its host and path, for a message the author reads (see {@link unparsedHostAndPath}); the default is its scheme alone. */
+   showUnparsed?: boolean;
+}
+
+/**
+ * Text the URL parser rejects, by what follows its opener (`scheme://`, or the
+ * `//` of a scheme-relative one): past the LAST `@` anywhere in it, cut at the
+ * first `?` or `#` after that. A password can hold any of `/`, `\\`, `?`, `#`
+ * and `@`, so nothing short of the last `@` is known not to be userinfo; but
+ * when that `@` comes after a `?` or `#` it may be a query's or a fragment's
+ * (`?cred=a@b&sig=…`) as well as a password's, and the text cannot be told
+ * apart, so only the opener is shown.
+ */
+function unparsedHostAndPath(text: string, opener: string): string {
+   const after = text.slice(opener.length);
+   const lastAt = /^[^]*@/.exec(after)?.[0].length;
+   const query = after.search(/[?#]/);
+   if (lastAt !== undefined && query >= 0 && lastAt - 1 > query) {
+      return `${opener}<unparsed>`;
+   }
+   const tail = lastAt === undefined ? after : after.slice(lastAt);
+   // By index: a `.` stops at a line terminator, and what follows a query's break is still the query.
+   const cut = tail.search(/[?#]/);
+   return opener + (cut >= 0 ? tail.slice(0, cut) : tail);
+}
+
+/** A location shown as the URL parser reads it (it skips extra `/` and `\` after a special scheme, and drops tabs and newlines), so a textual cut misses `https:///u:pw@h/`; unparsed text shows its scheme alone. */
+export function redactLocation(
+   location: string,
+   {
+      anyScheme = false,
+      userinfoOnly = false,
+      keepGitHubRef = false,
+      showUnparsed = false,
+   }: LocationScope = {},
+): string {
+   const unspaced = location.replace(/[\t\n\r]/g, "");
+   let lead = 0;
+   // The parser also drops any leading C0 control or space.
+   while (lead < unspaced.length && unspaced.charCodeAt(lead) <= 0x20) lead++;
+   const text = unspaced.slice(lead);
+   const scheme = (
+      anyScheme ? /^[a-z][a-z0-9+.-]*(?=:)/i : /^https?(?=:)/i
+   ).exec(text)?.[0];
+   if (scheme === undefined) {
+      // A scheme of the right shape that is out of this scope stays as written.
+      if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return location;
+      // Text with no scheme at all but an authority (`ht!tp://u:p@h/x?s=1`, `//u:p@h/x?s=1`) is cut as unparsed text is.
+      // A `://` after a `/`, `?`, `#` or `@` is inside a path, query or userinfo, not an opener.
+      const opener = /^[^/?@#]*:\/\//.exec(text)?.[0];
+      if (opener !== undefined) return unparsedHostAndPath(text, opener);
+      if (text.startsWith("//")) return unparsedHostAndPath(text, "//");
+      // A POSIX path holds a credential only where a URL would: past an `@`, `?` or `#`.
+      if (text.startsWith("/") && !/[@?#]/.test(text)) return location;
+      return text.includes("://") ? "<unparsed>" : location;
+   }
+   let url: URL;
+   try {
+      url = new URL(text);
+   } catch {
+      return showUnparsed && text.slice(scheme.length).startsWith("://")
+         ? unparsedHostAndPath(text, `${scheme.toLowerCase()}://`)
+         : `${scheme.toLowerCase()}://<unparsed>`;
+   }
+   const github = url.protocol === "https:" && url.hostname === "github.com";
+   if (
+      /^https?:$/.test(url.protocol) &&
+      (userinfoOnly || (keepGitHubRef && github))
+   ) {
+      // The authority starts after the scheme and the slashes the parser skips; the path onward is kept as written.
+      const open = /^[a-z][a-z0-9+.-]*:[/\\]*/i.exec(text)![0].length;
+      const end = text.slice(open).search(/[/\\?#]/);
+      const rest = end < 0 ? "" : text.slice(open + end);
+      return `${url.protocol}//${url.host}${
+         userinfoOnly ? rest : rest.replace(/^([^?#]*)\?[^#]*/, "$1")
+      }`;
+   }
+   url.username = "";
+   url.password = "";
+   url.search = "";
+   url.hash = "";
+   return url.toString();
 }
 
 /** The passes {@link redactSecrets} composes, for their specs only. */

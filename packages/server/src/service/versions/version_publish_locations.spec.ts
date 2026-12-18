@@ -8,7 +8,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Readable } from "stream";
-import { PackageVersionError } from "../../errors";
+import {
+   BadRequestError,
+   PackageFetchFailedError,
+   PackageVersionError,
+} from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
@@ -21,6 +25,7 @@ import {
 import { EnvironmentStore } from "../environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { startClosingListener } from "../../test_helpers/closing_listener";
 import { standaloneVersionSlots } from "../../test_helpers/version_slots";
 
 /**
@@ -50,6 +55,9 @@ let clones = 0;
 let missingRef: string | null = null;
 
 const fakeSimpleGit = (() => ({
+   env() {
+      return this;
+   },
    clone: (
       _repoUrl: string,
       dir: string,
@@ -616,15 +624,13 @@ describe("what a publish fetches, by location kind", () => {
       );
    }
 
-   it("a relative path: nothing, as before versions (only a configured package resolves one)", async () => {
+   it("a relative path: refused with a 400 (only a configured package resolves one), where it once fetched nothing", async () => {
       sourceFolder("relative", FIRST);
       const target = path.join(root, "staged");
-      await downloads.downloadPackageInto(
-         ENV_NAME,
-         PKG,
-         "./sources/relative",
-         target,
-      );
+      const error = await downloads
+         .downloadPackageInto(ENV_NAME, PKG, "./sources/relative", target)
+         .catch((e: unknown) => e as Error);
+      expect(error).toBeInstanceOf(BadRequestError);
       expect(filesUnder(target)).toEqual([]);
    });
 });
@@ -700,6 +706,29 @@ describe("a configured package's local location, absolute or relative", () => {
       writeTree(dir, FIRST);
       return dir;
    }
+
+   it("a location that fails to fetch keeps its own class, never a not-found", async () => {
+      const failure = (location: string) =>
+         mount(location, path.join(root, "failed")).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const missing = await failure(path.join(root, "no-such-folder"));
+      expect(missing).toBeInstanceOf(PackageFetchFailedError);
+      expect((missing as PackageFetchFailedError).failure).toBe("refused");
+      // A loopback port that accepts and drops the connection: no host service is assumed.
+      const closing = await startClosingListener();
+      const unreachable = await failure(
+         `https://${closing.host}:${closing.port}/pkg.zip?sig=x`,
+      ).finally(() => closing.close());
+      expect(unreachable).toBeInstanceOf(PackageFetchFailedError);
+      expect((unreachable as PackageFetchFailedError).failure).toBe(
+         "unreachable",
+      );
+      const invalid = await failure("https://[bad/pkg.zip");
+      expect(invalid).toBeInstanceOf(PackageVersionError);
+      expect((invalid as PackageVersionError).reason).toBe("INVALID_REQUEST");
+   });
 
    it("an absolute folder", async () => {
       const target = path.join(root, "mounted");

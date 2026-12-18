@@ -125,14 +125,16 @@ body is retried once on another replica, which may hold a newer generation
 ## What a host must not do
 
 - **Do not re-place a package elsewhere** in response to `ADMISSION_REFUSED`,
-  `CONNECTION_POOL_EXHAUSTED` or an open session breaker (`/status` `databases[].breaker: open`, or a 503 whose `pool.cause` is `breaker`).
+  `CONNECTION_POOL_EXHAUSTED` or an open session breaker (`/status` `connections[].sessions.breaker`,
+  or a 503 whose `pool.cause` is `breaker`).
   - `ADMISSION_REFUSED` caused by that package's own memory just moves the pressure to the next
     worker.
-  - Each worker opens its own `sessions.perDatabase` sessions (5 by default) on a database, so more
-    replicas of a package push the database's role closer to its connection limit. A login refused
-    for that reason opens the breaker on every worker, for every tenant of that database.
-  - Size `sessions.perDatabase` × workers below the role's limit
-    ([connections.md](connections.md#sizing-the-session-budget)).
+  - Each worker opens its own pools for each connection to a database (`query`, `build`, and the
+    catalog connection's `query`: 10 sessions by default), so more replicas of a package push the
+    database's role closer to its connection limit. A login refused for that reason opens that
+    connection's breaker on every worker.
+  - Size connections × workers × pool sizes below the role's limit
+    ([connections.md](connections.md#sizing-database-sessions)).
 - **Do not retry a package load on another replica after `503 ADMISSION_REFUSED` on 0.25.0 or
   earlier.** On those releases a publish, dry run or reload that ran out of time answered this, with
   `Retry-After: 5`. Treat it as a load timeout: retry later on the same target, with jitter. Rule 2
