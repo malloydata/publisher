@@ -36,6 +36,10 @@ import type { LoadFinding } from "./binding_check";
 import * as refusal from "./refusal";
 import { unrecordedAudit } from "../access_record";
 import { QueryPrivileges } from "../model_query_request";
+import {
+   peekVersionSlot,
+   versionSlotField,
+} from "../../test_helpers/version_slot_state";
 
 const ENV_ID = "env-1";
 const ENV_NAME = "testEnv";
@@ -202,14 +206,11 @@ function record(
 }
 
 /** `env`'s timed re-checks of refused tables, by `<package>@<version>` key. */
-function refusedRechecksOf(
-   env: Environment,
-): Map<string, { copy: WeakRef<Package> }> {
-   return (
-      env as unknown as {
-         refusedRechecks: Map<string, { copy: WeakRef<Package> }>;
-      }
-   ).refusedRechecks;
+function refusedRechecksOf(env: Environment) {
+   return versionSlotField<{ copy: WeakRef<Package> }>(env, {
+      get: (slot) => slot.inputs.refusedRecheck,
+      set: () => {},
+   });
 }
 
 /** The controller over `env`, as the routes call it. */
@@ -417,9 +418,8 @@ describe("a host's push of a version's binding record", () => {
       /** Memory pressure takes the copy, and the next request loads it again. */
       const evictAndReload = async (): Promise<Package> => {
          env.getVersionService()!.cache.evict(PKG, "1.0.0");
-         (
-            env as unknown as { compiledCopies: Map<string, unknown> }
-         ).compiledCopies.delete(key);
+         const slot = peekVersionSlot(env, PKG, "1.0.0");
+         if (slot) slot.copies.accepted = undefined;
          return version(env, "1.0.0");
       };
       const reloaded = await evictAndReload();
@@ -497,9 +497,8 @@ describe("a host's push of a version's binding record", () => {
       const key = JSON.stringify([PKG, "1.0.0"]);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
       // Nor a compiled copy waiting to serve.
-      (
-         env as unknown as { compiledCopies: Map<string, unknown> }
-      ).compiledCopies.delete(key);
+      const slot = peekVersionSlot(env, PKG, "1.0.0");
+      if (slot) slot.copies.accepted = undefined;
       expect(timers.has(key)).toBe(false);
       // No copy takes the record (the evicted one, whose contract it is
       // checked against, takes nothing): the verdicts the next load keeps do.

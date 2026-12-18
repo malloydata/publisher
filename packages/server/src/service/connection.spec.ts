@@ -2220,7 +2220,7 @@ describe("connection integration tests", () => {
          );
 
          it(
-            "should put a plain Postgres connection's database under the broker's cap from PUBLISHER_SESSIONS_PER_DATABASE",
+            "should size a plain Postgres connection's pools from PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE",
             async () => {
                if (!hasPostgresCredentials()) {
                   console.log(
@@ -2229,7 +2229,10 @@ describe("connection integration tests", () => {
                   return;
                }
                const { restore } = installSettings({
-                  env: { PUBLISHER_SESSIONS_PER_DATABASE: "3" },
+                  env: {
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "3",
+                     PUBLISHER_SESSIONS_BUILD_POOL_SIZE: "1",
+                  },
                });
                const config = buildPlainPostgresConfig();
                try {
@@ -2239,11 +2242,13 @@ describe("connection integration tests", () => {
                      );
                   await connection.runSQL("SELECT 1");
                   const status = sessionBroker()
-                     .status()
-                     .find((d) =>
-                        d.connections.some((c) => c.connection === "pg_pooled"),
-                     );
-                  expect(status?.cap).toBe(3);
+                     .connectionStatus()
+                     .find((c) => c.connection === "pg_pooled");
+                  expect(status?.sessions).toMatchObject({
+                     query: { size: 3 },
+                     build: { size: 1 },
+                     catalog: { query: { size: 3 } },
+                  });
                } finally {
                   await config.releaseConnections();
                   restore();
@@ -2355,7 +2360,7 @@ describe("connection integration tests", () => {
 
                const { restore } = installSettings({
                   env: {
-                     PUBLISHER_SESSIONS_PER_DATABASE: "1",
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1",
                      PUBLISHER_SESSIONS_WAIT_MS: "200",
                   },
                });
@@ -2371,7 +2376,7 @@ describe("connection integration tests", () => {
                   const thrown = await run.catch((e: unknown) => e);
                   expect(thrown).toBeInstanceOf(ConnectionPoolExhaustedError);
                   expect((thrown as Error).message).toContain(
-                     "Connection 'pg_wait' has no free database session for its query lane: this server opens at most 1 on its database",
+                     "Connection 'pg_wait' has no free database session for its query pool: this server holds at most 1 in that pool of the connection",
                   );
                   expect(
                      (thrown as ConnectionPoolExhaustedError).pool,
@@ -2408,7 +2413,7 @@ describe("connection integration tests", () => {
          );
 
          it(
-            "should read a .sql() source's schema with a session from the pool, under its cap",
+            "should read a .sql() source's schema on the catalog connection, while the query pool is full (e)",
             async () => {
                if (!hasPostgresCredentials()) {
                   console.log(
@@ -2419,7 +2424,7 @@ describe("connection integration tests", () => {
 
                const { restore } = installSettings({
                   env: {
-                     PUBLISHER_SESSIONS_PER_DATABASE: "1",
+                     PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1",
                      PUBLISHER_SESSIONS_WAIT_MS: "200",
                   },
                });
@@ -2479,19 +2484,19 @@ describe("connection integration tests", () => {
                   ]);
                   await client.end();
                   expect(inUse()).toBe(0);
-                  // Its one session taken: the read waits for it, and gives up
-                  // as any pooled query does, rather than opening one more.
+                  // The query pool's one session taken: the read runs on the
+                  // catalog connection, never waiting behind the query.
                   const holding = connection.runSQL(
                      "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(2)::text AS s) t",
                   );
                   await new Promise((resolve) => setTimeout(resolve, 100));
-                  const waited = await connection.fetchSchemaForSQLStruct(
+                  const started = performance.now();
+                  const during = await connection.fetchSchemaForSQLStruct(
                      sqlRef("SELECT 2 AS c"),
                      {},
                   );
-                  expect(waited.error).toContain(
-                     "has no free database session",
-                  );
+                  expect(during.error).toBeUndefined();
+                  expect(performance.now() - started).toBeLessThan(1_500);
                   await holding;
                } finally {
                   await connection.close();
@@ -4310,24 +4315,33 @@ describe("environment connection lookup for a proxied Postgres connection", () =
    const lookup = (config: ReturnType<typeof build>) =>
       config.malloyConfig.connections.lookupConnection("pg_tunneled");
 
-   it("puts the database behind the tunnel under the broker's cap, without running a query", async () => {
-      const { open } = tunnels();
+   it("puts a tunnelled connection and its catalog connection under the broker through its one tunnel, without running a query (f)", async () => {
+      const { opened, open } = tunnels();
       const config = build(open);
       try {
          const connection = (await lookup(
             config,
          )) as unknown as PooledPostgresConnection;
          await connection.getPool();
-         // Keyed by the far end, not the tunnel's local endpoint.
          const entry = sessionBroker()
-            .status()
-            .find((d) =>
-               d.connections.some((c) => c.connection === "pg_tunneled"),
-            );
-         expect(entry).toMatchObject({ cap: 5, open: 0 });
+            .connectionStatus()
+            .find((c) => c.connection === "pg_tunneled");
+         expect(entry?.sessions).toMatchObject({
+            query: { size: 4, open: 0 },
+            catalog: { query: { size: 4, open: 0 } },
+         });
+         // The catalog connection logs in through the same endpoint: no
+         // second tunnel.
+         expect(opened).toHaveLength(1);
       } finally {
          await config.releaseConnections();
       }
+      // It closes inside the connection's drain.
+      expect(
+         sessionBroker()
+            .connectionStatus()
+            .some((c) => c.connection === "pg_tunneled"),
+      ).toBe(false);
    });
 
    it("rebuilds the tunnel on the next lookup after it dies", async () => {
@@ -5427,7 +5441,7 @@ describe("a Postgres connection looked up with no name", () => {
 });
 
 describe("a connection test", () => {
-   it("takes its session under its database's cap, never lowering it with its own sessionLimit", async () => {
+   it("opens its own fresh login, and leaves the live connection's pools as they were", async () => {
       // Accepts the socket and never answers: the test's login waits on it.
       const sockets: import("net").Socket[] = [];
       const silent = (await import("net")).createServer((socket) => {
@@ -5465,7 +5479,8 @@ describe("a connection test", () => {
             await new Promise((r) => setTimeout(r, 20));
          }
          expect(sockets.length).toBeGreaterThan(0);
-         // The probe is on the database, and the cap is what it was.
+         // The probe logs in on its own, and the live connection's pools are
+         // what they were.
          expect(capNow()).toBe(before);
          for (const socket of sockets) socket.destroy();
          expect((await testing).status).toBe("failed");
@@ -5502,8 +5517,66 @@ describe("a closed Postgres connection", () => {
    });
 });
 
+describe("a connection's own pool sizes (phase 4)", () => {
+   it("size its own pools and its catalog connection's, the settings' defaults applying where it sets none", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "sized_db" };
+      const mssql = {
+         server: "sized.example.com",
+         database: "d",
+         user: "u",
+         password: "p",
+      };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_sized",
+               type: "postgres",
+               postgresConnection: pg,
+               queryPoolSize: 7,
+               buildPoolSize: 3,
+            },
+            { name: "pg_default", type: "postgres", postgresConnection: pg },
+            {
+               name: "mssql_sized",
+               type: "sqlserver",
+               sqlserverConnection: mssql,
+               queryPoolSize: 6,
+            } as never,
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_sized" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = (name: string) =>
+            sessionBroker()
+               .connectionStatus()
+               .find((c) => c.connection === name)?.sessions;
+         expect(entry("pg_sized")).toMatchObject({
+            query: { size: 7 },
+            build: { size: 3 },
+            catalog: { query: { size: 7 } },
+         });
+         expect(entry("pg_default")).toMatchObject({
+            query: { size: 4 },
+            build: { size: 2 },
+            catalog: { query: { size: 4 } },
+         });
+         expect(entry("mssql_sized")).toMatchObject({
+            query: { size: 6 },
+            build: { size: 2 },
+            catalog: { query: { size: 6 } },
+         });
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});
+
 describe("a configured Postgres connection before its first use", () => {
-   it("lists its database in /status, its sessionLimit in force, with no session opened", async () => {
+   it("lists each connection in /status, its retired sessionLimit sizing nothing, with no session opened (j)", async () => {
       const pg = { host: "127.0.0.1", port: 1, databaseName: "declared_db" };
       const config = buildEnvironmentMalloyConfig(
          [
@@ -5522,17 +5595,22 @@ describe("a configured Postgres connection before its first use", () => {
       try {
          // Registration is lazy only as far as the client config is read.
          await new Promise((r) => setTimeout(r, 20));
-         const entry = sessionBroker()
-            .status()
-            .find((d) => d.connections.some((c) => c.connection === "pg_a"));
-         expect(entry).toMatchObject({
-            connections: [
-               { environment: "env_declared", connection: "pg_a" },
-               { environment: "env_declared", connection: "pg_b" },
-            ],
-            cap: 2,
-            open: 0,
-         });
+         const entry = (name: string) =>
+            sessionBroker()
+               .connectionStatus()
+               .find((c) => c.connection === name);
+         // One entry each, nothing shared per database; pg_b's sessionLimit
+         // of 2 sizes nothing: the default pools, 4 and 2.
+         for (const name of ["pg_a", "pg_b"]) {
+            expect(entry(name)).toMatchObject({
+               environment: "env_declared",
+               connection: name,
+               sessions: {
+                  query: { size: 4, open: 0 },
+                  build: { size: 2 },
+               },
+            });
+         }
       } finally {
          await config.releaseConnections();
       }

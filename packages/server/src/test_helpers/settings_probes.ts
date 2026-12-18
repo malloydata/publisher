@@ -33,7 +33,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getSessionsPerDatabase,
    getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
@@ -162,7 +161,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxTimeoutMs": () => settings.get("query.maxTimeoutMs"),
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
-   "sessions.perDatabase": () => getSessionsPerDatabase(),
+   "sessions.queryPoolSize": () => brokerLimitsFromSettings().queryPoolSize,
+   "sessions.buildPoolSize": () => brokerLimitsFromSettings().buildPoolSize,
    "sessions.total": () => brokerLimitsFromSettings().total,
    "sessions.waitMs": () => brokerLimitsFromSettings().waitMs,
    "sessions.queueMax": () => brokerLimitsFromSettings().queueMax,
@@ -170,8 +170,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "sessions.maxLifetimeMs": () => brokerLimitsFromSettings().maxLifetimeMs,
    "sessions.loginsPerSecond": () => brokerLimitsFromSettings().loginsPerSecond,
    "sessions.loginBurst": () => brokerLimitsFromSettings().loginBurst,
-   "sessions.statementsPerDatabase": () =>
-      brokerLimitsFromSettings().statementsPerDatabase ?? null,
    "sessions.breaker": () => brokerLimitsFromSettings().breaker,
    "sessions.queryStatementTimeoutMs": () =>
       laneSettingsSQL("query", "probe", undefined),

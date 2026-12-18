@@ -278,9 +278,7 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
       it("with no record of the previous build in memory, ends a refused PATCH serving live, reported bind_failed, never the refused build", async () => {
          await fs.writeFile(manifest, build2);
          // As if the copy had bound its manifest some other way.
-         (
-            env as unknown as { boundManifests: WeakMap<object, unknown> }
-         ).boundManifests.delete(pkg);
+         pkg.bindingFacts.boundManifest = undefined;
          const restore = failNextBind(env, pkg, "after");
          const { seen, outcome } = await watch(
             env.updatePackage("pkg", {

@@ -46,10 +46,13 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { assertSafePackageName } from "../path_safety";
+import { redactLocation } from "../redaction";
 import type { RetrievalService } from "../retrieval/service";
 import type { PackageAdmin } from "../service/environment_ports";
 import type { Environment } from "../service/environment";
 import type { Package } from "../service/package";
+import type { ManifestPreread } from "../service/materialization";
+import { isGuardedHttpsManifest } from "../service/package_sources/https_fetch";
 import { formatPublishRejections } from "../service/publish_checks";
 import { refuseUnderSimulation } from "../service/simulation";
 import {
@@ -58,8 +61,12 @@ import {
 } from "../package_load_metrics";
 import type { PackageFetched } from "../service/package_sources";
 import type { VersionService } from "../service/versions/version_service";
-import { versionManifestLocation } from "./manifest_location";
-import { changedFields } from "./versioned_patch";
+import {
+   isManifestLocation,
+   type ManifestRequest,
+   versionManifestRequest,
+} from "./manifest_location";
+import { changedFields, sameLocation } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
 import { plansAnyTable } from "../service/materialization";
 import { loadedPackage } from "./loaded_package";
@@ -730,7 +737,9 @@ export class PackageController {
                   );
                   return {
                      ...pkg.getPackageMetadata(),
-                     location: bodyLocation,
+                     location: redactLocation(bodyLocation, {
+                        keepGitHubRef: true,
+                     }),
                      ...(versionId !== undefined && { versionId }),
                      ...(buildPlan && { buildPlan }),
                      ...(serveVerdicts.length > 0 && { serveVerdicts }),
@@ -890,11 +899,16 @@ export class PackageController {
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
       strict: boolean | undefined,
    ): Promise<Package> {
-      const { manifestLocation, contractLocation, bindingRecord } =
-         versionedPublishFields(body);
+      const {
+         manifestLocation,
+         manifestPreread,
+         contractLocation,
+         bindingRecord,
+      } = versionedPublishFields(body);
       const published = await versions.publish(packageName, download, {
          sourceLocation: location,
          manifestLocation,
+         manifestPreread,
          ...(contractLocation ? { contractLocation } : {}),
          ...(bindingRecord ? { bindingRecord } : {}),
          description: body.description ?? undefined,
@@ -990,6 +1004,18 @@ export class PackageController {
             body,
          );
       }
+      // An https manifest the server reads through its guarded fetch binds to a
+      // version, never to a package with none: that read is made for a request
+      // naming the location, and a package's own content may not name one.
+      // Refused before the package is loaded, so a refused request loads nothing.
+      if (
+         typeof body.manifestLocation === "string" &&
+         isGuardedHttpsManifest(body.manifestLocation)
+      ) {
+         throw new BadRequestError(
+            "an https manifestLocation binds only to a published version: publish a version and bind it there, or leave manifestLocation out of this request to change the other fields (a read of the package returns the one its publisher.json names, so a whole-object echo carries it)",
+         );
+      }
       // A `location` equal to the installed one is a metadata update (e.g. an
       // orchestrator's rebind after a materialization build), not a
       // reinstall: content does not change under one URI. To re-fetch, reload.
@@ -1000,7 +1026,8 @@ export class PackageController {
       // the resident copy is about to be replaced, so deciding against it
       // could take an in-flight install of the same location for a new one.
       // A package not resident here (after a restart, say) is loaded first,
-      // whatever the PATCH carries, so it is judged by the location it
+      // whatever else the PATCH carries (a guarded https manifest is refused
+      // above, before anything loads), so it is judged by the location it
       // records and the update below finds it; a name that is no package
       // answers 404 rather than being installed.
       await environment.awaitPackageLoads(packageName);
@@ -1010,17 +1037,34 @@ export class PackageController {
       if (
          typeof body.location === "string" &&
          body.location !== "" &&
-         body.location !== target.getPackageMetadata().location
+         !sameLocation(body.location, target.getPackageMetadata().location)
       ) {
          throw reinstallInPlaceRefused(packageName);
       }
+      // The manifest goes through the same edge as a version's: validated, and
+      // stored, logged and answered in its redacted form.
+      // A client that echoes the package back sends the location it stores,
+      // which a relative one from before the refusal (see isManifestLocation)
+      // is: nothing rebinds, so it is neither refused nor stored again.
+      const echoed =
+         typeof body.manifestLocation === "string" &&
+         body.manifestLocation ===
+            target.getPackageMetadata().manifestLocation &&
+         !isManifestLocation(body.manifestLocation);
+      const { location } = echoed
+         ? { location: undefined }
+         : versionManifestRequest(body.manifestLocation);
+      const { manifestLocation: _echoed, ...unechoed } = body;
+      const applied = echoed
+         ? unechoed
+         : location === undefined
+           ? body
+           : { ...body, manifestLocation: location };
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.
-      const result = await environment.updatePackage(packageName, body, {
-         admit: (update, resident) => admitPatch(packageName, update, resident),
+      return environment.updatePackage(packageName, applied, {
+         admit: (change, resident) => admitPatch(packageName, change, resident),
       });
-
-      return result;
    }
 
    /**
@@ -1051,7 +1095,7 @@ export class PackageController {
       ) {
          throw new BadRequestError("`description` must be a string.");
       }
-      const manifestLocation = versionManifestLocation(fields.manifestLocation);
+      const manifest = versionManifestRequest(fields.manifestLocation);
       // `latest` is resolved, judged and bound under the package's lock,
       // which a move of `latest` (setLatest) takes too, so such a move
       // cannot land while the PATCH runs. A further version's publish that
@@ -1063,7 +1107,7 @@ export class PackageController {
             versions,
             packageName,
             fields,
-            manifestLocation,
+            manifest,
          ),
       );
    }
@@ -1074,7 +1118,7 @@ export class PackageController {
       versions: VersionService<Package>,
       packageName: string,
       fields: Record<string, unknown>,
-      manifestLocation: string | null | undefined,
+      manifest: ManifestRequest,
    ): Promise<ApiPackage> {
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
@@ -1116,11 +1160,32 @@ export class PackageController {
       // a generated client serializes a field it was never given as null,
       // which would otherwise turn latest back to serving live. Clearing a
       // binding is PUT .../versions/{version}/manifest's.
-      const loaded = manifestLocation
-         ? await versions.setManifest(packageName, latest, manifestLocation)
-         : await environment.getPackage(parsePackageName(packageName), false, {
-              versionId: VersionRef.parse(latest),
-           });
+      // A client that echoes the package back sends the location it was
+      // given. One the server reads through its guarded fetch cannot be read
+      // again as it was (a signed link's recorded form has lost its signature),
+      // so naming it again with no credential is no change to the binding, as
+      // every other field sent back unchanged is no change. Any other location
+      // binds again, as on PUT.
+      const repeatsRecorded =
+         !manifest.preread &&
+         typeof manifest.location === "string" &&
+         manifest.location === version.manifestPath &&
+         isGuardedHttpsManifest(manifest.location);
+      const loaded =
+         manifest.location && !repeatsRecorded
+            ? await versions.setManifest(
+                 packageName,
+                 latest,
+                 manifest.location,
+                 undefined,
+                 undefined,
+                 manifest.preread,
+              )
+            : await environment.getPackage(
+                 parsePackageName(packageName),
+                 false,
+                 { versionId: VersionRef.parse(latest) },
+              );
       return environment.describePackage(loaded);
    }
 
@@ -1166,6 +1231,7 @@ function dryRunOutcome(error: unknown): PackageDryRunOutcome {
  */
 function versionedPublishFields(body: ApiPackage): {
    manifestLocation: string | null | undefined;
+   manifestPreread: ManifestPreread | undefined;
    contractLocation: string | undefined;
    bindingRecord: BindingRecord | undefined;
 } {
@@ -1177,8 +1243,12 @@ function versionedPublishFields(body: ApiPackage): {
    ) {
       throw new BadRequestError("`description` must be a string.");
    }
+   const { location, preread } = versionManifestRequest(
+      fields.manifestLocation,
+   );
    return {
-      manifestLocation: versionManifestLocation(fields.manifestLocation),
+      manifestLocation: location,
+      manifestPreread: preread,
       contractLocation: requestContractLocation(fields.contractLocation),
       // The version's binding record, with its generation (docs/inputs.md,
       // §3, I16), applied to the copy the placement serves.

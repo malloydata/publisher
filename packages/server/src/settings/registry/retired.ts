@@ -33,6 +33,10 @@ export interface RetiredSetting {
    becomes?: { key: "role"; value: string };
 }
 
+/** What replaced the per-database session cap, for its warnings. */
+const PER_CONNECTION_POOLS =
+   "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize (a connection's own queryPoolSize and buildPoolSize), against the database's max_connections; it is refused in a later release";
+
 export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
    {
       key: "servingApiEnabled",
@@ -142,6 +146,31 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: [],
       file: "packageInlineFields",
       now: "a package response never carries the fields that moved off it: read each at its own route (GET …/packages/{pkg}/status, …/build-plan, …/entities, …/embedding-index, …/classification)",
+   },
+   {
+      // Its old names too: postgres.poolMax was read as this setting.
+      key: "sessions.perDatabase",
+      env: ["PUBLISHER_SESSIONS_PER_DATABASE", "PUBLISHER_POSTGRES_POOL_MAX"],
+      flags: ["--sessions-per-database", "--postgres-pool-max"],
+      takesValue: true,
+      file: "sessions.perDatabase",
+      now: PER_CONNECTION_POOLS,
+   },
+   {
+      // sessions.perDatabase's old file key, which lived in a block of its own.
+      key: "postgres.poolMax",
+      env: [],
+      flags: [],
+      file: "postgres",
+      now: PER_CONNECTION_POOLS,
+   },
+   {
+      key: "sessions.statementsPerDatabase",
+      env: ["PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE"],
+      flags: ["--sessions-statements-per-database"],
+      takesValue: true,
+      file: "sessions.statementsPerDatabase",
+      now: "a connection's pool size is its statement limit (sessions.queryPoolSize, sessions.buildPoolSize); it is refused in a later release",
    },
    {
       // Never had a variable or a flag.

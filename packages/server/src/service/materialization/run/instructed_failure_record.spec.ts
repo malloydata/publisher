@@ -165,10 +165,11 @@ describe("a source's failure record", () => {
    });
 
    it("reports a build the session broker refused, with when to retry and why", async () => {
-      // A database at cap 5, its build lane's one session held: the build's
-      // statement waits out its wait.
+      // A connection whose build pool of 1 is held: the build's statement
+      // waits out its wait.
       const broker = new SessionBroker(() => ({
-         perDatabase: 5,
+         queryPoolSize: 5,
+         buildPoolSize: 1,
          total: 64,
          waitMs: 30,
          queueMax: 10,
@@ -176,11 +177,9 @@ describe("a source's failure record", () => {
          maxLifetimeMs: 0,
          loginsPerSecond: 100,
          loginBurst: 100,
-         statementsPerDatabase: undefined,
          breaker: true,
       }));
       const member = broker.register<object>({
-         databaseKey: "db",
          groupKey: "g",
          connectionName: "wh",
          reuse: true,
@@ -194,11 +193,11 @@ describe("a source's failure record", () => {
             isRefusal: () => false,
          },
       });
-      const release = await member.reserve("build", 1, "attach");
+      const held = await member.acquire("build", "build");
       const refused = await member
          .acquire("build", "build")
          .catch((e: Error) => e);
-      release();
+      held.release();
       await member.close();
       // As a build reports it: wrapped, the broker's refusal its cause.
       const failure = record(
@@ -212,7 +211,7 @@ describe("a source's failure record", () => {
          pool: expect.objectContaining({
             connection: "wh",
             lane: "build",
-            cause: "lane",
+            cause: "cap",
          }),
       });
    });

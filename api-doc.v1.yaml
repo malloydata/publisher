@@ -10134,7 +10134,104 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/EnvironmentStatus"
+        connections:
+          type: array
+          readOnly: true
+          description: "Each connection this server holds database sessions for through its session broker (Postgres and SQL
+            Server), by environment and name: its `query` and `build` pools, its refusal breaker, and its catalog
+            connection's `query` pool and breaker. Nothing is shared per database. Absent when the server holds none."
+          items:
+            type: object
+            required:
+              - connection
+              - sessions
+            properties:
+              environment:
+                type: string
+              connection:
+                type: string
+              sessions:
+                $ref: "#/components/schemas/ConnectionSessions"
       readOnly: true
+
+    PoolSessions:
+      type: object
+      description: "One pool of a connection: its `query` pool, its `build` pool, or its catalog connection's `query`
+        pool."
+      required:
+        - open
+        - inUse
+        - waiting
+        - size
+        - sizeEffective
+      properties:
+        open:
+          type: integer
+          description: Sessions open; a connection's sessions are one group, all reported under `query`.
+        inUse:
+          type: integer
+          description: Slots taken now, a DuckDB attach's reservations included.
+        waiting:
+          type: integer
+          description: Statements waiting in this pool's queue.
+        size:
+          type: integer
+          description: The pool's size, the connection's `queryPoolSize` or `buildPoolSize`, else the setting's.
+        sizeEffective:
+          type: integer
+          description: Its size in force, lower while the connection's refusal breaker is open.
+
+    ConnectionSessions:
+      type: object
+      description: One connection's sessions under the session broker.
+      required:
+        - query
+        - build
+        - breaker
+      properties:
+        query:
+          $ref: "#/components/schemas/PoolSessions"
+        build:
+          $ref: "#/components/schemas/PoolSessions"
+        breaker:
+          type: string
+          enum:
+            - closed
+            - open
+        catalog:
+          type: object
+          description: Its catalog connection, which carries its catalog reads and connection tests on the same login.
+          required:
+            - query
+            - breaker
+          properties:
+            query:
+              $ref: "#/components/schemas/PoolSessions"
+            breaker:
+              type: string
+              enum:
+                - closed
+                - open
+        findings:
+          type: array
+          items:
+            type: object
+            required:
+              - code
+              - connection
+              - cap
+              - message
+            properties:
+              code:
+                type: string
+              environment:
+                type: string
+              connection:
+                type: string
+              cap:
+                type: integer
+              message:
+                type: string
 
     Severity:
       type: string
@@ -10770,13 +10867,22 @@ components:
                 With `reason` `CONNECTION_POOL_EXHAUSTED`: the session broker's
                 account of the refusal, the shape of a 503's `pool`. Absent
                 otherwise.
-              required: [connection, lane, cap, inUse, waiting, waitedMs, cause]
+              required: [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
               properties:
                 connection:
                   type: string
                 lane:
                   type: string
                   enum: [query, metadata, build]
+                  deprecated: true
+                  description: Kept for the deprecation window beside `class`; `metadata` for a catalog read.
+                class:
+                  type: string
+                  enum: [query, build]
+                  description: The connection's pool the statement asked; a catalog read's is `query`.
+                catalogConnection:
+                  type: boolean
+                  description: Present, true, for a catalog read, refused by the connection's catalog connection.
                 cap:
                   type: integer
                 inUse:

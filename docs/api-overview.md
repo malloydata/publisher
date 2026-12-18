@@ -158,7 +158,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
   connections are unaffected, so a router retries elsewhere without cooling the whole server. A package load
-  whose schema read waited out that cap answers it too.
+  whose catalog read was refused at once answers it too; one that waited until the load's deadline answers
+  `504 PACKAGE_LOAD_TIMEOUT`.
 - **503 with `reason: DATABASE_BUSY` and `Retry-After: 5`:** a package load's schema read found one connection's
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
@@ -272,7 +273,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. When a run of the package is already active, `activeMaterializationId` names it (and `activeVersion` its version, if any). |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
 | `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
-| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location (400), not a build manifest (422), a transient database error (503, `Retry-After: 5`), or another server-side failure (500). |
+| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location, or the location refused the read, an expired signed URL included (400), not a build manifest (422), the location could not be reached or a transient database error (503, `Retry-After: 5`), or another server-side failure (500). The message names the class and no upstream status. |
 | `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
 | `EXTRACT_AWAITING_BUILD`          | 409                | Deprecated: never sent since 0.25.0. An extract not built here answers `SOURCE_REFUSED` (`load-table-unbuilt`); 0.26.0 removed `detail.legacyReason`. |
 | `EXTRACT_REFUSED`                 | 409                | Deprecated: never sent since 0.25.0. An extract refused when the package loaded answers `SOURCE_REFUSED` (its own `extract-*` finding code); 0.26.0 removed `detail.legacyReason`. |
@@ -306,7 +307,9 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
 | `ENVIRONMENT_NOT_FOUND`           | 404                | The environment the request names is not served (watch mode also answers it for an environment with no packages). |
 | `PACKAGE_NOT_FOUND`               | 404                | The package the request names is not served by the environment. A package without the version asked for is `VERSION_NOT_FOUND`. |
-| `INVALID_REQUEST`                 | 400                | A manifest bind's body, or the `manifestLocation` or `contractLocation` it names, is malformed; resending it unchanged fails the same way. (A version id that is not a version is `VERSION_ID_INVALID`; a manifest that cannot be read is `MANIFEST_UNAVAILABLE`.) |
+| `PACKAGE_FETCH_FAILED`            | 424, 502           | A package location (an https, `gs://`, `s3://` or Azure Blob Storage one) could not be fetched. 424: it answered no (nothing is there, a missing Azure blob included, or the request or its credential was refused, an expired signed URL included, or a path of this server's that holds nothing); re-sign or fix the location, and send again. 502, with `Retry-After: 5`: it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS error); send again shortly. A GitHub clone is classified by git's own text (a repository that is not found or asks for a credential is a 424, a network, DNS or TLS failure a 502); a clone failure it cannot place, this server's own disk failing included, stays a 500. The message says which, and names no upstream status. |
+| `PACKAGE_ARCHIVE_INVALID`         | 400                | An archive this server will not extract: not a zip, corrupt, or holding a symbolic link. Never retried. A tree with no `publisher.json` is a `400` with no reason on an install with no versions (a versioned publish of one is `PACKAGE_VERSION_MISSING`). |
+| `INVALID_REQUEST`                 | 400                | A manifest bind's body, or the `manifestLocation` or `contractLocation` it names, is malformed; resending it unchanged fails the same way. (A version id that is not a version is `VERSION_ID_INVALID`; a manifest that cannot be read is `MANIFEST_UNAVAILABLE`.) A package `location` the URL parser rejects is malformed too. |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
 | `PACKAGE_SCOPE_CONFLICT`          | 409                | A publish, unarchive or promotion to `latest` of a version whose materialization scope differs from the package's (its `latest`'s, or with no `latest` its unarchived versions'); `packageScope` and `requestedScope` name the two. |
@@ -316,6 +319,8 @@ read a value you do not know as the status's generic case. Every value the serve
 | `VERSION_IS_LAST_ACTIVE`          | 409                | The version is the package's last in service, so it cannot be archived, or deleted while archived ones remain. |
 | `VERSION_BUILDING`                | 409                | A materialization of the version is running, so it cannot be archived or deleted yet. |
 | `VERSION_NOT_LATEST`              | 409                | An auto-run of a version other than `latest` in a package whose versions share their tables. |
+| `DELETE_INCOMPLETE`               | 503                | A package or environment delete could not reclaim what it owns: a build still running, or a warehouse table whose drop failed or whose ownership could not be read. Nothing was removed; send the delete again to finish it (since 0.27.0). |
+| `ENVIRONMENT_FOLDER_SHARED`       | 409                | An environment delete whose folder is also another registered environment's (their names differ only in letter case, on a case-insensitive file system), or holds it, or lies inside it. Deleting it would delete the other's files, so nothing was removed (since 0.27.0). |
 | `VERSION_ARCHIVED`                | 410                | The version is archived. |
 | `VERSION_REGISTRY_UNBOUND`        | 409                | The environment's version registry is not bound yet, so it cannot publish a version. Retry once the environment is added. |
 

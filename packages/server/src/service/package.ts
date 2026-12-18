@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "./package_sources/github_url";
+import type { FetchedManifest } from "./materialization";
 import { rawTableFacts } from "./raw_table_facts";
+import { readableManifestLocation } from "./package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "./inputs/inputs_metrics";
 import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
@@ -748,7 +750,41 @@ interface ReloadAllModelsOptions {
    refuseTransientlyUnread?: ReadonlySet<string>;
 }
 
+/**
+ * What the environment knows of one copy's binding while the binding is split
+ * per copy (docs/design/server-domain.md §1.5): mutable fields of the copy,
+ * written by the environment under the version slot's lock, that live and die
+ * with it. They replace the environment's side tables keyed by the copy, and
+ * move to the VersionSlot's Binding with SD-P6.
+ */
+export interface CopyBindingFacts {
+   /**
+    * The manifest it last bound, as fetched: what a refused bind's restore
+    * binds again (restoreBinding), since the URI may hold another build by
+    * then.
+    */
+   boundManifest?: { uri: string; manifest: FetchedManifest };
+   /**
+    * The signature of what it last bound from the store, so a settle
+    * rebinds only when the store moved since (settleSharedBindings).
+    */
+   storeBindingRead?: string;
+   /** A loaded version already settled once it became findable. */
+   settled: boolean;
+   /**
+    * It loaded unchecked because the contract store could not be read: it is
+    * re-checked on the timer, as a missing table's refusal is, until a load
+    * reads the store.
+    */
+   storeUnread: boolean;
+}
+
 export class Package implements LoadGatedPackage {
+   /** See {@link CopyBindingFacts}. */
+   readonly bindingFacts: CopyBindingFacts = {
+      settled: false,
+      storeUnread: false,
+   };
    private readonly environmentName: string;
    private packageName: string;
    private packageMetadata: ApiPackage;
@@ -3168,6 +3204,14 @@ export class Package implements LoadGatedPackage {
     */
    public getManifestLocation(): string | null | undefined {
       return this.packageMetadata.manifestLocation;
+   }
+
+   /** {@link getManifestLocation}, where this server may read it ({@link readableManifestLocation}). */
+   public getReadableManifestLocation(): string | null {
+      return readableManifestLocation(
+         this.getVersionId(),
+         this.packageMetadata.manifestLocation,
+      );
    }
 
    public getPackageName(): string {
@@ -7073,7 +7117,16 @@ export class Package implements LoadGatedPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
+         if (code === "ENOENT" || code === "ENOTDIR") {
+            // The server's own copy is gone: the environment does not hold the package, which a router places again.
+            logger.error(`Can't find ${packagePath}`);
+            throw new PackageNotFoundError(
+               callerVisibleText(
+                  `The directory of package ${packagePath} is gone.`,
+                  packagePath,
+               ),
+            );
+         }
          throw error;
       }
       let real: string;

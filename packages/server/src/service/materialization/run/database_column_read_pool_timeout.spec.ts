@@ -15,7 +15,8 @@ import { currentSessionScope } from "../../sessions/scope";
 /** A broker member on a database whose one session is taken. */
 async function fullMember() {
    const broker = new SessionBroker(() => ({
-      perDatabase: 1,
+      queryPoolSize: 1,
+      buildPoolSize: 2,
       total: 64,
       waitMs: 60_000,
       queueMax: 100,
@@ -23,11 +24,11 @@ async function fullMember() {
       maxLifetimeMs: 0,
       loginsPerSecond: 100,
       loginBurst: 100,
-      statementsPerDatabase: undefined,
       breaker: true,
    }));
+   // The connection's catalog connection, which its catalog reads take.
    const member = broker.register<object>({
-      databaseKey: "db",
+      role: "catalog",
       groupKey: "g",
       connectionName: "warehouse",
       reuse: true,
@@ -41,7 +42,7 @@ async function fullMember() {
          isRefusal: () => false,
       },
    });
-   const held = await member.acquire("query", "q");
+   const held = await member.acquire("metadata", "q");
    return { member, held };
 }
 
