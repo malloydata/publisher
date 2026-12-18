@@ -190,9 +190,9 @@ describe("the owner matrix", () => {
    // SD-P3-B(iii) changed this: the bind's adopt is written row first and
    // strictly (composite 9), so a bind whose row write fails is refused and
    // undone, and the memory-only state is no longer reachable this way.
-   it("a bind whose host-owned row write fails is refused and leaves the version standalone everywhere", async () => {
-      await boot();
-      await publish("1.0.0");
+   // Whether the bind binds the copy served or a copy it loads itself (one
+   // bound as it loads, which marks leniently), it adopts strictly.
+   async function bindWithRowWriteFailing(): Promise<unknown> {
       const repository = (
          server!.store as unknown as {
             storageManager: { getRepository(): Record<string, unknown> };
@@ -204,9 +204,8 @@ describe("the owner matrix", () => {
       ).mockImplementation(async () => {
          throw new Error("store busy");
       });
-      let refused: unknown;
       try {
-         refused = await server!.versions
+         const refused = await server!.versions
             .setManifest("org", "sales", "1.0.0", {
                manifestLocation: manifestFile(),
             })
@@ -214,10 +213,25 @@ describe("the owner matrix", () => {
          await server!.settle();
          // The injected failure ran: without it the row write would succeed.
          expect(markSpy).toHaveBeenCalled();
+         return refused;
       } finally {
          markSpy.mockRestore();
       }
-      expect(refused).toBeInstanceOf(Error);
+   }
+
+   it("a bind whose host-owned row write fails is refused and leaves the version standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      expect(await bindWithRowWriteFailing()).toBeInstanceOf(Error);
+      expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
+   });
+
+   it("a bind of a version not loaded, whose host-owned row write fails, is refused and leaves it standalone everywhere", async () => {
+      await boot();
+      await publish("1.0.0");
+      const org = await server!.environment("org");
+      org.getVersionService()!.cache.evict("sales", "1.0.0");
+      expect(await bindWithRowWriteFailing()).toBeInstanceOf(Error);
       expect(await observe("sales", "1.0.0")).toEqual(STANDALONE);
    });
 
