@@ -3209,6 +3209,20 @@ paths:
         `versionPromotion: "explicit"`, the mode for an orchestrator that decides when a
         version is ready to serve.
 
+        When the pointer moves, every auto-run of the package's shared tables
+        (`"materialization": { "scope": "package" }`) still building for another version is
+        stopped and settles `CANCELLED`, since it would otherwise write the tables the new
+        `latest` serves. Runs with `buildInstructions`, and `scope: "version"` runs, are left
+        alone. The version promoted binds only what the package's newest run built from its own
+        definition; until a run of the new `latest` builds it, every other stored source follows
+        its fallback: live by default, 409 `SOURCE_REFUSED` under `freshness.fallback=refuse`.
+        Under `"explicit"` promotion, for the first promotion (no `latest` yet), run the candidate
+        and promote it once that run has succeeded, before another version's run rebuilds those
+        tables. For a later one, an auto-run of a version that is not `latest` is refused with 409
+        `VERSION_NOT_LATEST`: promote the version, then run it, or give each version tables of
+        its own with `"materialization": { "scope": "version" }` (see docs/package-versions.md
+        and docs/materialization.md).
+
         The version must exist and must not be archived (404 `VERSION_NOT_FOUND`, 410
         `VERSION_ARCHIVED`), and it is loaded before the pointer moves: a version that fails to
         load is refused with that load's error, and `latest` stays where it was.
