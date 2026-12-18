@@ -829,6 +829,30 @@ function bodyParserClientStatus(error: Error): number | undefined {
 export type QueryCapType = "rows" | "bytes" | "unserializable";
 
 /**
+ * Whether a caller may send a failed request again, and where: the body's
+ * `retry`, beside `scope`. A router or a host decides on these two, never on
+ * `reason`.
+ *
+ * - `none`: the same request fails the same way, here or on another copy,
+ *   until something changes: the request, the package, a credential, the
+ *   configuration.
+ * - `same_target`: the same request to the same target can succeed later
+ *   (after `Retry-After`, when the answer sends one). With `scope: copy`,
+ *   another copy may answer it sooner.
+ * - `other_replica`: this copy cannot answer it now; send it to another copy.
+ */
+export type ErrorRetry = "none" | "same_target" | "other_replica";
+
+/**
+ * Whose the failure is: the body's `scope`. `copy`: this copy's own state
+ * (its memory, its sessions, its disk, a load only it ran), so another copy
+ * may answer differently. `all`: the request, the package or a dependency
+ * every copy shares (the database, the object store), so every copy answers
+ * the same.
+ */
+export type ErrorScope = "copy" | "all";
+
+/**
  * The fields an error's HTTP body carries beside `reason`, under their v0
  * names. MCP errors carry the same fields as their `details`.
  */
@@ -876,6 +900,10 @@ export interface HttpErrorAnswer {
       code: number;
       message: string;
       reason?: ErrorReason;
+      /** Whether to send the request again, and where; see {@link ErrorRetry}. */
+      retry: ErrorRetry;
+      /** Whose the failure is; see {@link ErrorScope}. */
+      scope: ErrorScope;
    } & ErrorDetailFields;
 }
 
@@ -916,8 +944,14 @@ function mappedHttpError(
    const fields = errorDetailFields(error);
    // A compile failure's body is its problems alone, with no reason.
    const answer = row.problems
-      ? httpError(status, message)
-      : httpError(status, message, errorReason(error));
+      ? httpError(status, message, errorRetry(error), errorScope(error))
+      : httpError(
+           status,
+           message,
+           errorRetry(error),
+           errorScope(error),
+           errorReason(error),
+        );
    Object.assign(answer.json, fields);
    return headers ? { ...answer, headers } : answer;
 }
@@ -1064,6 +1098,8 @@ function resolve<E, T>(value: T | ((error: E) => T), error: E): T {
 function httpError(
    code: number,
    message: string,
+   retry: ErrorRetry,
+   scope: ErrorScope,
    reason?: ErrorReason,
 ): HttpErrorAnswer {
    return {
@@ -1073,6 +1109,8 @@ function httpError(
          message: message,
          // Omitted rather than undefined, so reason-less bodies have no key.
          ...(reason ? { reason } : {}),
+         retry,
+         scope,
       },
    };
 }
@@ -4263,6 +4301,13 @@ export interface ErrorMapping<E> {
    message?: string | ((error: E) => string);
    /** The HTTP body's `reason`, for a caller that branches on it. */
    reason?: ErrorReason | ((error: E) => ErrorReason | undefined);
+   /**
+    * The body's `retry`: whether to send the request again, and where. Every
+    * row has one, so a new error cannot ship without saying.
+    */
+   retry: ErrorRetry | ((error: E) => ErrorRetry);
+   /** The body's `scope`: this copy's failure alone, or every copy's. */
+   scope: ErrorScope | ((error: E) => ErrorScope);
    /** The HTTP body's `refusalReason`, beside `reason: MATERIALIZATION_REFUSED`. */
    refusalReason?: (error: E) => string | undefined;
    /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
@@ -4329,6 +4374,8 @@ const UNHANDLED_LOG: LogLine = {
 /** A failure this module has no specific answer for: a generalized 500, reported as internal over MCP. */
 const UNHANDLED = {
    status: 500,
+   retry: "none",
+   scope: "all",
    message: GENERIC_INTERNAL_MESSAGE,
    log: UNHANDLED_LOG,
    mcp: { advice: "internal" },
@@ -4360,6 +4407,8 @@ export function admissionRetryAfterSeconds(): number {
 
 const BACK_PRESSURE = {
    status: 503,
+   retry: "same_target",
+   scope: "copy",
    reason: "ADMISSION_REFUSED",
    headers: () => ({ "Retry-After": String(admissionRetryAfterSeconds()) }),
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
@@ -4368,6 +4417,8 @@ const BACK_PRESSURE = {
 
 const TOO_LARGE = {
    status: 413,
+   retry: "none",
+   scope: "all",
    capType: (error: PayloadTooLargeError) => error.capType,
    mcp: {
       advice: "fixed",
@@ -4383,17 +4434,23 @@ const TOO_LARGE = {
 /** A request the caller must change: 400, with Malloy advice over MCP. */
 const BAD_REQUEST = {
    status: 400,
+   retry: "none",
+   scope: "all",
    mcp: { advice: "malloy" },
 } as const satisfies ErrorMapping<BadRequestError>;
 
 const NOT_FOUND = {
    status: 404,
+   retry: "none",
+   scope: "all",
    mcp: { advice: "not_found" },
 } as const satisfies ErrorMapping<Error>;
 
 /** A server-authored message is returned; a driver's is logged and generalized. */
 const CONNECTION = {
    status: 502,
+   retry: "none",
+   scope: "all",
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
    // Postgres and BigQuery, and Snowflake's data exceptions, see
@@ -4414,6 +4471,9 @@ const CONNECTION = {
  */
 export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_version: {
+      retry: (error) =>
+         error.reason === "VERSION_BUILDING" ? "same_target" : "none",
+      scope: "all",
       status: (error) => error.status,
       reason: (error) => error.reason,
       mcp: {
@@ -4434,6 +4494,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       extractFindings: (error) => error.findings,
    },
    extract_describe_origin_refused: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
       mcp: {
@@ -4444,6 +4506,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    build_instructions_invalid: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "BUILD_INSTRUCTIONS_INVALID",
       mcp: {
@@ -4454,6 +4518,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    contract_unreadable: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "CONTRACT_UNREADABLE",
       // Raised by a host's route, never while a model is set up.
@@ -4467,6 +4533,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    contract_location_not_allowed: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "CONTRACT_LOCATION_NOT_ALLOWED",
       // Raised by a host's route, never while a model is set up.
@@ -4480,6 +4548,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_target_refused: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "EXTRACT_TARGET_REFUSED",
       // Raised by a route the caller chose, never while a model is set up.
@@ -4492,6 +4562,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_timezone_refused: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "EXTRACT_TIMEZONE_REFUSED",
       extract: (error) => error.details(),
@@ -4505,6 +4577,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_refinement_refused: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "EXTRACT_REFINEMENT_REFUSED",
       extract: (error) => error.details(),
@@ -4518,6 +4592,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    duckdb_query_crashed: {
+      retry: "none",
+      scope: "all",
       status: 400,
       reason: "CONNECTION_CRASHED_BY_QUERY",
       mcp: {
@@ -4529,6 +4605,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    table_ownership: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: (error) =>
          error.code === "table_ownership_unverified"
@@ -4546,6 +4624,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Malloy advice. BadRequestError keeps it: that class also wraps genuine
    // query-time compile failures, which do want the Malloy advice.
    invalid_argument: {
+      retry: "none",
+      scope: "all",
       status: 400,
       mcp: {
          advice: "fixed",
@@ -4561,12 +4641,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    render_tag_refused: BAD_REQUEST,
    unparseable_text: BAD_REQUEST,
    server_configuration: {
+      retry: "none",
+      scope: "all",
       status: 500,
       log: { summary: "Server configuration error", level: "warn" },
       mcp: { advice: "internal" },
    },
-   frozen_config: { status: 403, mcp: { advice: "internal" } },
+   frozen_config: {
+      status: 403,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    builtin_environment: {
+      retry: "none",
+      scope: "all",
       status: 403,
       mcp: {
          advice: "fixed",
@@ -4577,6 +4666,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    simulation_active: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: "SIMULATION_ACTIVE",
       mcp: {
@@ -4588,6 +4679,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    role_not_serving: {
+      retry: "other_replica",
+      scope: "copy",
       status: 403,
       reason: "ROLE_NOT_SERVING",
       mcp: {
@@ -4599,6 +4692,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    access_denied: {
+      retry: "none",
+      scope: "all",
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller
       // learns nothing the status does not already say. An inherited filter
@@ -4612,7 +4707,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       // must never surface as an opaque internal error.
       mcpSetup: "resource",
    },
+   // A server that does not host the environment: a routing problem, worth
+   // sending to another copy (api-doc.yaml's TABLE_NOT_FOUND note).
    environment_not_found: {
+      retry: "other_replica",
+      scope: "copy",
       status: 404,
       reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
@@ -4624,9 +4723,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
-   report_not_found: { status: 404, mcp: { advice: "internal" } },
-   skill_not_found: { status: 404, mcp: { advice: "internal" } },
+   report_not_found: {
+      status: 404,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
+   skill_not_found: {
+      status: 404,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    workflow_not_found: {
+      retry: "none",
+      scope: "all",
       status: 404,
       reason: (error) => error.reason,
       mcp: {
@@ -4639,6 +4750,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    skill_set_not_found: {
+      retry: "none",
+      scope: "all",
       status: 404,
       reason: (error) => error.reason,
       mcp: {
@@ -4650,11 +4763,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   conflict: { status: 409, mcp: { advice: "internal" } },
+   conflict: {
+      status: 409,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    // A query-boundary denial is a deliberate 404. Its message reads the same
    // for a hidden name and a missing one, and names only what the caller sent
    // and what is published, so it is passed through as REST sends it.
    not_queryable: {
+      retry: "none",
+      scope: "all",
       status: 404,
       mcp: {
          advice: "fixed",
@@ -4665,6 +4785,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    off_surface: {
+      retry: "none",
+      scope: "all",
       status: 404,
       mcp: {
          // Not `not_found`, which would drop this message and tell the agent
@@ -4678,25 +4800,35 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "model",
    },
    query_compile: {
+      retry: "none",
+      scope: "all",
       status: 400,
       problems: (error) => error.problems.map(toQueryTextProblem),
       mcp: { advice: "malloy" },
    },
    malloy: {
+      retry: "none",
+      scope: "all",
       status: 400,
       mcp: { advice: "malloy" },
    },
    table_not_found: {
+      retry: "none",
+      scope: "all",
       status: 404,
       reason: "TABLE_NOT_FOUND",
       mcp: { advice: "internal" },
    },
    build_plan_unavailable: {
+      retry: "other_replica",
+      scope: "copy",
       status: 409,
       reason: "BUILD_PLAN_UNAVAILABLE",
       mcp: { advice: "internal" },
    },
    skill_sets_unavailable: {
+      retry: "other_replica",
+      scope: "copy",
       status: 409,
       reason: "SKILL_SETS_UNAVAILABLE",
       // No Retry-After: the walk's failure lasts until the package reloads.
@@ -4708,6 +4840,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    build_plan_refreshing: {
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "BUILD_PLAN_REFRESHING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -4722,6 +4856,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    version_registry_unbound: {
+      retry: "same_target",
+      scope: "all",
       status: 409,
       reason: "VERSION_REGISTRY_UNBOUND",
       mcp: {
@@ -4735,13 +4871,32 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Otherwise reported as internal, and an agent retries it forever.
    connection_not_found: NOT_FOUND,
    storage_destination_not_found: {
+      retry: "none",
+      scope: "all",
       status: 404,
       mcp: { advice: "internal" },
    },
-   storage_catalog_not_found: { status: 404, mcp: { advice: "internal" } },
-   destination_not_found: { status: 422, mcp: { advice: "internal" } },
-   container_not_found: { status: 422, mcp: { advice: "internal" } },
+   storage_catalog_not_found: {
+      status: 404,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
+   destination_not_found: {
+      status: 422,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
+   container_not_found: {
+      status: 422,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    connection_auth: {
+      retry: "none",
+      scope: "all",
       // The driver's text can name the user, the account or the host, so it
       // is logged and the answer says only what to fix. warn: a
       // misconfigured connection is the customer's to fix, not our fault.
@@ -4762,6 +4917,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    // The message is fixed and names the connection and the error class only; the retry and restart rule is on ConnectionSetupCrashedError.
    connection_setup_crashed: {
+      retry: "none",
+      scope: "all",
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",
       mcp: {
@@ -4774,6 +4931,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    storage_access_denied: {
+      retry: "none",
+      scope: "all",
       // The driver's text quotes the object's URL: logged in full, never
       // sent. warn: the storage credentials are the operator's to fix.
       status: 403,
@@ -4790,6 +4949,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    stored_data_missing: {
+      retry: "none",
+      scope: "all",
       // The message names no path; the driver's text stays on `cause`.
       status: 409,
       reason: "STORED_DATA_MISSING",
@@ -4804,6 +4965,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    connection_failed: {
+      retry: "same_target",
+      scope: "all",
       // ConnectionError's 502 and logging, plus the reason that says the
       // database is down. The driver's text can name an internal host.
       status: 502,
@@ -4825,6 +4988,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // slow or unreachable, answered as connection_failed is, with the
    // server's own message, which names no host.
    session_login_timeout: {
+      retry: "same_target",
+      scope: "all",
       status: 502,
       message: (error) => error.message,
       reason: "CONNECTION_FAILED",
@@ -4841,6 +5006,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    unconfigured_connection: {
+      retry: "none",
+      scope: "all",
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
       message: (error) => error.callerMessage,
@@ -4854,20 +5021,36 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   unsupported_catalog_format: { status: 422, mcp: { advice: "internal" } },
+   unsupported_catalog_format: {
+      status: 422,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    materialization_eligibility: {
+      retry: "none",
+      scope: "all",
       status: 422,
       reason: "MATERIALIZATION_REFUSED",
       refusalReason: (error) => error.reason,
       mcp: { advice: "internal" },
    },
    model_compilation: {
+      retry: "none",
+      scope: "all",
       status: 424,
       mcp: { advice: "malloy" },
       mcpSetup: "resource",
    },
-   version_files_missing: { status: 424, mcp: { advice: "internal" } },
+   version_files_missing: {
+      status: 424,
+      mcp: { advice: "internal" },
+      retry: "other_replica",
+      scope: "copy",
+   },
    package_manifest: {
+      retry: "none",
+      scope: "all",
       status: (error) => error.status,
       mcp: {
          // An unusable publisher.json: neither "retry" (internal) nor
@@ -4883,6 +5066,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    connection: CONNECTION,
    connection_pool_exhausted: {
       ...CONNECTION,
+      retry: "same_target",
+      scope: (error: ConnectionPoolExhaustedError) =>
+         error.pool?.cause === "breaker" ? "all" : "copy",
       status: 503,
       reason: "CONNECTION_POOL_EXHAUSTED",
       // The breaker's refusal names the cool-down left; the rest, 5 s.
@@ -4903,6 +5089,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // same: nothing says when, and a query that alone needs more never fits.
    query_resources_exhausted: {
       ...CONNECTION,
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "QUERY_RESOURCES_EXHAUSTED",
       cause: (error: QueryResourcesExhaustedError) => error.exhaustion,
@@ -4925,6 +5113,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Retry-After: under the default liveness probe nothing clears it here.
    duckdb_instance_unrecoverable: {
       ...CONNECTION,
+      retry: "other_replica",
+      scope: "copy",
       status: 503,
       reason: "CONNECTION_UNRECOVERABLE",
       mcp: {
@@ -4939,6 +5129,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // The whole process is down: liveness fails, so a supervised server restarts.
    store_unrecoverable: {
       ...CONNECTION,
+      retry: "other_replica",
+      scope: "copy",
       status: 503,
       reason: "STORE_UNRECOVERABLE",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -4953,6 +5145,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    result_truncated: {
       ...CONNECTION,
+      retry: "none",
+      scope: "all",
       reason: "RESULT_TRUNCATED",
       log: { summary: "Database result truncated", level: "warn" },
       mcp: {
@@ -4965,6 +5159,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    result_shape: {
       ...CONNECTION,
+      retry: "none",
+      scope: "all",
       reason: "RESULT_SHAPE_MISMATCH",
       log: {
          summary: "Database result does not fit its schema",
@@ -4972,8 +5168,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcp: { advice: "internal" },
    },
-   materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   materialization_not_found: {
+      status: 404,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    package_scope_conflict: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: "PACKAGE_SCOPE_CONFLICT",
       scopes: (error) => ({
@@ -4988,18 +5191,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    materialization_conflict: {
+      retry: "same_target",
+      scope: "all",
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
       active: (error) => error.active,
       mcp: { advice: "internal" },
    },
    materialized_table_drop_refused: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: (error) => error.reason,
       heldBy: (error) => error.heldBy,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {
+      retry: (error) =>
+         error.unbuiltReason === "refused" ? "none" : "same_target",
+      scope: "all",
       status: 409,
       reason: "INDEX_SOURCE_UNBUILT",
       unbuiltReason: (error) => error.unbuiltReason,
@@ -5017,6 +5227,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    source_refused: {
+      retry: (error) =>
+         error.finding.code === "load-table-unbuilt" ? "same_target" : "none",
+      scope: "all",
       status: 409,
       reason: "SOURCE_REFUSED",
       finding: (error) => error.finding,
@@ -5060,6 +5273,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    inputs_refused: {
+      retry: "none",
+      scope: "all",
       status: 424,
       reason: "INPUTS_REFUSED",
       inputFindings: (error) => [...error.findings],
@@ -5073,6 +5288,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    inputs_generation_stale: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: "INPUTS_GENERATION_STALE",
       appliedGeneration: (error) => error.appliedGeneration,
@@ -5086,6 +5303,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    compile_superseded: {
+      retry: "same_target",
+      scope: "copy",
       status: 409,
       reason: "COMPILE_SUPERSEDED",
       // A query's lazy load of a version can meet it.
@@ -5098,6 +5317,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    model_refused: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: "MODEL_REFUSED",
       finding: (error) => error.finding,
@@ -5112,6 +5333,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    version_load_refused: {
+      retry: "none",
+      scope: "all",
       status: 422,
       reason: "VERSION_LOAD_REFUSED",
       inputFindings: (error) => [...error.findings],
@@ -5125,13 +5348,22 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   invalid_state_transition: { status: 409, mcp: { advice: "internal" } },
+   invalid_state_transition: {
+      status: 409,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    write_conflict: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: (error) => error.reason,
       mcp: { advice: "internal" },
    },
    installed_from_location: {
+      retry: "none",
+      scope: "all",
       status: 409,
       reason: "PACKAGE_INSTALLED_FROM_LOCATION",
       mcp: {
@@ -5144,14 +5376,32 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
-   write_rollback_failed: { status: 500, mcp: { advice: "internal" } },
+   write_rollback_failed: {
+      status: 500,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "copy",
+   },
    // Answered with its message, which names only connections; each failure
    // was logged where it happened, so it is not logged again here.
-   connection_save: { status: 500, mcp: { advice: "internal" } },
+   connection_save: {
+      status: 500,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "copy",
+   },
    // Logged once, where the rollback happened, with the cause.
-   write_rolled_back: { status: 500, mcp: { advice: "internal" } },
+   write_rolled_back: {
+      status: 500,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+   },
    // Logged where the bind failed, with its cause.
    manifest_bind_failed: {
+      retry: (error) => (error.problem !== undefined ? "none" : "same_target"),
+      scope: (error) =>
+         error.problem !== undefined || error.transient ? "all" : "copy",
       status: (error) =>
          error.problem === "not_found"
             ? 400
@@ -5171,6 +5421,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // A part of the server is unavailable, not out of room: no limit to
    // raise, and no Retry-After, since how long it lasts is not known.
    service_unavailable: {
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "UNAVAILABLE",
       mcp: {
@@ -5188,6 +5440,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // database's own (DATABASE_BUSY). Its message names the connection and the
    // database's own words.
    database_busy: {
+      retry: "same_target",
+      scope: (error) => (error.sessionCapReached ? "copy" : "all"),
       status: 503,
       reason: (error) =>
          error.sessionCapReached
@@ -5204,6 +5458,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    duckdb_instance_replacing: {
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "CONNECTION_REPLACING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -5216,6 +5472,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    duckdb_stream_stalled: {
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "DUCKDB_STREAM_STALLED",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -5229,6 +5487,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    // The same state and the same client action as an instance being replaced: retry.
    ducklake_catalog_unavailable: {
+      retry: "same_target",
+      scope: "copy",
       status: 503,
       reason: "CONNECTION_REPLACING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -5240,7 +5500,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
+   // The destination's refusal, not this copy's.
    extract_catalog_unreadable: {
+      retry: "same_target",
+      scope: "all",
       status: 503,
       reason: "EXTRACT_CATALOG_UNREADABLE",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
@@ -5253,6 +5516,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "resource",
    },
    extract_declarations_unreadable: {
+      retry: "none",
+      scope: "all",
       status: 503,
       reason: "EXTRACT_DECLARATIONS_UNREADABLE",
       mcp: {
@@ -5279,18 +5544,24 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    query_timeout: {
+      retry: "none",
+      scope: "all",
       status: 504,
       mcp: TOO_LARGE.mcp,
    },
    // Client Closed Request: the caller left, so nobody reads this answer.
    query_cancelled: {
       status: 499,
+      retry: "none",
+      scope: "all",
       mcp: { advice: "internal" },
    },
    // A 504 like a query timeout, with no Retry-After: the same load meets the
    // same bound. Its message is composed here and names the phase and the
    // setting, so it is answered as it is.
    package_load_timeout: {
+      retry: "same_target",
+      scope: "copy",
       status: 504,
       reason: "PACKAGE_LOAD_TIMEOUT",
       mcp: {
@@ -5307,10 +5578,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // A feature the server does not have (e.g. `versionId`) is not an
    // internal failure; the OpenAPI spec documents 501 on those routes.
    body_parser: {
+      retry: "none",
+      scope: "all",
       status: (error) => bodyParserClientStatus(error)!,
       mcp: { advice: "internal" },
    },
    filesystem_access: {
+      retry: "other_replica",
+      scope: "copy",
       status: 500,
       message: filesystemAccessMessage,
       log: filesystemAccessLog,
@@ -5337,4 +5612,14 @@ export function errorMapping(error: unknown): ErrorMapping<Error> {
 /** The `reason` an error's HTTP body carries, which MCP errors carry too. */
 export function errorReason(error: unknown): ErrorReason | undefined {
    return resolve(errorMapping(error).reason, error as Error);
+}
+
+/** The `retry` an error's HTTP body carries, which MCP errors carry too. */
+export function errorRetry(error: unknown): ErrorRetry {
+   return resolve(errorMapping(error).retry, error as Error);
+}
+
+/** The `scope` an error's HTTP body carries, which MCP errors carry too. */
+export function errorScope(error: unknown): ErrorScope {
+   return resolve(errorMapping(error).scope, error as Error);
 }

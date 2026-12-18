@@ -2637,6 +2637,8 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
             message:
                "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
             reason: "TABLE_NOT_FOUND",
+            retry: "none",
+            scope: "all",
          });
       },
    );
@@ -2797,7 +2799,12 @@ describe("ConnectionController connection lookup failures", () => {
       expect(error).toBeInstanceOf(ConnectionNotFoundError);
       expect(internalErrorToHttpError(error, { log: false })).toEqual({
          status: 404,
-         json: { code: 404, message: "Connection warehuose not found" },
+         json: {
+            code: 404,
+            message: "Connection warehuose not found",
+            retry: "none",
+            scope: "all",
+         },
       });
    });
 });

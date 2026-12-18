@@ -202,6 +202,8 @@ describe("get_skill_set", () => {
       expect(parse(result)).toEqual({
          error: details.message,
          reason: "PACKAGE_NOT_FOUND",
+         retry: "none",
+         scope: "all",
          suggestions: details.suggestions,
       });
    });
