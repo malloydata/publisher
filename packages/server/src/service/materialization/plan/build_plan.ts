@@ -66,7 +66,6 @@ import { modelAnnotationFindings } from "../../model_annotation_findings";
 import { QUERY_METADATA_INVALID_CODE } from "../domain/query_metadata_group";
 import {
    MATERIALIZE_INVALID_CODE,
-   MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
    type PackageAnnotationFinding,
    persistDirectiveDeprecated,
@@ -2200,14 +2199,17 @@ async function dotDirectoryFindings(
             );
             continue;
          }
-         addAnnotationFinding(parts, {
-            route: "materialize",
-            outcome: "unservable",
-            code: MATERIALIZE_NOT_BUILT_CODE,
-            message: `#(materialize) on source "${at.name}" is not built, so the source is served live: ${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it.`,
-            subject: at.name,
-            model: file.modelPath,
-         });
+         addAnnotationFinding(
+            parts,
+            refusalFinding(
+               materializeRefusal(
+                  { sourceName: at.name, sourceID: id },
+                  `${DOT_DIRECTORY_UNPLANNED}; move its file out of the dot-directory to store it`,
+                  { refused: "dot_directory" },
+               ),
+               file.modelPath,
+            ),
+         );
       }
    }
 }
