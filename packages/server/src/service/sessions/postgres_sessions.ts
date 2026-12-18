@@ -317,6 +317,12 @@ export function postgresSessionDriver(
       close(session) {
          if (session.closed) return;
          session.closed = true;
+         // A row stream on the session (Malloy's runSQLStream) fails on the
+         // client's `error`, never on its end: pg-cursor's close waits for a
+         // reply the closed socket never sends, so a statement that ignored
+         // its cancel would hang its stream, and the lease under it, for
+         // good. The session's own listener (open) always hears it too.
+         session.client.emit("error", new Error("the session was closed"));
          // pg's end() can wait on a socket that already closed: never awaited.
          session.client.end().catch(() => undefined);
       },
