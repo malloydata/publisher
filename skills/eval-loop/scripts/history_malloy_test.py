@@ -33,6 +33,7 @@ import history_server  # noqa: E402
 import read_pages  # noqa: E402
 import record  # noqa: E402
 import record_test  # noqa: E402
+from boxes import facts  # noqa: E402
 
 TARGET = record_test.TARGET
 
@@ -2696,6 +2697,46 @@ class ReadersOfStoredRows(Served):
         self.assertEqual([round(float(s["usd"]), 2) for s in stored("probed", "spend", PROBED_WF)
                           if s["what"] == "search_probe"], [0.2])
         self.assertEqual(len([m for m in stored("probed", "measurement", PROBED_WF) if m.get("instrument") == "search"]), 2)
+
+    def test_a_hosted_run_fills_the_facts_that_span_runs_from_the_record_read_through_the_model(self):
+        """A hosted run's folder holds its own rows, so the facts that span runs wait while a step is open. Once
+        it ends, R reads the target's stored record through the history package and fills them, other rows of
+        the record included, each printed to load. `run_only` is a record stored with its kept changes' numbers
+        pending (found 2026-12-18: nothing in a hosted run ever filled them)."""
+        out = TMP / "out-hosted-facts"
+        shutil.rmtree(out, ignore_errors=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "workflow", LWF, [{"workflow_run_id": LWF, "target": "t", "origin": "hosted",
+                                                 "started_at": "2026-12-10T00:00:00+00:00"}])
+        queries: list[str] = []
+
+        def fill(step: dict | None) -> str:
+            (out / "state.json").write_text(json.dumps({"workflow": LWF, "target": "t", "step": step}))
+            printed, said = io.StringIO(), io.StringIO()
+            query = lambda q: queries.append(q) or SERVER.rows("run_only", q)  # noqa: E731
+            with mock.patch.object(record, "stored_record_query", lambda a: query), \
+                    contextlib.redirect_stdout(printed), contextlib.redirect_stderr(said):
+                record.write_facts(type("A", (), {"out": out})())
+            return printed.getvalue() + said.getvalue()
+
+        fill({"seq": 1, "task": "improve-quality"})
+        self.assertEqual(queries, [])
+        (w,) = record.read_rows(out, "workflow")
+        self.assertEqual(w["facts_pending"], "true")
+        said = fill(None)
+        stored = {r["candidate_id"]: r for r in record.read_rows(SERVER.rows_dir("run_only"), "candidate")}
+        self.assertEqual({c: r["change_n"] for c, r in stored.items()}, {f"{LWF}_c1": "", f"{LWF}_c2": ""})
+        # The numbers a fill over the store itself gives.
+        want = facts.derive(lambda t: record.read_rows(SERVER.rows_dir("run_only"), t), record.now())["candidate"]
+        got = {r["candidate_id"]: r for r in record.read_rows(out, "candidate")}
+        self.assertEqual({c: got[c]["change_n"] for c in stored}, {c: str(want[(c,)]["change_n"]) for c in stored},
+                         said)
+        self.assertTrue(all(got[c]["change_n"] for c in stored))
+        self.assertNotIn("pending", got[f"{LWF}_c2"]["fact_rules"])
+        self.assertIn(record.table_name("candidate", record.FACTS_BATCH + "1"), said)
+        (w,) = record.read_rows(out, "workflow")
+        self.assertEqual(w["facts_pending"], "false")
+        self.assertTrue(queries and all(q.startswith("run: stored_") and "where: target = 't'" in q for q in queries))
 
     def test_a_pull_through_the_model_writes_the_set_a_pull_from_the_store_writes(self):
         import pull_set

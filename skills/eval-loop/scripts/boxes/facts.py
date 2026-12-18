@@ -114,8 +114,9 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
 # The facts that span runs: each needs the target's other runs (the kept changes numbered across the target, the
 # current and the first and latest compared search check, the recently asked window, the option a change wrote and
 # the simulation shown). They are worked out only over the whole record: a hosted run's out folder holds its own
-# run, so there they are left as stored and the run's row says so (`facts_pending`), never written wrong. They are
-# filled by fill_facts.py over the whole record.
+# run, so there they are left as stored and the run's row says so (`facts_pending`), never written wrong. R fills them
+# there when a step ends, from the target's record read through the history package (record.write_facts), and
+# fill_facts.py fills them over any whole record.
 CROSS_RUN: dict[str, tuple[str, ...]] = {
     "candidate": ("change_n", "kept_at", "kind_n"),
     # routes_id spans runs only when it falls back to another run's routes: one the folder's Scorecard read itself is

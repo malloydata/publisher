@@ -214,6 +214,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Callable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
@@ -2166,7 +2167,7 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
 
 
 def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str | None = None,
-               whole: bool = True) -> dict[str, int]:
+               whole: bool = True, stored: Callable[[str], list[dict]] | None = None) -> dict[str, int]:
     """Work out every stored fact of the record in `rows_dir` from its stored
     rows (boxes/facts.derive) and write it on the row that owns it, with the
     rules and versions that made it (`fact_rules`). Returns how many rows of
@@ -2184,8 +2185,31 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
     `whole` says the folder holds the target's whole record. Without it, the
     facts that span runs (facts.CROSS_RUN) are not written: each such column
     keeps what the row holds, the row's `fact_rules` names its rule as
-    pending, and each run's row says `facts_pending`."""
-    got = fact_columns.derive(lambda t: read_rows(rows_dir, t), at or now())
+    pending, and each run's row says `facts_pending`.
+
+    `stored` reads rows stored outside R's batches in `rows_dir` (stored_record: the target's record read
+    through the history package; or the rows a resume read from another folder). They are read before the
+    folder's own rows, which are newer and win. A row in neither R's batches nor `to`, such as a stored row or
+    one a resume fetched into a subfolder, is written, when a fact of it changed, in a batch of its own
+    (facts_batch) that sorts before every batch of its table: a later write of the row by its own writer is
+    then read, and loaded, after it."""
+    seen: dict[str, list[dict]] = {}
+
+    def merged(table: str) -> list[dict]:
+        # Each row once, by its key: a stored row first, a row of the folder after it.
+        if table not in seen:
+            out: dict[object, dict] = {}
+            for r in [*(stored(table) if stored else []), *read_rows(rows_dir, table)]:
+                k = r.get("key") or tuple(str(r.get(c) or "") for c in kind_of(table)[0])
+                out.pop(k, None)
+                out[k] = r
+            seen[table] = list(out.values())
+        return seen[table]
+    got = fact_columns.derive(merged, at or now())
+    # Every row the fill writes from is read before anything is written: a reader that fails (stored_record)
+    # then fails before the first write.
+    for t in (*fact_columns.COLUMNS, *fact_columns.ITEM_KINDS):
+        merged(t)
     if not whole:
         got = fact_columns.within_run(got)
     changed: dict[str, int] = {}
@@ -2262,13 +2286,80 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                         {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]} for r in rows]
                 if changed.get(table, 0) > before:
                     write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
+            # A row no batch of R's here holds (a stored row, a row a resume fetched): written when it changed.
+            # A row with no key is no row of the record (a host's marker row).
+            # A kind's row is keyed after its kind's name in its table (as_stored).
+            here = {k.split("|", 1)[-1] for k in last if k.startswith(f"{table}|")} if table in ROW_KINDS else last
+            new = [x for r in merged(table) if r.get("key") and r["key"] not in here
+                   for x in [filled(table, r)] if any(cell(x[c]) != cell(r.get(c)) for c in x)]
+            if new:
+                write(rows_dir, table, facts_batch(rows_dir, table), new)
         for kind, items in items_of.items():
-            was = read_rows(rows_dir, kind)
+            was = merged(kind)
             if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
                     or len(was) != len(items):
                 write(rows_dir, kind, "facts", items)
                 changed[kind] = len(items)
     return changed
+
+
+# The batch a fill writes a row in that no batch of R's held (fill_facts): `0f<n>`, which sorts before every
+# other batch of its table (name_order compares the number 0 with a run id's number, and a shorter name first).
+FACTS_BATCH = "0f"
+
+
+def facts_batch(out: pathlib.Path, table: str) -> str:
+    """The next FACTS_BATCH name of `table` in `out`: a new one each fill, so no fill writes over another's rows."""
+    pre = f"{KIND_CODE[table]}_" if table in ROW_KINDS else ""
+    used = [int(m.group(1)) for f in out.glob(f"{PREFIX}{stored_table(table)}__{pre}{FACTS_BATCH}*.csv")
+            for m in [re.match(rf"{re.escape(PREFIX + stored_table(table))}__{pre}{FACTS_BATCH}(\d+)", f.name)] if m]
+    return f"{FACTS_BATCH}{max(used, default=0) + 1}"
+
+
+class StoredRecordUnread(Exception):
+    """The target's stored record could not be read through the history package (stored_record)."""
+
+
+def stored_record_query(a) -> Callable[[str], list[dict]] | None:
+    """How to query the target's stored record: the set's history package where eval.toml's [truth] serves it
+    (set.json's recordPackage, else its truthPackage, else the history package), the way a resume's rows are
+    fetched. None when the set names no [truth] publisher and environment."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except (AttributeError, SystemExit, OSError, ValueError):
+        return None
+    base, env = cfg.truth_publisher(), cfg.get("truth", "environment")
+    if not base or not env:
+        return None
+    package = cfg.set_meta.get("recordPackage") or cfg.set_meta.get("truthPackage") or HISTORY_PACKAGE
+    version = cfg.get("truth", "version") or None
+    return lambda malloy: publisher_rest.query(base, env, package, "history.malloy", malloy, version=version)
+
+
+def stored_record(query: Callable[[str], list[dict]], target: str, into: pathlib.Path) -> Callable[[str], list[dict]]:
+    """A reader of the target's whole stored record (fill_facts' `stored`): each stored table's own source
+    (stored_source), rows as stored, every row of the target, fetched the first time a table is read and saved
+    in `into` as `<table>.jsonl`, so read_rows reads it as it reads a resume's rows. Raises StoredRecordUnread
+    when a table cannot be read whole."""
+    import pull_set
+    where = f"target = {pull_set.literal(target)}"
+
+    def read(table: str) -> list[dict]:
+        home = stored_table(table)
+        f = into / f"{home}.jsonl"
+        if not f.is_file():
+            try:
+                rows = query(f"run: {stored_source(home)} -> {{ where: {where}; select: *; limit: {RESUME_ROW_LIMIT} }}")
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 -- any failure: the facts that span runs wait
+                raise StoredRecordUnread(f"{stored_source(home)}: {type(exc).__name__}: {str(exc)[:200]}") from None
+            if len(rows) >= RESUME_ROW_LIMIT:
+                raise StoredRecordUnread(f"{stored_source(home)} holds {len(rows):,} rows of {target}, the limit "
+                                         f"of its query, so rows may be missing")
+            into.mkdir(parents=True, exist_ok=True)
+            f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return read_rows(into, table)
+    return read
 
 
 def written_count(out: pathlib.Path) -> int:
@@ -2290,10 +2381,18 @@ def write_facts(a) -> None:
 
     What the facts are worked out from is the rows this out folder holds. A local record's folder holds the
     target's record; when two runs wrote to two folders, the push to their one store works the facts out
-    again over the whole store (local_load). A hosted one's holds this run's rows only, so there the facts that span runs
-    (facts.CROSS_RUN: the kept changes numbered across a target, the current search check, the recently asked
-    window, ...) are not written: they keep what the row holds, its `fact_rules` says pending, and the run's
-    row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them.
+    again over the whole store (local_load). A hosted one's holds this run's rows only: what this computer
+    wrote, and the rows a resume fetched (into the folder, or the folder `--rows` named). A row a resume
+    fetched is written again, in a batch of its own, when a fact of it changes (fill_facts).
+
+    So on a hosted record, while a step is open, the facts that span runs (facts.CROSS_RUN: the kept changes
+    numbered across a target, the current search check, the recently asked window, ...) are not written:
+    they keep what the row holds, its `fact_rules` says pending, and the run's row says `facts_pending`,
+    which its page shows. Once no step is open (`R end`, and any command after it), the fill reads the
+    target's whole stored record through the history package (stored_record_query, stored_record) and fills
+    every fact, other runs' rows included, each changed row printed as a load. Reading the whole record is a
+    query a table, so it is done when a step ends, not on every command. When the set names no [truth]
+    server, or the record cannot be read, the facts that span runs stay pending and R says why.
 
     A fill that fails leaves the command's own rows stored and every fact as it was. The open run's row is
     then written again saying `facts_pending`, so a reader can tell a fact not filled from a fact the rules
@@ -2304,9 +2403,12 @@ def write_facts(a) -> None:
     local = False
     try:
         local = holds_whole_record(out)
-        # A local record's batches are loaded by nobody: their load lines are not printed.
-        with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
-            fill_facts(out, whole=local)
+        if local:
+            # A local record's batches are loaded by nobody: their load lines are not printed.
+            with contextlib.redirect_stdout(io.StringIO()):
+                fill_facts(out, whole=True)
+        else:
+            fill_hosted_facts(a, out)
     except (KeyError, ValueError, TypeError, OSError) as exc:
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
               f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
@@ -2320,6 +2422,29 @@ def write_facts(a) -> None:
         except (KeyError, ValueError, TypeError, OSError) as again:
             print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
                   file=sys.stderr)
+
+
+def fill_hosted_facts(a, out: pathlib.Path) -> None:
+    """write_facts on a hosted record: this run's rows, and the rows a resume read from a folder outside `out`
+    (`R begin --resume --rows`); once no step is open, the target's whole stored record as well."""
+    st = State.load(out)
+    fetched = pathlib.Path(st["rows_dir"]) if st.get("rows_dir") else None
+    if fetched and (not fetched.is_dir() or fetched.resolve().is_relative_to(out.resolve())):
+        fetched = None  # gone, or inside `out`, where fill_facts reads it already
+    own = (lambda t: read_rows(fetched, t)) if fetched else None
+    query = None if st.get("step") or not st.get("target") else stored_record_query(a)
+    if query:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            whole = stored_record(query, st["target"], pathlib.Path(tmp))
+            try:
+                fill_facts(out, stored=lambda t: [*(own(t) if own else []), *whole(t)])
+                return
+            except StoredRecordUnread as exc:
+                print(f"# The facts that span runs were not filled: the stored record of {st['target']} could "
+                      f"not be read through the history package ({exc}). They stay pending; the next command "
+                      f"after a step ends tries again.", file=sys.stderr)
+    fill_facts(out, whole=False, stored=own)
 
 
 def holds_whole_record(out: pathlib.Path) -> bool:
