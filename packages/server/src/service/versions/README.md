@@ -115,7 +115,9 @@ VersionSlot owning the binding (SD-K-D3).
 - **Imported by:** `environment.ts` (it implements `VersionHost` and composes
   everything here), `environment_store.ts` and `store_rows_missing.ts`
   (`VersionStore` and the pending-placement read at startup), `identity.ts`,
-  and `version_slot.ts` (`version_owner.ts` only).
+  `version_slot.ts` (`version_owner.ts` only), and, outside `service/`,
+  `controller/package.controller.ts`, `controller/version.controller.ts`,
+  `route_params.ts` and `legacy_package_name.ts`.
 - **Rules:** import-direction rule R17 (SD-R15): `materialization/**` never
   imports `versions/**`; the serving-line rules live in
   `materialization/domain/serving_line.ts`. `version_owner.ts` stays pure, so

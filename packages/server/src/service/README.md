@@ -18,9 +18,11 @@ none of §4.1's new directories (`environment/`, `core/`) exists yet.
 ## The model in brief
 
 **The tree** ([§1.1](../../../../docs/design/server-domain.md#11-the-tree-sd-k-d1)):
-Server root → Environment → Package → Version → Copy. Each node is one object for its whole life,
-carrying `life: creating | live | deleting | dead`
+Server root → Environment → Package → Version → Copy. `EnvironmentNode` and `PackageNode` carry
+`life: creating | live | deleting | dead`
 ([§1.2](../../../../docs/design/server-domain.md#12-identities-registries-and-object-life-sd-k-d2)).
+A `VersionSlot` has no `life`: its `PackageNode` makes it when first asked and drops it once it is
+idle (`releaseSlot`, `releaseIdleSlots`); a Copy has none either.
 
 | Concept                     | What it is                                                                           | Where it lives today                                                                                                                                                                                                                                                                                                             |
 | --------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -36,7 +38,9 @@ A Copy is not an aggregate. The resident copy of a version is `VersionCache.peek
 **The VersionSlot** ([§1.5](../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
 The per-version state that used to be maps on `Environment` is now fields of `VersionSlot`: `inputs`
 (applied generation, last verdicts, host refusals, re-check timers), `retries`, `bindAttempts`,
-`builds`, `copies`, `owner`. `apply(event)` is its only mutator and checks `LEGAL_FROM`. Not a v1 Slot:
+`builds`, `copies`, `owner`. `apply(event)` is the only mutator of its phase, checked against `LEGAL_FROM`, and also applies the
+cleanup events (`recordDiscarded`, `packageRetired`, `hostMarkCleared`, `delete`); `environment.ts`
+writes `inputs.*`, `retries` and `builds.inFlight` directly. Not a v1 Slot:
 a VersionSlot is always one version, whatever the package's `scope`.
 
 **The run aggregate** ([§1.6](../../../../docs/design/server-domain.md#16-the-run-aggregate-and-the-host-contract)).
@@ -97,8 +101,9 @@ top-level files: `authorize*.ts`, `gate_*.ts`, `filter_binding_guard.ts`, `calle
 ## Locks
 
 The ranks are in `locks/ranks.ts` ([§2.1](../../../../docs/design/server-domain.md#21-ranks)); a lock
-is a `Lock` field on what it guards, and `locks.with` / `locks.within` / `locks.detach` in
-`locks/index.ts` are the acquisition point. Top to bottom: `server` 5 (`EnvironmentRegistry`),
+is a `Lock` field on what it guards, and each owner takes it with `lock.run(fn)` or `acquire()`,
+nesting by hand in rank order. Of `locks/index.ts`, only `locks.detach` has production callers;
+`locks.with` and `locks.within` are exercised only by `locks.spec.ts`. Top to bottom: `server` 5 (`EnvironmentRegistry`),
 `environment` 10 (`EnvironmentNode`), `connections` 20 (a field of `Environment`), `packages` 25
 (`PackageRegistry`), `package` 30 and `packagePlacement` 47 (`PackageNode`), `versionSlot` 40 and
 `versionSlotFiles` 45 (`VersionSlot`), `tableSet` 50 (`TableClaims`, keyed by package), `tableName` 60
