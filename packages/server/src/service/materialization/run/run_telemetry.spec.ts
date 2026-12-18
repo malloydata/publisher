@@ -193,7 +193,7 @@ describe("run telemetry through the build loop", () => {
    });
 
    /**
-    * Two database `#@ persist` sources, built by `buildOneSource`; the first
+    * Two database `#(materialize)` sources, built by `buildOneSource`; the first
     * gated by `#(authorize)` when `gateFirst`, so the eligibility gate
     * refuses it.
     */
@@ -750,7 +750,7 @@ describe("run telemetry review findings", () => {
       const connection = {
          runSQL: sinon.stub().resolves(),
       } as unknown as MalloyConnection;
-      // A base and its `extend` (`#@ persist` is inherited) share one
+      // A base and its `extend` (`#(materialize)` is inherited) share one
       // content address: one table, one build.
       const compiled = compiledWith(
          {

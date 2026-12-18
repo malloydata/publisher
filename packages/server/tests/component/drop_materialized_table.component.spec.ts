@@ -69,9 +69,9 @@ const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'live' AS who, 1 AS k")`,
-   "#@ persist",
+   "#(materialize)",
    "source: summary is base -> { group_by: who }",
-   "#@ persist",
+   "#(materialize)",
    "source: by_k is base -> { group_by: k }",
    "",
 ].join("\n");

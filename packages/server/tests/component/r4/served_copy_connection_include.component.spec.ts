@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a connection-rooted `#@ persist` source whose declaration curates its
+ * R4 for a connection-rooted `#(materialize)` source whose declaration curates its
  * columns with an `include { … }` before its `extend { … }`
  * (`conn.sql("…") include { … } extend { … }`): its table is that SQL's rows,
  * so the re-root keeps both blocks and applies them again over it, and its
@@ -39,7 +39,7 @@ const seedSql = [
 
 const model = `##! experimental { persistence access_modifiers }
 
-#@ persist
+#(materialize)
 source: events_curated is duckdb.sql("""
   SELECT id, event_name, visitor, engagement_msec FROM events
 """) include {
@@ -63,7 +63,11 @@ describe("R4: a connection-rooted source with an include before its extend", () 
       restore = installSettings({
          env: {},
       }).restore;
-      fixture = await buildScenario({ files: { "m.malloy": model }, seedSql });
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         materialize: true,
+      });
    });
    afterAll(async () => {
       restore();
@@ -100,7 +104,7 @@ describe("R4: a connection-rooted source with an include before its extend", () 
    });
 });
 
-// A v1 table stores the columns an `include` hides too, so the include is
+// A stored table holds the columns an `include` hides too, so the include is
 // kept on it and hides them again, whether its base is a connection's SQL or
 // a query: a caller can no more read the hidden column than live. Every one
 // of these sources is answered from the table, equal to live.
@@ -111,7 +115,7 @@ const ORDERS_SQL = `duckdb.sql("""
 const hiddenFiles = {
    "m.malloy": `##! experimental { persistence access_modifiers }
 
-#@ persist
+#(materialize)
 source: raw_hidden is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -119,7 +123,7 @@ source: raw_hidden is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 source: raw_hidden_used is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -128,7 +132,7 @@ source: raw_hidden_used is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 source: query_hidden_used is ${ORDERS_SQL} -> { select: * } include {
   public: region, amount
   private: id
@@ -137,7 +141,7 @@ source: query_hidden_used is ${ORDERS_SQL} -> { select: * } include {
   measure: total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 source: raw_hidden_filtered is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -146,7 +150,7 @@ source: raw_hidden_filtered is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist
+#(materialize)
 source: query_hidden is ${ORDERS_SQL} -> { select: * } include {
   public: region, amount
   internal: id
@@ -156,7 +160,7 @@ source: query_hidden is ${ORDERS_SQL} -> { select: * } include {
 `,
 };
 
-describe("an include that hides a column a v1 table stores", () => {
+describe("an include that hides a column a stored table holds", () => {
    let restore: () => void = () => {};
    let fixture: LoadedFixture | undefined;
    const live = new Map<string, Outcome>();

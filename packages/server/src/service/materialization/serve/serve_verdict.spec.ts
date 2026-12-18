@@ -438,7 +438,7 @@ describe("reachableSourceIDs", () => {
       notServedIn: [{ model: "m.malloy", reasons: ["compile_failed"] }],
    };
 
-   it("judges a #(materialize) and a #@ persist source alike when no copy reads its table", () => {
+   it("judges a #(materialize) and a #(materialize) source alike when no copy reads its table", () => {
       const judged = (materialize: "serves" | undefined) =>
          computeServeVerdicts(
             facts([plan("orders")], {

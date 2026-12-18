@@ -29,8 +29,8 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  *    FAILS loudly (runtime-manifest-strict-miss) instead of silently
  *    recomputing the upstream live.
  *
- * `#@ persist` on a source is `#(materialize)`'s synonym since 0.24.0, and a
- * query over a query-shaped `#@ persist` source still builds over that
+ * `#(materialize)` on a source is `#(materialize)`'s synonym since 0.24.0, and a
+ * query over a query-shaped `#(materialize)` source still builds over that
  * source's table, so both cases hold.
  */
 describe("Materialization reference manifest, always strict (E2E)", () => {

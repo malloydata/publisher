@@ -165,7 +165,7 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
          path.join(pkg.dir, "publisher.json"),
          JSON.stringify({ name: "pa", version: "1.0.0", description: "x" }),
       );
-      fs.writeFileSync(path.join(pkg.dir, "model.malloy"), model("#@ persist"));
+      fs.writeFileSync(path.join(pkg.dir, "model.malloy"), model("#(materialize)"));
       const root = tempDir("rr-root-");
       dirs.push(root);
       boot = () =>

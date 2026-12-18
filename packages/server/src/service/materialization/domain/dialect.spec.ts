@@ -106,7 +106,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
    caseSensitiveCollationNames: ["postgres"],
-   // Its connector creates no table: a database `#@ persist` is refused.
+   // Its connector creates no table: a database `#(materialize)` is refused.
    readOnly: ["sqlserver"],
    displayName: ["standardsql"],
 };

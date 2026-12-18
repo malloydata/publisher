@@ -4,8 +4,8 @@
 /**
  * An extract over a stored source, on a real server (docs/extracts.md, "An
  * extract over a stored source"): an extract whose query reads a
- * `#(materialize)` source, a `#(rollup)` base, a `#@ persist` view it calls
- * or a `#@ persist` query is built over that stored table, never from the
+ * `#(materialize)` source, a `#(rollup)` base, a `#(materialize)` view it calls
+ * or a `#(materialize)` query is built over that stored table, never from the
  * origin's raw rows. Each stored table is changed after the first run (ids
  * shifted by 100) while the origin gains a row (id 9): the extract's next
  * generation holds the stored table's rows, never the new origin row.
@@ -102,7 +102,7 @@ source: e_roll is credible.table('e_roll') extend { measure: n is count() }
       reader: "e_view",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -114,7 +114,7 @@ source: e_view is credible.table('e_view') extend { measure: n is count() }
    },
    over_pq: {
       reader: "e_pq",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pq" freshness.window="1h"
@@ -150,7 +150,7 @@ source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
 `,
          "f.malloy": `${H}import "g.malloy"
 
-#@ persist
+#(materialize)
 query: pq is s -> { group_by: id; aggregate: total }
 `,
       },
@@ -167,7 +167,7 @@ source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
       reader: "e_vd",
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 
@@ -179,7 +179,7 @@ source: e_vd is credible.table('e_vd') extend { measure: n is count() }
    },
    over_pq_dunder: {
       reader: "e_pqd",
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: p__q is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_pqd" freshness.window="1h"
@@ -215,13 +215,13 @@ source: e_gone is credible.table('e_gone') extend { measure: n is count() }
    collision: {
       text: `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { group_by: id; aggregate: total }
 }
 
 source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { group_by: id; aggregate: total }
 }
 
@@ -238,13 +238,13 @@ source: e_coll is credible.table('e_coll') extend { measure: n is count() }
       files: {
          "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: c is { where: id = 1; group_by: id; aggregate: total }
 }
 `,
          "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: b__c is { where: id = 2; group_by: id; aggregate: total }
 }
 `,
@@ -266,7 +266,7 @@ source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
    via_extend: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by_id is { group_by: id; aggregate: total }
 }
 
@@ -283,7 +283,7 @@ source: e_ve is credible.table('e_ve') extend { measure: n is count() }
    u_inline_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -298,7 +298,7 @@ source: e_u_inline_ext is credible.table('e_u_inline_ext') extend { measure: n i
    u_src_ext: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -313,7 +313,7 @@ source: e_u_src_ext is credible.table('e_u_src_ext') extend { measure: n is coun
    u_nest: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -328,7 +328,7 @@ source: e_u_nest is credible.table('e_u_nest') extend { measure: n is count() }
    u_join_inline: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -343,7 +343,7 @@ source: e_u_join_inline is credible.table('e_u_join_inline') extend { measure: n
    u_join_src: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -358,7 +358,7 @@ source: e_u_join_src is credible.table('e_u_join_src') extend { measure: n is co
    u_view_in_view: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -373,7 +373,7 @@ source: e_u_view_in_view is credible.table('e_u_view_in_view') extend { measure:
    u_src_query: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
   view: w is by__id -> { group_by: id }
 }
@@ -387,7 +387,7 @@ source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is 
    },
    u_star_nest: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 
@@ -400,7 +400,7 @@ source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is 
    },
    u_star_join: {
       text: `${H}source: st is pg.table('public.orders') extend {
-  #@ persist
+  #(materialize)
   view: all_rows is { select: * }
 }
 source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
@@ -416,7 +416,7 @@ source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is 
    u_inherits: {
       text: `${H}source: v is pg.table('public.orders') extend {
   measure: total is amount.sum()
-  #@ persist
+  #(materialize)
   view: by__id is { group_by: id; aggregate: total }
 }
 source: other_base is pg.table('public.orders') extend {
@@ -432,7 +432,7 @@ source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is co
    },
    // A refined call of a stored query: its table answers only the query.
    u_pq_refine: {
-      text: `${H}#@ persist
+      text: `${H}#(materialize)
 query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
 
 #(extract) into="credible.e_u_pq_refine" freshness.window="1h"

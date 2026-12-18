@@ -47,7 +47,7 @@ const SEED = [
 /** `regions` persisted, so `orders`' build reads its table. */
 const PERSISTED_JOIN = `##! experimental.persistence
 source: regions_raw is duckdb.table('regions_src')
-#@ persist name="regions_t"
+#(materialize) name="regions_t"
 source: regions is regions_raw -> { select: code, label } extend {
   primary_key: code
 }
@@ -69,7 +69,7 @@ source: orders is duckdb.table('orders_src') extend {
 
 /**
  * `regions` is `#(materialize)` too, but the parent's build reads its
- * definition, not its table (only a `#@ persist` source is substituted), so
+ * definition, not its table (only a `#(materialize)` source is substituted), so
  * its table says nothing about what `orders` stores.
  */
 const MATERIALIZED_JOIN = `source: regions is duckdb.table('regions_src') extend {

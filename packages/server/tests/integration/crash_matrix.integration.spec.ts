@@ -217,7 +217,7 @@ function packageDir(
       [
          "##! experimental.persistence",
          `source: base is ${connection}.sql("SELECT ${n} as n")`,
-         `#@ persist name="summary"`,
+         `#(materialize) name="summary"`,
          "source: summary is base -> { group_by: n }",
          "",
       ].join("\n"),

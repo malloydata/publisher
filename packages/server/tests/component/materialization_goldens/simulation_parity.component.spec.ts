@@ -104,7 +104,7 @@ source: order_regions is orders_raw -> { select: region, status }
 source: orders_r is orders_raw extend {
   join_one: r is order_regions on region = r.region
   measure: n is count()
-  #@ persist
+  #(materialize)
   view: by_status is { group_by: r.status; aggregate: n }
 }
 

@@ -15,18 +15,7 @@
       "summary:serves",
       "summary:serves"
     ],
-    "warnings": [
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"summary_placed\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "summary"
-      },
-      {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`); write `#(materialize) name=\"summary_shipped\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "summary"
-      }
-    ]
+    "warnings": []
   },
   "queries": [
     {
@@ -75,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f"
           }
         ],
         "notConsidered": [],
@@ -95,7 +84,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
+          "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f",
           "tableSql": "sha256:cab9135d2c338f82",
           "tier": "database",
           "via": "served_copy"
@@ -153,7 +142,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392"
           }
         ],
         "notConsidered": [],
@@ -173,7 +162,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
+          "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392",
           "tableSql": "sha256:e3f76d8d67b9778d",
           "tier": "database",
           "via": "served_copy"
@@ -231,7 +220,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f"
           }
         ],
         "notConsidered": [
@@ -241,7 +230,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "summary",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392"
           }
         ],
         "query": {
@@ -260,7 +249,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
+          "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f",
           "tableSql": "sha256:cab9135d2c338f82",
           "tier": "database",
           "via": "served_copy"
@@ -318,7 +307,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "summary",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392"
           }
         ],
         "notConsidered": [
@@ -328,7 +317,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "summary",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "tableId": "2bc8e6b03947bd397184af804c21e9d894683327921d58b6b411e3faaec2465f"
           }
         ],
         "query": {
@@ -347,7 +336,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
+          "tableId": "dd6c6173497ad72575666949d2ef30d23439f8ebbd55ed53dc98b1744ceab392",
           "tableSql": "sha256:e3f76d8d67b9778d",
           "tier": "database",
           "via": "served_copy"

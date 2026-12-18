@@ -5,15 +5,21 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/nop/nop.malloy
 -- connection: orders_pg
--- sourceEntityId: 702384af7c548f120a4fa7c280e7c82cd05b7ac2d1cf70e98a44b9dc0904452c
--- compiler key: 702384af7c548f120a4fa7c280e7c82cd05b7ac2d1cf70e98a44b9dc0904452c (the sourceEntityId)
+-- sourceEntityId: 6616e36db29c11af0950cb34934e5563e2f81b8db897ca575ab5513b3b3b95f9
+-- compiler key: 6616e36db29c11af0950cb34934e5563e2f81b8db897ca575ab5513b3b3b95f9 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.nop_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.nop_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- generated files
 
@@ -22,7 +28,7 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.nop_orders')
 
-                           
+#(materialize) name="nop_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -38,4 +44,8 @@ source: daily_optout is daily extend {
 import { daily__mat__base is daily } from 'nop.malloy'
 
 #@ persist name="nop_daily"
-source: daily__mat is daily__mat__base
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total
+}

@@ -3,7 +3,7 @@
 
 /**
  * Stored sources chained over an extract's reader, on a real server: a
- * `#@ persist` base over the reader and an extension that persists by its
+ * `#(materialize)` base over the reader and an extension that persists by its
  * own `persist` are refused as `materialize-not-built` (reason
  * `extract_reader_stored`); an extension that
  * writes only `#@ name=` over that base is refused as `upstream_unread`,
@@ -45,13 +45,13 @@ const MODEL = `##! experimental.persistence
 query: st_q is pg.table('public.orders') -> { select: id, name, amount }
 source: st_reader is st_q extend { measure: revenue is amount.sum() }
 
-#@ persist
+#(materialize)
 source: pbase is st_reader -> { select: id, name, amount }
 
 #@ name="pext_t"
 source: pext is pbase extend { measure: total is amount.sum() }
 
-#@ persist name="pctl_t"
+#(materialize) name="pctl_t"
 source: pctl is pbase extend { measure: total is amount.sum() }
 `;
 
@@ -149,7 +149,7 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
       const plan = (await (await fetch(`${api()}/build-plan`)).json()) as {
          sources?: Record<string, unknown>;
       };
-      // `#@ persist` on a source warns `deprecated-persist`, and a keyed one
+      // `#(materialize)` on a source warns `deprecated-persist`, and a keyed one
       // `deprecated-persist-keys`; they are read apart from the refusals.
       const isDeprecation = (code?: string) =>
          code === "deprecated-persist" || code === "deprecated-persist-keys";
@@ -278,7 +278,7 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
    it("refuses each stored source alone, builds only the extract, and answers every source from its current generation", async () => {
       const expected = {
          warnings: [
-            // `#@ persist` on a source is `#(materialize)`'s synonym.
+            // `#(materialize)` on a source is `#(materialize)`'s synonym.
             ["pbase", "materialize-not-built", "extract_reader_stored"],
             ["pctl", "materialize-not-built", "extract_reader_stored"],
             ["pext", "materialize-not-built", "upstream_unread"],

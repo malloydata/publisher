@@ -205,7 +205,7 @@ source: totals is orders extend { measure: total is amount.sum() }
 `;
 
 /** A query-shaped source target. */
-const ORDER_ROWS = `#@ persist storage="lake" freshness.window="1h"
+const ORDER_ROWS = `#(materialize) storage="lake" freshness.window="1h"
 source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 `;
 
@@ -292,7 +292,7 @@ describe("a retired storage= declaration, bound", () => {
             binderFor({ "m.malloy": ORDER_ROWS }, { connections: [] }).scan(),
          ),
       ).toContain(
-         `m.malloy:2: [storage-retired] #@ persist storage="lake" on order_rows is retired: write \`#(extract) into="<the managed DuckLake connection over lake>.`,
+         `m.malloy:2: [storage-retired] #(materialize) storage="lake" on order_rows is retired: write \`#(extract) into="<the managed DuckLake connection over lake>.`,
       );
    });
 });

@@ -35,13 +35,13 @@ is no opt-out.
 
 source: orders is orders_pg.table('public.coe_orders')
 
-#@ persist name="coe_dup"
+#(materialize) name="coe_dup"
 source: alpha is orders -> {
   group_by: order_date
   aggregate: n is count()
 }
 
-#@ persist name="coe_dup"
+#(materialize) name="coe_dup"
 source: beta is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -51,6 +51,6 @@ source: beta is orders -> {
 ## Republish refused coe
 
 Publishing the colliding package is rejected, with the `#(materialize)`
-collision a `#@ persist` source is read as since 0.25.0.
+collision a `#(materialize)` source is read as since 0.25.0.
 
 cites: also writes, so each build would overwrite the other

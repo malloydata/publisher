@@ -1,113 +1,22 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 26,
-              "line": 19
-            },
-            "start": {
-              "character": 0,
-              "line": 19
-            }
-          },
-          "url": "<hammer>/fmj/fmj.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"big_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "fmj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fmj_big\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "big_orders"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 13
-            },
-            "start": {
-              "character": 0,
-              "line": 13
-            }
-          },
-          "url": "<hammer>/fmj/fmj.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"broken_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "fmj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fmj_broken\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "broken_orders"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 28,
-              "line": 7
-            },
-            "start": {
-              "character": 0,
-              "line": 7
-            }
-          },
-          "url": "<hammer>/fmj/fmj.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"north_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "fmj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fmj_north\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "north_orders"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 32,
-              "line": 2
-            },
-            "start": {
-              "character": 0,
-              "line": 2
-            }
-          },
-          "url": "<hammer>/fmj/fmj.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "fmj.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"fmj_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "regions"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
           "big_orders@<hammer>/fmj/fmj.malloy": [],
           "broken_orders@<hammer>/fmj/fmj.malloy": [],
-          "north_orders@<hammer>/fmj/fmj.malloy": [],
+          "north_orders@<hammer>/fmj/fmj.malloy": [
+            "regions@<hammer>/fmj/fmj.malloy"
+          ],
           "regions@<hammer>/fmj/fmj.malloy": []
         },
         "order": [
           "big_orders@<hammer>/fmj/fmj.malloy",
           "broken_orders@<hammer>/fmj/fmj.malloy",
-          "north_orders@<hammer>/fmj/fmj.malloy",
-          "regions@<hammer>/fmj/fmj.malloy"
+          "regions@<hammer>/fmj/fmj.malloy",
+          "north_orders@<hammer>/fmj/fmj.malloy"
         ]
       }
     ],
@@ -140,7 +49,6 @@
         "persist": {
           "name": "fmj_big"
         },
-        "persistSynonym": true,
         "sourceID": "big_orders@<hammer>/fmj/fmj.malloy",
         "sourceName": "big_orders",
         "storedColumns": [
@@ -181,7 +89,6 @@
         "persist": {
           "name": "fmj_broken"
         },
-        "persistSynonym": true,
         "sourceID": "broken_orders@<hammer>/fmj/fmj.malloy",
         "sourceName": "broken_orders",
         "storedColumns": [
@@ -241,7 +148,6 @@
         "persist": {
           "name": "fmj_north"
         },
-        "persistSynonym": true,
         "sourceID": "north_orders@<hammer>/fmj/fmj.malloy",
         "sourceName": "north_orders",
         "storedColumns": [
@@ -277,7 +183,6 @@
         "persist": {
           "name": "fmj_regions_t"
         },
-        "persistSynonym": true,
         "sourceID": "regions@<hammer>/fmj/fmj.malloy",
         "sourceName": "regions",
         "storedColumns": [
@@ -336,11 +241,13 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
             },
             {
-              "dependsOn": [],
-              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
+              "dependsOn": [
+                "regions@<hammer>/fmj/fmj.malloy"
+              ],
+              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
             }
           ]
         ]
@@ -377,9 +284,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "12947a8b49fa9f5f2081b0d2dcc7a398a3eb800823bf6f8e4494f89340a88e74",
+        "sourceEntityId": "61d7bd33ab338cc541e33c16ccd4b55b0af13c01f1c15a9435f3687268c75990",
         "sourceID": "big_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:a136a117c56c7a2d"
       },
       "broken_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
@@ -408,9 +315,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f876cebac232b0d36368548a60e71e8500d2c75ed9e1dd0da56eed67b1aac898",
+        "sourceEntityId": "6b33b9597cbbc60c2f78d7212928c176fcb49849639c99061bf9455a38baf8e9",
         "sourceID": "broken_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:6fb71faafd3f2349"
       },
       "north_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
@@ -439,9 +346,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "c316755ea23a8572000cf35157fcef1e7ec66531a8ad3effc91072d515674fca",
+        "sourceEntityId": "594558e59de79df5bcb7015b277ce532502c76f75f0eceeedb2eaa8edc9d1b1e",
         "sourceID": "north_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:745bebc869e76794"
       },
       "regions@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
@@ -466,9 +373,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "41bb2149613988fd939c3f76d037a9ec4589048c3c09a8114c553f10828b2e3e",
+        "sourceEntityId": "b6e02e5fd943d02006505f67a72a958d646e7fcc05146de2de32a353fd5bd555",
         "sourceID": "regions@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:068b5614efa39420"
+        "sql": "sha256:18292b6294a9f82d"
       }
     }
   }

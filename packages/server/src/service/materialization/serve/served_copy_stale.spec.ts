@@ -219,7 +219,7 @@ describe("staleDeclineFor", () => {
       }
    });
 
-   it('reads a #@ persist table ("persist" kind) as the served copy\'s own', async () => {
+   it('reads a #(materialize) table ("persist" kind) as the served copy\'s own', async () => {
       const { decline } = await judged(
          [binding({ source: "base", kind: "persist" })],
          LAPSED,

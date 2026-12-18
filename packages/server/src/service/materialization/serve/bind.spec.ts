@@ -198,7 +198,7 @@ describe("deriveDatabaseServeBindings", () => {
       expect(derive({ plan: { storedColumns: [] } })).toEqual([]);
    });
 
-   it("binds nothing for a v1 #@ persist source (no #(materialize) plan) or a manifest without its address", () => {
+   it("binds nothing for a v1 #(materialize) source (no #(materialize) plan) or a manifest without its address", () => {
       expect(
          deriveDatabaseServeBindings({
             entries: { addr1: { tableName: "t" } },
@@ -288,7 +288,7 @@ describe("storedColumnsOfOutput", () => {
    });
 });
 
-describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G1)", () => {
+describe("deriveDatabaseServeBindings: v1 database #(materialize) (the v1 cutover, G1)", () => {
    const V1 = "daily@file:///pkg/m.malloy";
    const VIEW = "ov__by_region__view@file:///pkg/m.malloy";
    const sources = {
@@ -334,7 +334,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
               }),
       });
 
-   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
+   it("binds nothing for a #(materialize) source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 

@@ -114,7 +114,7 @@ function wirePlan(parts: BuildPlanParts) {
 
 const B = `##! experimental.persistence
 source: other is duckdb.sql("select 2 as c")
-#@ persist name="b_persist"
+#(materialize) name="b_persist"
 source: q is other -> { group_by: c }
 `;
 

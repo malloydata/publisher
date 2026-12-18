@@ -79,7 +79,7 @@ source: nb_orders is orders extend {
       "a.malloy": `##! experimental.persistence
 import "raw.malloy"
 
-#@ persist name=bare_name
+#(materialize) name=bare_name
 source: by_category is orders -> { group_by: category }
 `,
       "b.malloy": `import "raw.malloy"

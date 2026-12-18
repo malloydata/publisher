@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The path report (materialization v2, D1) for a v1 `#@ persist` table, over
+// The path report (materialization v2, D1) for a `#(materialize)` table, over
 // the R4 harness: real builds into the source's own database, real served
 // copy. A table is named by its content address, never its physical path
 // (query_path.component.spec.ts takes the same report through a package).
@@ -22,7 +22,7 @@ afterAll(async () => {
    await disposeScenarios();
 });
 
-describe("the path report over a v1 #@ persist table", () => {
+describe("the path report over a #(materialize) table", () => {
    let fixture: R4Fixture;
    let daily: string;
    beforeAll(async () => {
@@ -31,7 +31,7 @@ describe("the path report over a v1 #@ persist table", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist
+#(materialize)
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -44,6 +44,7 @@ source: daily is orders -> {
                (2, DATE '2026-01-02', 'west', 3.5)
              ) AS t(id, order_date, region, amount)`,
          ],
+         materialize: true,
       });
       // Its content address, never the physical table path.
       daily = fixture.tableIds.daily;
@@ -55,7 +56,6 @@ source: daily is orders -> {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       expect(servedFrom).toBe("database");
-      // The served copy answers a v1 `#@ persist` table (the v1 cutover).
       expect(path?.servedBy).toEqual({
          kind: "materialized",
          origin: "materialize",

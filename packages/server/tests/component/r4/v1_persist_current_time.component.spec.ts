@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A v1 `#@ persist` whose build reads the current time, through the real
+ * A v1 `#(materialize)` whose build reads the current time, through the real
  * package path (load, plan, build, bind, serve). An ungated one builds like
  * any stored table and is served as of its build: its table holds the rows
  * as of the build, and the package carries a `persist-reads-current-time`
@@ -64,48 +64,48 @@ source: base_where is ev_bw extend { where: ts < now }
 source: base_dim is ev_bd extend { dimension: past is ts < now }
 source: base_view is ev_vw extend { view: recent is { where: ts < now; select: id, ts } }
 
-#@ persist name="q_now"
+#(materialize) name="q_now"
 source: q_now is ev_q -> { where: ts < now; select: id, ts }
 
-#@ persist name="base_where_now"
+#(materialize) name="base_where_now"
 source: base_where_now is base_where -> { select: id, ts }
 
-#@ persist name="base_dim_now"
+#(materialize) name="base_dim_now"
 source: base_dim_now is base_dim -> { select: id, ts, past }
 
-#@ persist name="view_now"
+#(materialize) name="view_now"
 source: view_now is base_view -> recent
 
 source: qbase is ev_qb -> { where: ts < now; select: id, ts }
-#@ persist name="qb_now"
+#(materialize) name="qb_now"
 source: qb_now is qbase -> { select: id, ts }
 
 source: qbase2a is ev_qb2 -> { where: ts < now; select: id, ts }
 source: qbase2 is qbase2a -> { select: * }
-#@ persist name="qb2_now"
+#(materialize) name="qb2_now"
 source: qb2_now is qbase2 extend { dimension: k is 1 }
 
-#@ persist name="imp_now"
+#(materialize) name="imp_now"
 source: imp_now is imp_base -> { select: id, ts }
 
-#@ persist name="up_now"
+#(materialize) name="up_now"
 source: up_now is ev_up -> { where: ts < now; select: id, ts }
-#@ persist name="down_now"
+#(materialize) name="down_now"
 source: down_now is up_now -> { select: id, ts }
 
 source: jq_base is ev_jq -> { where: ts < now; select: id }
 source: jhost is ev_jh extend { join_one: r is jq_base on r.id = id }
-#@ persist name="join_now"
+#(materialize) name="join_now"
 source: join_now is jhost -> { where: r.id is not null; select: id, ts }
 
 source: star_base is ev_st extend { dimension: past is ts < now }
-#@ persist name="star_now"
+#(materialize) name="star_now"
 source: star_now is star_base -> { select: * }
 
-#@ persist name="own_now"
+#(materialize) name="own_now"
 source: own_now is ev_own extend { where: ts < now }
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is ev_plain -> { select: id, ts }
 `,
    };
@@ -146,7 +146,7 @@ function ids(outcome: Outcome): { ids: number[]; servedBy: string } {
    };
 }
 
-describe("v1 #@ persist over now, through a real package", () => {
+describe("v1 #(materialize) over now, through a real package", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;

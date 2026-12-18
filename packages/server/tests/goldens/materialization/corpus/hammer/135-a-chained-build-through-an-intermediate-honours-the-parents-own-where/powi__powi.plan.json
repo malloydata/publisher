@@ -1,53 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 29,
-              "line": 4
-            },
-            "start": {
-              "character": 0,
-              "line": 4
-            }
-          },
-          "url": "<hammer>/powi/powi.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "powi.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"powi_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily"
-      },
-      {
-        "at": {
-          "range": {
-            "end": {
-              "character": 35,
-              "line": 14
-            },
-            "start": {
-              "character": 0,
-              "line": 14
-            }
-          },
-          "url": "<hammer>/powi/powi.malloy"
-        },
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"rollup_wide\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. 0.28.0 fails the load (`persist-retired`)",
-        "model": "powi.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"powi_rollup_wide\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "rollup_wide"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -85,7 +38,6 @@
         "persist": {
           "name": "powi_daily"
         },
-        "persistSynonym": true,
         "sourceID": "daily@<hammer>/powi/powi.malloy",
         "sourceName": "daily",
         "storedColumns": [
@@ -145,7 +97,6 @@
         "persist": {
           "name": "powi_rollup_wide"
         },
-        "persistSynonym": true,
         "sourceID": "rollup_wide@<hammer>/powi/powi.malloy",
         "sourceName": "rollup_wide",
         "storedColumns": [
@@ -227,9 +178,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "72c8e7597aa004c6d27b153ae061c530acd6b3397aad171a8fbf9db0f13e8074",
+        "sourceEntityId": "73dcc7b04389ae611b216da9ed07acc1fb841c195aaa021ffc7c825f85ce7fe6",
         "sourceID": "daily@<hammer>/powi/powi.malloy",
-        "sql": "sha256:3bfa2d5554928bb2"
+        "sql": "sha256:b450f302a3894a3c"
       },
       "rollup_wide@<hammer>/powi/powi.malloy": {
         "annotationFields": {
@@ -256,9 +207,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5080767c07613eb7c9cd94c81a4093ca10a07841e3ba8b2af57456dbd06d7937",
+        "sourceEntityId": "1413658a3a1b67560ec49e6a6757901759022a1786b9f7e046da63bbcc0a050b",
         "sourceID": "rollup_wide@<hammer>/powi/powi.malloy",
-        "sql": "sha256:279650cfc41f7d9b"
+        "sql": "sha256:b564591e7b55f2d3"
       }
     }
   }

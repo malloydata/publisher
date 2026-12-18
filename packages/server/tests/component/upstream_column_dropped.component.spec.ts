@@ -50,9 +50,9 @@ const ENV = "e1";
 const PKG = "pkg";
 
 const MODEL = `##! experimental { persistence }
-#@ persist
+#(materialize)
 source: by_cat is warehouse.table('t') -> { group_by: cat; aggregate: total is amt.sum() }
-#@ persist
+#(materialize)
 source: by_n is warehouse.table('t') -> { group_by: cat; aggregate: n is count() }
 
 #(materialize) freshness.window="1s" freshness.fallback="live"

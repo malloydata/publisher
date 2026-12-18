@@ -4,9 +4,9 @@
 /**
  * One model file that declares an extract (`#(extract)`) beside a stored source that
  * builds in its own warehouse (`#(materialize)`, or a keyed or bare
- * `#@ persist`): one run builds both. The run compiles its plan on the main
+ * `#(materialize)`): one run builds both. The run compiles its plan on the main
  * thread, where every file is read through the extract re-rooting reader;
- * the `#@ persist` companion is that file's blanked text with build sources
+ * the `#(materialize)` companion is that file's blanked text with build sources
  * appended, served at the file's own URL, and must compile there as the
  * load worker compiles it, never refused as an edit the scan did not read.
  * Bound, the stored source answers from its table through the served copy,
@@ -88,7 +88,7 @@ source: b is pg2.table('public.amounts') -> { select: id, amount }
       text: `#(extract) into="credible.ek_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
 
-#@ persist name="ek_b"
+#(materialize) name="ek_b"
 source: b is pg2.table('public.amounts') -> { select: id, amount }
 `,
       extract: "a",
@@ -99,7 +99,7 @@ source: b is pg2.table('public.amounts') -> { select: id, amount }
       text: `#(extract) into="credible.eb_a"
 query: a is pg.table('public.orders') -> { select: id, amount }
 
-#@ persist
+#(materialize)
 source: b is pg2.table('public.amounts') -> { select: id, amount }
 `,
       extract: "a",
@@ -110,7 +110,7 @@ source: b is pg2.table('public.amounts') -> { select: id, amount }
       text: `#(extract) into="credible.de_a"
 query: a is duckdb.table('data/orders.csv') -> { select: id, amount }
 
-#@ persist
+#(materialize)
 source: b is duckdb.table('data/orders.csv') -> { select: id }
 `,
       extract: "a",

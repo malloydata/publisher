@@ -145,7 +145,7 @@ export interface R4Scenario {
    seedSql: string[];
    /**
     * Build the generated `#(materialize)` sources (`<src>__mat`, in the
-    * companion model) instead of the author's `#@ persist` sources, and hand
+    * companion model) instead of the author's `#(materialize)` sources, and hand
     * the model their plans, as a package with PUBLISHER_MATERIALIZE on does.
     */
    materialize?: boolean;
@@ -193,7 +193,7 @@ export interface R4Scenario {
     */
    pairLeafKeyChecks?: boolean;
    /**
-    * Also build the generated `#@ persist` view sources (`<src>__<view>__view`,
+    * Also build the generated `#(materialize)` view sources (`<src>__<view>__view`,
     * in the persisted-view companion), as a package with PUBLISHER_MATERIALIZE
     * on does. Their refusals are on {@link R4Fixture.viewRefusals}.
     */
@@ -762,7 +762,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          ]);
       }
    }
-   // `#@ persist` views (phase 4, P14): their generated build sources keep
+   // `#(materialize)` views (phase 4, P14): their generated build sources keep
    // their own sourceIDs, as the package's build plan keeps them.
    const viewRefusals: string[] = [];
    const viewBuildSourceIDs = new Set<string>();
@@ -846,7 +846,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       };
    });
    // The tables the served copy binds: each `#(materialize)` one and each
-   // `#@ persist` one, as the package binds them.
+   // `#(materialize)` one, as the package binds them.
    const databaseServeEntries: Record<
       string,
       {
@@ -953,8 +953,8 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       Object.keys(databaseServeEntries).length > 0,
       { dir, files: Object.keys(scenario.files), connections },
    );
-   // The `#(materialize)` and `#@ persist` tables, through the package's own
-   // derivation: a `#@ persist` one is read by the served copy re-rooted on
+   // The `#(materialize)` and `#(materialize)` tables, through the package's own
+   // derivation: a `#(materialize)` one is read by the served copy re-rooted on
    // it, as a real run reads it.
    const bindings = deriveDatabaseServeBindings({
       entries: databaseServeEntries,

@@ -11,15 +11,15 @@
  *   reference, is refused before it reads the table: SourceFailure code
  *   `schema_incompatible`, naming the column, reported to the drift
  *   handler. A `#(materialize)` extension is held to its parent's table as
- *   a `#@ persist` or a `#(rollup)` is held to its upstream's.
+ *   a `#(materialize)` or a `#(rollup)` is held to its upstream's.
  * - The next standalone run (on a package loaded again, so nothing that
  *   refusal reported decides it) holds the upstream's table to its contract
  *   itself, rebuilds it rather than carry it, and builds the downstream
  *   over the rebuilt table (`upstreamReuse: reused`, `builtFrom` naming its
  *   new build), served equal to live as text.
  *
- * `#@ persist` over `#@ persist`, a `#(materialize)` extension of a
- * `#(materialize)` parent, and a `#(rollup)` over a `#@ persist`. DuckDB,
+ * `#(materialize)` over `#(materialize)`, a `#(materialize)` extension of a
+ * `#(materialize)` parent, and a `#(rollup)` over a `#(materialize)`. DuckDB,
  * and Postgres when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
@@ -58,7 +58,7 @@ source: raw is warehouse.sql("""
   ) AS t(cat, amt)
 """)
 
-#@ persist name="cd_a"
+#(materialize) name="cd_a"
 source: a is raw -> { select: cat, amt }
 
 source: b_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
@@ -74,9 +74,9 @@ const LIVE = `run: b_live ${AS_TEXT}`;
 /** Each downstream of \`a\`, one package each, and its query. */
 const MECHANISMS = [
    {
-      label: "#@ persist",
+      label: "#(materialize)",
       model: `${RAW}
-#@ persist name="cd_b"
+#(materialize) name="cd_b"
 source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       query: `run: b ${AS_TEXT}`,
@@ -86,7 +86,7 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
    {
       label: "#(materialize) extension of a #(materialize) parent",
       model: `${RAW.replace(
-         '#@ persist name="cd_a"\nsource: a is raw -> { select: cat, amt }',
+         '#(materialize) name="cd_a"\nsource: a is raw -> { select: cat, amt }',
          "#(materialize)\nsource: a is raw extend { dimension: cat2 is cat }",
       )}
 #(materialize)

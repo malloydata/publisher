@@ -108,7 +108,7 @@ describe("buildQueryPath", () => {
    });
 
    it("names a served-copy decline for a left-out stored column against that column's table only", () => {
-      // Two database `#@ persist` tables on the chain, neither read by the
+      // Two database `#(materialize)` tables on the chain, neither read by the
       // run; the served copy declined for a column only `daily`'s table
       // leaves out.
       const report = buildQueryPath(
@@ -180,7 +180,7 @@ describe("buildQueryPath", () => {
    });
 
    it("names a gate the served copy could not keep against the queried source's own database table", () => {
-      // Two database `#@ persist` tables on the chain, the queried source's
+      // Two database `#(materialize)` tables on the chain, the queried source's
       // own nearest; the served copy was skipped for the query's gate.
       const report = buildQueryPath(
          input({
