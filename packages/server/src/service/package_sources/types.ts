@@ -228,7 +228,7 @@ export function asFetchFailure(
          $metadata?: { httpStatusCode?: number };
       };
       logger.warn(
-         `Failed to download the package from ${loggedLocation(location)}`,
+         `Failed to download the package from ${redactLocation(location)}`,
          {
             failure,
             status:
@@ -252,11 +252,6 @@ export function asFetchFailure(
          { cause: error },
       );
    };
-}
-
-/** An object-store location as a log line names it: a bucket and key carry no credential, but userinfo, a query or a fragment appended to one might. The stored location stays as written. */
-export function loggedLocation(location: string): string {
-   return redactLocation(location.split(/[?#]/)[0], { anyScheme: true });
 }
 
 /** A location with nothing under it: refused, as an object store that answers 404 is. */

@@ -36,6 +36,7 @@ import {
 import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
+import { redactLocation } from "../../../redaction";
 import type { MaterializationMode } from "../../../materialization_metrics";
 import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
@@ -1288,8 +1289,8 @@ export class MaterializationService {
          throw new MaterializationConflictError(
             manifestLocation
                ? version !== null
-                  ? `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
-                  : `${target} is bound to a host manifest (${manifestLocation}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
+                  ? `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`
+                  : `${target} is bound to a host manifest (${redactLocation(manifestLocation)}): its tables are served from a host manifest, so a local run would build tables it cannot serve. Clear its manifestLocation to build here, or pass buildInstructions to build into tables the host names.`
                : `${target} has been bound or built by a host: it serves the host's manifest or live, never a local run's tables, so a local run would build tables it cannot serve. Pass buildInstructions to build into tables the host names.`,
             undefined,
             // Lasts until the binding is cleared: a retry fails the same way.

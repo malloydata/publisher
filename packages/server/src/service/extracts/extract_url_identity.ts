@@ -86,7 +86,7 @@ export function urlRefusal(
    conn: string,
 ): { code: "extract-origin-unsupported"; message: string; why: string } {
    // A URL that does not parse is named by its host and path (showUnparsed), so the author finds it.
-   const shown = redactLocation(url, { anyScheme: true, showUnparsed: true });
+   const shown = redactLocation(url, { showUnparsed: true });
    const code = "extract-origin-unsupported" as const;
    switch (refused) {
       case "unparsed":

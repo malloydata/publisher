@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { BadRequestError } from "../../errors";
+import { redactLocation } from "../../redaction";
 
 /** How a local volume compares file names. */
 export interface LocalNameRules {
@@ -99,13 +100,13 @@ export async function assertDistinctLocalNames(
       const secondKey = storedAs(second.relativePath, rules);
       if (firstKey === secondKey) {
          throw new BadRequestError(
-            `Refusing to fetch ${location}: objects "${first.name}" and "${second.name}" would be written to one local file, "${second.relativePath}"`,
+            `Refusing to fetch ${redactLocation(location)}: objects "${first.name}" and "${second.name}" would be written to one local file, "${second.relativePath}"`,
          );
       }
       const [file, nested] =
          firstKey.length < secondKey.length ? [first, second] : [second, first];
       throw new BadRequestError(
-         `Refusing to fetch ${location}: objects "${file.name}" and "${nested.name}" cannot both be written locally, because "${file.relativePath}" would be a file and also the folder holding "${nested.relativePath}"`,
+         `Refusing to fetch ${redactLocation(location)}: objects "${file.name}" and "${nested.name}" cannot both be written locally, because "${file.relativePath}" would be a file and also the folder holding "${nested.relativePath}"`,
       );
    }
 }

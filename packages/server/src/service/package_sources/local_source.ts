@@ -9,6 +9,7 @@ import {
    PackageFetchFailedError,
 } from "../../errors";
 import { assertSafeEnvironmentPath } from "../../path_safety";
+import { redactLocation } from "../../redaction";
 import type { PackageFetchOptions, PackageSource } from "./types";
 import { extractZipInto } from "./zip";
 
@@ -43,7 +44,7 @@ export function resolvePackageLocation(
       const home = homeDir ?? os.homedir();
       if (!home) {
          throw new Error(
-            `Cannot expand "~" in location "${location}": home directory is not set`,
+            `Cannot expand "~" in location "${redactLocation(location)}": home directory is not set`,
          );
       }
       expanded = path.join(home, location.slice(2));

@@ -22,6 +22,7 @@ import {
 import type { Request, Response } from "express";
 import { logger } from "./logger";
 import { httpSpanAttributes, undiciSpanAttributes } from "./otel_url_redaction";
+import { LOCATION_FIELDS } from "./redaction";
 import { logStoreExporter } from "./service/logs/log_store_exporter";
 import { publisherMeter } from "./telemetry";
 import { SERVER_VERSION } from "./version";
@@ -69,6 +70,17 @@ const DISCARD_SPANS: SpanProcessor = {
    shutdown: () => Promise.resolve(),
 };
 
+/** The query parameters the http instrumentation redacts on an incoming span by default; naming a list replaces it, so it is kept. */
+const INSTRUMENTATION_REDACTED_QUERY_PARAMS = [
+   "sig",
+   "Signature",
+   "AWSAccessKeyId",
+   "X-Goog-Signature",
+   "X-Amz-Signature",
+   "X-Amz-Credential",
+   "X-Amz-Security-Token",
+];
+
 /** The instrumentations the SDK registers: the auto set (which already includes Express; a second instance would patch it twice), with a download's signed URL kept out of its spans. */
 export function autoInstrumentations() {
    return [
@@ -83,6 +95,11 @@ export function autoInstrumentations() {
          },
          "@opentelemetry/instrumentation-http": {
             startOutgoingSpanHook: httpSpanAttributes,
+            // The instrumentation's own list, and a location a request's query names (a reload's `contractLocation`).
+            redactedQueryParamsServer: [
+               ...INSTRUMENTATION_REDACTED_QUERY_PARAMS,
+               ...LOCATION_FIELDS,
+            ],
          },
       }),
    ];
