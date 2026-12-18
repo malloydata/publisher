@@ -200,7 +200,7 @@ describe("SessionBroker", () => {
       expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
       expect(err.pool).toMatchObject({
          connection: "pg",
-         lane: "query",
+         class: "query",
          cap: 1,
          inUse: 1,
          cause: "cap",
@@ -1390,7 +1390,7 @@ describe("per-connection pools", () => {
       const q = [await m.acquire("query", "q"), await m.acquire("query", "q")];
       const third = await m.acquire("query", "q").catch((e) => e);
       expect((third as ConnectionPoolExhaustedError).pool).toMatchObject({
-         lane: "query",
+         class: "query",
          cap: 2,
          cause: "cap",
       });
@@ -1992,7 +1992,7 @@ describe("a catalog read's wait (phase 2)", () => {
          .acquire("metadata", "schema")
          .catch((e) => e);
       expect((interactive as ConnectionPoolExhaustedError).pool).toMatchObject({
-         lane: "metadata",
+         catalogConnection: true,
          cause: "cap",
       });
       expect(

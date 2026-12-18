@@ -13766,22 +13766,17 @@ components:
             the connection the statement ran on; `class` the pool it asked
             (`query` or `build`); `catalogConnection` is true for a catalog
             read, refused by the connection's catalog connection (its `class`
-            `query`); `lane` is kept beside `class` for the deprecation window
-            (`metadata` for a catalog read). `cap` is that pool's size in
+            `query`). `cap` is that pool's size in
             force, except on a connection test's refusal, where it is the
             login burst (`sessions.loginBurst`): a test runs outside every
             pool; `inUse` and `waiting` its slots taken and the statements
             waiting in it then; `waitedMs` how long it waited; `cause` what it
             waited on. Absent otherwise.
           required:
-            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
+            [connection, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
-            lane:
-              type: string
-              enum: [query, metadata, build]
-              deprecated: true
             class:
               type: string
               enum: [query, build]
@@ -13801,7 +13796,7 @@ components:
             cause:
               type: string
               enum:
-                [queue_full, cap, breaker, lane, statements, login_rate, total]
+                [queue_full, cap, breaker, login_rate, total]
               description: >-
                 Stable and machine-readable. `breaker`: the database refused
                 this connection a login for lack of connections and this
@@ -13811,8 +13806,7 @@ components:
                 and `queue_full`: the connection's pool is full, or too many
                 statements wait in it. `login_rate`: the connection's login
                 token bucket. `total`: this server's sessions across every
-                connection (`sessions.total`). `lane` and `statements` are no
-                longer produced and stay listed for the deprecation window.
+                connection (`sessions.total`).
         heldBy:
           x-audience: host
           type: object
@@ -17130,14 +17124,10 @@ components:
             account of the refusal, the same shape as a 503
             `CONNECTION_POOL_EXHAUSTED` body's `pool`. Absent otherwise.
           required:
-            [connection, lane, class, cap, inUse, waiting, waitedMs, cause]
+            [connection, class, cap, inUse, waiting, waitedMs, cause]
           properties:
             connection:
               type: string
-            lane:
-              type: string
-              enum: [query, metadata, build]
-              deprecated: true
             class:
               type: string
               enum: [query, build]
@@ -17154,7 +17144,7 @@ components:
             cause:
               type: string
               enum:
-                [queue_full, cap, breaker, lane, statements, login_rate, total]
+                [queue_full, cap, breaker, login_rate, total]
         refused:
           type: boolean
           description: >-

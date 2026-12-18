@@ -853,8 +853,8 @@ table lock, and each admin catalog read running at once.
   catalog read waits until its own deadline instead, and a load or publish that reaches it answers
   `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
-  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, `lane` (kept for
-  a release, `metadata` for a catalog read), the pool's size in force (`cap`), its slots in use and
+  pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, the pool's size
+  in force (`cap`), its slots in use and
   statements waiting, the wait and its cause. `pool.cause` is a stable value to act on: `breaker`
   (the database refused this connection a login and no other is tried until the `Retry-After`;
   another server would meet the same database, so answer rather than retry elsewhere), `cap` and

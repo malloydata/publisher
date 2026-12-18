@@ -1937,19 +1937,16 @@ export function sessionBrokerRefusal(
 
 /**
  * Why the session broker had no session for a statement
- * (docs/database-sessions.md §5): the connection and lane it asked for
- * (`metadata` for a catalog read, on the connection's catalog connection),
- * that pool's size in force (`cap`), the sessions in use and the statements
- * waiting in it, how long it waited, and what it was waiting on (`cause`):
- * `queue_full`, `cap` (the pool full), `breaker` (the pools lowered after a
- * refused login), `login_rate` or `total` (the server-wide cap). `lane` and
- * `statements` stay in the type for the deprecation window and are never
- * produced.
+ * (docs/database-sessions.md §5): the connection and pool it asked for
+ * (`catalogConnection` for a catalog read, on the connection's catalog
+ * connection), that pool's size in force (`cap`), the sessions in use and the
+ * statements waiting in it, how long it waited, and what it was waiting on
+ * (`cause`): `queue_full`, `cap` (the pool full), `breaker` (the pools
+ * lowered after a refused login), `login_rate` or `total` (the server-wide
+ * cap).
  */
 export interface SessionPoolExhaustion {
    connection: string;
-   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
-   lane: "query" | "metadata" | "build";
    /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
    class: "query" | "build";
    /** Present, true, for a catalog read: refused by the connection's catalog connection. */
@@ -1958,14 +1955,7 @@ export interface SessionPoolExhaustion {
    inUse: number;
    waiting: number;
    waitedMs: number;
-   cause:
-      | "queue_full"
-      | "cap"
-      | "breaker"
-      | "lane"
-      | "statements"
-      | "login_rate"
-      | "total";
+   cause: "queue_full" | "cap" | "breaker" | "login_rate" | "total";
 }
 
 /**
@@ -2123,10 +2113,9 @@ const NO_FREE_DATABASE_SESSION = "has no free database session";
 export function noFreeDatabaseSessionMessage(
    pool: SessionPoolExhaustion,
 ): string {
-   const head =
-      pool.lane === "metadata"
-         ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
-         : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.lane} pool`;
+   const head = pool.catalogConnection
+      ? `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for a catalog read on its catalog connection`
+      : `Connection '${pool.connection}' ${NO_FREE_DATABASE_SESSION} for its ${pool.class} pool`;
    const why =
       pool.cause === "queue_full"
          ? `${pool.waiting} statements were already waiting for one`
