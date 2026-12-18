@@ -1660,12 +1660,35 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
+   /**
+    * Deprecated in 0.28.0, refusal planned for 0.29.0: a bound stored entry
+    * a build wrote (it names `builtAt` or `builtAddress`) that names no
+    * generation, written before stored generations. Still read, as a build
+    * of its own; counted per entry per bind
+    * (`stored_entry_without_generation`) and logged once per lineage (the
+    * package's files and the entry's address). An entry that names only
+    * its table, as a post-build load binds it, is not one.
+    */
+   private noteEntriesWithoutGeneration(entries: FreshnessManifest): void {
+      for (const [address, entry] of Object.entries(entries)) {
+         if (entry.generation !== undefined) continue;
+         if (entry.builtAt === undefined && entry.builtAddress === undefined) {
+            continue;
+         }
+         noteDeprecated("stored_entry_without_generation", {
+            lineage: [this.owner.packagePath(), address],
+            fields: { packageName: this.owner.packageName(), address },
+         });
+      }
+   }
+
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
       if (update.database) {
          // Every bind, a host's (as given) included.
          this.noteDeprecatedDatabaseFields(update.database);
+         this.noteEntriesWithoutGeneration(update.database);
          const database = this.withRecordedKeyChecks(update.database);
          this.givenDatabaseEntries = update.database;
          if (update.databaseAsGiven) this.declinedDatabase = new Map();
