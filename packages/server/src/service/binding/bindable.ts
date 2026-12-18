@@ -29,6 +29,9 @@ export interface BindableBinding {
    hasBoundTableNameManifest(): boolean;
    servedTableIds(): ReadonlySet<string>;
    readDatabaseColumns(entries: BindEntries): Promise<unknown>;
+   markServingLive(): void;
+   markManifestBindFailed(): void;
+   recordManifestBound(key: string): void;
 }
 
 /** One copy's materialization (`PackageMaterialization`). */
@@ -40,6 +43,8 @@ export interface BindableMaterialization {
       boundExtractEntries(): readonly BoundExtractEntry[];
    };
    bindCompiled(update: BindableUpdate): Promise<void>;
+   markManifestBound(uri: string, digest?: string): void;
+   markManifestSkippedUnderSimulation(): void;
 }
 
 /** A loaded copy (`Package`). */
@@ -53,6 +58,8 @@ export interface BindableCopy {
       options?: {
          ifChanged?: boolean;
          refuseTransientlyUnread?: ReadonlySet<string>;
+         extracts?: BindEntries;
+         onCommit?: () => void;
       },
    ): Promise<boolean>;
 }

@@ -538,8 +538,10 @@ export class PackageMaterialization {
    }
 
    /** Point every model's policy at this package's snapshot; idempotent. */
-   wireServingResolvers(): void {
-      this.owner.modelPolicy().setServingResolvers({
+   wireServingResolvers(
+      policy: PackageModelPolicy = this.owner.modelPolicy(),
+   ): void {
+      policy.setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),

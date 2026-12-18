@@ -397,12 +397,6 @@ export interface MaterializationEnvironment {
       extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
-   /** Bind a freshly built database manifest into a slot's models. */
-   reloadAllModelsForPackage(
-      packageName: string,
-      manifest: FreshnessManifest,
-      versionId?: string,
-   ): Promise<void>;
    /**
     * Read an unversioned package's tables from the store and bind them, the
     * read and the bind under the package's lock (see
