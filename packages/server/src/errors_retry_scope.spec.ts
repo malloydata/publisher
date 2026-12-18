@@ -98,6 +98,7 @@ describe("retry and scope", () => {
          new ConnectionPoolExhaustedError("pool", {
             connection: "pg",
             lane: "query",
+            class: "query",
             cap: 1,
             inUse: 1,
             waiting: 0,

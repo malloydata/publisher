@@ -47,15 +47,15 @@ _CASE = {"qid", "sample", "phase"}
 def is_contaminated(event: dict) -> bool:
     """Whether an `attempt` or `score` event is contaminated.
 
-    The contract is `bool or "unknown"` (eval-loop's convert_record.py turns
-    an old run's "true"/"false" strings into bools). "unknown" (no host log,
+    The contract is `bool or "unknown"` (an old run's "true"/"false" strings
+    are refused: start a new run). "unknown" (no host log,
     so contamination could not be determined) is not clean: it is treated as
     contaminated, the same as a positive.
     """
     v = event.get("contaminated")
     if v not in (True, False, None, "unknown"):
         raise ValueError(f"Invalid contaminated on {event.get('kind')} {event.get('qid')!r}: expected a bool or "
-                         f"\"unknown\", got {v!r}. Fix: convert the run with eval-loop's convert_record.py.")
+                         f"\"unknown\", got {v!r}. Fix: start a new run; an older run's ledger is not converted.")
     return v in (True, "unknown")
 
 
@@ -358,6 +358,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
                 # The models get_context reported making its answers.
                 "retrievalModel", "retrievalJudgeModel",
+                # How many answers fell back to search's order, and which
+                # model version's routes a replay read, or why it read none.
+                "rankingFallback", "routesModel", "routeScoring",
                 "reExecution", "coverageReport",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash
@@ -918,7 +921,7 @@ def validate_run(run_dir: pathlib.Path) -> tuple[list[str], list[str]]:
             seen_scores.add(key)
         if kind in FINDING_KINDS:
             errors.append(f"events.jsonl:{n}: a {kind} event belongs in {FINDINGS} "
-                          f"(eval-loop's convert_record.py moves it)")
+                          f"(an older run's ledger is not converted: start a new run)")
     fp = findings_path(run_dir)
     for n, line in enumerate(fp.read_text().splitlines() if fp.is_file() else [], 1):
         if not line.strip():

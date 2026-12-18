@@ -125,6 +125,30 @@ afterEach(async () => {
 });
 
 describe("Environment loading of published versions", () => {
+   it("records a GitHub location with its ref but no userinfo or query, and any other location without its fragment", async () => {
+      const env = await newEnvironment();
+      const from = (sourceLocation: string, version: string) =>
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(source(version, 1), stagingPath, {
+                  recursive: true,
+               });
+            },
+            { sourceLocation, promotion: "on-publish" },
+         );
+      await from("https://u:p@github.com/o/r/tree/feat?x=1#1", "1.0.0");
+      await from("https://h.test/pkg.zip?sig=1#frag", "2.0.0");
+      expect(
+         (await repo.listVersions(ENV_ID, PKG)).map((v) => v.sourceLocation),
+      ).toEqual(
+         expect.arrayContaining([
+            "https://github.com/o/r/tree/feat#1",
+            "https://h.test/pkg.zip",
+         ]),
+      );
+   });
+
    it("serves each version from its own folder, and latest when none is named", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
@@ -909,11 +933,11 @@ describe("a version's serving state", () => {
       });
    });
 
-   it("lists each version's /status entry slim while inline fields are off", async () => {
+   it("lists each version's /status entry slim, even with the retired inline setting on", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await withSettings(
-         { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" } },
+         { env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" } },
          async () => {
             const [entry] = (await env.listVersionEntries()).get(PKG)!;
             expect(Object.keys(entry).sort()).toEqual(

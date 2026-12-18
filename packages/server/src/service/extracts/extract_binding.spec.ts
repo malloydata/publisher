@@ -370,11 +370,13 @@ function busyReads(): Connection {
                throw ConnectionPoolExhaustedError.forSessions({
                   connection: "pg",
                   lane: "metadata",
+                  class: "query",
+                  catalogConnection: true,
                   cap: 3,
                   inUse: 1,
                   waiting: 1,
                   waitedMs: 50,
-                  cause: "lane",
+                  cause: "cap",
                });
             };
          }
@@ -3011,6 +3013,29 @@ query: q_extract is src.table('${path}') -> { select: * }
       expect(await errorFor("duckdb", "https://[bad/o.parquet")).toContain(
          "which does not parse as a URL: an extract reads a URL only in a form it can name",
       );
+   });
+
+   it("shows a refused URL without the userinfo the parser reads, whatever slashes precede it", async () => {
+      expect(
+         await errorFor("duckdb", "https:///u:SEKRET@h.test/x?q"),
+      ).toContain(
+         "q_extract reads the URL https://h.test/x on src with a query string",
+      );
+      expect(
+         await errorFor("duckdb", "https://u:SEKRET@h.test/o.parquet?sig=x"),
+      ).toContain("reads the URL https://h.test/o.parquet on src with");
+      // A refusal for userinfo must not quote the password it refuses.
+      const userinfo = await errorFor("duckdb", "ftp:///u:SEKRET@h.test/f.csv");
+      expect(userinfo).toContain(
+         "reads ftp://h.test/f.csv on src by a URL with userinfo",
+      );
+      for (const message of [
+         await errorFor("duckdb", "https:///u:SEKRET@h.test/x?q"),
+         await errorFor("duckdb", "https://u:SEKRET@h.test/o.parquet?sig=x"),
+         userinfo,
+      ]) {
+         expect(message).not.toContain("SEKRET");
+      }
    });
 
    it("names an http(s) URL without its userinfo: a rotated credential in it keeps the address", async () => {

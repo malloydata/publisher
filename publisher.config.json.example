@@ -12,7 +12,6 @@
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
   "versionPromotion": "on-publish",
-  "packageInlineFields": "off",
   "modelPage": "explorer",
   "rest": {
     "includeHiddenFilesAndSources": false
@@ -71,7 +70,8 @@
     "schemaCacheBytes": 16777216
   },
   "sessions": {
-    "perDatabase": 5,
+    "queryPoolSize": 4,
+    "buildPoolSize": 2,
     "total": 64,
     "waitMs": 10000,
     "queueMax": 100,
@@ -79,7 +79,6 @@
     "maxLifetimeMs": 1800000,
     "loginsPerSecond": 5,
     "loginBurst": 5,
-    "statementsPerDatabase": null,
     "breaker": true,
     "queryStatementTimeoutMs": null,
     "buildStatementTimeoutMs": 3600000,

@@ -67,7 +67,10 @@ describe("every redaction pass is linear", () => {
          for (const audience of AUDIENCES) {
             const started = performance.now();
             redactSecrets(input, audience);
-            expect(performance.now() - started).toBeLessThan(1500);
+            // 1.5 s a megabyte: a Windows runner takes ~1.5 s on the 3 MB input that a quadratic pass takes 11 s on here.
+            expect(performance.now() - started).toBeLessThan(
+               1500 * Math.max(1, input.length / 1_000_000),
+            );
          }
       });
    }

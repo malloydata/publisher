@@ -26,7 +26,9 @@ import {
    isConnectionFailure,
    isCredentialRejection,
    snowflakeObjectMissing,
+   isSessionSetupFailure,
    isStatementDataRejection,
+   markSessionSetupFailure,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -34,6 +36,9 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PackageVersionError,
+   ManifestBindFailedError,
+   ArchiveTooLargeError,
+   PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
    ResponseUnserializableError,
@@ -64,6 +69,7 @@ describe("internalErrorToHttpError", () => {
             const message = noFreeDatabaseSessionMessage({
                connection: "pg",
                lane: "query",
+               class: "query",
                cap: 5,
                inUse: 5,
                waiting: 1,
@@ -79,10 +85,38 @@ describe("internalErrorToHttpError", () => {
       }
    });
 
+   it("words a login-rate or breaker refusal without a pool size, which its cap is not", () => {
+      // A connection test's cap is the login burst, not a pool's size.
+      const pool = {
+         connection: "pg",
+         lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
+         cap: 1,
+         inUse: 0,
+         waiting: 0,
+         waitedMs: 0,
+      };
+      const rate = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "login_rate",
+      });
+      expect(rate).toContain("login rate (sessions.loginsPerSecond");
+      expect(rate).not.toContain("holds at most");
+      const breaker = noFreeDatabaseSessionMessage({
+         ...pool,
+         cause: "breaker",
+      });
+      expect(breaker).toContain("cool-down");
+      expect(breaker).not.toContain("holds at most");
+   });
+
    it("answers the session broker's refusal 503 with Retry-After and its account of the wait", () => {
       const pool = {
          connection: "pg",
          lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
          cap: 5,
          inUse: 5,
          waiting: 3,
@@ -98,7 +132,7 @@ describe("internalErrorToHttpError", () => {
       expect(answer.json.reason).toBe("CONNECTION_POOL_EXHAUSTED");
       expect(answer.json.pool).toEqual(pool);
       expect(answer.json.message).toContain(
-         "Connection 'pg' has no free database session for its metadata lane",
+         "Connection 'pg' has no free database session for a catalog read on its catalog connection",
       );
    });
 
@@ -447,6 +481,49 @@ describe("internalErrorToHttpError", () => {
       expect(
          JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
       ).not.toContain("raise the limit");
+   });
+
+   it("answers 500 for a manifest read of an Azure location when the server has no Azure identity, as a gs:// or s3:// read does with no credentials", async () => {
+      const { CredentialUnavailableError } = await import("@azure/identity");
+      const error = new ManifestBindFailedError(
+         "https://acct.blob.core.windows.net/c/m.json",
+         new CredentialUnavailableError("no identity"),
+         false,
+      );
+      expect(internalErrorToHttpError(error, { log: false })).toMatchObject({
+         status: 500,
+         json: { reason: "MANIFEST_UNAVAILABLE" },
+      });
+   });
+
+   it("sends Retry-After with a package location's 502, as a manifest's 503 does, and none with the 424", () => {
+      const unreachable = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "unreachable"),
+         { log: false },
+      );
+      expect(unreachable.status).toBe(502);
+      expect(unreachable.headers).toEqual({ "Retry-After": "5" });
+      const refused = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "refused"),
+         { log: false },
+      );
+      expect(refused.status).toBe(424);
+      expect(refused.headers?.["Retry-After"]).toBeUndefined();
+   });
+
+   it("advises raising a cap for a result cap, never for an archive's fixed limit", () => {
+      const advice = (error: PayloadTooLargeError) =>
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions);
+      expect(advice(new PayloadTooLargeError("rows", "rows"))).toContain(
+         "raise the configured cap",
+      );
+      expect(
+         advice(
+            new ArchiveTooLargeError(
+               "it expands past 8 bytes (a fixed limit).",
+            ),
+         ),
+      ).not.toContain("raise");
    });
 
    it("maps QueryTimeoutError to 504 (gateway timeout, distinct from 503 back-pressure)", () => {
@@ -1096,6 +1173,46 @@ describe("statementRejection", () => {
       );
    });
 
+   it("#2664: leaves an error a session's setup raised to the 502, whatever its SQLSTATE", () => {
+      // Setup runs on the same session just before the caller's statement:
+      // a connection's setupSQL, its lane settings. Its failure is the
+      // connection's, even when it carries a code the caller's SELECT could
+      // also raise.
+      for (const [code, message] of [
+         ["42601", 'syntax error at or near "SETT"'],
+         ["42704", 'unrecognized configuration parameter "nope"'],
+         ["22P02", 'invalid input syntax for type integer: "n/a"'],
+      ]) {
+         const setup = markSessionSetupFailure(
+            Object.assign(new Error(message), { code, severity: "ERROR" }),
+         );
+         expect([code, statementRejection(setup)]).toEqual([code, undefined]);
+         // Behind a wrapper, as a driver's "Failed to run SQL" puts it.
+         const wrapped = new Error("Failed to run SQL", { cause: setup });
+         expect(isSessionSetupFailure(wrapped)).toBe(true);
+         expect([code, statementRejection(wrapped)]).toEqual([code, undefined]);
+         // The same code from the statement itself is still the caller's.
+         expect([
+            code,
+            statementRejection(
+               Object.assign(new Error(message), { code, severity: "ERROR" }),
+            ),
+         ]).toEqual([code, expect.any(InvalidArgumentError)]);
+      }
+      // A thrown string cannot be marked, and is returned as it was.
+      expect(markSessionSetupFailure("refused")).toBe("refused");
+      expect(isSessionSetupFailure("refused")).toBe(false);
+      // Nor can a frozen error, which is returned as it was, not thrown over.
+      const frozen = Object.freeze(new Error("frozen"));
+      expect(markSessionSetupFailure(frozen)).toBe(frozen);
+      expect(isSessionSetupFailure(frozen)).toBe(false);
+      // Marking a second time is harmless.
+      const twice = markSessionSetupFailure(
+         markSessionSetupFailure(new Error("twice")),
+      );
+      expect(isSessionSetupFailure(twice)).toBe(true);
+   });
+
    it("#18: answers a statement BigQuery rejected (reason invalidQuery) as a 400 with its message, a reserved word as an alias included", () => {
       // The shape @google-cloud/bigquery raises: an ApiError with `code` 400
       // and the job's `errors`, each with a `reason`.
@@ -1447,7 +1564,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1494,6 +1611,8 @@ describe("databaseRefusedRead", () => {
          noFreeDatabaseSessionMessage({
             connection: "pg",
             lane: "metadata",
+            class: "query",
+            catalogConnection: true,
             cap: 10,
             inUse: 10,
             waiting: 1,

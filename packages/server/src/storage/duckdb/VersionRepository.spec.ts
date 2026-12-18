@@ -621,7 +621,8 @@ describe("VersionRepository", () => {
       // A row the backfill never reached reads as host-owned while it names
       // a manifest, and a clear keeps that rather than dropping it.
       await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
-      await db.run("UPDATE versions SET host_owned = NULL");
+      // Such a row predates `owner` too (migration 0029).
+      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
       expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
          true,
       );
@@ -630,7 +631,7 @@ describe("VersionRepository", () => {
       ).toMatchObject({ manifestPath: null, hostOwned: true });
       // And one that named none stays not host-owned.
       await db.run(
-         "UPDATE versions SET host_owned = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
+         "UPDATE versions SET host_owned = NULL, owner = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
       );
       expect(
          (await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", null))
@@ -926,6 +927,7 @@ describe("versions schema upgrade", () => {
          "origin",
          "parent_version",
          "pinned",
+         "owner",
       ]);
 
       const repo = createDuckDBRepository(db);
@@ -951,8 +953,10 @@ describe("versions schema upgrade", () => {
       }
       await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", "s3://m.json");
       // As a store that predates the column holds it once it is added: NULL,
-      // and with no ledger, so the next boot runs migration 0016's backfill.
-      await db.run("UPDATE versions SET host_owned = NULL");
+      // and with no ledger, so the next boot runs migration 0016's backfill
+      // (and 0029's after it, a store that predates `host_owned` having no
+      // `owner` either).
+      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
       await forgetMigrationLedger(db);
       // 3.0.0 a host built (and cleared, so it names no manifest); 4.0.0
       // only this server did.

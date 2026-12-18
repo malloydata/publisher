@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { Package } from "./package";
 import {
+   ConnectionPoolExhaustedError,
    internalErrorToHttpError,
    PackageLoadTimeoutError,
    ServiceUnavailableError,
@@ -34,7 +35,12 @@ import {
    withPackageLoadDeadline,
 } from "./package_load_deadline";
 import { loadOutcomeOrThrow } from "./package_load_gates";
-import { currentSessionScope, inMetadataLane } from "./sessions/scope";
+import {
+   currentSessionScope,
+   inMetadataLane,
+   waitDeadlineOf,
+} from "./sessions/scope";
+import { SessionBroker } from "./sessions/broker";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -124,6 +130,24 @@ describe("withPackageLoadDeadline", () => {
       ).resolves.toBe("committed");
    });
 
+   it("stops lending its wait cutoff once it commits, and once it ends", async () => {
+      let scope: ReturnType<typeof currentSessionScope>;
+      await requestLoad("sales", async () => {
+         scope = currentSessionScope();
+         expect(waitDeadlineOf(scope)).toBeDefined();
+         commitLoad();
+         // A retry a committed load scheduled waits on its own bound.
+         expect(waitDeadlineOf(scope)).toBeUndefined();
+         return "committed";
+      });
+      let ended: ReturnType<typeof currentSessionScope>;
+      await requestLoad("sales", async () => {
+         ended = currentSessionScope();
+         expect(waitDeadlineOf(ended)).toBeDefined();
+      });
+      expect(waitDeadlineOf(ended!)).toBeUndefined();
+   });
+
    it("answers a load's own failure, though the deadline passes during its cleanup", async () => {
       const invalid = new Error("publisher.json is not valid JSON");
       const failure = await requestLoad("sales", async () => {
@@ -163,6 +187,70 @@ describe("withPackageLoadDeadline", () => {
             expect(currentSessionScope()?.signal).toBe(signal);
          });
       });
+   });
+
+   it("lets the load's catalog read wait for a session until the load's deadline, not sessions.waitMs", async () => {
+      const { restore: restoreLonger } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "5000" },
+      });
+      const broker = new SessionBroker(() => ({
+         queryPoolSize: 1,
+         buildPoolSize: 1,
+         total: 64,
+         waitMs: 50,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         breaker: true,
+      }));
+      const catalog = broker.register<object>({
+         role: "catalog",
+         groupKey: "g",
+         connectionName: "pg",
+         reuse: true,
+         driver: {
+            open: async () => ({}),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      // Every lease taken, released in `finally` (a release is idempotent),
+      // so a failed assertion never leaves close() waiting on one.
+      const leases: { release(): void }[] = [];
+      const take = async (path: string) => {
+         const lease = await catalog.acquire("metadata", path);
+         leases.push(lease);
+         return lease;
+      };
+      try {
+         // The catalog connection's one session, held past sessions.waitMs.
+         const held = await take("schema");
+         const started = performance.now();
+         setTimeout(() => held.release(), 250);
+         const read = await requestLoad("sales", () =>
+            inMetadataLane("load", () => take("load")),
+         );
+         expect(performance.now() - started).toBeGreaterThanOrEqual(200);
+         read.release();
+         // An interactive read, outside any load, still answers at waitMs.
+         const again = await take("schema");
+         const interactive = await take("schema").catch((e: unknown) => e);
+         expect(interactive).toBeInstanceOf(ConnectionPoolExhaustedError);
+         again.release();
+      } finally {
+         for (const lease of leases) lease.release();
+         try {
+            await catalog.close();
+         } finally {
+            restoreLonger();
+         }
+      }
    });
 
    it("shares one deadline across nested entries, measured from the outermost's start", async () => {

@@ -326,7 +326,7 @@ source: orders is ${ROWS} -> { select: * }
       ).toBeUndefined();
    });
 
-   it("reports a package-scoped schedule's next due time only on its package's newest active version, as the scheduler arms it", async () => {
+   it("reports a package-scoped schedule's next due time only on its package's latest (else newest active) version, as the scheduler arms it", async () => {
       const MODEL = `##! experimental.persistence
 #(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
@@ -342,6 +342,7 @@ source: orders is ${ROWS} -> { select: * }
          scope: "package" | "version",
          versionId: string,
          versions: Version[] | undefined,
+         latest: string | null = null,
       ) => {
          const { restore } = installSettings({
             env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
@@ -361,6 +362,7 @@ source: orders is ${ROWS} -> { select: * }
             mz.setDeploymentFacts({
                connectionCanHoldTable: () => undefined,
                versionsOf: () => versions,
+               latestOf: () => latest,
             });
             return mz.materializationSummary()?.items[0]?.nextDueAt;
          } finally {
@@ -377,6 +379,9 @@ source: orders is ${ROWS} -> { select: * }
       expect(
          await nextDue("package", "1.0.0", [row("1.0.0"), row("2.0.0", true)]),
       ).toBeDefined();
+      // Latest moved back to 1.0.0: its schedule is the one armed.
+      expect(await nextDue("package", "1.0.0", two, "1.0.0")).toBeDefined();
+      expect(await nextDue("package", "2.0.0", two, "1.0.0")).toBeUndefined();
       // A version-scoped schedule fires for each version.
       expect(await nextDue("version", "1.0.0", two)).toBeDefined();
       // Before the version rows are read, which version is newest is not

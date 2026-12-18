@@ -709,6 +709,15 @@ def main(argv: list[str] | None = None) -> int:
             f"{out} is inside the Malloy package {outer}. Built there, it puts "
             f"that package into loadErrors. Fix: pass an --out outside any "
             f"package, or omit it for {cfg.workdir() / 'packages'}")
+    # A run that answered nothing (a retrieval-only run: searches, no answer) has nothing this report shows: its calls
+    # and entities are rows of an answer attempt. Built anyway, it was an empty report that said it succeeded.
+    unanswered = [] if replays else [
+        r for r in a.run if not any(e.get("kind") == "attempt" for e in read_jsonl(r / "events.jsonl"))]
+    if unanswered:
+        raise SystemExit(
+            "no answer attempt in " + ", ".join(str(r) for r in unanswered) + ": `package` reports answer runs, and "
+            "this one would be an empty report. A retrieval-only run's scores are in its results.jsonl and "
+            "summary.json. Fix: package a run that answered the questions")
     undiagnosed = [r for r in a.run if not (r / "clusters.jsonl").exists()]
     if undiagnosed and not a.without_diagnosis and not replays:
         raise SystemExit(
