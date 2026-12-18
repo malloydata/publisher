@@ -87,17 +87,16 @@ function withoutRelationNames(message: string): string {
       .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
 }
 
-/** Failures that say nothing of one table, whatever else they say. */
-const NOT_ONE_TABLE: readonly RegExp[] = [
-   // Snowflake answers a missing object and a revoked grant alike, at the
-   // table, schema and database level.
-   /not authori[sz]ed/i,
-   // A permission denied, at any level (a shared role's revoke).
-   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i,
-   // A container of tables gone, not the table: BigQuery's dataset or
-   // project, DuckDB's schema or catalog, Postgres's schema, Trino's schema
-   // or catalog, MySQL's and SQL Server's database, Databricks's schema or
-   // catalog.
+/** A permission denied, at any level. */
+const PERMISSION_DENIED =
+   /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i;
+
+/**
+ * A container of tables gone: BigQuery's dataset or project, DuckDB's schema
+ * or catalog, Postgres's schema, Trino's schema or catalog, MySQL's and SQL
+ * Server's database, Databricks's schema or catalog.
+ */
+const CONTAINER_GONE: readonly RegExp[] = [
    /Not found: (Dataset|Project)\b/i,
    /\b(Schema|Catalog) with name\b/i,
    /\bbecause (schema|catalog) "[^"]*" does not exist/i,
@@ -105,6 +104,41 @@ const NOT_ONE_TABLE: readonly RegExp[] = [
    /\b(Schema|Catalog|Database) '[^']*' (does not exist|not found|cannot be found)/i,
    /\bUnknown database\b/i,
    /\b(SCHEMA_NOT_FOUND|CATALOG_NOT_FOUND|NO_SUCH_CATALOG_EXCEPTION|NO_SUCH_SCHEMA)\b/,
+];
+
+/**
+ * Whether a statement failed because the dataset, schema, database or
+ * catalog it names is gone, so no table in it is there either. Definitive
+ * only: a permission or "not authorized" form (Snowflake answers a missing
+ * object and a revoked grant alike), a credential, extension, download or
+ * HTTP failure, a failure of the connection as a whole, BigQuery's location
+ * mismatch and DuckDB's missing catalog (an attach) are false, and retried.
+ */
+export function isContainerGone(err: unknown): boolean {
+   const message = errMessage(err);
+   if (isConnectionLevelFailure(message)) return false;
+   if (/not authori[sz]ed/i.test(message)) return false;
+   if (PERMISSION_DENIED.test(message)) return false;
+   if (NOT_ONE_TABLE_WORDS.some((re) => re.test(withoutRelationNames(message))))
+      return false;
+   // BigQuery's job run in another location than the dataset's answers
+   // "… was not found in location X": the dataset may well be there.
+   if (/\bnot found in location\b/i.test(message)) return false;
+   // DuckDB's missing catalog is an attach that did not happen (or failed),
+   // not a database that is gone.
+   if (/\bCatalog with name\b/i.test(message)) return false;
+   return CONTAINER_GONE.some((re) => re.test(message));
+}
+
+/** Failures that say nothing of one table, whatever else they say. */
+const NOT_ONE_TABLE: readonly RegExp[] = [
+   // Snowflake answers a missing object and a revoked grant alike, at the
+   // table, schema and database level.
+   /not authori[sz]ed/i,
+   // A permission denied, at any level (a shared role's revoke).
+   PERMISSION_DENIED,
+   // A container of tables gone, not the table.
+   ...CONTAINER_GONE,
    // Not a table at all: a column, or a function a `.sql()` calls.
    /\bcolumn "[^"]*" does not exist/i,
    /\bfunction .+ does not exist/i,

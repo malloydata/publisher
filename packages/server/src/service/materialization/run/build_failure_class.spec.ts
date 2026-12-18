@@ -523,11 +523,12 @@ describe("the run-level answer", () => {
       const refusal = ConnectionPoolExhaustedError.forSessions({
          connection: "pg",
          lane: "build",
+         class: "build",
          cap: 5,
          inUse: 5,
          waiting: 1,
          waitedMs: 10_000,
-         cause: "lane",
+         cause: "cap",
       });
       const wrapped = new Error("the run's catalog read failed", {
          cause: refusal,
