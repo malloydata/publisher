@@ -14,7 +14,6 @@ import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
    asFetchFailure,
    folderKeyPrefix,
-   loggedLocation,
    nothingAt,
    pathInFolder,
    settledOrThrow,
@@ -88,7 +87,7 @@ export class GcsPackageSource implements PackageSource {
             signal,
          );
          logger.info(
-            `Downloaded GCS zip file ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
+            `Downloaded GCS zip file ${redactLocation(gcsPath)} to ${absoluteDirPath}`,
          );
          return;
       }
@@ -125,7 +124,7 @@ export class GcsPackageSource implements PackageSource {
          );
       });
       logger.info(
-         `Downloaded GCS directory ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
+         `Downloaded GCS directory ${redactLocation(gcsPath)} to ${absoluteDirPath}`,
       );
    }
 }

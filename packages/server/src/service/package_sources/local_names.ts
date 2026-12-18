@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { BadRequestError } from "../../errors";
+import { redactLocation } from "../../redaction";
 
 /** How a local volume compares file names. */
 export interface LocalNameRules {
@@ -85,7 +86,7 @@ export async function assertDistinctLocalNames(
    if (collision) {
       const [first, second] = collision;
       throw new BadRequestError(
-         `Refusing to fetch ${location}: objects "${first.name}" and "${second.name}" would be written to one local file, "${second.relativePath}"`,
+         `Refusing to fetch ${redactLocation(location)}: objects "${first.name}" and "${second.name}" would be written to one local file, "${second.relativePath}"`,
       );
    }
 }
