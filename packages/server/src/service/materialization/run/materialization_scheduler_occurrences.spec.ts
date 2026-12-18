@@ -1,0 +1,283 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A scheduled occurrence is never lost (freshness Decision 8): each route
+// one used to be lost by, on a clock the test moves and runs that build in
+// the background for as long as the test says.
+
+import { describe, expect, it, spyOn } from "bun:test";
+import {
+   MaterializationConflictError,
+   MaterializationNotFoundError,
+} from "../../../errors";
+import { logger } from "../../../logger";
+import type { EnvironmentStore } from "../../environment_store";
+import { CronEvaluator } from "./cron_evaluator";
+import type { MaterializationService } from "./materialization_service";
+import { MaterializationScheduler } from "./materialization_scheduler";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const T0 = Date.UTC(2026, 0, 1, 0, 0, 0);
+const HOURLY = "0 * * * *";
+
+const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+
+interface FakeRun {
+   id: string;
+   createdAt: Date;
+   /** When the run settles, and how. */
+   settlesAt: number;
+   outcome: "MANIFEST_FILE_READY" | "FAILED";
+   trigger: "scheduler" | "on_demand";
+   metadata: Record<string, unknown> | null;
+}
+
+/**
+ * One package `p` with an hourly schedule, and a service whose runs hold the
+ * package's one slot until they settle: a create while one is active is
+ * refused with the conflict the real slot answers, naming the active run.
+ */
+function harness(
+   opts: {
+      buildMs?: number;
+      /** The newest scheduler fire before the scheduler starts. */
+      lastFireAt?: Date | null;
+   } = {},
+) {
+   const { buildMs = 10 * MINUTE, lastFireAt = new Date(T0 - HOUR) } = opts;
+   let now = T0;
+   let next = 0;
+   const runs: FakeRun[] = [];
+   const active = () => runs.find((r) => now < r.settlesAt);
+   const statusOf = (r: FakeRun) => (now < r.settlesAt ? "PENDING" : r.outcome);
+
+   function startRun(
+      trigger: FakeRun["trigger"],
+      ms = buildMs,
+      outcome: FakeRun["outcome"] = "MANIFEST_FILE_READY",
+      metadata: Record<string, unknown> | null = null,
+   ): FakeRun {
+      const run: FakeRun = {
+         id: `run-${++next}`,
+         createdAt: new Date(now),
+         settlesAt: now + ms,
+         outcome,
+         trigger,
+         metadata,
+      };
+      runs.push(run);
+      return run;
+   }
+
+   /** What the next scheduler create does instead of starting a run. */
+   const createFaults: Error[] = [];
+   /** How the next scheduler runs settle, in order; then the default. */
+   const plannedOutcomes: {
+      outcome: FakeRun["outcome"];
+      metadata?: Record<string, unknown>;
+   }[] = [];
+
+   /** Creates asked for, whatever each answered. */
+   const creates = { count: 0 };
+   /**
+    * With `next` set, a run read (after `skip` more) waits until `release`
+    * is called: a sweep that stalls in its read while other sweeps go on.
+    */
+   const stall: { next: boolean; skip: number; release?: () => void } = {
+      next: false,
+      skip: 0,
+   };
+
+   const service = {
+      createMaterialization: async () => {
+         creates.count++;
+         const fault = createFaults.shift();
+         if (fault) throw fault;
+         const holder = active();
+         if (holder) {
+            throw new MaterializationConflictError("busy", {
+               materializationId: holder.id,
+            });
+         }
+         const planned = plannedOutcomes.shift();
+         const run = startRun(
+            "scheduler",
+            buildMs,
+            planned?.outcome,
+            planned?.metadata ?? null,
+         );
+         return {
+            id: run.id,
+            status: "PENDING",
+            createdAt: run.createdAt,
+         };
+      },
+      getMaterialization: async (_env: string, _pkg: string, id: string) => {
+         if (stall.next && stall.skip-- <= 0) {
+            stall.next = false;
+            await new Promise<void>((resolve) => (stall.release = resolve));
+         }
+         const run = runs.find((r) => r.id === id);
+         if (!run) throw new MaterializationNotFoundError(`no ${id}`);
+         return {
+            id: run.id,
+            status: statusOf(run),
+            createdAt: run.createdAt,
+            error: null,
+            metadata: run.metadata,
+         };
+      },
+      getLatestScheduledFireAt: async () => lastFireAt,
+   } as unknown as MaterializationService;
+
+   const pkg = {
+      getPackageName: () => "p",
+      getPackageMetadata: () => ({
+         materialization: { schedule: HOURLY },
+         manifestLocation: null,
+      }),
+      persistencePolicyWarnings: () => [],
+   };
+   const env = {
+      getEnvironmentName: () => "e",
+      getLoadedPackages: () => [pkg],
+      peekVersion: () => undefined,
+      getVersionService: () => null,
+   };
+   const store = {
+      getLoadedEnvironments: () => [env],
+   } as unknown as EnvironmentStore;
+   const scheduler = new MaterializationScheduler(
+      store,
+      service,
+      { tickIntervalMs: MINUTE },
+      new CronEvaluator(),
+   );
+   return {
+      runs,
+      startRun,
+      createFaults,
+      creates,
+      stall,
+      /** Start a sweep without waiting for it. */
+      sweepAt(ms: number) {
+         now = ms;
+         return scheduler.tick(ms);
+      },
+      plannedOutcomes,
+      /** The scheduler's runs, by when each began. */
+      started: () =>
+         runs
+            .filter((r) => r.trigger === "scheduler")
+            .map((r) => hhmm(+r.createdAt)),
+      /** Move the clock without a sweep. */
+      at(ms: number) {
+         now = ms;
+      },
+      async tickAt(ms: number) {
+         now = ms;
+         await scheduler.tick(ms);
+      },
+      /** A sweep every minute, from `fromMs` through `toMs`. */
+      async minutes(fromMs: number, toMs: number) {
+         for (let ms = fromMs; ms <= toMs; ms += MINUTE) await this.tickAt(ms);
+      },
+   };
+}
+
+describe("MaterializationScheduler: a due occurrence behind a running build", () => {
+   it("fires once when the run holding the slot settles, instead of dropping the occurrence", async () => {
+      // An hourly cron and a 70-minute build: each occurrence comes due
+      // while the previous run still holds the slot.
+      const h = harness({ buildMs: 70 * MINUTE });
+      await h.minutes(T0, T0 + 3 * HOUR);
+      // 01:00 is held behind the 00:00 run and fires when it settles at
+      // 01:10; 02:00 behind that one, firing at 02:20; 03:00 is still held.
+      expect(h.started()).toEqual(["00:00", "01:10", "02:20"]);
+   });
+
+   it("fires a held occurrence once, however many instants pass behind one run", async () => {
+      const h = harness({ buildMs: 10 * MINUTE });
+      await h.tickAt(T0); // fires 00:00
+      // A manual run, created before 01:00, holds the slot for three hours.
+      await h.tickAt(T0 + 30 * MINUTE);
+      h.startRun("on_demand", 3 * HOUR);
+      await h.minutes(T0 + 31 * MINUTE, T0 + 4 * HOUR - MINUTE);
+      // 01:00, 02:00 and 03:00 coalesce into one fire when it settles at 03:30.
+      expect(h.started()).toEqual(["00:00", "03:30"]);
+   });
+
+   it("counts a run that began after the occurrence came due and committed as covering it", async () => {
+      const h = harness();
+      await h.tickAt(T0); // fires 00:00; done by 00:10
+      // A manual run begins at 01:00, before the sweep that finds 01:00 due
+      // (a late sweep), and commits at 01:15: it builds what 01:00 would.
+      h.at(T0 + HOUR);
+      h.startRun("on_demand", 15 * MINUTE);
+      await h.minutes(T0 + HOUR + MINUTE, T0 + 2 * HOUR - MINUTE);
+      expect(h.started()).toEqual(["00:00"]);
+      await h.tickAt(T0 + 2 * HOUR);
+      expect(h.started()).toEqual(["00:00", "02:00"]);
+   });
+
+   it("fires a held occurrence when the run that covered its instant failed", async () => {
+      const h = harness();
+      await h.tickAt(T0);
+      h.at(T0 + HOUR);
+      h.startRun("on_demand", 15 * MINUTE, "FAILED");
+      await h.minutes(T0 + HOUR + MINUTE, T0 + HOUR + 20 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "01:15"]);
+   });
+
+   it("changes nothing from a sweep whose read of the held run returns after another sweep released the hold", async () => {
+      const h = harness({ buildMs: 70 * MINUTE });
+      await h.minutes(T0, T0 + HOUR + 9 * MINUTE); // 01:00 held behind run-1
+      // Sweep A reads run-1 at 01:10, the run the occurrence is held
+      // behind, and stalls there.
+      h.stall.next = true;
+      const a = h.sweepAt(T0 + HOUR + 10 * MINUTE);
+      await Bun.sleep(1);
+      // Other sweeps release the hold, fire at 01:11, and at 02:00 hold
+      // 02:00 behind that run.
+      await h.minutes(T0 + HOUR + 11 * MINUTE, T0 + 2 * HOUR);
+      expect(h.started()).toEqual(["00:00", "01:11"]);
+      const creates = h.creates.count;
+      h.stall.release!();
+      await a;
+      // The new hold stands: no create until its run settles at 02:21.
+      await h.minutes(T0 + 2 * HOUR + MINUTE, T0 + 2 * HOUR + 20 * MINUTE);
+      expect(h.creates.count).toBe(creates);
+      await h.tickAt(T0 + 2 * HOUR + 21 * MINUTE);
+      expect(h.started()).toEqual(["00:00", "01:11", "02:21"]);
+   });
+
+   it("warns once per hold, naming the run, and fires when the run is gone", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const h = harness({ buildMs: 70 * MINUTE });
+         await h.minutes(T0, T0 + HOUR + 5 * MINUTE);
+         const held = (warn.mock.calls as unknown as [string, object][]).filter(
+            ([m]) => m === "materialization.schedule.skipped",
+         );
+         expect(held).toEqual([
+            [
+               "materialization.schedule.skipped",
+               {
+                  reason: "run_active",
+                  environmentName: "e",
+                  packageName: "p",
+                  versionId: undefined,
+                  heldBy: "run-1",
+               },
+            ],
+         ]);
+         // The run's record is deleted while it holds the occurrence.
+         h.runs.splice(0, 1);
+         await h.tickAt(T0 + HOUR + 6 * MINUTE);
+         expect(h.started()).toEqual(["01:06"]);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+});

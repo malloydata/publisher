@@ -12,11 +12,18 @@
  * recorded scheduler fire. Counts each fire, and logs each step as a
  * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
  * `reason`, `failed`, `sweep_failed` with its `stage`, `armed_from_now`).
+ *
+ * An occurrence is never lost: one that comes due
+ * while a run holds its slot stays due, held behind that run, and fires once
+ * when the run settles.
  */
 
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
-import { MaterializationConflictError } from "../../../errors";
+import {
+   MaterializationConflictError,
+   MaterializationNotFoundError,
+} from "../../../errors";
 import { logger } from "../../../logger";
 import {
    recordScheduledFire,
@@ -29,6 +36,7 @@ import { VersionRef } from "../../identity";
 import type { Version } from "../../../storage/DatabaseInterface";
 import { scheduledVersions, scopeOf } from "./schedule_eligibility";
 import { locks } from "../../locks";
+import { isActiveRun } from "../domain/types";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -47,7 +55,22 @@ interface ScheduleState {
    followsLatest?: boolean;
    /** Its package (`${environmentName}::${packageName}`), when it follows `latest`. */
    packageKey?: string;
+   /**
+    * The run that held the slot when the due occurrence fired: the
+    * occurrence stays due (`nextFireAtMs` does not move) until that run
+    * settles, then fires once. `dueAtMs` is the occurrence it holds.
+    */
+   heldBy?: { runId: string; dueAtMs: number };
 }
+
+/** How a fire ended, for the caller that moves the schedule on. */
+type FireOutcome =
+   /** A run was created. */
+   | { kind: "fired" }
+   /** A run holds the slot: the occurrence waits for it to settle. */
+   | { kind: "held"; runId: string }
+   /** Refused or failed: the occurrence passes to the next instant. */
+   | { kind: "failed" };
 
 /**
  * Most packages one tick fires, a stampede guard: a burst of due packages
@@ -338,6 +361,11 @@ export class MaterializationScheduler {
             armed.followsLatest = true;
             armed.packageKey = `${environmentName}::${packageName}`;
          }
+         // Held behind a run: still due, and it waits for that run.
+         if (armed.heldBy && !(await this.heldRunSettled(target, armed))) {
+            return;
+         }
+         if (this.stopped) return;
          if (nowMs < armed.nextFireAtMs) return; // not due yet
 
          if (sweep.fired >= this.maxFiresPerTick) {
@@ -376,8 +404,9 @@ export class MaterializationScheduler {
          }
          const entry = { startedAtMs: Date.now(), skipped: 0 };
          this.firing.set(key, entry);
+         let outcome: FireOutcome;
          try {
-            await this.fire(environmentName, packageName, versionId);
+            outcome = await this.fire(environmentName, packageName, versionId);
          } finally {
             this.firing.delete(key);
             if (entry.skipped > 0) {
@@ -394,8 +423,18 @@ export class MaterializationScheduler {
             }
          }
          sweep.fired++;
-         // Advance regardless of outcome so a persistent failure retries on
-         // the next cron occurrence (cron cadence), never every tick.
+         if (outcome.kind === "held") {
+            // The occurrence stays due behind the run that holds the slot,
+            // so it is coalesced, never dropped: it fires once that run
+            // settles (heldRunSettled), however many instants pass meanwhile.
+            armed.heldBy = {
+               runId: outcome.runId,
+               dueAtMs: armed.nextFireAtMs,
+            };
+            return;
+         }
+         // Fired, or failed: a persistent failure retries on the next cron
+         // occurrence (cron cadence), never every tick.
          armed.nextFireAtMs = this.cron
             .nextAfter(schedule, new Date(nowMs))
             .getTime();
@@ -408,6 +447,69 @@ export class MaterializationScheduler {
             code: errorCodeOf(err),
          });
       }
+   }
+
+   /**
+    * Whether the run a due occurrence is held behind has settled, so the
+    * occurrence may fire. A run created at or after the occurrence came due
+    * that committed covers it: the schedule moves to the first instant after
+    * that run began and fires only if that one has passed too. A run that is
+    * gone no longer holds anything. A failed read leaves it held, to read
+    * again on the next sweep. Sweeps can overlap, so one whose read returns
+    * after another sweep has already released this hold (and perhaps held
+    * the occurrence again) changes nothing.
+    */
+   private async heldRunSettled(
+      target: {
+         environmentName: string;
+         packageName: string;
+         versionId?: string;
+      },
+      armed: ScheduleState,
+   ): Promise<boolean> {
+      const held = armed.heldBy!;
+      const { environmentName, packageName, versionId } = target;
+      let run;
+      try {
+         run = await this.materializationService.getMaterialization(
+            environmentName,
+            packageName,
+            held.runId,
+         );
+      } catch (err) {
+         if (armed.heldBy !== held) return false;
+         if (err instanceof MaterializationNotFoundError) {
+            delete armed.heldBy;
+            return true;
+         }
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "read_held_run",
+            environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(err),
+         });
+         return false;
+      }
+      if (armed.heldBy !== held) return false;
+      if (isActiveRun(run.status)) return false;
+      delete armed.heldBy;
+      if (
+         run.status === "MANIFEST_FILE_READY" &&
+         run.createdAt.getTime() >= held.dueAtMs
+      ) {
+         armed.nextFireAtMs = this.cron
+            .nextAfter(armed.schedule, run.createdAt)
+            .getTime();
+         logger.info("materialization.schedule.skipped", {
+            reason: "covered_by_run",
+            environmentName,
+            packageName,
+            versionId,
+            runId: run.id,
+         });
+      }
+      return true;
    }
 
    /**
@@ -607,11 +709,10 @@ export class MaterializationScheduler {
    /**
     * Fire a whole-package rebuild via the `createMaterialization` auto-run path:
     * an on-demand run with the `scheduler` trigger and `forceRefresh` set, so
-    * no table is skipped as unchanged. An
-    * already-active materialization coalesces (the in-flight build covers this
-    * occurrence); any other error is logged and metered but never propagated.
-    * Standalone fires build tables only; the indexed-dimension pass is a hosted
-    * two-phase job concern.
+    * no table is skipped as unchanged. A run already holding the slot holds
+    * the occurrence (`held`): it fires once that run settles. Any other error
+    * is logged and metered but never propagated. Standalone fires build
+    * tables only; the indexed-dimension pass is a hosted two-phase job concern.
     */
    private async fire(
       environmentName: string,
@@ -619,7 +720,7 @@ export class MaterializationScheduler {
       // A published version, built under its own slot; undefined for a
       // package with no versions.
       versionId?: string,
-   ): Promise<void> {
+   ): Promise<FireOutcome> {
       try {
          await this.materializationService.createMaterialization(
             environmentName,
@@ -638,18 +739,23 @@ export class MaterializationScheduler {
             packageName,
             ...(versionId !== undefined ? { versionId } : {}),
          });
+         return { kind: "fired" };
       } catch (err) {
          if (err instanceof MaterializationConflictError) {
             recordScheduledFire("conflict");
-            // Warn, not debug: a conflict that persists across fires is a
-            // stuck run, and this is the only place it shows.
+            const heldBy = err.active?.materializationId;
+            // Warn, not debug: a run that holds the slot across fires is
+            // stuck, and this is the only place it shows. Once per hold.
             logger.warn("materialization.schedule.skipped", {
                reason: "run_active",
                environmentName,
                packageName,
                versionId,
+               ...(heldBy !== undefined ? { heldBy } : {}),
             });
-            return;
+            return heldBy !== undefined
+               ? { kind: "held", runId: heldBy }
+               : { kind: "failed" };
          }
          recordScheduledFire("error");
          logger.warn("materialization.schedule.failed", {
@@ -658,6 +764,7 @@ export class MaterializationScheduler {
             versionId,
             code: errorCodeOf(err),
          });
+         return { kind: "failed" };
       }
    }
 }
