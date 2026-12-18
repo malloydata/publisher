@@ -3528,7 +3528,7 @@ class SearchFirstTest(Base):
         self.baseline()
         self.assertEqual(self.R("measure", "--search")[0], 0)
         self.assertIn("Searches were ranked by: lexical, top hits only (no model picked the fields).", self.err)
-        self.assertIn("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+        self.assertIn("# get_context is serving each target's top 3 measures and top 5 dimensions: no model picks. "
                       "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", self.err)
         (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "search"]
         self.assertEqual(card["picked_by"], "none")
@@ -7654,10 +7654,18 @@ class ServedGuardTest(Base):
     index = [{"status": "ready"}]  # what embedding-index answers, one per read; the last repeats
     loads: list = []  # what the package's status answers (its served load), one per read; the last repeats
 
+    old_server = False  # a server older than 0.27.0: no watchedEnvironment, and the watch-mode route
+
     def http(self, base, path, timeout=30):
-        if path.endswith("watch-mode/status"):
+        if path == "api/v0/status":
             if isinstance(self.watch, Exception):
                 raise self.watch
+            if self.old_server or not self.watch.get("enabled"):
+                return {}
+            return {"watchedEnvironment": self.watch["environmentName"]}
+        if path.endswith("watch-mode/status"):
+            if not self.old_server:
+                raise OSError("HTTP Error 404: Not Found")  # removed in 0.27.0
             return self.watch
         if path.endswith(f"/packages/{TARGET}/status") and self.loads:
             return self.loads.pop(0) if len(self.loads) > 1 else self.loads[0]
@@ -7694,6 +7702,13 @@ class ServedGuardTest(Base):
         shutil.rmtree(self.out)
         self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET,
                                 "--origin", "hosted")[0], 0)
+
+    def test_a_server_older_than_0_27_answers_from_its_watch_mode_route(self):
+        self.old_server = True
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET)[0], 0)
+        shutil.rmtree(self.out)
+        self.watch = {"enabled": True, "environmentName": "other"}
+        self.assertIn("it watches other", self.refused("begin", "--task", "improve-latency", "--target", TARGET))
 
     def test_an_unreadable_watch_status_is_a_note_not_a_refusal(self):
         self.watch = OSError("connection refused")

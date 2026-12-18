@@ -1132,11 +1132,7 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 - `extract_generation` ([`extract-generation`](deprecations.md#extract-generation))
 - `extract_generation_entry` ([`extract-generation`](deprecations.md#extract-generation))
 - `build_instruction_destination` ([`build-instruction-destination`](deprecations.md#build-instruction-destination))
-- `strict_upstreams` ([`strict-upstreams`](deprecations.md#strict-upstreams))
 - `entry_freshness_fields` ([`entry-freshness-fields`](deprecations.md#entry-freshness-fields))
-- `drop_tables_false` ([`drop-tables-false`](deprecations.md#drop-tables-false))
-- `package_inline_fields` ([`package-inline-fields`](deprecations.md#package-inline-fields))
-- `watch_mode_routes` ([`watch-mode-routes`](deprecations.md#watch-mode-routes))
 - `projects_routes` ([`projects-routes`](deprecations.md#projects-routes))
 - `filter_annotation` ([`filter-annotation`](deprecations.md#filter-annotation))
 - `filter_params` ([`filter-annotation`](deprecations.md#filter-annotation))
@@ -1173,7 +1169,7 @@ The counters are the evidence for the community's progress, not a gate: the 1.0.
 - [ ] The server code behind them: `routes/deprecated.ts`, `legacy_report.controller.ts`, `legacy_report_views.ts`, `routes/storage_destinations.ts`, the watch-mode routes in `routes/api.ts`, the `report-name-ambiguous` lint.
 
 **Deprecated fields, flags and schemas** (none of them is in v1, so each goes with v0):
-- [ ] `PUBLISHER_PACKAGE_INLINE_FIELDS` and the 13 inline `Package` fields (`buildPlan`, `embeddingIndex`, `classification`, `secureGivens`, `status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`), the full `/status` entries and `PackageStatusEntryFields`, with the inline paths in `package.controller.ts` and `environment.ts`.
+- [x] (removed in 0.27.0, ahead of v0) `PUBLISHER_PACKAGE_INLINE_FIELDS` and the 13 inline `Package` fields (`buildPlan`, `embeddingIndex`, `classification`, `secureGivens`, `status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`), the full `/status` entries and `PackageStatusEntryFields`, with the inline paths in `package.controller.ts` and `environment.ts`.
 - [ ] `QueryRequest.filterParams`, `bypassFilters`, `compactJson`; `QueryResult.result` as a string.
 - [ ] The `Filter` schema and the `filters[]` arrays on `Source` and entities.
 - [ ] `ManifestEntry.error` and its mirror in `entries` (replaced by `BuildManifest.failures` since v0.0.247).
@@ -1407,7 +1403,7 @@ From the durability program, settled on 2026-10-24, with two revisions because t
 
 Decided for 0.15.0. Every item has merged and shipped in 0.15.0, and 0.15.1 and 0.16.0 have shipped since. Each one v1 inherits, and the spec carries those whose values it already defines.
 
-- **A run delete is record-only, and `dropTables` is gone** (merged, #1852; with decision A58, which settles the rest, this closes open question 33). v0 removed it in #1852: a delete never drops a table, `dropTables=false`, which older clients send, is accepted and ignored, and `dropTables=true` answers 400 and deletes nothing. Deleting a run never drops a table. To drop a table no version serves, use `drop-table` (decision A55; v0's guarded drop shipped in 0.16.0): since 0.15.0's DuckDB lockdown, a connection's own SQL cannot drop on DuckDB, DuckLake or MotherDuck. v1's `delete-run` has no drop option.
+- **A run delete is record-only, and `dropTables` is gone** (merged, #1852; with decision A58, which settles the rest, this closes open question 33). v0 removed it in #1852: a delete never drops a table, `dropTables=true` answers 400 and deletes nothing, and `dropTables=false`, which older clients sent, was accepted and ignored until 0.27.0 refused it too. Deleting a run never drops a table. To drop a table no version serves, use `drop-table` (decision A55; v0's guarded drop shipped in 0.16.0): since 0.15.0's DuckDB lockdown, a connection's own SQL cannot drop on DuckDB, DuckLake or MotherDuck. v1's `delete-run` has no drop option.
 - **Run statuses keep their names on v0, and v1 keeps its own `RunStatus`** (no v0 change). v0's `PENDING`, `MANIFEST_ROWS_READY`, `MANIFEST_FILE_READY`, `FAILED` and `CANCELLED` are a control-plane contract and stay until v0 goes; the `MANIFEST_*` pair name storage steps, not what a run has done. v1 reuses its existing `RunStatus`, `pending`, `running`, `committed`, `failed` and `cancelled`, and adds no `BUILT` or `READY` status; the v0 mappers translate.
 - **`committed` means built and the manifest recorded; binding is a separate outcome** (v1 only). A v1 run carries `bind`, `bound`, `unbound` (`not_bound` until decision A74) or `bind_failed`, present once it is `committed`, so a run that built but whose tables are not served (an orchestrated run, whose host binds; a host-owned version; a bind that failed) still reads as the success it is. v0's `MANIFEST_FILE_READY` maps to `committed` with `bind` derived from `autoLoad` and the run's mode, `MANIFEST_ROWS_READY` to `running`, and `PENDING` to `pending` or `running` by whether the run has started.
 - **Field and metric names that carry old or internal words change with v1, not on v0** (no v0 change; v1's spec carries the field). `PersistSourcePlan.preaggregate` is `rollup` in v1 (its schema `RollupPlan`); the path report's `via: served_copy` is not carried into v1's `QueryPath`; and `publisher_served_copy_bind_total`, which counts manifest binds too, is renamed when v1 ships, under a release note for dashboards.
@@ -1705,8 +1701,8 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/data-apps` GET | – | U `Package.tsx:254`, `DataAppViewer.tsx:90` | – | R |
 | `…/events` GET (SSE) | – | – | – | R stubs it |
 | `/connections/test` POST | – | – | – | CP (`WorkerCalls.java:673`); R |
-| `/watch-mode/status` GET (deprecated) | – | – | U `docs/ai-agents.md:236` | – |
-| `/watch-mode/start`, `/stop` POST (deprecated) | – | – | – | – |
+| `/watch-mode/status` GET (removed in 0.27.0) | – | – | U `docs/ai-agents.md:236` | – |
+| `/watch-mode/start`, `/stop` POST (removed in 0.27.0) | – | – | – | – |
 | `…/materializations` POST | U `materializations.ts:88` | U `Materializations.tsx:141` | – | CP (`DataplaneMaterializationClient.java:240`) |
 | `…/materializations` GET | U `materializations.ts:26` | U `Materializations.tsx:72` | – | – |
 | `…/materializations/{id}` GET | U `materializations.ts:62, 119` | – | – | CP poll (`:256`) |
@@ -1983,7 +1979,7 @@ and setting one logs a startup warning rather than failing.
 | `versionPromotion` (file), `PUBLISHER_VERSION_PROMOTION` (native versions) | `versionPromotion` (enum: `on-publish`, `explicit`) | unchanged | `--version-promotion` | the key and variable already follow this design; the flag is new |
 | `PUBLISHER_PACKAGE_VERSIONING` (native versions) | `packageVersioning` (enum: `on`, `off`) | removed | — | the transition setting [#1381](https://github.com/malloydata/publisher/issues/1381) removed: versions are always on, and the name is retired with a warning |
 | `PUBLISHER_MODEL_PAGE` (the model viewer) | `modelPage` (enum: `explorer`, `viewer`) | unchanged | — | a lasting choice between two pages, both kept |
-| `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting, off by default, that a later release removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag |
+| `PUBLISHER_PACKAGE_INLINE_FIELDS` (#1532) | `packageInlineFields` (enum: `on`, `off`) | unchanged | — | a transition setting, off by default, that a later release removes with the fields, so, like `packageVersioning`, it keeps its name and has no flag; removed in 0.27.0, and a retired setting since |
 | _new_ (#1882) | `admin.requestTimeoutMs` | `PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS` | `--admin-request-timeout-ms` | added after the design was written, so it took its derived names from the start |
 | _new_ | `admin.allowedHosts` | `PUBLISHER_ADMIN_ALLOWED_HOSTS` | `--admin-allowed-hosts` | the Host names, besides loopback, the admin listener answers (a Host check against DNS rebinding); an entry is a bare hostname or IP literal, and a leading `.` or `*` is refused to reserve a wildcard |
 | _new_ | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit` | the memory cap of an admin load or copy session (default `1.5GB`), held to `duckdb.memoryLimit` when that is lower |

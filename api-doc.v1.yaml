@@ -104,6 +104,12 @@ info:
     set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
     request can carry is `readOnly` as a whole.
 
+    - `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane that places
+    packages on workers, or a build runner (a `role: build` process). `x-audience: host` is for a host only: a gateway
+    in front of Publisher withholds the operation from its customers and strips the field from what it passes through.
+    `x-audience: [host, public]` is for both. No mark is public only. The mark names the caller; Publisher itself
+    grants and refuses nothing by it.
+
     - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
     sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
     write-only field is never in it either (a field a create needs says "Required on create." in its description). So
@@ -278,6 +284,7 @@ paths:
   /status:
     get:
       operationId: get-status
+      x-audience: host
       tags:
         - server
       summary: Read the server's state and every version it knows
@@ -348,6 +355,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-environment
+      x-audience: host
       tags:
         - environments
       summary: Create an environment
@@ -437,6 +445,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-environment
+      x-audience: host
       tags:
         - environments
       summary: Update an environment's fields
@@ -496,6 +505,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     delete:
       operationId: delete-environment
+      x-audience: host
       tags:
         - environments
       summary: Delete an environment and everything in it
@@ -643,6 +653,7 @@ paths:
       - $ref: "#/components/parameters/connectionName"
     get:
       operationId: get-connection
+      x-audience: [host, public]
       tags:
         - connections
       summary: Read a connection
@@ -823,6 +834,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-package
+      x-audience: host
       tags:
         - packages
       summary: Create a package
@@ -883,6 +895,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: get-package
+      x-audience: [host, public]
       tags:
         - packages
       summary: Read a package's record
@@ -1064,6 +1077,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: publish-version
+      x-audience: host
       tags:
         - versions
       summary: Publish a new version of the package
@@ -1260,6 +1274,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-version-status
+      x-audience: host
       tags:
         - versions
       summary: Read a version's serving state on this server
@@ -1345,6 +1360,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-version
+      x-audience: host
       tags:
         - versions
       summary: Update a version's lifecycle fields
@@ -1413,6 +1429,7 @@ paths:
           $ref: "#/components/responses/GatewayTimeout"
     delete:
       operationId: delete-version
+      x-audience: host
       tags:
         - versions
       summary: Delete a version
@@ -1459,6 +1476,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: load-version
+      x-audience: host
       tags:
         - versions
       summary: Load a version on this server, and wait
@@ -1513,6 +1531,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: unload-version
+      x-audience: host
       tags:
         - versions
       summary: Unload a version from this server
@@ -2667,6 +2686,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: list-entities
+      x-audience: host
       tags:
         - discovery
       summary: List what each model declares, for an indexer
@@ -2827,6 +2847,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-build-plan
+      x-audience: host
       tags:
         - materialization
       summary: Read the version's build plan
@@ -2995,6 +3016,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: list-runs
+      x-audience: host
       tags:
         - materialization
       summary: List the package's materialization runs
@@ -3058,6 +3080,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-run
+      x-audience: host
       tags:
         - materialization
       summary: Start a materialization run
@@ -3133,6 +3156,7 @@ paths:
       - $ref: "#/components/parameters/runId"
     get:
       operationId: get-run
+      x-audience: host
       tags:
         - materialization
       summary: Read a run
@@ -3171,6 +3195,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-run
+      x-audience: host
       tags:
         - materialization
       summary: Cancel a run
@@ -3378,6 +3403,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}/schemas:
     get:
       operationId: list-schemas
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the schemas the connection can read
@@ -3434,6 +3460,7 @@ paths:
       - $ref: "#/components/parameters/schemaName"
     get:
       operationId: list-tables
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the tables in a schema of the connection
@@ -3650,6 +3677,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}:run-sql:
     post:
       operationId: run-sql
+      x-audience: [host, public]
       tags:
         - connections
       summary: Run or describe a SQL statement on the connection
@@ -9823,6 +9851,7 @@ components:
           x-immutable: true
           description: How to run the build. Set on create; never changed.
         buildInstructions:
+          x-audience: host
           $ref: "#/components/schemas/BuildInstructions"
           writeOnly: true
           x-immutable: true
@@ -10094,6 +10123,7 @@ components:
           description: The host this server runs on (`os.hostname()`; the pod name on Kubernetes). Stable identity for an
             orchestrator.
         bootId:
+          x-audience: host
           type: string
           description: One UUID per process start.
         generatedAt:
@@ -10748,7 +10778,6 @@ components:
         - modelPath
         - name
         - joinOnly
-        - agentHidden
         - queryable
       properties:
         modelPath:
@@ -10764,11 +10793,6 @@ components:
         doc:
           type: string
           description: The source's own `#(doc)` text, when it has any.
-        agentHidden:
-          type: boolean
-          deprecated: true
-          description: Always false since 0.23.0, when `#(agent-hidden)` stopped having any effect; removed no earlier than
-            0.24.0.
         queryable:
           type: boolean
           description: Whether this server runs a query against the source directly. False for a source outside the package's
@@ -11440,6 +11464,7 @@ components:
           default: false
           description: Exempt from server-made-version retention. Set with `PATCH`.
         manifestLocation:
+          x-audience: host
           type: string
           description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
             with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher

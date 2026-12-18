@@ -988,11 +988,19 @@ describe.skipIf(!url)(
             await connection.close();
          }
          // The drain closed every session of both, the catalog connection's too.
-         const { rows } = await admin.query(
-            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1",
-            [role],
-         );
-         expect(rows[0].n).toBe(0);
+         // A backend leaves pg_stat_activity a moment after its client closes,
+         // so wait for the count to settle rather than read it once.
+         let open = -1;
+         for (let tries = 0; tries < 50; tries++) {
+            const { rows } = await admin.query(
+               "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1",
+               [role],
+            );
+            open = rows[0].n;
+            if (open === 0) break;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+         }
+         expect(open).toBe(0);
          await admin.query(`DROP ROLE ${role}`);
          await admin.end();
       });

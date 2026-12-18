@@ -3189,7 +3189,7 @@ export const traceTargetTitle = (t) => `${t.target_type}: ${t.target_text}`
 /** Why a candidate was not served, in words (rules.json search.cut, measure_rules.CUT_WORDS). */
 export const cutWords = (code) => (code ? searchRules().cut?.[code] ?? String(code) : '')
 /** The cuts the server makes after the picking: the field was picked, and the response did not hold it. */
-const LEFT_OUT = ['later_source', 'target_limit', 'left_out']
+const LEFT_OUT = ['left_out']
 /** A candidate's Served cell: served is what the response of that call held, never what was picked. */
 export const servedWords = (r) => (isTrueish(r?.served) ? (r?.for_target === false ? 'Yes, for another target' : 'Yes') : LEFT_OUT.includes(r?.cut_by) ? 'No: the response left it out' : 'No')
 /**

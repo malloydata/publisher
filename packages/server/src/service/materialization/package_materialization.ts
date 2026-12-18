@@ -100,7 +100,7 @@ import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import { declaredFreshnessIndex } from "./run/freshness_stamp";
-import { newestVersions, scopeOf } from "./run/schedule_eligibility";
+import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./domain/incremental";
 import { splitManifestEntries } from "./run/manifest_loader";
@@ -340,6 +340,7 @@ export class PackageMaterialization {
             connectionConfig: (name) =>
                connectionConfigNamed(owner.malloyConfig?.(), name),
          }),
+         planInstaller: () => this.deploymentFacts?.planInstaller?.(),
       });
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
@@ -537,8 +538,10 @@ export class PackageMaterialization {
    }
 
    /** Point every model's policy at this package's snapshot; idempotent. */
-   wireServingResolvers(): void {
-      this.owner.modelPolicy().setServingResolvers({
+   wireServingResolvers(
+      policy: PackageModelPolicy = this.owner.modelPolicy(),
+   ): void {
+      policy.setServingResolvers({
          snapshot: () => this.binding.servedSnapshot(),
          preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
          materializedTables: () => this.verdicts.tableCatalog(),
@@ -838,10 +841,10 @@ export class PackageMaterialization {
          if (metadata.manifestLocation) return undefined;
          if (this.persistencePolicyWarnings().length > 0) return undefined;
          // A published version arms a package-scoped schedule only while it
-         // is its package's newest active version; a version-scoped one,
-         // always (schedule_eligibility.ts, as the scheduler reads it).
-         // Until the version rows are read, which version is newest is not
-         // known, so no package-scoped due time is claimed.
+         // is its package's `latest`; a version-scoped one, always
+         // (schedule_eligibility.ts, as the scheduler reads it). Until the
+         // version rows are read, which version that is is not known, so no
+         // package-scoped due time is claimed.
          const versionId = this.owner.versionId();
          if (versionId !== undefined) {
             const scope = scopeOf(metadata.scope, metadata.materialization);
@@ -851,9 +854,10 @@ export class PackageMaterialization {
             if (
                scope !== "version" &&
                (versions === undefined ||
-                  newestVersions(versions.filter((v) => !v.archived)).get(
-                     packageName,
-                  )?.versionId !== versionId)
+                  scheduledVersions(
+                     versions.filter((v) => !v.archived),
+                     (name) => this.deploymentFacts?.latestOf?.(name),
+                  ).get(packageName)?.versionId !== versionId)
             ) {
                return undefined;
             }

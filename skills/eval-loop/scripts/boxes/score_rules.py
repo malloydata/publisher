@@ -738,7 +738,7 @@ SEARCH_CONVERTED = ("converted from an older record: one merged request a questi
                     "search or a listing")
 SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}{picked}."
 # Who picked the fields of the answers, after the ranking (measure_rules.PICKED): the server's chat model,
-# or nobody (the server then serves each target's top 2 measures and top 5 dimensions). The two give
+# or nobody (the server then serves each target's top 3 measures and top 5 dimensions). The two give
 # different answers to the same search, so the sentence says which, from what the answers reported.
 SEARCH_PICKED_WORDS = {"model": "fields picked by the server's model",
                        "none": "top hits only (no model picked the fields)",

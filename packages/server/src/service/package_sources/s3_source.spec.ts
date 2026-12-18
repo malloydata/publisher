@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   BadRequestError,
    internalErrorToHttpError,
    PackageFetchFailedError,
 } from "../../errors";
@@ -316,8 +317,9 @@ describe("S3PackageSource logging", () => {
    it("logs a location without a query or fragment", async () => {
       const s3 = () =>
          ({
-            listObjectsV2: async () => ({
-               Contents: [{ Key: "pkg/model.malloy" }],
+            // Answers under the prefix it is asked for, as S3 does.
+            listObjectsV2: async ({ Prefix }: { Prefix: string }) => ({
+               Contents: [{ Key: `${Prefix}model.malloy` }],
             }),
             send: async () => ({ Body: body("source: x\n", false) }),
          }) as unknown as S3;
@@ -759,10 +761,106 @@ describe("S3PackageSource folder listing (#2644)", () => {
          packageName: "pkg",
       });
       expect(inputs).toEqual([
-         { Bucket: "bucket", Prefix: "pkg" },
-         { Bucket: "bucket", Prefix: "pkg", ContinuationToken: "page-2" },
+         { Bucket: "bucket", Prefix: "pkg/" },
+         { Bucket: "bucket", Prefix: "pkg/", ContinuationToken: "page-2" },
       ]);
       expect(fs.readdirSync(path.join(target, "a")).length).toBe(1000);
       expect(fs.readdirSync(path.join(target, "b")).length).toBe(3);
+   });
+});
+
+/** Whether the volume holding `dir` stores `A` and `a` as one file. */
+function caseInsensitiveVolume(dir: string): boolean {
+   const probe = path.join(dir, "case-probe");
+   fs.writeFileSync(probe, "");
+   try {
+      return fs.existsSync(path.join(dir, "CASE-PROBE"));
+   } finally {
+      fs.rmSync(probe, { force: true });
+   }
+}
+
+describe("S3PackageSource local names (#2643)", () => {
+   it("refuses, before any download, two objects written to one local file", async () => {
+      let sent = 0;
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [{ Key: "pkg/a.malloy" }, { Key: "pkg//a.malloy" }],
+            }),
+            send: async () => {
+               sent += 1;
+               return { Body: body("x", false) };
+            },
+         }) as unknown as S3;
+      const attempt = new S3PackageSource(s3).fetch(
+         "s3://bucket/pkg",
+         path.join(root, "pkg"),
+         { environmentName: "env", packageName: "pkg" },
+      );
+      await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      await expect(attempt).rejects.toThrow(
+         /"pkg\/a\.malloy" and "pkg\/\/a\.malloy" would be written to one local file/,
+      );
+      expect(sent).toBe(0);
+   });
+
+   it("refuses names that differ only in case on a case-insensitive volume, and keeps both on a case-sensitive one", async () => {
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/Model.malloy" },
+                  { Key: "pkg/model.malloy" },
+               ],
+            }),
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      const attempt = new S3PackageSource(s3).fetch("s3://bucket/pkg", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      if (caseInsensitiveVolume(root)) {
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+      } else {
+         await attempt;
+         expect(fs.readdirSync(target).sort()).toEqual([
+            "Model.malloy",
+            "model.malloy",
+         ]);
+      }
+   });
+});
+
+describe("S3PackageSource folder matching (#2644)", () => {
+   it("lists the folder by whole path segments, never a sibling that shares its characters", async () => {
+      const prefixes: unknown[] = [];
+      const s3 = () =>
+         ({
+            // A listing that answers more than the prefix asked for, as a
+            // raw-prefix match of `sales` would.
+            listObjectsV2: async (input: { Prefix: string }) => {
+               prefixes.push(input.Prefix);
+               return {
+                  Contents: [
+                     { Key: "sales/model.malloy" },
+                     { Key: "sales-old/stale.malloy" },
+                  ],
+               };
+            },
+            send: async (command: { input: { Key: string } }) => ({
+               Body: body(command.input.Key, false),
+            }),
+         }) as unknown as S3;
+      const target = path.join(root, "pkg");
+      await new S3PackageSource(s3).fetch("s3://bucket/sales", target, {
+         environmentName: "env",
+         packageName: "pkg",
+      });
+      expect(prefixes).toEqual(["sales/"]);
+      expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
    });
 });
