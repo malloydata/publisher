@@ -133,8 +133,8 @@ describe("an upstream column the build reads moves the text address", () => {
    // The model's text never changes: only the data's types do.
    const TABLE = `#(materialize)\nsource: stored is duckdb.table('data/o.csv') -> { group_by: id }`;
    const SQL = `#(materialize)\nsource: stored is duckdb.sql("""SELECT * FROM 'data/o.csv'""") -> { group_by: id }`;
-   const text = async (model: string, csv: string) =>
-      (await addresses({ "m.malloy": model, "data/o.csv": csv })).text;
+   const text = async (model: string, csv: string, name?: string) =>
+      (await addresses({ "m.malloy": model, "data/o.csv": csv }, name)).text;
 
    it("a column a table read reads, retyped", async () => {
       expect(await text(TABLE, "id,note\n1,a\n")).not.toBe(
@@ -154,6 +154,14 @@ describe("an upstream column the build reads moves the text address", () => {
 
    it("a .sql() read's output, retyped", async () => {
       expect(await text(SQL, "id\n1\n")).not.toBe(await text(SQL, "id\nx\n"));
+   });
+
+   it("a named query's .sql() input's output, retyped", async () => {
+      // The query names its input rather than embedding it.
+      const query = `source: raw is duckdb.sql("""SELECT * FROM 'data/o.csv'""")\n#(materialize)\nquery: stored is raw -> { group_by: id }`;
+      expect(await text(query, "id\n1\n", "stored__query")).not.toBe(
+         await text(query, "id\nx\n", "stored__query"),
+      );
    });
 });
 

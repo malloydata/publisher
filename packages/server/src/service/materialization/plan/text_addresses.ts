@@ -182,7 +182,11 @@ export function collectAddressReads(
       const sqlOutputs: AddressReads["sqlOutputs"] = {};
       for (const read of reads) {
          if (read.kind !== "sql") continue;
-         const output = sqlOutputOf(contents[declared.reads], read.handle);
+         // A query names its input source (`query: q is raw -> …`) rather
+         // than embedding it, so its `.sql()` read's struct is the model's.
+         const output =
+            sqlOutputOf(contents[declared.reads], read.handle) ??
+            sqlOutputOf(contents, read.handle);
          if (output) sqlOutputs[read.handle] = output;
       }
       const input = SourceMap.of(model).queryInputSourceID(sourceID);
@@ -282,6 +286,17 @@ export function textAddressesOf(
       ) {
          out[sourceID] = {
             untextable: `its query's input ${reads.input} is not among its text's ancestors`,
+         };
+         continue;
+      }
+      // A `.sql()` read's output is known at compile: one not recorded is
+      // never folded as unread.
+      const unrecorded = reads.reads.find(
+         (read) => read.kind === "sql" && !reads.sqlOutputs[read.handle],
+      );
+      if (unrecorded) {
+         out[sourceID] = {
+            untextable: `the output of its read ${unrecorded.handle} was not recorded`,
          };
          continue;
       }
