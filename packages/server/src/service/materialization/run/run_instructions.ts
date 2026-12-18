@@ -13,8 +13,8 @@
  */
 
 import { parseSourceID } from "../../source_identity";
+import { contractDigest } from "../../address/contract_digest";
 import {
-   contractDigest,
    parseContract,
    contractKeyName,
    servableContract,
