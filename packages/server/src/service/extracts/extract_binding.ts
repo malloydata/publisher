@@ -145,10 +145,10 @@ import {
    destinationTablePath,
 } from "../materialization/domain/destination_table_path";
 import {
-   entryGeneration,
    generationPrefix,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
+import { entryGeneration } from "../materialization/domain/generation";
 import {
    freshnessBoundSeconds,
    freshnessWindowSeconds,
