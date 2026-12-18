@@ -1553,6 +1553,15 @@ export interface DeltaTarget {
     * scripting block, see incremental_delta_strategy.ts).
     */
    runSignal?: AbortSignal;
+   /**
+    * Told the range a delta applies just before its script runs, and awaited:
+    * the run records it (target_checkpoints.ts), and a record that fails
+    * stops the delta, with the table and its boundary as they were.
+    */
+   beforeDelta?(range: {
+      start: WatermarkBound;
+      end: WatermarkBound;
+   }): Promise<void>;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */

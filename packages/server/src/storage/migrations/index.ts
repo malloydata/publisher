@@ -30,6 +30,7 @@ import { versionSeqUnique } from "./0026_version_seq_unique";
 import { runControlColumns } from "./0027_run_control_columns";
 import { settingsAndSecrets } from "./0028_settings_and_secrets";
 import { versionsOwner } from "./0029_versions_owner";
+import { materializationTargets } from "./0030_materialization_targets";
 import type { Migration } from "./migration";
 
 /**
@@ -69,4 +70,5 @@ export const MIGRATIONS: readonly Migration[] = [
    runControlColumns,
    settingsAndSecrets,
    versionsOwner,
+   materializationTargets,
 ];

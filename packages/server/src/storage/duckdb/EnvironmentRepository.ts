@@ -133,6 +133,7 @@ export class EnvironmentRepository {
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
+            "materialization_targets",
             "materializations",
             "connections",
             "storage_destinations",

@@ -60,6 +60,7 @@ import {
    missingContainerReason,
 } from "../domain/target_containers";
 import { readTargetContainerOrUnread } from "./target_container_read";
+import type { TargetCheckpoint } from "./target_checkpoints";
 
 /**
  * Throw {@link ContainerNotFoundError} when the table's `name=` places it in
@@ -223,6 +224,10 @@ export class DatabaseTier {
             connectionName: persistSource.connectionName,
          });
       const startTime = performance.now();
+      // Recorded before anything is written under the staging name, so a
+      // boot after a crash knows the name may hold a table, and that a
+      // statement of this build may still be running.
+      await request.checkpoint?.phase("building", { stagingTableName });
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quotedStaging}`,
          runOptions,
@@ -236,24 +241,11 @@ export class DatabaseTier {
          await dropStaging();
          throw err;
       }
-      // The column contract, read over the staging table before the swap:
-      // a capture that fails drops it and leaves the previous table serving.
-      let contract: ColumnContract;
-      try {
-         contract = await captureDatabaseContract({
-            connection: {
-               dialectName: dialect,
-               runSQL: (sql, options) =>
-                  connection.runSQL(sql, { ...runOptions, ...options }),
-            },
-            tableName: stagingTableName,
-            physicalTableName,
-            declared: persistSourceDeclaredColumns(persistSource),
-         });
-      } catch (err) {
-         await dropStaging();
-         throw err;
-      }
+      const contract = await stagingContract(
+         request,
+         stagingTableName,
+         dropStaging,
+      );
       // Last check before the served table changes: an abort that arrived
       // after the CTAS's own check (while the contract was read) stops the
       // run here, with the previous table still serving. One that arrives
@@ -267,6 +259,11 @@ export class DatabaseTier {
          physicalTableName,
          dropStaging,
       );
+      // The staging table is complete and its contract read; then the swap
+      // may begin. Each recorded before the swap's first statement: one
+      // that cannot be written drops the staging table and leaves the
+      // previous table serving.
+      await checkpointOrDrop(request.checkpoint, dropStaging);
       await swapIntoPlace({
          connection,
          runOptions,
@@ -362,6 +359,32 @@ export class DatabaseTier {
          ...request.upstreamReuse,
          contract,
       };
+   }
+}
+
+/**
+ * The column contract, read over the staging table before the swap: a
+ * capture that fails drops it and leaves the previous table serving.
+ */
+async function stagingContract(
+   { connection, runOptions, persistSource, instruction }: DatabaseBuildRequest,
+   stagingTableName: string,
+   dropStaging: () => Promise<void>,
+): Promise<ColumnContract> {
+   try {
+      return await captureDatabaseContract({
+         connection: {
+            dialectName: persistSource.dialectName,
+            runSQL: (sql, options) =>
+               connection.runSQL(sql, { ...runOptions, ...options }),
+         },
+         tableName: stagingTableName,
+         physicalTableName: instruction.physicalTableName,
+         declared: persistSourceDeclaredColumns(persistSource),
+      });
+   } catch (err) {
+      await dropStaging();
+      throw err;
    }
 }
 
@@ -523,6 +546,25 @@ async function noteReseedOrDrop(
    if (!context?.noteReseed) return;
    try {
       await context.noteReseed(physicalTableName);
+   } catch (err) {
+      await dropStaging();
+      throw err;
+   }
+}
+
+/**
+ * Record a built staging table, then the swap about to begin
+ * (target_checkpoints.ts): a record that fails drops the staging table and
+ * fails the build, with the previous table still serving.
+ */
+async function checkpointOrDrop(
+   checkpoint: TargetCheckpoint | undefined,
+   dropStaging: () => Promise<void>,
+): Promise<void> {
+   if (!checkpoint) return;
+   try {
+      await checkpoint.phase("built");
+      await checkpoint.phase("swapping");
    } catch (err) {
       await dropStaging();
       throw err;

@@ -1045,6 +1045,7 @@ export async function applyIncrementalStep(params: {
    // was planned or probed stops the run here, with the table and its boundary
    // as they were. One that arrives while the script runs can still commit.
    throwIfCancelled(target.runSignal ?? target.abortSignal);
+   await target.beforeDelta?.({ start: step.start, end: step.end });
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary

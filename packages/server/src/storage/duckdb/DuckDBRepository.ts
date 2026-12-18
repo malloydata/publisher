@@ -7,6 +7,7 @@ import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { applyEnvironmentChange } from "./environment_change";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
+import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
@@ -32,6 +33,7 @@ export function createDuckDBRepository(
    const connections = new ConnectionRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db, lease);
+   const targets = new MaterializationTargetRepository(db);
    const history = new RunHistoryCache();
 
    /**
@@ -268,5 +270,9 @@ export function createDuckDBRepository(
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
+      // A target's row is not part of the run history the cache folds.
+      writeMaterializationTarget: (write) => targets.write(write),
+      writeMaterializationTargets: (writes) => targets.writeAll(writes),
+      listMaterializationTargets: (id) => targets.listByRun(id),
    };
 }

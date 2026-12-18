@@ -167,6 +167,29 @@ name:
   with a not-found until the next build of it, whose swap puts a table back (and restores
   `<name>_o` should that swap fail). The previous rows are in `<name>_o` meanwhile.
 
+### What a run records as it builds
+
+From 0.28.0 a run records each table it builds in the run store's `materialization_targets` (a
+table in `publisher.db`, or in the [catalog on Postgres](#a-catalog-on-postgres)), one row per
+table, keyed by the run, the source entity and the table. Every table the run means to build is
+recorded `planned` before it builds any, and each later phase is written **before** the warehouse
+step it guards, so a row never says less than the warehouse may hold:
+
+| Phase      | Written before                                                                       | What the warehouse may hold                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `planned`  | the run's first build                                                                | Nothing of this run's                                                                                                 |
+| `building` | the staging table's first statement; a delta's script; an extract generation's write | A staging table (its name in `stagingTableName`), part of a delta, or part of a generation; a statement may still run |
+| `built`    | the swap                                                                             | A complete staging table whose contract was read                                                                      |
+| `swapping` | the swap's first statement                                                           | Either table under the served name; off Postgres and DuckDB, possibly none, with the previous one at `<name>_o`       |
+| `swapped`  | nothing more (written once the table is in place, with its manifest entry)           | This run's table under the served name                                                                                |
+| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name                                                                              |
+
+A phase that cannot be written stops the build before its step: the build fails, its staging table is
+dropped and the previous table keeps serving. A delta also records the range it applies
+(`deltaRange`) and its generation in `building`. `swapped` and `failed` are written best-effort,
+since the step they follow has already happened. `get-materialization` answers the run's rows as
+`targets` (a host-only field). A run's rows go with its record.
+
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 known gaps: each asserts the fixed behaviour, names its issue, and is skipped unless
 `DURABILITY_KNOWN_FAILURES=1`. CI does not set it, so a fix PR unskips the test its issue names.
