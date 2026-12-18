@@ -39,7 +39,7 @@ import {
 } from "./run/incremental_build";
 import { sqlOf } from "../dialects/sql";
 
-import { ownedElsewhere } from "./run/table_ownership";
+import { markedElsewhere } from "./run/table_ownership";
 import { persistStoredColumnsOf } from "./serve/bind";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "./stored_column_types";
 
@@ -301,7 +301,7 @@ function databaseCast(dialect: string, nativeType: string): string | null {
 
 async function ownershipProbed(dialect: string): Promise<boolean> {
    let ran = false;
-   await ownedElsewhere(
+   await markedElsewhere(
       {
          dialect,
          segments: (name) => ["sch", name],

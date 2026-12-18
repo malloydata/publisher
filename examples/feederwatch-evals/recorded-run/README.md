@@ -221,14 +221,23 @@ kept runs still point at. `../scripts/recording-corrections.py` puts them back. 
 row from the set in `../quality/` with the harness's own code and writes it only when its hash
 equals the one the runs stored, so every restored row is the row the harness wrote. Run it on the
 downloaded app, which still holds its rows as CSV batches, then convert them once into the
-Parquet store the model reads, and rebuild the app from `feederwatch-optimization/`:
+Parquet store the model reads, and rebuild the app from `feederwatch-optimization/`. These
+steps need the eval-loop of commit `ed6d7fbb1` or older: the recording is in record shape 1,
+which today's loop neither converts nor reads (`record.RECORD_SCHEMA_VERSION`). The recorded
+package ships its own frozen model, so it is served as it is.
+
+Every command below runs the scripts of `ed6d7fbb1`, from a checkout of it beside this one, so
+the recipe is one tree: today's checkout has no `convert_record.py`, and its `history_model.py`
+refuses record shape 1. Run it from the root of this checkout, with the downloaded app in place.
 
 ```bash
-python3 examples/feederwatch-evals/scripts/recording-corrections.py \
-  examples/feederwatch-evals/recorded-run/feederwatch-optimization
-cd examples/feederwatch-evals/recorded-run/feederwatch-optimization
-python3 ../../../../skills/eval-loop/scripts/convert_record.py rows
-python3 ../../../../skills/eval-loop/scripts/history_model.py --record local --package . \
+git worktree add ../publisher-ed6d7fbb1 ed6d7fbb1
+old=$(cd ../publisher-ed6d7fbb1 && pwd)
+rec=$PWD/examples/feederwatch-evals/recorded-run/feederwatch-optimization   # the downloaded app
+python3 "$old/examples/feederwatch-evals/scripts/recording-corrections.py" "$rec"
+cd "$rec"
+python3 "$old/skills/eval-loop/scripts/convert_record.py" rows
+python3 "$old/skills/eval-loop/scripts/history_model.py" --record local --package . \
   --recording --run 261210155008_1f735c --target feederwatch
 ```
 

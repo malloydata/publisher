@@ -627,6 +627,21 @@ describe("scenario grammar: package versions", () => {
       ).toThrow(/unknown attribute "version"/);
    });
 
+   it("reads a ledger count relative to this build's migrations", () => {
+      const count = (text: string) =>
+         (
+            parseMarkdownForTest(
+               `${FRONT}\n## Stop\n\n## Ledger\n\ncount: ${text}\n`,
+               "t",
+            ).steps[1] as { count?: unknown }
+         ).count;
+      expect(count("all")).toEqual({ all: true, fewer: 0 });
+      expect(count("all - 1")).toEqual({ all: true, fewer: 1 });
+      expect(count("all-2")).toEqual({ all: true, fewer: 2 });
+      expect(count("27")).toBe(27);
+      expect(() => count("all + 1")).toThrow(/all - <n>/);
+   });
+
    it("reads the store steps: Stop, Store, Ledger, Move store, Restart (refused)", () => {
       const parsed = parseMarkdownForTest(
          `${FRONT}\n## Stop\n\n## Store rename\n\n` +

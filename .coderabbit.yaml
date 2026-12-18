@@ -239,7 +239,7 @@ knowledge_base:
         applyTo: "packages/server/src/service/extracts/**"
       # Who may query, and which rows.
       - files: "docs/authorize.md,docs/givens.md,docs/row-level-access.md,packages/server/src/service/governance/ir/README.md"
-        applyTo: "packages/server/src/service/governance/**,packages/server/src/service/authorize*.ts,packages/server/src/service/given*.ts,packages/server/src/service/secure_givens.ts,packages/server/src/service/composite_row_filter.ts,packages/server/src/service/caller_joins.ts"
+        applyTo: "packages/server/src/service/governance/**,packages/server/src/service/authorize*.ts,packages/server/src/service/given*.ts,packages/server/src/service/composite_row_filter.ts,packages/server/src/service/caller_joins.ts"
       - files: "docs/authorize-bypass-deployment.md"
         applyTo: "packages/server/src/authorize_bypass_header.ts"
       # Materialization's domain model of record (its rules are also ESLint allowlists).

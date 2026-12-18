@@ -157,7 +157,6 @@ describe("trackBackgroundWork", () => {
       const host = {
          connectionGeneration: 0,
          loadsInFlight: new PackageLoadTracker(),
-         settleStatusSnapshot: () => undefined,
       };
       const trackPackageLoad = (
          Environment.prototype as unknown as {

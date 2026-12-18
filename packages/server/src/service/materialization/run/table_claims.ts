@@ -28,7 +28,7 @@ import {
 } from "../domain/serving_line";
 import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
-import { KeyedLock } from "./keyed_lock";
+import { KeyedLock } from "../../locks";
 import { assertNoOwnedNameHeld } from "./table_ownership";
 import { readRunHistory } from "./run_history";
 
@@ -39,7 +39,7 @@ import { readRunHistory } from "./run_history";
  * package, in-process: one publisher owns its store.
  */
 export class TableClaims {
-   private readonly tableLock = new KeyedLock();
+   private readonly tableLock = new KeyedLock("tableSet");
    /**
     * The tables a version reclaim is dropping, per package (`env|package`),
     * by {@link leafKey}, counted: registered and cleared under the table

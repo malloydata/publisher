@@ -529,12 +529,20 @@ describe("the admin listener", () => {
       );
    });
 
-   it("still answers the main API's deprecated watch-mode status, marked", async () => {
-      const main = await request(
-         buildRouteApp({ watchModeController: watch }),
-      ).get("/api/v0/watch-mode/status");
-      expect(main.status).toBe(200);
-      expect(main.headers.deprecation).toBe("true");
+   it("no longer serves the main API's watch-mode routes, removed in 0.27.0", async () => {
+      const app = buildRouteApp({ watchModeController: watch });
+      expect((await request(app).get("/api/v0/watch-mode/status")).status).toBe(
+         404,
+      );
+      for (const path of [
+         "/api/v0/watch-mode/start",
+         "/api/v0/watch-mode/stop",
+      ])
+         expect(
+            (await request(app).post(path).send({ environmentName: "local" }))
+               .status,
+         ).toBe(404);
+      expect(watched.environmentName).toBe("");
    });
 
    it("no longer serves the main API's storage routes, removed in 0.27.0", async () => {

@@ -294,6 +294,16 @@ describe("service/package", () => {
 
    describe("instance methods", () => {
       describe("create", () => {
+         it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
+            const error = await Package.create(
+               "testProject",
+               "testPackage",
+               join(testPackageDirectory, "no-such-folder"),
+               new Map(),
+            ).catch((e: unknown) => e as Error);
+            expect(error).toBeInstanceOf(PackageNotFoundError);
+            expect((error as Error).message).toMatch(/directory .* is gone/);
+         });
          it("should throw PackageNotFoundError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));
             sinon.stub(fs, "stat").rejects(new Error("File not found"));
@@ -859,9 +869,9 @@ describe("service/package", () => {
       });
    });
 
-   // The deprecated inline field, on the package's metadata only while
-   // PUBLISHER_PACKAGE_INLINE_FIELDS is on.
-   describe("secureGivens", () => {
+   // The inline fields, removed in 0.27.0: the package's metadata carries
+   // none of them, even with the retired PUBLISHER_PACKAGE_INLINE_FIELDS on.
+   describe("the removed inline fields", () => {
       let restoreInline: () => void = () => {};
       beforeEach(() => {
          restoreInline = installSettings({
@@ -904,63 +914,36 @@ describe("service/package", () => {
             [],
             models,
          );
-      /** Stands in for any path that installs a new models map (reload, rebuild). */
-      const replaceModels = (pkg: Package, models: Map<string, Model>) => {
-         (pkg as unknown as { models: Map<string, Model> }).models = models;
-      };
-
-      it("is returned by reference, frozen, until the models are replaced", () => {
+      it("are absent from the package's metadata", () => {
          const pkg = pkgWith(
             new Map([["a.malloy", stubModel("a.malloy", [roles])]]),
-         );
-         const first = pkg.getPackageMetadata().secureGivens;
-         expect(first).toEqual([
-            { name: "ROLES", type: "string[]", modelPaths: ["a.malloy"] },
-         ]);
-         expect(Object.isFrozen(first)).toBe(true);
-         expect(pkg.getPackageMetadata().secureGivens).toBe(first!);
-
-         replaceModels(pkg, new Map([["a.malloy", stubModel("a.malloy", [])]]));
-         expect(pkg.getPackageMetadata().secureGivens).toEqual([]);
-      });
-
-      it("is absent when any model or notebook failed to compile", () => {
-         const pkg = pkgWith(
-            new Map([
-               ["a.malloy", stubModel("a.malloy", [roles])],
-               [
-                  "nb.malloynb",
-                  stubModel("nb.malloynb", [], new Error("does not compile")),
-               ],
-            ]),
          );
          const metadata = pkg.getPackageMetadata();
-         expect("secureGivens" in metadata).toBe(false);
+         for (const field of [
+            "secureGivens",
+            "buildPlan",
+            "manifestBindingStatus",
+            "manifestEntryCount",
+            "boundManifestUri",
+            "boundManifestDigest",
+            "servedRevision",
+            "sourceContentSha",
+         ]) {
+            expect(metadata).not.toHaveProperty(field);
+         }
       });
 
-      it("is never stored from a setPackageMetadata round trip", () => {
+      it("are never stored from a setPackageMetadata round trip", () => {
          const pkg = pkgWith(
             new Map([["a.malloy", stubModel("a.malloy", [roles])]]),
-         );
-         pkg.setPackageMetadata({
-            ...pkg.getPackageMetadata(),
-            description: "edited",
-         });
-         replaceModels(pkg, new Map([["b.malloy", stubModel("b.malloy", [])]]));
-         expect(pkg.getPackageMetadata().secureGivens).toEqual([]);
-
-         // A stale or forged value is dropped even when the models are unknown.
-         replaceModels(
-            pkg,
-            new Map([
-               ["b.malloy", stubModel("b.malloy", [], new Error("broken"))],
-            ]),
          );
          pkg.setPackageMetadata({
             name: "testPackage",
             secureGivens: [{ name: "X", type: "string", modelPaths: [] }],
-         });
-         expect("secureGivens" in pkg.getPackageMetadata()).toBe(false);
+            buildPlan: null,
+         } as never);
+         expect(pkg.getPackageMetadata()).not.toHaveProperty("secureGivens");
+         expect(pkg.getPackageMetadata()).not.toHaveProperty("buildPlan");
       });
    });
 

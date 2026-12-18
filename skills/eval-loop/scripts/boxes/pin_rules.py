@@ -554,3 +554,99 @@ def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
     from boxes.collect_rules import stopping_gaps
     r = audit_.audit(audit_.read_cases(set_dir), baseline, declared=declared)
     return r, stopping_gaps(r["gaps"], growing)
+
+
+# ---------------------------------------------------------------- routes
+
+# The routes of a model version: the newest Routes value stored for its Subject. Store.routes_of and the stored
+# fact (measurement.routes_id) both ask here.
+ROUTES_OF_VERSION = 1
+
+
+def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
+                  workload_id: str | None = None) -> dict[str, Any] | None:
+    """The newest `routes` row stored for this Subject (and this Workload, when named), or None. On a tie, the
+    first read."""
+    got = [r for r in rows if r.get("subject_id") == subject_id
+           and (workload_id is None or r.get("workload_id") == workload_id)]
+    return max(got, key=lambda r: str(r.get("at") or "")) if got else None
+
+
+CHANGE_ROUTES_VERSION = 3  # 2: only the routes the change's own run wrote; 3: or that its Scorecards read
+
+
+def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[dict[str, Any]],
+                  routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]],
+                  scorecards: Iterable[dict[str, Any]] = ()) -> dict[tuple[str, str], str]:
+    """{(candidate_id, qid): routes_id}: for each change and each question whose routes were written again for its
+    edit (the candidate row's comma-joined `routes_written`), the newest Routes value the change's own workflow run
+    stored, or read, for a model version (Subject) the change itself was measured on, never its baseline's, that
+    holds a route of the question. Read: a Scorecard of one of the change's own measurements in that run names it
+    (`routes_id`). R does not store a Routes value the record already holds under the same id, so a change whose
+    routes equal an earlier run's stores none and reads that one. Another run's routes for the same version are
+    not the ones written for this edit.
+
+    Newest by when the run last touched it: the `at` of a Scorecard of the run that read it, or of the routes row
+    when the run stored it. Both are the run's own rows, so a folder of that run and the whole record give the same
+    answer. Two in the same second: the smallest routes_id, so every reader takes the same one."""
+    subjects: dict[str, set[str]] = {}
+    mine: dict[str, set[str]] = {}   # candidate -> the measurement ids of its own runs (not its baseline's)
+    for m in measurements:
+        if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline":
+            if m.get("subject_id"):
+                subjects.setdefault(m["candidate_id"], set()).add(m["subject_id"])
+            mine.setdefault(m["candidate_id"], set()).add(f'{m.get("workflow_run_id") or ""}|{m.get("measurement_id") or ""}')
+    run_of_measurement = {m.get("measurement_id"): m.get("workflow_run_id") or "" for m in measurements}
+    read: dict[str, list[dict[str, Any]]] = {}   # measurement id -> the Scorecards made of it that name routes
+    for sc in scorecards:
+        if sc.get("routes_id") and sc.get("measurement_id"):
+            read.setdefault(sc["measurement_id"], []).append(sc)
+    of_subject: dict[str, list[dict[str, Any]]] = {}
+    for r in routes:
+        if r.get("subject_id"):
+            of_subject.setdefault(r["subject_id"], []).append(r)
+    has: dict[str, set[str]] = {}
+    for x in route_rows:
+        if x.get("qid"):
+            has.setdefault(x.get("routes_id") or "", set()).add(x["qid"])
+    out: dict[tuple[str, str], str] = {}
+    for c in candidates:
+        cid, written = c.get("candidate_id") or "", [q for q in str(c.get("routes_written") or "").split(",") if q]
+        wf = c.get("workflow_run_id") or ""
+        touched: dict[str, float] = {}
+        for s in subjects.get(cid, ()):
+            for r in of_subject.get(s, []):
+                if (r.get("workflow_run_id") or "") == wf:
+                    touched[r["routes_id"]] = max(touched.get(r["routes_id"], float("-inf")), _seconds(r.get("at")))
+        for key in mine.get(cid, ()):
+            run, mid = key.split("|", 1)
+            if run != wf:
+                continue
+            for sc in read.get(mid, []):
+                if run_of_measurement.get(mid) == wf:
+                    touched[sc["routes_id"]] = max(touched.get(sc["routes_id"], float("-inf")), _seconds(sc.get("at")))
+        for q in written:
+            held = [rid for rid in touched if q in has.get(rid, ())]
+            if held:
+                out[(cid, q)] = min(held, key=lambda rid: (-touched[rid], rid))
+    return out
+
+
+def _seconds(at: Any) -> float:
+    """A stored time as seconds since 1970, UTC when it names no zone; an empty one is the oldest."""
+    if not at:
+        return float("-inf")
+    import datetime
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]]) -> str | None:
+    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored, else the
+    newest stored for the Scorecard's Subject. An answer run scored from the set's routes files names a Routes
+    value that was never stored; the same model version's stored routes stand in, so a page never says a
+    question has no route when the record holds one."""
+    if routes_id and any(r.get("routes_id") == routes_id for r in rows):
+        return routes_id
+    got = newest_routes(rows, subject_id or "") if subject_id else None
+    return got["routes_id"] if got else None

@@ -215,8 +215,12 @@ A run with any search answered `indexing` or `error` is `unavailable`, and
 `mixed`, unless `--allow-retrieval-mismatch`, and a pair that differs in
 `retrievalModel`, `retrievalJudgeModel` or `target` (`local`,
 `local-proxied` or `platform`). Two lexical runs are a valid pair; their band
-is a band for lexical retrieval only. `unreported` on both sides is allowed,
-and is not evidence that they matched.
+is a band for lexical retrieval only. `unreported` on both sides is allowed
+on one `target`, with a note, and is not evidence that they matched. Across two
+targets, a run that does not report its mode or its retriever's models is
+refused: the difference could be the engine's. The record's Compare refuses the
+same pair of search Scorecards across two servers
+(`compare_rules.provenance_refusal`).
 
 ## Timings
 

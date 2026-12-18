@@ -46,8 +46,9 @@ import {
    VersionRef,
 } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
-import { refuseUnderSimulation } from "../../simulation";
+import { refuseUnderSimulation, simulationActive } from "../../simulation";
 import {
+   isVersionOwnedRun,
    ownedVersionOf,
    ServingReader,
    tableNamesIn,
@@ -162,6 +163,7 @@ import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
+import { locks } from "../../locks";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -823,7 +825,12 @@ export class MaterializationService {
       }
       const versions = environment.getVersionService();
       if (!versions) return fn();
-      return versions.withVersionLock(packageName, versionId, () =>
+      // A write of the version: a manifest bind waiting on the lock then
+      // loads again rather than install a copy it loaded before this.
+      const lock = versions.withVersionLockForWrite
+         ? versions.withVersionLockForWrite.bind(versions)
+         : versions.withVersionLock.bind(versions);
+      return lock(packageName, versionId, () =>
          this.claims.withTableLock(environmentId, packageName, fn),
       );
    }
@@ -1984,7 +1991,9 @@ export class MaterializationService {
          carried = await this.committer.seedFromReferences(
             opts.referenceManifest,
             pkg,
-            instructions,
+            environment.boundManifestSnapshot?.(pkg),
+            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
+            opts.buildInstructions ?? [],
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {
@@ -2376,7 +2385,8 @@ export class MaterializationService {
       // An extract's reads of its origin go in the `build` lane: each node's
       // build in a scope of its own (AsyncLocalStorage, so it is the async
       // build that carries it), its reservations its own, as builds are
-      // serial.
+      // serial. Its DuckDB attach reserves from the `build` pool of the
+      // origin connection of that name in the run's environment.
       return {
          ...builder,
          build: (node: ExtractNode) =>
@@ -2385,6 +2395,7 @@ export class MaterializationService {
                   lane: "build",
                   path: "extract",
                   reservations: new Map(),
+                  environment: run.environmentName,
                   signal: undefined,
                },
                () => builder.build(node),
@@ -2835,8 +2846,10 @@ export class MaterializationService {
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
-         void trackBackgroundWork(() =>
-            this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+            ),
          );
       }
 
@@ -2937,6 +2950,71 @@ export class MaterializationService {
    }
 
    // ==================== CANCELLATION ====================
+
+   /**
+    * Once `latest` has moved to `latest` (SD-F9(ii)):
+    * stop every active auto-run of the package's shared tables
+    * (`scope: package`) built for a version other than `latest`. Under
+    * `scope: package` only `latest` builds the shared tables (a run of
+    * another version is refused `VERSION_NOT_LATEST` at its start), so a
+    * build that started for the old latest, or for any version while the
+    * package had no `latest`, would write tables the new `latest` serves.
+    * A signal only: it does not wait for the runs to settle, so a caller
+    * holding the package's or the version's lock may send it. Orchestrated
+    * runs, and `scope: version` runs, which build their own version's
+    * tables, are left. Never throws.
+    */
+   async abortNonLatestPackageBuilds(
+      environmentName: string,
+      packageName: string,
+      latest: string,
+   ): Promise<void> {
+      if (simulationActive()) return;
+      try {
+         const environmentId = await resolveEnvironmentId(
+            this.repository,
+            environmentName,
+         );
+         const runs =
+            (await readRunHistory(
+               this.repository,
+               environmentId,
+               packageName,
+            )) ?? [];
+         for (const m of runs) {
+            if (
+               !isActiveRun(m.status) ||
+               m.metadata?.mode !== "auto" ||
+               m.version === null ||
+               m.version === latest ||
+               isVersionOwnedRun(m)
+            ) {
+               continue;
+            }
+            logger.info(
+               "Stopping a build of a version that is not latest: latest moved, and only latest builds the package's shared tables",
+               {
+                  environmentName,
+                  packageName,
+                  runId: m.id,
+                  versionId: m.version,
+                  latest,
+               },
+            );
+            await this.lifecycle.cancel(m.id);
+         }
+      } catch (error) {
+         logger.warn(
+            "Could not stop the builds of versions that are no longer latest",
+            {
+               environmentName,
+               packageName,
+               latest,
+               code: errorCodeOf(error),
+            },
+         );
+      }
+   }
 
    /**
     * Abort every run of a package running in this process, and every create

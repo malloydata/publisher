@@ -39,9 +39,9 @@
 // sentences from them. It shows goldens: the app is for the people optimizing. Publisher does not authenticate anyone,
 // so a private history is restricted at the gateway in front of it. (The scripts an agent runs never print a golden.)
 // DOM calls only: no model value passes through innerHTML.
-import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
+import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
-  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
+  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
@@ -53,6 +53,8 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   countText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
   searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
+// Every query's rows, with a change's words added (withWords).
+const kitQuery = (q) => rawQuery(q).then(withWords)
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -159,8 +161,9 @@ const Q = {
   allChecks: `run: checks -> by_check + { where: target = ${S.lit(TARGET)}; limit: 5000 }`,
   allCheckSplits: `run: check_splits -> by_check_split + { where: target = ${S.lit(TARGET)}; limit: 20000 }`,
   // Which queries a stored table answered in each replay: a timed call that names the table that answered it. A
-  // warm-up call is not counted: it is not one of the times the replay reports.
-  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}; group_by: run_id, query_id; aggregate: tabled is count() { where: table_id is not null and table_id != '' and (role is null or role != 'warmup') }; limit: 100000 }`,
+  // warm-up call is not counted: it is not one of the times the replay reports. Only those calls are grouped, so the
+  // limit counts only queries a table answered (tabledIn reads no other row).
+  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}, table_id is not null and table_id != '' and (role is null or role != 'warmup'); group_by: run_id, query_id; aggregate: tabled is count(); order_by: run_id, query_id; limit: 100000 }`,
   // Each replayed query's time and tags: a tag names the dashboard's tiles when the workload marked them.
   timingTags: `run: timings -> { where: target = ${S.lit(TARGET)}; select: run_id, query_id, median_ms, tags; limit: 100000 }`,
   // Before and after, defined once (history.malloy): the first and latest full measurement of the model people use,
@@ -186,7 +189,8 @@ const Q = {
   // answers came out on the model version the check read (history.malloy search_answers).
   searchItems: all('search_answers', 'current_answered'),
   searchSplit: all('search_answers', 'by_status'),
-  runSearchChecks: (id) => one('search_checks', 'over_time', 'workflow_run_id', id),
+  // A run's own search checks: one added after the run (measurement.made_by) stays in the target's history, not the run's.
+  runSearchChecks: (id) => one('search_checks', 'run_own', 'workflow_run_id', id),
   candidateSearch: (id) => one('search_checks', 'over_time', 'candidate_id', id),
   candidateSearchItems: (id) => one('search_items', 'of_change', 'candidate_id', id),
   candidateRoutes: (id) => one('candidate_routes', 'of_candidate', 'candidate_id', id),
@@ -212,7 +216,7 @@ function useNames(rows) {
   if (named || !Array.isArray(rows) || !rows.length || !rows.every((r) => r && 'what' in r && 'id' in r)) return
   named = true
   for (const r of rows) {
-    if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: r.label, started_at: r.at, target: r.target })
+    if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: runTitle(r.tasks), started_at: r.at, target: r.target })
     else if (r.what === 'measurement') names.measurement.set(r.id, { run_id: r.id, label: r.label, workflow_run_id: r.workflow_run_id, kind: r.kind, started_at: r.at })
     // A held-out question's name holds no text of its own (the model's `names`), and says so (`held`).
     else if (r.what === 'question') names.question.set(r.id, { qid: r.id, question: r.label, held: r.kind === 'held_out' })
@@ -233,8 +237,32 @@ function useSearchChecks(rows) {
   waiting.clear()
   for (const r of arr(rows)) if (r.state === 'waiting' && r.candidate_id) waiting.add(r.candidate_id)
 }
+// A change's row holds its codes (status, reason, kind, undecided, stop_reason); its words are built here, once, for
+// every row of a change any query returns, nested rows included (candidateWords, rule R5). A change's row says so
+// (`row_kind` 'change', changes.malloy): a measurement's row has a candidate_id, status and kind too.
+function withWords(rows) {
+  for (const r of arr(rows)) {
+    if (!r || typeof r !== 'object') continue
+    for (const v of Object.values(r)) if (Array.isArray(v)) withWords(v)
+    if (r.row_kind === 'change' && !('status_label' in r)) Object.assign(r, candidateWords(r))
+    // A run's kinds of work, its title, a measurement's selection and a timeline row: codes the model returns, said
+    // here once (words.js).
+    if (Array.isArray(r.kinds)) for (const k of r.kinds) if (k && 'kind' in k && 'status' in k && !('status_label' in k)) Object.assign(k, kindStatusWords(k))
+    if (r.workflow_run_id && 'tasks' in r && !('title' in r)) r.title = runTitle(r.tasks)
+    if (r.run_id && 'selection' in r && !('selection_label' in r)) Object.assign(r, selectionWords(r))
+    if ('what' in r && 'opens_id' in r && 'row_id' in r && !('status_label' in r)) Object.assign(r, timelineWords(r))
+  }
+  return rows
+}
+// The status of the change that wrote an option, in the words the Changes page uses, from the codes the option's own
+// row carries (options and option_rows: the writer's status as its candidate row stores it).
+const writerStatus = (o) => (o?.candidate_status ? candidateWords({ status: o.candidate_status, reason: o.candidate_reason, kind: 'latency', undecided: o.candidate_undecided, confirm_run_id: o.candidate_confirm_run_id }).status_label : null)
 function block(spec) {
-  const own = (rs) => { useNames(rs.at(-1)); useSearchChecks(rs.at(-2)); return rs.slice(0, -2) }
+  const own = (rs) => {
+    rs.forEach(withWords)
+    useNames(rs.at(-1)); useSearchChecks(rs.at(-2))
+    return rs.slice(0, -2)
+  }
   return kitBlock({
     ...spec,
     queries: (st) => [...spec.queries(st), Q.searchChecks, Q.names],
@@ -717,7 +745,7 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
   if (quality && n) refs.push({ y: Number(n), label: `All ${n} right` })
   const tip = (i) => { const x = all[i]; return x.kept ? (quality ? qualityPointTip(x.p) : latencyPointTip(x.p))
     : [x.p.state_label, quality ? `${countText(x.p.right_every)} of ${x.p.answers} right${triesWords(x.p.right_tries) ? ` on every try (${triesWords(x.p.right_tries)})` : ''}` : `Typical query ${secs(x.p.p50_ms)}; slowest 5% ${secs(x.p.p95_ms)}`,
-      x.p.candidate_status_label ? cap(x.p.candidate_status_label) : 'It was not kept.', 'Off the line: the model people use never had this change.'] }
+      x.p.candidate_status ? cap(candidateWords({ status: x.p.candidate_status, reason: x.p.candidate_reason, kind: 'latency', undecided: x.p.candidate_undecided, confirm_run_id: x.p.candidate_confirm_run_id }).status_label) : 'It was not kept.', 'Off the line: the model people use never had this change.'] }
   const key = h('p', { class: 'trend-key' }, (quality ? [['accent', `Answers right, of ${n}`, 'the questions right on every try of each measurement']] : [['accent', 'Typical query', 'half the queries finish within it'], ['soft', 'Slowest 5%', 'one query in twenty takes this long or longer']]).map(([c, name, m]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: name }), `: ${m}`)),
     notKept.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), ': a change that was not kept') : null)
   const el = h('div', { class: 'trend', 'data-guide': `${kind}-chart` })
@@ -1020,7 +1048,7 @@ function candidateLeadBlock(id) {
       const st = candidateStory(id, evidence)
       const why = candidateWhy(c, st)
       // A latency change's reason is the keep rule itself: said whole, never folded.
-      put(body, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
+      put(body, isTrue(c.facts_pending) ? missing(CHANGE_FACTS_PENDING) : null, runCaveat(c.run_caveat), why ? h('p', { class: 'lead2__say' }, c.kind === 'latency' ? why : firstThenMore(why)) : null)
       if (c.kind === 'quality') {
         // What a reader must know before the numbers: an edit that adds business meaning with no attested source is
         // flagged for a person; the overfit note the run's end stored; the questions its decision set aside for sign-off.
@@ -1963,7 +1991,7 @@ function runPage(s) {
           // check, or at its answer check.
           const searched = arr(rs[9]).length > 0
           const settled = (c) => { const at = settledWords(settledAt(c, searched)); return at ? ` (${lower1(at)})` : '' }
-          put(body, runCaveat(w.caveat), arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))),
+          put(body, runCaveat(w.caveat), isTrue(w.facts_pending) ? missing(FACTS_PENDING) : null, arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))),
             stopped.length ? h('p', { class: 'asked' }, stopped.map((k) => `${cap(stopWords(k))}.`).join(' ')) : null,
             cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) ? 'Waiting' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), settled(c), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
               firstThenMore(cap(String(candidateWhy(c, candidateStory(c.candidate_id, rs[6])) || c.status_label || '').replace(/^(Not kept|Kept)(?:[:;,] | (?=by ))/, ''))))))) : null,
@@ -1971,7 +1999,7 @@ function runPage(s) {
             w.request ? askedMet(w, ms, cands) : null,
             more('Everything it did, in sentences, and what it took', h('ul', { class: 'story' }, runStory(d, w, rs[6])),
               w.request && !shortAsk(w) ? more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null) : null,
-              facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
+              facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.last_activity_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
                 ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Agent turns', sum(evals, 'turns_total')], ['Agent tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null], ['Id', w.workflow_run_id]])))
         },
       }),
@@ -2895,7 +2923,7 @@ function questionPage(s) {
             ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
             { label: 'Served', cell: (r) => (isTrue(r.served) ? tone(servedWords(r), 'good') : h('span', { title: cutWords(r.cut_by), text: servedWords(r) })) }]
           holder.replaceChildren()
-          put(holder, h('p', { class: 'lead2__say', 'data-trace-check': t.check_run, text: `${measurementName(t.check_run)}. ${judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.'}` }),
+          put(holder, h('p', { class: 'lead2__say', 'data-trace-check': t.check_run, text: `${measurementName(t.check_run)}. ${judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 3 measures and top 5 dimensions.'}` }),
             ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${traceTargetTitle(g)}`, [
               h('p', { class: 'lead2__say', text: traceWhy(g) }), plainTable(traceRows(g.rows), columns)])))))
         }
@@ -2967,9 +2995,14 @@ function replayBytes(m) {
   if (!m.bytes_recorded) return facts([time])
   return [facts([time, ['Bytes read, one run of each query', bytes(m.bytes_once)], ['Bytes read a day', bytes(m.bytes_weighted)]]), m.bytes_recorded < m.queries ? missing(`The database reported bytes for ${m.bytes_recorded} of ${m.queries} queries.`) : null]
 }
+// A change another run decided after its own run's facts were filled (a confirm written in another folder): its row
+// says so (candidate_shown.facts_pending).
+const CHANGE_FACTS_PENDING = 'This change was decided again after its facts were filled: another run recorded an event of it on a machine that holds that run only. Until its facts are filled again, its status and effect here may be out of date. python3 fill_facts.py over the whole record fills them.'
+// A hosted run's own facts are written as it goes; those that need the target's other runs are not (record.write_facts).
+const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was recorded on a machine that holds its own run only, or filling them failed. Until they are, a number or state worked out from other rows (each kept change’s number, the current search check, the recently asked window) may be missing or out of date. python3 fill_facts.py over the whole record fills them.'
 /** What became of a simulated option, and why it was or was not chosen. */
 function optionOutcome(o) {
-  if (isTrue(o.chosen)) return `Chosen by a change: ${o.candidate_status_label || 'a change wrote it'}.`
+  if (isTrue(o.chosen)) return `Chosen by a change: ${writerStatus(o) || 'a change wrote it'}.`
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
@@ -3093,7 +3126,7 @@ function queryPage(s) {
           if (!mine.length) return 'The simulations so far did not store each query’s predicted time.'
           const covering = mine.filter((o) => isTrue(o.covered))
           // Two changes may choose the same set: the one that was kept speaks for it.
-          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(y.candidate_status_label || '')) - Number(/^kept/i.test(x.candidate_status_label || '')))[0]
+          const chosen = mine.filter((o) => isTrue(o.chosen)).sort((x, y) => Number(/^kept/i.test(writerStatus(y) || '')) - Number(/^kept/i.test(writerStatus(x) || '')))[0]
           const best = [...covering].sort((a, z) => a.predicted_ms - z.predicted_ms)[0]
           const faster = (o) => o && isTrue(o.covered) && o.saves_ms > 0
           if (faster(chosen)) return [b(`Yes: ${secsChange(chosen.before_ms, chosen.predicted_ms)} predicted`), ` with the tables ${chosen.candidate_id ? shortChange(chosen.candidate_id) : 'a change'} chose.`]

@@ -105,9 +105,9 @@ describe("a versioned package's sub-resources", () => {
       }
    }, 60_000);
 
-   it("with inline fields off, GET /status lists one slim entry per version", async () => {
+   it("GET /status lists one slim entry per version, even with the retired inline setting on", async () => {
       restoreInline = installVariables({
-         PUBLISHER_PACKAGE_INLINE_FIELDS: "off",
+         PUBLISHER_PACKAGE_INLINE_FIELDS: "on",
       });
       const entries = await r.statusEntries("shop");
       expect(entries.map((e) => e.versionId).sort()).toEqual([

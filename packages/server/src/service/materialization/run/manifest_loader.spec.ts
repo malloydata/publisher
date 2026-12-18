@@ -176,6 +176,24 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   it("refuses an entry whose table name is present and no string as an invalid manifest, never a TypeError", async () => {
+      for (const physicalTableName of [5, true, {}, ["t"]]) {
+         const file = await writeManifest({
+            entries: { bad: { sourceEntityId: "bad", physicalTableName } },
+         });
+         const error = await fetchManifestEntries(file).catch(
+            (e: unknown) => e,
+         );
+         expect(error, JSON.stringify(physicalTableName)).toBeInstanceOf(
+            ManifestUnusableError,
+         );
+         expect((error as ManifestUnusableError).problem).toBe("invalid");
+         // A fixed detail: the entry's key is the body's text, never quoted back.
+         expect((error as Error).message).toContain("physicalTableName");
+         expect((error as Error).message).not.toContain("bad");
+      }
+   });
+
    describe("digest: the sha256 of the bytes as stored", () => {
       const sha256 = (bytes: Uint8Array) =>
          createHash("sha256").update(bytes).digest("hex");
@@ -228,6 +246,7 @@ describe("fetchManifestEntries", () => {
          digest: createHash("sha256")
             .update(await fs.readFile(file, "utf8"))
             .digest("hex"),
+         bytes: (await fs.stat(file)).size,
       });
 
       const file2 = await writeManifest({});
@@ -237,12 +256,19 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("throws on malformed JSON", async () => {
+   it("throws on malformed JSON, naming no text of the file", async () => {
       const file = path.join(dir, "bad.json");
-      await fs.writeFile(file, "{ not json", "utf8");
-      await expect(fetchManifestEntries(file)).rejects.toThrow(
-         /Failed to parse build manifest/,
-      );
+      await fs.writeFile(file, '{ "internal-host-secret": nope', "utf8");
+      const error = (await fetchManifestEntries(file).catch(
+         (e: unknown) => e,
+      )) as ManifestUnusableError;
+      expect(error).toBeInstanceOf(ManifestUnusableError);
+      expect(error.problem).toBe("invalid");
+      expect(error.message).toMatch(/is not a JSON manifest/);
+      // The parser's text quotes the body; it stays in the cause, for the log.
+      expect(error.message).not.toContain("internal-host-secret");
+      expect(error.message).not.toMatch(/Unexpected|JSON\.parse|position/);
+      expect((error.cause as Error).message).toMatch(/JSON|Unexpected/);
    });
 
    it("throws when the file does not exist", async () => {
@@ -331,6 +357,8 @@ describe("splitManifestEntries", () => {
          split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
+      // Counted as left out, as an unusable name is, so a re-read that drops it is not taken for the whole manifest.
+      expect(split.skippedEntries).toEqual(["nameless"]);
    });
 
    it("logs a skipped entry, unless the split is quiet", () => {

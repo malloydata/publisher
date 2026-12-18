@@ -706,6 +706,9 @@ describe("a package load past its deadline", () => {
       // A clone that never finishes: only the load's signal ends it.
       let killed = false;
       const git = ((options: { abort?: AbortSignal }) => ({
+         env() {
+            return this;
+         },
          clone(
             _url: string,
             _dir: string,
