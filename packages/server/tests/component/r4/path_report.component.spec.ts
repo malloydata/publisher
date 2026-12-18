@@ -185,7 +185,7 @@ source: daily is orders -> {
    // that against the instance, and only then answers live whatever the
    // fallback): it keeps the binding's fallback.
    it("keeps the fallback for a binder error naming a catalog the destination does not hold", async () => {
-      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
+      for (const freshnessFallback of [undefined, "refuse" as const]) {
          fixture.setBindings(
             fixture.bindings.map((b) => {
                const { freshnessFallback: _, ...rest } = b;
@@ -206,10 +206,10 @@ source: daily is orders -> {
 
    // A table gone since the bind is the drift handler's failed-read
    // trigger: answered live in that same query, unless its fallback refuses
-   // live (`refuse`, or the retired `stale_ok`), whose table is the only
+   // live (`refuse`), whose table is the only
    // answer: then the failure is the answer, never the warehouse.
    it("answers a missing table, not catalog, live, unless its fallback refuses live", async () => {
-      for (const freshnessFallback of ["refuse", "stale_ok"] as const) {
+      for (const freshnessFallback of ["refuse"] as const) {
          fixture.setBindings(
             fixture.bindings.map((b) => ({
                ...b,

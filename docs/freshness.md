@@ -37,8 +37,8 @@ has none. Every annotation that carries a freshness or a schedule today:
   table it follows, warns `freshness-max-below-window`, as does a rollup's own window longer than
   the bound it takes from its base.
 - **`freshness.fallback`** is what the source answers once no stored table can serve it: `live`
-  (the default) or `refuse`. `stale_ok` is retired: it is read as `refuse`, with the load warning
-  `freshness-stale-ok-retired`. `fail` is retired and fails the load.
+  (the default) or `refuse`. `stale_ok` and `fail` are retired and fail the load, each with the
+  rewrite: write `refuse` for `stale_ok`.
 
 A table is **fresh** inside its window and serves. It is **stale** past its window and inside its
 bound, and still serves, marked `stale`. It is **expired** past its bound: a warehouse-backed source
@@ -382,7 +382,7 @@ In order:
   `refresh.*` draft that proposed them is not adopted.)
 - Folding: the narrowest window and strictest fallback across sources that share a table.
 - `freshness.fallback` and `refresh` on `#(index)`.
-- `stale_ok`, already retired in 0.25.0.
+- `stale_ok`, retired in 0.25.0 and refused at load from 0.28.0.
 
 ## 4. 0.25.0 as built vs v1
 

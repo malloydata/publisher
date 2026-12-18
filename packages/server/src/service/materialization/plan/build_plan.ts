@@ -253,13 +253,10 @@ import {
    type SourceBuild,
 } from "../domain/compiled_build_plan";
 import {
-   FRESHNESS_STALE_OK_RETIRED_CODE,
-   FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
    freshnessWindowSeconds,
    isFreshnessFallback,
    refusesPastBound,
-   RETIRED_STALE_OK,
    type DeclaredFreshness,
    type FreshnessFallback,
 } from "../domain/freshness";
@@ -1825,20 +1822,6 @@ function recordServedThroughFreshness(
             | ReadableTag
             | undefined,
       );
-      // Its own retired `stale_ok`, which folds into its owner's table as
-      // `refuse` for one release: warned here, as a planned source's is.
-      // deprecation:stale-ok
-      if (own.fallback === RETIRED_STALE_OK) {
-         addAnnotationFinding(parts, {
-            route: "materialize",
-            outcome: "deprecated",
-            code: FRESHNESS_STALE_OK_RETIRED_CODE,
-            message: `${name}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
-            rewrite: 'freshness.fallback="refuse"',
-            subject: name,
-            model: args.modelPath,
-         });
-      }
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: Object.keys(own).length > 0 ? own : null,
@@ -3499,14 +3482,7 @@ export function derivePackagePlan(
       counts,
    );
    const { refusalNotices } = projected;
-   const annotationFindings = [
-      ...projected.annotationFindings,
-      ...staleOkRetiredFindings(
-         projected.plan,
-         materializationConfig,
-         compiled.tables,
-      ),
-   ];
+   const annotationFindings = projected.annotationFindings;
    const refusedPlan = withRefusalOrigins(
       projected.plan,
       compiled.tables,
@@ -3571,82 +3547,6 @@ export function derivePackagePlan(
       ),
       eligibilityRefused: { ...counts },
    };
-}
-
-/**
- * One `freshness-stale-ok-retired` load warning per source whose resolved
- * `freshness.fallback` is the retired `stale_ok` (docs/inputs.md, §5), and
- * one for the package's own `publisher.json` default: it is read as
- * `refuse` past the bound, and the author is told to write `refuse`.
- */
-function staleOkRetiredFindings(
-   plan: BuildPlan | null,
-   materializationConfig: WirePackageMaterialization | null,
-   /**
-    * The planned tables, for each source's own resolved fallback: a table
-    * several sources share carries their fold on the wire, `refuse` in
-    * place of the `stale_ok` one of them wrote.
-    */
-   tables: Readonly<Record<string, TablePlan>> = {},
-): PackageAnnotationFinding[] {
-   const findings: PackageAnnotationFinding[] = [];
-   const finding = (
-      subject: string | undefined,
-      model: string | undefined,
-   ): PackageAnnotationFinding => ({
-      route: "materialize",
-      outcome: "deprecated",
-      code: FRESHNESS_STALE_OK_RETIRED_CODE,
-      message: subject
-         ? `${subject}: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`
-         : `publisher.json materialization.freshness: ${FRESHNESS_STALE_OK_RETIRED_MESSAGE}`,
-      rewrite: 'freshness.fallback="refuse"',
-      ...(subject ? { subject } : {}),
-      ...(model ? { model } : {}),
-   });
-   if (materializationConfig?.freshness?.fallback === RETIRED_STALE_OK) {
-      findings.push(finding(undefined, undefined));
-   }
-   const entries = [
-      ...Object.entries(plan?.sources ?? {}),
-      ...Object.entries(plan?.refusedSources ?? {}),
-   ] as [
-      string,
-      {
-         name?: string;
-         modelPath?: string;
-         freshness?: { fallback?: string } | null;
-      },
-   ][];
-   const ownFallback = (id: string): string | undefined => {
-      const table = tables[id];
-      if (!table) return undefined;
-      try {
-         return (
-            resolveFreshness(
-               table.source,
-               materializationConfig,
-               table.rollup?.freshness,
-            )?.fallback ?? undefined
-         );
-      } catch {
-         return undefined;
-      }
-   };
-   const seen = new Set<string>();
-   for (const [id, e] of entries) {
-      if (
-         e.freshness?.fallback !== RETIRED_STALE_OK &&
-         ownFallback(id) !== RETIRED_STALE_OK
-      ) {
-         continue;
-      }
-      const key = `${e.modelPath ?? ""}\u0000${e.name ?? ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push(finding(e.name, e.modelPath));
-   }
-   return findings;
 }
 
 /**

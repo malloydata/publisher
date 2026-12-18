@@ -28,7 +28,7 @@ describe("an `#(index)` note", () => {
          '#(index) refresh="full"',
          '#(index) refresh="incremental"',
          '#(index) freshness.window="6h" freshness.fallback="live"',
-         '#(index) freshness { window="6h" fallback="stale_ok" }',
+         '#(index) freshness { window="6h" fallback="refuse" }',
          '#(index) freshness.window="90s"',
          '#(index) freshness.window="2w"',
       ]) {
@@ -452,7 +452,7 @@ describe("the index rule on a loaded package", () => {
             await loadError(`${RAW}source: orders is raw extend {
   #(index) refresh="full"
   dimension: cat is category
-  #(index) refresh="incremental" freshness.window="24h" freshness.fallback="stale_ok"
+  #(index) refresh="incremental" freshness.window="24h" freshness.fallback="refuse"
   dimension: cat2 is category
   #(index) freshness { window="7d" fallback="live" }
   dimension: cat3 is category

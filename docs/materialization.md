@@ -1408,10 +1408,8 @@ answer, so past its bound its readers are refused.
   report names the table with `STALE`; `refuse` answers `409 SOURCE_REFUSED` with
   `load-table-expired`, for a source whose live query costs too much. Like `freshness.max`, the
   declared fallback alone decides: no manifest entry changes it. A `refuse` table whose `dataAsOf` is missing or
-  unreadable is expired, never fresh. `stale_ok` is retired in
-  0.25.0: it is read as `refuse`, with the load warning `freshness-stale-ok-retired` telling the
-  author to write `refuse`. `fail` is retired: a package that declares
-  `freshness.fallback="fail"` anywhere (a source's `#@ persist`, `#(materialize)` or `#(rollup)`
+  unreadable is expired, never fresh. `stale_ok` and `fail` are retired: a package that declares
+  either anywhere (a source's `#@ persist`, `#(materialize)` or `#(rollup)`
   line, the model file's `##`, or `publisher.json`) fails to load with
   "`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"". Any
   other value outside `live` and `refuse` fails the same way (see "One grammar, checked at load"
@@ -1430,7 +1428,7 @@ answer, so past its bound its readers are refused.
 - A stored read that fails at run time for any other reason answers live under
   `freshness.fallback="live"`, the same way: a table the served copy reads. Under any other fallback
   the error is returned. A rollup answers live this way on any store failure, unless it or its base
-  declares `refuse` (or the retired `stale_ok`): a table whose fallback refuses live is never
+  declares `refuse`: a table whose fallback refuses live is never
   retried on the warehouse, on any leg and for any failure. None is retried live for a bad given or
   a cancelled query.
 
@@ -1497,8 +1495,7 @@ named query, `#(rollup)`, and the v1 source annotations), a window that is not a
 number and a unit, a `freshness.max` that is not one or is shorter than the window the same
 declaration writes (one shorter than a window taken from the package default or a stored base
 warns `freshness-max-below-window` instead), or a fallback
-other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads with its
-warning), fails the load with the
+other than `live` or `refuse` (the retired `fail` and `stale_ok` included), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
 in the group other than `window`, `fallback` and `max` with its unknown-key code. The same rule holds
 everywhere else a window or a fallback is written: a source served through its

@@ -10154,9 +10154,8 @@ components:
         Freshness policy declared in publisher.json's
         `materialization.freshness` block. Fields are surfaced verbatim;
         a `window` that is not a positive duration, or a `fallback` other
-        than `live` or `refuse` (the retired `stale_ok` is read as `refuse`,
-        with the load warning `freshness-stale-ok-retired`), fails the
-        package's load.
+        than `live` or `refuse` (the retired `stale_ok` and `fail`
+        included), fails the package's load.
       properties:
         window:
           type: string
@@ -10166,7 +10165,7 @@ components:
             schedules refreshes to meet it.
         fallback:
           type: string
-          enum: [live, refuse, stale_ok]
+          enum: [live, refuse]
           description: >-
             What a stored table's source answers once no stored table
             satisfies its contract (none built, or past its freshness bound):
@@ -10177,10 +10176,8 @@ components:
             out for drift or an incompatibility, or `load-table-key-conflict`
             when two manifest entries claim the compiler key it shares with
             a stored source of the same SQL (the host must send one). Within the bound the table serves
-            either way, marked stale past its window. `stale_ok` is retired
-            in 0.25.0: it is read as `refuse`, with the load warning
-            `freshness-stale-ok-retired`. `fail` is retired: a package that
-            declares it fails to load.
+            either way, marked stale past its window. `stale_ok` and `fail`
+            are retired: a package that declares either fails to load.
 
     Model:
       type: object
@@ -11552,10 +11549,8 @@ components:
                 that are due.
             fallback:
               type: string
-              enum: [live, refuse, stale_ok]
-              description: >-
-                The note's `freshness.fallback=`. `stale_ok` is retired and
-                read as `refuse`.
+              enum: [live, refuse]
+              description: The note's `freshness.fallback=`.
 
     FieldRollup:
       type: object
@@ -15509,8 +15504,7 @@ components:
           description: >-
             True when the refused source's resolved `freshness.fallback`
             refuses a live answer, derived from that policy and never from
-            its kind: a source declared `refuse` (or the retired `stale_ok`),
-            and an extract (`#(extract) into=`), which resolves to `refuse`.
+            its kind: a source declared `refuse`, and an extract (`#(extract) into=`), which resolves to `refuse`.
             Its readers fail closed rather than answering live while it is
             refused. Absent means false: the refused source answers live, as
             every other refusal does.
@@ -15896,8 +15890,7 @@ components:
           description: >-
             True when this entry's table is the only answer its readers get,
             derived from its fallback, not its kind: an entry whose
-            `freshness.fallback` is `refuse` (or the retired `stale_ok`),
-            and an extract's table (`#(extract) into=`), which has no live
+            `freshness.fallback` is `refuse`, and an extract's table (`#(extract) into=`), which has no live
             answer. A missing, refused or expired such table is an error
             (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own
             `extract-*` finding or `load-table-expired`), never a

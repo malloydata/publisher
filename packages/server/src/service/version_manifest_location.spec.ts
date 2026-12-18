@@ -702,7 +702,7 @@ describe("a host manifest that still carries retired values", () => {
    // entry under the deprecated `origin: "preaggregate"`, which still binds
    // (tier_vocabulary.spec.ts pins that it is read as `rollup`).
    const RETIRED: Record<string, unknown>[] = [
-      { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+      { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
       { freshnessFallback: "bogus", freshnessMaxSeconds: null },
       { freshnessWindowSeconds: "3600", freshnessMaxSeconds: -1 },
       { freshnessFallback: 7, freshnessWindowSeconds: null },

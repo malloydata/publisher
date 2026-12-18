@@ -297,7 +297,7 @@ export interface R4Fixture {
       freshness: {
          dataAsOf: string;
          freshnessWindowSeconds: number;
-         freshnessFallback: "live" | "stale_ok";
+         freshnessFallback: "live" | "refuse";
       },
    ): () => void;
    /** One query under the bindings already set, with nothing around it. */

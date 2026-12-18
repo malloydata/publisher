@@ -115,36 +115,6 @@ export const DEPRECATIONS = [
       docs: "docs/preaggregation.md",
    },
    {
-      id: "stale-ok",
-      kind: "deprecation",
-      surface: "annotation",
-      oldForm: '`freshness.fallback="stale_ok"`',
-      replacement: "`refuse`, which it is read as today",
-      stage: "warns",
-      deprecatedIn: "0.25.0",
-      removeIn: "0.28.0",
-      waitsOn: {
-         party: SERVICE,
-         note: "a per-cell scan of authors' models for it, and a republish of each package that declares it",
-         slips: [
-            {
-               ...SLIP_TO_0_28,
-               reason:
-                  "it comes from authors' model annotations, so Credible needs a per-cell scan and republishes first",
-            },
-         ],
-      },
-      uses: [
-         {
-            feature: "stale_ok",
-            countedAt:
-               "each `freshness-stale-ok-retired` package warning, per package load accepted for serving",
-            findingCodes: ["freshness-stale-ok-retired"],
-         },
-      ],
-      docs: "docs/freshness.md",
-   },
-   {
       id: "extract-generation",
       kind: "deprecation",
       surface: "api-field",

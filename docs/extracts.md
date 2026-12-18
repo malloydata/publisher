@@ -894,7 +894,7 @@ its place. On a view or a named query `storage=` already fails the load, as
 - **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
   other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
   a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `refuse` (the
-  retired `fail` included; the retired `stale_ok` reads as `refuse`) is not dropped: it fails the load on the declaration's route
+  retired `fail` and `stale_ok` included) is not dropped: it fails the load on the declaration's route
   (`persist-invalid`, `materialize-invalid`) before the rewrite.
 - **The keys it carries.** `refresh=`, `watermark=`, `merge_key=` and `lookback=` carry onto the
   extract as written, but for a form the declaration's own route read with one meaning and

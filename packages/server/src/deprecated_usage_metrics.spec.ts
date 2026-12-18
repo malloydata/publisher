@@ -283,7 +283,6 @@ describe("publisher_deprecated_usage_total", () => {
          recordDeprecatedFindings([
             { code: "storage-rewritten" },
             { code: "storage-rewritten" },
-            { code: "freshness-stale-ok-retired" },
             { code: "storage-rewritten-key" },
             { code: "deprecated-persist" },
             { code: "deprecated-persist-keys" },
@@ -291,7 +290,6 @@ describe("publisher_deprecated_usage_total", () => {
          ]);
          recordDeprecatedFindings(undefined);
          expect(await used("storage_rewrite")).toBe(2);
-         expect(await used("stale_ok")).toBe(1);
          // A bare `#@ persist` and a keyed one: both the directive.
          expect(await used("persist_directive")).toBe(2);
       });

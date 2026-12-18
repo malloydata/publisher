@@ -900,7 +900,7 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
 `;
    it("inherits its base's freshness, as the #@ chain always did", async () => {
       const { c } = await packages.plan({
-         "m.malloy": `${RAW}#@ persist name="base_t" freshness.window="1h" freshness.fallback="stale_ok"
+         "m.malloy": `${RAW}#@ persist name="base_t" freshness.window="1h" freshness.fallback="refuse"
 source: base is raw -> { group_by: a; aggregate: t is b.sum() }
 #@ name="child_t"
 source: child is base extend { where: a > 0 }
@@ -912,7 +912,7 @@ source: child is base extend { where: a > 0 }
       );
       expect(child?.freshness).toMatchObject({
          window: "1h",
-         fallback: "stale_ok",
+         fallback: "refuse",
       });
    });
 

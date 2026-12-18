@@ -677,7 +677,7 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * The database entries a query may read at `now` (fresh, un-gated, or
-    * stale under `stale_ok`), as table names: what /compile reads. Undefined
+    * stale within the bound), as table names: what /compile reads. Undefined
     * when nothing is bound.
     */
    private getFreshBuildManifest(

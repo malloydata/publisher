@@ -322,7 +322,7 @@ describe("a host's bind counts the deprecated entry fields it sends", () => {
             freshnessWindowSeconds: 3600,
             origin: "preaggregate",
          },
-         other: { ...database()[ADDRESS], freshnessFallback: "stale_ok" },
+         other: { ...database()[ADDRESS], freshnessFallback: "refuse" },
          plain: database()[ADDRESS],
       } as unknown as FreshnessManifest;
       for (let i = 0; i < 2; i++) {
