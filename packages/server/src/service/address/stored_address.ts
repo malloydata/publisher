@@ -117,8 +117,14 @@ export function upstreamFold(
 }
 
 /** `input`'s text address: 64 lowercase hex characters. */
-export function storedTextAddress(input: StoredAddressInput): string {
-   const epoch = DIALECT_EPOCHS[input.dialect];
+export function storedTextAddress(
+   input: StoredAddressInput,
+   /** The dialect epochs: {@link DIALECT_EPOCHS}, but in a spec. */
+   epochs: Readonly<Record<string, number>> = DIALECT_EPOCHS,
+): string {
+   const epoch = Object.hasOwn(epochs, input.dialect)
+      ? epochs[input.dialect]
+      : undefined;
    const preimage = [
       STORED_ADDRESS_SCHEME,
       ["package", input.environmentName, input.packageName],

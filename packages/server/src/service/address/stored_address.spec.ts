@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import {
    DIALECT_EPOCHS,
    type StoredAddressInput,
+   type StoredText,
    storedTextAddress,
    upstreamFold,
 } from "./stored_address";
@@ -150,5 +151,91 @@ describe("upstreamFold", () => {
       expect(upstreamFold(read, () => respelled)).toEqual(
          upstreamFold(read, () => reading),
       );
+   });
+});
+
+describe("every input of the text address moves it", () => {
+   /**
+    * Each input, set. Typed `Required<…>`, so an input added to the address
+    * fails to compile here until it is set, and then fails the pinned list
+    * below until its mutation is listed.
+    */
+   const FULL: Required<StoredAddressInput> & { text: Required<StoredText> } = {
+      ...BASE,
+      text: {
+         ...BASE.text,
+         kind: "rollup",
+         rollup: { grain: ["a"], measures: ["m"] },
+      },
+      tableFold: "name=a.b",
+      upstream: [["pg", "table", "orders", [["id", "INTEGER"]]]],
+      packageFiles: [{ path: "data/o.csv", size: 1, sha256: "aa" }],
+      versionId: "1.0.0",
+   };
+
+   const INPUTS: Record<
+      keyof StoredAddressInput,
+      Partial<StoredAddressInput>
+   > = {
+      environmentName: { environmentName: "other" },
+      packageName: { packageName: "other" },
+      connectionName: { connectionName: "other" },
+      connectionIdentity: { connectionIdentity: "digest:other" },
+      dialect: { dialect: "duckdb" },
+      text: {},
+      tableFold: { tableFold: "name=c.d" },
+      upstream: { upstream: [["pg", "table", "orders", [["id", "TEXT"]]]] },
+      packageFiles: {
+         packageFiles: [{ path: "data/o.csv", size: 1, sha256: "bb" }],
+      },
+      versionId: { versionId: "2.0.0" },
+   };
+
+   const TEXT: Record<keyof StoredText, Partial<StoredText>> = {
+      kind: { kind: "source", rollup: undefined },
+      body: { body: "is other" },
+      ancestors: { ancestors: [["a", "source: a is b"]] },
+      aliases: { aliases: ["source: a is b"] },
+      givens: { givens: ["K :: number is 1"] },
+      flags: { flags: ["##! experimental.x"] },
+      rollup: { rollup: { grain: ["b"], measures: ["m"] } },
+   };
+
+   it("pins the inputs, each with its mutation", () => {
+      expect(Object.keys(FULL).sort()).toEqual(Object.keys(INPUTS).sort());
+      expect(Object.keys(FULL.text).sort()).toEqual(Object.keys(TEXT).sort());
+   });
+
+   it("moves with each input", () => {
+      // The dialect is hashed only through its epoch.
+      const epochs = { postgres: 2 };
+      const base = storedTextAddress(FULL, epochs);
+      for (const [key, change] of Object.entries(INPUTS)) {
+         if (key === "text") continue;
+         expect({
+            key,
+            moved: storedTextAddress({ ...FULL, ...change }, epochs) !== base,
+         }).toEqual({ key, moved: true });
+      }
+      for (const [key, change] of Object.entries(TEXT)) {
+         expect({
+            key,
+            moved:
+               storedTextAddress(
+                  { ...FULL, text: { ...FULL.text, ...change } },
+                  epochs,
+               ) !== base,
+         }).toEqual({ key, moved: true });
+      }
+   });
+});
+
+describe("a dialect's epoch", () => {
+   it("moves that dialect's addresses alone, and only when not the default", () => {
+      const at = (dialect: string, epochs: Record<string, number>) =>
+         storedTextAddress({ ...BASE, dialect }, epochs);
+      expect(at("postgres", { postgres: 2 })).not.toBe(at("postgres", {}));
+      expect(at("duckdb", { postgres: 2 })).toBe(at("duckdb", {}));
+      expect(at("postgres", {})).toBe(storedTextAddress(BASE));
    });
 });
