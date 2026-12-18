@@ -1,6 +1,20 @@
 # Planning `#@ persist` natively in the v2 planner
 
-Status: **decided, not yet implemented.** Requested 2026-11-28. Decisions
+> **Status (2026-12-17): shipped.** The persist flip this page designs has landed:
+>
+> - #2085 planned `#@ persist` in the v2 planner and deleted the v1 walk.
+> - #2395 made `#@ persist` on a source a synonym of `#(materialize)`, and deleted the flip's parity
+>   specs.
+>
+> The parts marked "in progress on #2078" are on `main` as well.
+>
+> **Its gate labels are this flip's alone.** Step G1 and step G4 are steps of the 0.13 cutover. G3 is
+> Credible's GC review, which is recorded below as confirmed. None of them is a gate of the 0.28.0
+> **address flip**, whose gates G1–G4 are in [addressing-design.md](addressing-design.md).
+>
+> Below is the design as decided, unchanged.
+
+Original status: **decided, not yet implemented.** Requested 2026-11-28. Decisions
 D1–D10 were taken the same day; they are recorded in [Decisions (2026-11-28)](#decisions-2026-11-28).
 Re-checked against `origin/main` at `35dcd26d2` (after #2072, #2073, #2075 and #2076). Code is
 cited by file and symbol; a line number is given only where a symbol does not pin the spot, and is
