@@ -70,6 +70,12 @@ export type VersionPhaseEvent =
    /** The load that started under `generation` failed for the version. */
    | { type: "loadFaulted"; generation: number; error: unknown }
    /**
+    * A load made beside the one in flight under `generation` (off the
+    * cache) failed for the version: the cause the load in flight reports
+    * while it runs, and leaves if it ends without speaking.
+    */
+   | { type: "loadFaultedBeside"; generation: number; error: unknown }
+   /**
     * The load that started under `generation` ended without speaking for
     * the version: an evict overtook it, or its failure was not the
     * version's.
@@ -143,6 +149,7 @@ export const LEGAL_FROM: Readonly<
    // placed; the load's copy then replaces it, SD-RS-D17).
    placed: ["registered", "loading", "serving"],
    loadFaulted: ["loading", "serving"],
+   loadFaultedBeside: ["loading"],
    loadAborted: ["loading", "registered", "serving"],
    evicted: ["serving", "loading", "registered"],
    detached: ["serving", "loading", "registered"],
@@ -446,6 +453,13 @@ function nextPhase(
             ? { kind: "serving", stale: cause }
             : { kind: "registered", cause };
       }
+      case "loadFaultedBeside":
+         return from.kind === "loading" && from.generation === event.generation
+            ? {
+                 ...from,
+                 prior: { kind: "load_failed", error: event.error },
+              }
+            : undefined;
       case "loadAborted":
          return from.kind === "loading" && from.generation === event.generation
             ? { kind: "registered", cause: from.prior }

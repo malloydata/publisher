@@ -30,6 +30,7 @@ export interface BindableBinding {
    servedTableIds(): ReadonlySet<string>;
    readDatabaseColumns(entries: BindEntries): Promise<unknown>;
    markServingLive(): void;
+   markStoreBound(): void;
    markManifestBindFailed(): void;
    recordManifestBound(key: string): void;
 }

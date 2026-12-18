@@ -28,7 +28,7 @@ const SRC = path.resolve(__dirname, "..");
 
 /** Each caller, as `file:enclosing method`, and how many calls it makes. */
 const CALLERS: Record<string, number> = {
-   "service/binding/binding_coordinator.ts:apply": 1,
+   "service/binding/binding_coordinator.ts:applyTiers": 1,
    "service/binding/binding_coordinator.ts:goLive": 1,
 };
 
@@ -39,7 +39,7 @@ const CALLERS: Record<string, number> = {
  * would bypass its row of BIND_POLICY.
  */
 const BIND_COMPILED_CALLERS: Record<string, number> = {
-   "service/binding/binding_coordinator.ts:apply": 2,
+   "service/binding/binding_coordinator.ts:applyTiers": 2,
    "service/binding/binding_coordinator.ts:goLive": 1,
    "service/package.ts:reloadAllModelsBounded": 3,
    "service/package.ts:keepModelsThroughRefusedReload": 1,
@@ -52,6 +52,7 @@ const BIND_COMPILED_CALLERS: Record<string, number> = {
  */
 const STATUS_WRITERS: Record<string, Record<string, number>> = {
    markServingLive: { "service/binding/binding_coordinator.ts:goLive": 2 },
+   markStoreBound: { "service/binding/binding_coordinator.ts:apply": 1 },
    markManifestBound: { "service/binding/binding_coordinator.ts:markBound": 1 },
    recordManifestBound: {
       "service/binding/binding_coordinator.ts:markBound": 1,

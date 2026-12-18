@@ -207,6 +207,7 @@ export const BINDING_VIEW_MEMBERS = [
    "holdBindingState",
    "markManifestBindFailed",
    "markServingLive",
+   "markStoreBound",
    "readDatabaseColumns",
    "recordManifestBound",
    "releaseBindingState",

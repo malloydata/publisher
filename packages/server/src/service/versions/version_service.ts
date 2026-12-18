@@ -2110,6 +2110,26 @@ export class VersionService<P = unknown> {
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
       await this.getVersion(packageName, versionId);
+      const write = () =>
+         this.updateArchivedLocked(packageName, versionId, archived);
+      // No `latest` (explicit promotion, before the first): an unarchive's
+      // scope check reads the other versions in service, so two unarchives,
+      // or one and a publish, of different scopes would each pass it before
+      // the other's row commits. The package's lock, taken before the
+      // version's as such a publish takes it, makes check and commit one step.
+      if (!archived && (await this.latestOf(packageName)) === null) {
+         return host.withPackageLock(packageName, write);
+      }
+      return write();
+   }
+
+   /** {@link setArchived}'s write, under the version's lock. */
+   private updateArchivedLocked(
+      packageName: string,
+      versionId: string,
+      archived: boolean,
+   ): Promise<Version> {
+      const host = this.requireHost();
       return this.withVersionWrite(packageName, versionId, async () => {
          const current = await this.getVersion(packageName, versionId);
          if (current.archived === archived) {
