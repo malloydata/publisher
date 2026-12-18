@@ -1514,6 +1514,10 @@ describe("the registry row's host mark", () => {
    it("fails a host's bind whose host mark cannot be written, leaving the version as it was, and binds at the next one", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
+      // Served from its own store before the bind, as a standalone version
+      // whose store holds a table is: the bind may load its copy apart and
+      // leave the one served untouched, so this is what it must keep.
+      expect(tableOf(await loadAfresh("1.0.0"), id)).toBe('"summary_local"');
       const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
          async () => {
             throw new Error("store write failed (injected)");
