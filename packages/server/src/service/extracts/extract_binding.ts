@@ -230,7 +230,8 @@ import {
    extractQueryShape,
    type ExtractQueryShape,
 } from "./extract_target_shape";
-import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
+import { extractPhysicalName } from "../address/extract_name";
+import { scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
