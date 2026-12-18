@@ -864,7 +864,8 @@ function nonSpecialLocation(
    const authorityEnd = afterSlashes.search(/[/?#]/);
    const authority =
       authorityEnd < 0 ? afterSlashes : afterSlashes.slice(0, authorityEnd);
-   const host = authority.slice(authority.lastIndexOf("@") + 1);
+   // The userinfo runs to the authority's last `@`.
+   const host = authority.replace(/^[^]*@/, "");
    const tail = authorityEnd < 0 ? "" : afterSlashes.slice(authorityEnd);
    if (recorded && /^(?:gs|s3)$/.test(lowered)) {
       return `${lowered}://${host}${tail}`;
