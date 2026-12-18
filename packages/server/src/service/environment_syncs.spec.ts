@@ -557,6 +557,31 @@ describe("syncs on an environment push", () => {
             "pair",
          );
          await refused(
+            { params: [{ Key: "api_key", Value: `${SECRET}-h` }] },
+            "params[0].Value",
+            "capitalised key and value",
+         );
+         await refused(
+            { headers: [{ Name: "X-Api-Key", Value: `${SECRET}-i` }] },
+            "headers[0].Value",
+            "capitalised name and value",
+         );
+         await refused(
+            { x: { name: "X-Api-Key", Value: `${SECRET}-j` } },
+            "x.Value",
+            "lower name, capitalised value",
+         );
+         await refused(
+            { headers: [["X-Api-Key", { v: `${SECRET}-k` }]] },
+            "headers[0][1].v",
+            "pair holding an object",
+         );
+         await refused(
+            { headers: [["X-Api-Key", [`${SECRET}-l`]]] },
+            "headers[0][1][0]",
+            "pair holding a list",
+         );
+         await refused(
             { header_value: `Basic ${SECRET}` },
             "header_value",
             "basic scheme",
@@ -580,6 +605,25 @@ describe("syncs on an environment push", () => {
                      { name: "X-Api-Key", value: 5 },
                   ],
                   note: "basic setup",
+               },
+            },
+         ]);
+         expect(await syncNames(current)).toEqual(["twilio"]);
+      });
+
+      it("allows a list of two names that merely holds a credential's name, and prose that opens with an Authorization scheme", async () => {
+         const current = await openStore();
+         await add(current, [
+            {
+               ...twilio(),
+               settings: {
+                  exclude_columns: ["password_hash", "email"],
+                  endpoints: ["tokens", "users"],
+                  resources: ["passengers", "flights"],
+                  plan: "Basic annually",
+                  auth_label: "Basic authentication",
+                  email_mode: "Digest notifications",
+                  flow: "Token exchange",
                },
             },
          ]);
@@ -693,6 +737,30 @@ describe("syncs on an environment push", () => {
             "servers[0]",
             "in a list",
          );
+         await refused(
+            { host: `admin:${SECRET}/def+ghi1@db.example.com` },
+            "host",
+            "a slash in the password",
+         );
+         await refused(
+            { host: `admin:${SECRET}@db.example.com?next=http://x` },
+            "host",
+            "a scheme later in the value",
+         );
+         await refused(
+            { host: ` admin:${SECRET}@db.example.com ` },
+            "host",
+            "surrounding whitespace",
+         );
+      });
+
+      it("refuses an Authorization scheme value that looks like a token, trimmed", async () => {
+         await refused(
+            { note: ` Bearer ${SECRET}abcdEfgh ` },
+            "note",
+            "padded bearer",
+         );
+         await refused({ note: "Bearer abcdEfghij" }, "note", "mixed case");
       });
 
       it("allows ordinary strings, a plain URL and a storage location", async () => {
@@ -706,6 +774,8 @@ describe("syncs on an environment push", () => {
                   url: "https://example.test/data.csv",
                   bucket: "s3://acme-lake/raw/",
                   filter: "status: open",
+                  contact: "mailto:ops@example.com",
+                  image: "postgres:16@sha256:abcdef0123",
                },
             },
          ]);

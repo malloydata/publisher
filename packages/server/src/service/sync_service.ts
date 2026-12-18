@@ -100,28 +100,32 @@ export function refuseNestedSyncs(
    }
 }
 
-/** The keys of a name/value object (`{name: "X-Api-Key", value: …}`) that say what its `value` is. */
-const NAMING_KEYS = ["name", "key", "header"] as const;
+/** The keys of a name/value object (`{name: "X-Api-Key", value: …}`) that say what its `value` is, as {@link normalizeSettingKey} writes them. */
+const NAMING_KEYS: ReadonlySet<string> = new Set(["name", "key", "header"]);
 
-/** The slot of `value`'s entries that sits under a credential's name given by a sibling: an object's `value` beside a naming key, or a `[name, value]` pair's second. */
-function valueSlotNamedByCredential(
+/** The slots of `value`'s entries that sit under a credential's name given beside them: an object's `value` next to a naming key, or the second of a `[name, value]` pair that is itself a list item. */
+function slotsNamedByCredential(
    value: unknown,
-): string | number | undefined {
+   inList: boolean,
+): readonly (string | number)[] {
    if (Array.isArray(value)) {
-      return value.length === 2 &&
+      return inList &&
+         value.length === 2 &&
          typeof value[0] === "string" &&
-         typeof value[1] === "string" &&
          holdsCredentialKey(value[0])
-         ? 1
-         : undefined;
+         ? [1]
+         : [];
    }
-   if (!isPlainObject(value)) return undefined;
-   return NAMING_KEYS.some((k) => {
-      const named = value[k];
-      return typeof named === "string" && holdsCredentialKey(named);
-   })
-      ? "value"
-      : undefined;
+   if (!isPlainObject(value)) return [];
+   const keys = Object.keys(value);
+   return keys.some(
+      (k) =>
+         NAMING_KEYS.has(normalizeSettingKey(k)) &&
+         typeof value[k] === "string" &&
+         holdsCredentialKey(value[k]),
+   )
+      ? keys.filter((k) => normalizeSettingKey(k) === "value")
+      : [];
 }
 
 /**
@@ -137,8 +141,9 @@ function findInSettings(
    ) => boolean,
    path = "",
    below = false,
+   inList = false,
 ): string | undefined {
-   const slotBelow = valueSlotNamedByCredential(value);
+   const slotsBelow = slotsNamedByCredential(value, inList);
    const entries = Array.isArray(value)
       ? value.map((inner, i) => [`${path}[${i}]`, undefined, inner, i] as const)
       : isPlainObject(value)
@@ -148,25 +153,32 @@ function findInSettings(
           )
         : [];
    for (const [at, key, inner, slot] of entries) {
-      const under = below || slot === slotBelow;
+      const under = below || slotsBelow.includes(slot);
       if (matches(key, inner, under)) return at;
       const found = findInSettings(
          inner,
          matches,
          at,
          under || holdsCredentialKey(key),
+         Array.isArray(value),
       );
       if (found !== undefined) return found;
    }
    return undefined;
 }
 
-/** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen. */
-const SCHEMELESS_USERINFO = /^[^\s/@:]+:[^\s/@]+@\S/;
+/** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen; `mailto:` and an image digest (`postgres:16@sha256:…`) are not one. */
+const SCHEMELESS_USERINFO = /^(?!mailto:)[^\s/@:]+:[^\s@]+@(?!sha\d+:)\S/i;
+
+/** A scheme and `://`, which the URL parse reads whole. */
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** Whether `value` is a URL that carries a query string, userinfo or a fragment, any of which can carry a credential. */
 function isUrlWithCredential(value: string): boolean {
-   if (!value.includes("://") && SCHEMELESS_USERINFO.test(value)) return true;
+   const trimmed = value.trim();
+   if (!URL_SCHEME.test(trimmed) && SCHEMELESS_USERINFO.test(trimmed)) {
+      return true;
+   }
    try {
       const url = new URL(value);
       return (
@@ -234,12 +246,17 @@ const namesCredential = (
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // An Authorization value (`Basic dXNlcjpwdw==`), which redaction masks only after the header's name.
-const AUTH_SCHEME_VALUE = /^(basic|bearer|digest|token)\s+\S{8,}$/i;
+const AUTH_SCHEME_VALUE = /^(?:basic|bearer|digest|token)\s+(\S{8,})$/i;
+// A token has a digit, a symbol or a capital after its first letter; plain words (`Basic annually`) have none.
+const TOKEN_SHAPE = /[0-9+/=._~-]|\S[A-Z]/;
+const isAuthSchemeValue = (value: string) => {
+   const credential = AUTH_SCHEME_VALUE.exec(value.trim())?.[1];
+   return credential !== undefined && TOKEN_SHAPE.test(credential);
+};
 // The operator audience, which leaves a storage location alone.
 const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" &&
-   (redactSecrets(inner, "operator") !== inner ||
-      AUTH_SCHEME_VALUE.test(inner));
+   (redactSecrets(inner, "operator") !== inner || isAuthSchemeValue(inner));
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
 export function parseSyncs(raw: unknown): ApiSync[] {
