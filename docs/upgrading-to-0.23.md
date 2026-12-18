@@ -321,8 +321,7 @@ ledger and the downgrade window.
 | Metric | Change | PR |
 | --- | --- | --- |
 | `publisher_deprecated_usage_total` | Label `preaggregate_annotation` no longer produced | #2381 |
-| `publisher_materialization_plan_findings_total{code}` | New `code` `upstream_unread`: a source refused because a table it reads could not be read from its catalog | #2377 |
-| `publisher_materialization_plan_findings_total{code}` | `rollup_bases_copy_failed` → `rollup_base_copy_failed`; `extensions_not_over_parents` → `extension_not_over_parent` | #2400 |
+| `publisher_materialization_plan_findings_total{code}` | New `code` `upstream_unread`: a source refused because a table it reads could not be read from its catalog. `rollup_bases_copy_failed` → `rollup_base_copy_failed`; `extensions_not_over_parents` → `extension_not_over_parent` | #2377, #2400 |
 | `publisher_annotation_findings_total` | Label `outcome` (`invalid`, `not_built`) → `severity` (`error`, `warn`) | #2400 |
 | `publisher_extract_refusals_total` | New `reason="catalog_unreadable"` | #2400 |
 | Auto-load, drop-tables, rebind, package reload and install, LLM-call metrics | `outcome="failure"` → `outcome="failed"` | #2400 |
