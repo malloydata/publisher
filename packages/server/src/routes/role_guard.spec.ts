@@ -155,6 +155,8 @@ describe("build role guard", () => {
                code: 403,
                message: expect.stringContaining("role"),
                reason: "ROLE_NOT_SERVING",
+               retry: "other_replica",
+               scope: "copy",
             });
          }
       } finally {

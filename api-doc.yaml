@@ -8492,7 +8492,8 @@ components:
             `materialization.schedule` cron holds in either scope: under
             `package` it fires once, for the newest active version, since the
             versions share their tables. Emitted whenever the package is
-            loaded; defaults to `package` when the manifest omits it.
+            loaded; defaults to `package` when the manifest declares neither
+            `materialization.scope` nor a root-level `scope`.
         explores:
           type: array
           deprecated: true
@@ -13809,6 +13810,29 @@ components:
         message:
           type: string
           description: Human-readable error message describing what went wrong
+        retry:
+          type: string
+          enum: [none, same_target, other_replica]
+          description: >-
+            Whether to send the request again, and where. Every error the
+            server's error table answers carries it, beside `scope`; branch on
+            these two, not on `reason`, to decide a retry. `none`: do not send
+            it again, here or to another copy, until something changes (the
+            request, the package, a credential, the configuration, or, with
+            `scope: copy`, this copy's state, which an operator settles).
+            `same_target`: the same request to the same target
+            can succeed later, after the `Retry-After` when one is sent; with
+            `scope: copy`, another copy may answer it sooner. `other_replica`:
+            this copy cannot answer it now; send it to another copy.
+        scope:
+          type: string
+          enum: [copy, all]
+          description: >-
+            Whose the failure is, beside `retry`. `copy`: this copy's own state
+            (its memory, its sessions, its disk, a load only it ran), so
+            another copy may answer differently. `all`: the request, the
+            package, or a dependency every copy shares (the database, the
+            object store), so every copy answers the same.
         refusalReason:
           x-audience: host
           type: string
@@ -14419,7 +14443,8 @@ components:
                 directory under its name).
               * PACKAGE_SCOPE_CONFLICT (409): a publish, an unarchive, or a
                 move of `latest` to a version whose materialization scope
-                (`materialization.scope`, `package` when absent) differs from
+                (`materialization.scope`, else the deprecated root-level
+                `scope`, else `package`) differs from
                 that of the package's `latest` version (with no `latest` yet,
                 from that of any unarchived version). `packageScope` and `requestedScope` name
                 the two. To change a package's scope, delete the package and
