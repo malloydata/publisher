@@ -514,25 +514,76 @@ describe("syncs on an environment push", () => {
 
       it("refuses a string anywhere below a key that contains a secret's name, in a list or an object", async () => {
          await refused(
-            { api_tokens: ["Xk29fQ1pLm8Zr3Vt"] },
+            { api_tokens: [`${SECRET}-a`] },
             "api_tokens[0]",
             "list of strings",
          );
          await refused(
-            { stripe_api_key: { live: "sk_live_Xk29fQ1pLm8Zr3Vt" } },
+            { stripe_api_key: { live: `sk_live_${SECRET}` } },
             "stripe_api_key.live",
             "object",
          );
          await refused(
-            { api_tokens: [{ value: "Xk29fQ1pLm8Zr3Vt" }] },
+            { api_tokens: [{ value: `${SECRET}-b` }] },
             "api_tokens[0].value",
             "list of objects",
          );
          await refused(
-            { accounts: { github_token: [["Xk29fQ1pLm8Zr3Vt"]] } },
+            { accounts: { github_token: [[`${SECRET}-c`]] } },
             "accounts.github_token[0][0]",
             "nested lists",
          );
+      });
+
+      it("refuses a header whose name is a credential's, whether sent as an object or a pair, and an Authorization value under any key", async () => {
+         await refused(
+            { headers: [{ name: "X-Api-Key", value: `${SECRET}-d` }] },
+            "headers[0].value",
+            "name and value",
+         );
+         await refused(
+            { headers: [{ header: "X-Api-Key", value: `${SECRET}-e` }] },
+            "headers[0].value",
+            "header and value",
+         );
+         await refused(
+            { params: [{ key: "access_token", value: `${SECRET}-f` }] },
+            "params[0].value",
+            "key and value",
+         );
+         await refused(
+            { headers: [["X-Api-Key", `${SECRET}-g`]] },
+            "headers[0][1]",
+            "pair",
+         );
+         await refused(
+            { header_value: `Basic ${SECRET}` },
+            "header_value",
+            "basic scheme",
+         );
+         await refused(
+            { header_value: `bearer ${SECRET}` },
+            "header_value",
+            "bearer scheme",
+         );
+      });
+
+      it("allows a header whose name is not a credential's, and a value that is not a string", async () => {
+         const current = await openStore();
+         await add(current, [
+            {
+               ...twilio(),
+               settings: {
+                  headers: [
+                     { name: "Accept", value: "application/json" },
+                     ["Accept", "application/json"],
+                     { name: "X-Api-Key", value: 5 },
+                  ],
+                  note: "basic setup",
+               },
+            },
+         ]);
+         expect(await syncNames(current)).toEqual(["twilio"]);
       });
 
       it("allows a value that is not a string under such a key, and one that merely holds the letters", async () => {
@@ -628,6 +679,19 @@ describe("syncs on an environment push", () => {
             { options: [{ url: `postgres://u:${SECRET}@db.test/app` }] },
             "options[0].url",
             "userinfo",
+         );
+      });
+
+      it("refuses a connection string with userinfo and no scheme, which reads as a URL scheme", async () => {
+         await refused(
+            { host: `admin:${SECRET}@db.example.com:5432` },
+            "host",
+            "user:pass@host:port",
+         );
+         await refused(
+            { servers: [`root:${SECRET}@10.0.0.1`] },
+            "servers[0]",
+            "in a list",
          );
       });
 

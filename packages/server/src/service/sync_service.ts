@@ -100,9 +100,33 @@ export function refuseNestedSyncs(
    }
 }
 
+/** The keys of a name/value object (`{name: "X-Api-Key", value: …}`) that say what its `value` is. */
+const NAMING_KEYS = ["name", "key", "header"] as const;
+
+/** The slot of `value`'s entries that sits under a credential's name given by a sibling: an object's `value` beside a naming key, or a `[name, value]` pair's second. */
+function valueSlotNamedByCredential(
+   value: unknown,
+): string | number | undefined {
+   if (Array.isArray(value)) {
+      return value.length === 2 &&
+         typeof value[0] === "string" &&
+         typeof value[1] === "string" &&
+         holdsCredentialKey(value[0])
+         ? 1
+         : undefined;
+   }
+   if (!isPlainObject(value)) return undefined;
+   return NAMING_KEYS.some((k) => {
+      const named = value[k];
+      return typeof named === "string" && holdsCredentialKey(named);
+   })
+      ? "value"
+      : undefined;
+}
+
 /**
  * The path, through objects and arrays at any depth, of the first `settings` entry that `matches` its key (undefined in an array),
- * value and whether a key above it contains a secret's name.
+ * value and whether a key above it, or a name beside it (a header's), contains a secret's name.
  */
 function findInSettings(
    value: unknown,
@@ -114,29 +138,35 @@ function findInSettings(
    path = "",
    below = false,
 ): string | undefined {
+   const slotBelow = valueSlotNamedByCredential(value);
    const entries = Array.isArray(value)
-      ? value.map((inner, i) => [`${path}[${i}]`, undefined, inner] as const)
+      ? value.map((inner, i) => [`${path}[${i}]`, undefined, inner, i] as const)
       : isPlainObject(value)
         ? Object.entries(value).map(
              ([key, inner]) =>
-                [path ? `${path}.${key}` : key, key, inner] as const,
+                [path ? `${path}.${key}` : key, key, inner, key] as const,
           )
         : [];
-   for (const [at, key, inner] of entries) {
-      if (matches(key, inner, below)) return at;
+   for (const [at, key, inner, slot] of entries) {
+      const under = below || slot === slotBelow;
+      if (matches(key, inner, under)) return at;
       const found = findInSettings(
          inner,
          matches,
          at,
-         below || holdsCredentialKey(key),
+         under || holdsCredentialKey(key),
       );
       if (found !== undefined) return found;
    }
    return undefined;
 }
 
+/** `user:password@host`, which `new URL` reads as scheme `user:`, so its userinfo goes unseen. */
+const SCHEMELESS_USERINFO = /^[^\s/@:]+:[^\s/@]+@\S/;
+
 /** Whether `value` is a URL that carries a query string, userinfo or a fragment, any of which can carry a credential. */
 function isUrlWithCredential(value: string): boolean {
+   if (!value.includes("://") && SCHEMELESS_USERINFO.test(value)) return true;
    try {
       const url = new URL(value);
       return (
@@ -203,9 +233,13 @@ const namesCredential = (
       !(key !== undefined && HARMLESS_KEYS.has(normalizeSettingKey(key))));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
+// An Authorization value (`Basic dXNlcjpwdw==`), which redaction masks only after the header's name.
+const AUTH_SCHEME_VALUE = /^(basic|bearer|digest|token)\s+\S{8,}$/i;
 // The operator audience, which leaves a storage location alone.
 const isCredentialShaped = (_key: string | undefined, inner: unknown) =>
-   typeof inner === "string" && redactSecrets(inner, "operator") !== inner;
+   typeof inner === "string" &&
+   (redactSecrets(inner, "operator") !== inner ||
+      AUTH_SCHEME_VALUE.test(inner));
 
 // Entries come back as sent, so a merge can tell an omitted `secrets` from an empty one; no message quotes a secret, its key or a settings value.
 export function parseSyncs(raw: unknown): ApiSync[] {
