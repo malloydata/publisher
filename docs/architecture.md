@@ -90,15 +90,18 @@ for health reads a server that stops answering for a few seconds as down.
 Two kinds of work run elsewhere:
 
 - **The package-load workers** (`package_load/package_load_worker.ts`, a pool sized by
-  `packageLoad.workers`) compile a package's model files. They hold no connections: each schema
-  read and connection lookup is proxied back to the main thread, and their result crosses back as
-  plain data (`package_load/protocol.ts`).
+  `packageLoad.workers`) compile a package's model files. Within a share of the job's time
+  (`mainThreadWorkBudgetMs`) they also derive what the main thread would otherwise derive from the
+  result: the build plan, its pre-aggregation companions, the index reaches and the render-tag
+  results. They hold no connections: each schema read and connection lookup is proxied back to the
+  main thread, and their result crosses back as plain data (`package_load/protocol.ts`).
 - **Native work**: DuckDB queries and file and network I/O. The main thread only waits for them.
 
 Everything else runs on the main thread, including the parts of a package load outside the worker:
 preparing it (`compileConnections` in `package_load/package_load_pool.ts`, which binds the
-package's extracts) and adopting its result (the build plan, the extract plan, the load gates),
-as well as compiling the query each request asks for.
+package's extracts) and adopting its result (installing the worker's build plan, or deriving it
+when the worker ran out of its share, planning the extracts, the load gates), as well as compiling
+the query each request asks for.
 
 What costs main-thread time, and at what scale:
 
@@ -114,8 +117,9 @@ What costs main-thread time, and at what scale:
   work is judged at this scale.
 
 Work that grows with a package therefore runs in a load worker, or once per load behind a cache that
-hits. A loop that has to stay on the main thread yields between items (`createEventLoopYielder` in
-`service/event_loop_yield.ts`, every 10 ms) without serializing the I/O it waits on.
+hits. A loop that has to stay on the main thread yields between items: `createEventLoopYielder`
+(`service/event_loop_yield.ts`) checks a 10 ms budget between items and cannot interrupt one, so
+each item stays short, and taking turns must not serialize the I/O the items wait on.
 [performance-profile.md](performance-profile.md) has the measurements. The main-thread regression
 check (`packages/server/tests/perf/main-thread/`) measures only what its fixture packages exercise.
 
