@@ -84,7 +84,7 @@ function run(over: Partial<StormResult> = {}): StormResult {
       extractLoad: {
          ok: true,
          fixture: "gen-extract",
-         extracts: 40,
+         extracts: 20,
          loads: 3,
          blockedMsOver50PerLoad: 300,
          mainThreadCpuMsPerLoad: 900,
@@ -367,6 +367,21 @@ describe("judge at the limits", () => {
             [run({ extractLoad: { ...run().extractLoad, ok: false } })],
          ).outcome,
       ).toBe("invalid");
+   });
+
+   it("fails a candidate whose extract-heavy load runs past its deadline, and passes one whose baseline did", () => {
+      const name = "event-loop blocking per extract-heavy load vs baseline";
+      const over = run({
+         extractLoad: { ...run().extractLoad, loads: 0, deadlineMs: 120_000 },
+      });
+      const v = judge([run()], [over]);
+      expect(outcomeOf(v, name)).toBe("fail");
+      expect(v.checks.find((c) => c.name === name)?.value).toBe(
+         "a candidate load ran past 120000 ms",
+      );
+      expect(v.outcome).toBe("fail");
+      expect(outcomeOf(judge([over], [run()]), name)).toBe("pass");
+      expect(outcomeOf(judge([over], [over]), name)).toBe("pass");
    });
 
    it("says the extract-heavy check did not run when there is no Postgres for its catalog", () => {

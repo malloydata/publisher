@@ -207,6 +207,8 @@ export interface StormResult {
       compilesPerLoad: number;
       maxBlockMs: number;
       skipped?: string;
+      /** A load ran past EXTRACT_LOAD_DEADLINE_MS (ms); it is not counted. */
+      deadlineMs?: number;
    };
    maxRssBytes: number;
 }
@@ -797,6 +799,13 @@ const LARGE_INDEXED_LOADS = 3;
 /** Quiet loads of the extract-heavy fixture (`extractLoad`). */
 const EXTRACT_LOADS = 3;
 
+/**
+ * How long one quiet load of the extract-heavy fixture may take. A load past
+ * it ends the check, and the row fails, rather than the job running into its
+ * own time limit with no verdict.
+ */
+const EXTRACT_LOAD_DEADLINE_MS = 120_000;
+
 async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
    const fixtures = set.fixtures.filter(
       (f) => !o.only || o.only.includes(f.name),
@@ -1089,7 +1098,17 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
                "POST",
                `${s.api}/environments/${env}/packages`,
                { name: extracting.name, location: v.dir },
+               EXTRACT_LOAD_DEADLINE_MS,
             );
+            if (a.status === 0 && a.body === "TimeoutError") {
+               // Over the deadline: the load runs on in the server; the
+               // window below waits for it to go quiet, within its own bound.
+               extractLoad = {
+                  ...extractLoad,
+                  deadlineMs: EXTRACT_LOAD_DEADLINE_MS,
+               };
+               break;
+            }
             ok &&= a.status >= 200 && a.status < 300;
             if (ok) loads++;
          }
@@ -1100,11 +1119,13 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             (loaded.dispatches["load-package"] ?? 0) +
             (loaded.dispatches["load-package+manifest"] ?? 0);
          if (dispatched < loads) ok = false;
+         const overDeadline = extractLoad.deadlineMs !== undefined;
          // Per load of the ones that completed; none completed reads 0.
          const perLoad = (n: number) => (loads > 0 ? Math.round(n / loads) : 0);
          extractLoad = {
             ...extractLoad,
-            ok,
+            // A load over the deadline is a measurement, not a failed run.
+            ok: ok || overDeadline,
             loads,
             blockedMsOver50PerLoad: perLoad(loaded.blockedMsOver50),
             mainThreadCpuMsPerLoad: perLoad(

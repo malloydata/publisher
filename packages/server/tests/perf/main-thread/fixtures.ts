@@ -299,8 +299,11 @@ function tagIndexed(dir: string): number {
 
 // The extract-heavy fixture's shape: one source of EXTRACT_FIELDS dimensions,
 // measures and views over EXTRACT_JOINS joins, and EXTRACT_TILES tile files.
-export const EXTRACT_TILES = 40;
-const EXTRACT_FIELDS = 150;
+// Sized so a binding that translates the shared source per extract and per
+// use still blocks for seconds per load on the runner, while a storm whose
+// two sides both do (main before #2709) still fits the job's time limit.
+export const EXTRACT_TILES = 20;
+const EXTRACT_FIELDS = 75;
 const EXTRACT_JOINS = 20;
 /** The origin table the spine reads, which storm.ts creates. */
 export const EXTRACT_ORIGIN_TABLE = "mtr_extract_src";

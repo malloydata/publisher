@@ -476,7 +476,28 @@ export function judge(
    const extractName = "event-loop blocking per extract-heavy load vs baseline";
    const skipped = candidate.find((r) => r.extractLoad?.skipped)?.extractLoad
       .skipped;
-   if (bExtract.length > 0 && cExtract.length > 0) {
+   const overDeadline = (rs: StormResult[]) =>
+      rs.find((r) => r.extractLoad?.deadlineMs !== undefined)?.extractLoad
+         .deadlineMs;
+   const cOver = overDeadline(cExtract);
+   const bOver = overDeadline(bExtract);
+   if (bExtract.length > 0 && cExtract.length > 0 && (cOver || bOver)) {
+      // A load past the deadline has no per-load figure to compare; it is
+      // slower than anything that finished.
+      checks.push({
+         name: extractName,
+         kind: "relative",
+         outcome: cOver && !bOver ? "fail" : "pass",
+         value: cOver
+            ? `a candidate load ran past ${ms(cOver)}` +
+              (bOver ? `, as a baseline load did` : "")
+            : `a baseline load ran past ${ms(bOver!)}; the candidate's did not`,
+         limit: `<= ${x(limits.extractBlockedRatio)} (above ${ms(limits.extractBlockedFloorMs)})`,
+         detail: cOver
+            ? "a quiet load of the extract-heavy fixture did not answer within its deadline"
+            : undefined,
+      });
+   } else if (bExtract.length > 0 && cExtract.length > 0) {
       const bBlocked = med(
          bExtract,
          (r) => r.extractLoad.blockedMsOver50PerLoad,

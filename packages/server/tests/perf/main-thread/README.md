@@ -79,8 +79,8 @@ nothing persisted, the fleet's largest indexed shape), `mat-index` (`mat` with
 its fact sources' dimensions indexed and an indexed dimension on each persisted
 rollup's report source, so an index reaches a stored table) and `gov-arrays`
 (access governed by a given over array columns and a repeated record), and
-`gen-extract` (one source of 150 fields and views over 20 joins, read from a
-Postgres origin, and 40 tile files that import it with one `#(extract)` each).
+`gen-extract` (one source of 75 fields and views over 20 joins, read from a
+Postgres origin, and 20 tile files that import it with one `#(extract)` each).
 Each is written as two versions. `gen-extract` is loaded only by its quiet
 check (`quietOnly`), into an environment of its own that carries a DuckLake
 destination over a catalog in `MTR_POSTGRES_URL`'s server: its binding runs on
@@ -123,7 +123,9 @@ release" otherwise.
    - three loads of a `gen-extract` version, each from unloaded, in one window:
      the event-loop time spent in blocks of 50 ms or more, and the main-thread
      Malloy translations, per load. The extract scan, re-root and plan run on
-     the main thread during a load.
+     the main thread during a load. A load that takes over 120 s ends the
+     check, and the row fails (or, when only the baseline's did, passes)
+     rather than the job running out of time.
 
    One runs after it: twenty `/status` polls after unloading three versions.
 

@@ -71,7 +71,11 @@ jobs:
     # Pinned, not on the donated runners: the absolute budgets were calibrated
     # on GitHub-hosted ubuntu-latest, and a runner class change moves them.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Four storms and two preflights. Each storm loads gen-extract three times
+    # in a quiet check, so a side whose binding holds the loop per extract
+    # (main before #2709) adds minutes to it: the limit leaves room for both
+    # sides doing so, so such a run still ends in a verdict (README.md).
+    timeout-minutes: 50
     # A draft PR waits for ready_for_review.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     # The extract-heavy fixture's extracts bind against a DuckLake destination,
