@@ -2095,7 +2095,6 @@ describe("the session gauges", () => {
          pools: [
             {
                class: "query",
-               lane: "query",
                inUse,
                waiting: 1,
                capEffective: 4,
@@ -2110,7 +2109,6 @@ describe("the session gauges", () => {
             pools: [
                {
                   class: "query",
-                  lane: "query",
                   inUse: 3,
                   waiting: 2,
                   capEffective: 8,

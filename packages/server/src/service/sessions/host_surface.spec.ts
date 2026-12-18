@@ -152,7 +152,7 @@ describe("the metric labels", () => {
       resetInstrumentsForTesting();
    });
 
-   it("label each pool by connection, class and catalog, the lane kept beside them", async () => {
+   it("label each pool by connection, class and catalog, with no lane", async () => {
       const broker = new SessionBroker(limits);
       const { user, catalog } = pair(broker, "pg_labels");
       const held = await catalog.acquire("metadata", "schema");
@@ -162,7 +162,6 @@ describe("the metric labels", () => {
             connection: "pg_labels",
             class: "query",
             catalog: "true",
-            lane: "metadata",
             cause: "cap",
          }),
       ).toBe(1);
@@ -179,21 +178,18 @@ describe("the metric labels", () => {
                connection: "pg_labels",
                class: "query",
                catalog: "false",
-               lane: "query",
                value: 0,
             },
             {
                connection: "pg_labels",
                class: "build",
                catalog: "false",
-               lane: "build",
                value: 0,
             },
             {
                connection: "pg_labels",
                class: "query",
                catalog: "true",
-               lane: "metadata",
                value: 1,
             },
          ]),
