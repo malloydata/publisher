@@ -26,6 +26,9 @@ SPDX-License-Identifier: MIT
 > - **Superseded 2026-12-17: neither D13 nor D14 is taken.** The maintainer reversed the 2026-12-14
 >   approvals of D13 and D14. So G4 is not a gate, and `previousSourceEntityId`, `seedFrom`, `builtAs`
 >   and `builtAs`'s exception are not built. D6, D15 and the warning stand.
+> - **Also 2026-12-17: the rollback hold is not built.** The maintainer decided that the control plane
+>   builds no rollback-window hold on superseded drops. A rollback from 0.28.0 rebuilds every cell
+>   in full a second time, and that cost is accepted.
 > - **What this copy changes, and nothing else:**
 >   - **The page.** It adds the copyright header, this note, and "Where it stands" below.
 >   - **Release numbers.** Rev 11 placed the flip in 0.27.0. This copy moves every forward reference
@@ -40,8 +43,9 @@ SPDX-License-Identifier: MIT
 >     - The §4.5 heading reads "D13 and D14 (not taken, 2026-12-17)". A decision line opens the
 >       section, and rev 11's options follow for the record.
 >     - The "Pending Kyle" line of the decisions list records which items were taken.
->     - Notes marked _[2026-12-17 decision: …]_ are added in four places: the status block, §4.4, the
->       gate list and the PR sequence in §6.
+>     - Notes marked _[2026-12-17 decision: …]_ are added in the status block, in §4.3's table of
+>       offered items (the hold), in two places in §4.4, and in §6's gate list and PR sequence.
+>     - The §4.4 bullet on the offered hold stays as rev 11's text, marked superseded.
 >   - **Control-plane internals.** Rev 11 cited the hosted control plane's private source: file
 >     names, line numbers, a commit, internal symbol and table names, and a working-notes path. This
 >     copy removes them, and says in plain words what the control plane does.
@@ -73,16 +77,20 @@ SPDX-License-Identifier: MIT
 | G1 | Release skew cannot refuse an unchanged table (the skew branch) | **Done.** #2607 (C2, contract release skew), released in 0.26.0 |
 | G2 | The service team has answered the host questions | **Done.** Answered 2026-12-14; see §7, "G2, answered by the service team" |
 | G3 | Address 2 is complete: the new address is computed beside the old one, unused | **Not started.** Address 1, its prerequisite, is not started either |
-| G4 | The control plane's rollback-window hold on superseded drops has shipped | **Not a gate.** It applied only if D13 or D14 was taken, and neither is. The host may still build the hold, but the cut does not wait for it. Without the hold, a rollback rebuilds cold (§4.4) |
+| G4 | The control plane's rollback-window hold on superseded drops has shipped | **Dropped: the hold is not built** (2026-12-17). G4 applied only if D13 or D14 was taken, and neither is. A rollback rebuilds cold (§4.4) |
 
-**What the host must do before the flip.** The host treats two rollout items from §4.3 as required:
+**What the host must do before the flip:**
 
 - builds run only on workers on the newest release;
-- refuse-declared sources and extracts come first in the rebuild order.
+- refuse-declared sources and extracts come first in the rebuild order;
+- **still owed:** the host's written no-rollback statement, covering runners and serving workers
+  together.
 
-Two can follow the flip: ordering the rebuild by read volume (the per-connection rebuild caps), and
-held fires. **Still owed before the cut:** the host's written no-rollback statement, covering runners
-and serving workers together.
+Two §4.3 items can follow the flip: ordering the rebuild by read volume (the per-connection rebuild
+caps), and held fires. The rollback-window hold that §4.3 lists is not built.
+
+**A rollback costs a full rebuild.** A rollback from 0.28.0 rebuilds every stored table on every cell
+a second time, cold, and every incremental reseeds again. That cost is accepted (§4.4).
 
 **Placement in 0.28.0.**
 
@@ -665,7 +673,7 @@ all five, before the 0.28 flip):
 
 | Gap today | What they offer |
 | --- | --- |
-| Old tables have no retention, so a rollback rebuilds cold | **A rollback-window hold** on superseded drops |
+| Old tables have no retention, so a rollback rebuilds cold | **A rollback-window hold** on superseded drops _[2026-12-17 decision: not built]_ |
 | No cap on replan runs in flight, and no per-warehouse pacing | **Per-connection (or per-database) rebuild caps**, ordered by read volume |
 | Ordinary refresh fires, publishes and reruns rebuild cold outside the throttle | **Held fires** for versions awaiting replan |
 | The build worker is chosen with no release check | **Release-gated build workers** (newest release only) |
@@ -710,7 +718,8 @@ The cost equals the flip's. Roll forward again and the same holds a third time.
 
 **Hosts.**
 
-- **With the offered rollback-window hold,** a rollback within the window costs little on Credible.
+- _[2026-12-17 decision: superseded. The hold is not built, so on Credible a rollback rebuilds cold, with no window in which it is cheap. Rev 11's text follows.]_
+  **With the offered rollback-window hold,** a rollback within the window costs little on Credible.
   The old tables still exist, and once anchors move back to the old addresses, 0.27 workers bind
   them again. They have not been
   refreshed since the flip, so their freshness bounds decide when they rebuild. Without the hold, a
@@ -722,7 +731,7 @@ The cost equals the flip's. Roll forward again and the same holds a third time.
   every run that echoes one. _[0.28.0 retarget: #2557 shipped in 0.26.0, so every 0.27.x carries it; the caveat
   matters only for a rollback to a release before 0.26.0.]_
 
-_[2026-12-17 decision: G4 is not a gate, so the hold may not exist at the flip. Without it, a rollback rebuilds cold, and every incremental reseeds a second time.]_
+_[2026-12-17 decision: the rollback hold is not built. On Credible, as on any host, a rollback from 0.28.0 rebuilds every stored table cold, and every incremental reseeds a second time. No window makes it cheap. The cost is accepted.]_
 
 The upgrade guide states all of this plainly. Plan the flip as one-way.
 
@@ -867,7 +876,7 @@ build-plan route says "its connection's identity", not "digest".
 - **G3:** Address 2 is complete.
 - **G4 (pending the maintainer; only if D13 or D14 is taken):** the control plane's rollback-window hold on superseded drops
   has shipped. D13's copy and D14's serving both need the old table to still exist.
-  _[2026-12-17 decision: neither D13 nor D14 is taken, so G4 is not a gate. The gates are G1–G3. The host may still build the hold; it is optional.]_
+  _[2026-12-17 decision: neither D13 nor D14 is taken, so G4 is not a gate, and the hold is not built. The gates are G1–G3.]_
 
 If G1, G2 or G4 slips, the flip moves to 0.29. Nothing else in 0.28 depends on it.
 
