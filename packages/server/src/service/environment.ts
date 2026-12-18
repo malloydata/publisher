@@ -12644,11 +12644,15 @@ export function refusedRecheckDelay(
 
 /**
  * The finding codes of a refusal the timed re-check retries: a table the
- * database said was missing, which a later read can find back. Not
- * `load-table-unreadable`, a declared type's problem or an extract the
- * binder refused, which a reload does not change.
+ * database said was missing, or a contract column it no longer has or has
+ * retyped, which a later read can find back. Not `load-table-unreadable` or
+ * an extract the binder refused, which a reload does not change.
  */
-const TABLE_REFUSAL_CODES = new Set(["load-table-missing"]);
+const TABLE_REFUSAL_CODES = new Set([
+   "load-table-missing",
+   "load-type-field-missing",
+   "load-type-field-mismatch",
+]);
 
 /**
  * A manifest bind's extracts failed after its recompile bound the new
