@@ -140,6 +140,7 @@ function storeResolver(env: Environment): sinon.SinonStub {
 const sharedVersion = {
    getVersionId: () => "1.0.0",
    getPackageMetadata: () => ({ scope: "package" }),
+   bindingFacts: { settled: false, storeUnread: false },
 };
 
 describe("run-store rebinds, simulation on", () => {

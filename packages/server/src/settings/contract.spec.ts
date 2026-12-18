@@ -459,6 +459,44 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_CONTRACT_LARGE_COLUMNS"),
       },
    ],
+   "inputs.recheckSweepSeconds": [
+      { name: "unset is 0, off", expect: value(0) },
+      {
+         name: "PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "900" },
+         expect: value(900),
+      },
+      {
+         name: "--inputs-recheck-sweep-seconds",
+         argv: ["--inputs-recheck-sweep-seconds", "600"],
+         expect: value(600),
+      },
+      {
+         name: "the file key",
+         file: { inputs: { recheckSweepSeconds: 300 } },
+         expect: value(300),
+      },
+      {
+         name: "1700000 is the most",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700000" },
+         expect: value(1_700_000),
+      },
+      {
+         name: "above 1700000 is refused, past what a timer can wait",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "1700001" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "a negative value is refused",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "-1" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+      {
+         name: "not a number",
+         env: { PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS: "hourly" },
+         expect: fails("PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"),
+      },
+   ],
    frameAncestors: [
       { name: "unset", expect: value("'self'") },
       {
@@ -561,39 +599,6 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "a file that cannot be parsed fails startup, where it gave the default",
          file: "{ not json",
          expect: fails("Failed to parse"),
-      },
-   ],
-   packageInlineFields: [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PACKAGE_INLINE_FIELDS off",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" },
-         expect: value(false),
-      },
-      {
-         name: "on",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "on" },
-         expect: value(true),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: " OFF " },
-         expect: value(false),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "" },
-         expect: value(false),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" },
-         expect: fails("PUBLISHER_PACKAGE_INLINE_FIELDS"),
-      },
-      {
-         name: "the file, under its key",
-         file: { packageInlineFields: "off" },
-         expect: value(false),
       },
    ],
    modelPage: [

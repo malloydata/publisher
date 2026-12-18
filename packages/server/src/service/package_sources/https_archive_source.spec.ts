@@ -146,7 +146,7 @@ describe("redactLocation", () => {
          "https://github.com/o/r/tree/main/pkg",
       ],
       ["gs://bucket/pkg.zip", "gs://bucket/pkg.zip"],
-      ["s3://bucket/pkg?x=1", "s3://bucket/pkg?x=1"],
+      ["s3://bucket/pkg?x=1", "s3://bucket/pkg"],
       ["git@github.com:o/r.git", "git@github.com:o/r.git"],
       ["/abs/path/pkg.zip", "/abs/path/pkg.zip"],
    ])("%s -> %s", (location, redacted) => {

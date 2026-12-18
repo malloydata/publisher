@@ -3612,7 +3612,10 @@ describe("a declaring file's text a compile on this thread reads", () => {
          "s.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package";
       expect(
          internalErrorToHttpError(refused as Error, { log: false }),
-      ).toEqual({ status: 424, json: { code: 424, message } });
+      ).toEqual({
+         status: 424,
+         json: { code: 424, message, retry: "none", scope: "all" },
+      });
       expect(
          classifyToolError("compile", "e/stale", refused).message,
       ).toContain(message);

@@ -583,8 +583,11 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       expect(calls).toBe(1);
       expect(v1.isBuildPlanUnavailable()).toBe(true);
       expect(
-         (env as unknown as { planRefreshBackoff: Map<unknown, unknown> })
-            .planRefreshBackoff.size,
+         (
+            env as unknown as {
+               planRefreshes: { backoff: Map<unknown, unknown> };
+            }
+         ).planRefreshes.backoff.size,
       ).toBe(0);
       refreshes.mockRestore();
    }, 15_000);
@@ -596,16 +599,20 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
          getPackageName: () => "gone",
          getVersionId: () => undefined,
       };
-      const internals = env as unknown as {
-         schedulePlanRetry(p: unknown): void;
-         planRefreshBackoff: Map<unknown, unknown>;
-         planRefreshQueue: Set<unknown>;
-      };
-      internals.schedulePlanRetry(gone);
-      expect(internals.planRefreshBackoff.size).toBe(1);
+      const internals = (
+         env as unknown as {
+            planRefreshes: {
+               scheduleRetry(p: unknown): void;
+               backoff: Map<unknown, unknown>;
+               queued: Map<unknown, unknown>;
+            };
+         }
+      ).planRefreshes;
+      internals.scheduleRetry(gone);
+      expect(internals.backoff.size).toBe(1);
       await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(internals.planRefreshBackoff.size).toBe(0);
-      expect(internals.planRefreshQueue.size).toBe(0);
+      expect(internals.backoff.size).toBe(0);
+      expect(internals.queued.size).toBe(0);
    }, 15_000);
 
    it("is retried with backoff, and a successful retry clears the 409", async () => {

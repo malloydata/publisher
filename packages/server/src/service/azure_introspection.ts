@@ -15,6 +15,7 @@ import { ContainerClient } from "@azure/storage-blob";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../api";
 import { logger } from "../logger";
+import { redactLocation } from "../redaction";
 import {
    getFileType,
    isDataFile,
@@ -183,8 +184,11 @@ async function describeRemoteFile(
          describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(fileUri, DUCKDB_DIALECT)}, format='newline_delimited', auto_detect=true) LIMIT 1`;
          break;
       default:
-         logger.warn(`Unsupported file type for file: ${fileUri}`);
-         return { resource: fileUri, columns: [] };
+         logger.warn(
+            `Unsupported file type for file: ${redactLocation(fileUri)}`,
+         );
+         // A SAS URL's token is the server's credential: the answer names the URL without it.
+         return { resource: redactLocation(fileUri), columns: [] };
    }
 
    const result = await runIntrospectionSQL(malloyConnection, describeQuery);
@@ -197,7 +201,8 @@ async function describeRemoteFile(
       };
    });
 
-   const fileName = pathWithoutQuery.split("/").pop() || fileUri;
+   const fileName =
+      pathWithoutQuery.split("/").pop() || redactLocation(fileUri);
    return { resource: fileName, columns };
 }
 
@@ -289,7 +294,8 @@ export async function describeAzureFile(
       // Glob pattern or container/directory URL — list blobs via Azure SDK
       const blobs = await listAzureBlobs(fileUri, azureConnection);
       if (blobs.length === 0) {
-         return [{ resource: fileUri, columns: [] }];
+         // The configured sasUrl, or the caller's URL with the attachment's token appended.
+         return [{ resource: redactLocation(fileUri), columns: [] }];
       }
 
       const results = await Promise.all(
@@ -298,14 +304,20 @@ export async function describeAzureFile(
                const table = await describeRemoteFile(malloyConnection, url);
                return { ...table, resource: blobName };
             } catch (error) {
-               logger.warn(`Failed to describe Azure blob: ${url}`, { error });
+               logger.warn(
+                  `Failed to describe Azure blob: ${redactLocation(url)}`,
+                  { error },
+               );
                return { resource: blobName, columns: [] } as ApiTable;
             }
          }),
       );
       return results;
    } catch (error) {
-      logger.error(`Failed to describe Azure file: ${fileUri}`, { error });
+      logger.error(
+         `Failed to describe Azure file: ${redactLocation(fileUri)}`,
+         { error },
+      );
       throw new Error(
          `Failed to describe Azure file: ${error instanceof Error ? error.message : String(error)}`,
       );

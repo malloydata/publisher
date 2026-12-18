@@ -253,21 +253,38 @@ export class MaterializationRepository {
     * one statement, so no writer can change the status between the check and
     * the write. Null when the status is another (or the run is gone), and
     * nothing is written.
+    *
+    * With `whileLatest`, also only while the run's package's `latest` is
+    * that version or unset, read in the same statement. On Postgres the
+    * package's row is read `FOR SHARE`: a move of `latest` not yet committed
+    * holds the write until it is, and the write then reads the moved value;
+    * one that comes after waits for the write. The embedded store runs one
+    * statement or transaction at a time, so no move lands inside it.
     */
    async updateFrom(
       id: string,
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
+      whileLatest?: string,
    ): Promise<Materialization | null> {
       if (fromStatuses.length === 0) return null;
+      const statusCondition = `status IN (${fromStatuses.map(() => "?").join(", ")})`;
       const { sql, params } = updateRowSql(
          "materializations",
          id,
          ...updateColumns(updates),
-         {
-            condition: `status IN (${fromStatuses.map(() => "?").join(", ")})`,
-            params: [...fromStatuses],
-         },
+         whileLatest === undefined
+            ? { condition: statusCondition, params: [...fromStatuses] }
+            : {
+                 condition: `${statusCondition} AND EXISTS (
+                    SELECT 1 FROM packages
+                     WHERE packages.environment_id = materializations.environment_id
+                       AND packages.name = materializations.package_name
+                       AND (packages.latest_version IS NULL OR packages.latest_version = ?)${
+                          this.db.dialect === "postgres" ? " FOR SHARE" : ""
+                       })`,
+                 params: [...fromStatuses, whileLatest],
+              },
       );
       const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
       return rows.length > 0 ? mapRow(rows[0]) : null;

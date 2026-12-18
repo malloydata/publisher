@@ -117,8 +117,9 @@ Malloy text, and it is also the prefix of its generations' names.
 
 ## Dependency rule
 
-May import: itself, `api.ts` types, Malloy's types. Must not import anything
-else in `src/` (rule R5 in `eslint.config.mjs`). Anything outside
+May import: itself, `api.ts` types, `service/source_identity.ts` (the one
+sourceID reader, a leaf) and Malloy's types. Must not import anything else in
+`src/` (rule R5 in `eslint.config.mjs`). Anything outside
 `materialization/` may import it (R10).
 
 ## Where things are added

@@ -12,14 +12,16 @@ import {
 } from "../../path_safety";
 import {
    asFetchFailure,
-   loggedLocation,
+   folderKeyPrefix,
    nothingAt,
+   pathInFolder,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
-import { downloadAndUnzip, writeBody } from "./zip";
+import { assertDistinctLocalNames } from "./local_names";
+import { capped, downloadAndUnzip, MAX_ARCHIVE_BYTES, writeBody } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
 export function isS3URL(location: string): boolean {
@@ -29,7 +31,10 @@ export function isS3URL(location: string): boolean {
 /** Every object under an S3 prefix, or one archive extracted. */
 export class S3PackageSource implements PackageSource {
    /** `client` builds the S3 client on first use, so construction does no I/O. */
-   constructor(private readonly client: () => S3) {}
+   constructor(
+      private readonly client: () => S3,
+      private readonly maxArchiveBytes = MAX_ARCHIVE_BYTES,
+   ) {}
 
    async fetch(
       s3Path: string,
@@ -69,29 +74,41 @@ export class S3PackageSource implements PackageSource {
                   s3Client.send(command, abort),
                   signal,
                ).catch(failed);
-               if (!item.Body) throw nothingAt(s3Path);
-               await writeBody(item.Body, zipFilePath).catch(failed);
+               const body = item.Body;
+               if (!body) throw nothingAt(s3Path);
+               await writeBody(
+                  {
+                     transformToWebStream: () =>
+                        capped(
+                           body.transformToWebStream(),
+                           redactLocation(s3Path),
+                           this.maxArchiveBytes,
+                        ),
+                  },
+                  zipFilePath,
+               ).catch(failed);
             },
             redactLocation(s3Path),
             // Stops the extract too, as it stops the download.
             signal,
          );
          logger.info(
-            `Downloaded S3 zip file ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+            `Downloaded S3 zip file ${redactLocation(s3Path)} to ${absoluteDirPath}`,
          );
          return;
       }
 
-      // Every object under the prefix, page by page: a listing answers at
-      // most 1,000 keys.
-      const objects: _Object[] = [];
+      // Every object under the path's whole segments, page by page: a
+      // listing answers at most 1,000 keys.
+      const folder = folderKeyPrefix(prefix);
+      const contents: _Object[] = [];
       let continuationToken: string | undefined;
       do {
          const page = await unlessAborted(
             s3Client.listObjectsV2(
                {
                   Bucket: bucketName,
-                  Prefix: prefix,
+                  Prefix: folder,
                   ...(continuationToken
                      ? { ContinuationToken: continuationToken }
                      : {}),
@@ -100,7 +117,7 @@ export class S3PackageSource implements PackageSource {
             ),
             signal,
          ).catch(failed);
-         objects.push(...(page.Contents ?? []));
+         contents.push(...(page.Contents ?? []));
          continuationToken = page.IsTruncated
             ? page.NextContinuationToken
             : undefined;
@@ -108,12 +125,15 @@ export class S3PackageSource implements PackageSource {
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
+      const objects = contents.filter(
+         (object) =>
+            object.Key !== undefined &&
+            pathInFolder(object.Key, folder) !== undefined,
+      );
       if (objects.length === 0) throw nothingAt(s3Path);
       const entries = objects.flatMap((object) => {
-         const key = object.Key;
-         if (!key) return [];
-         // Strip a leading `/`, as for GCS.
-         const relativePath = key.replace(prefix, "").replace(/^\/+/, "");
+         const key = object.Key!;
+         const relativePath = pathInFolder(key, folder)!;
          if (!relativePath || relativePath.endsWith("/")) return [];
          return [
             {
@@ -123,6 +143,7 @@ export class S3PackageSource implements PackageSource {
             },
          ];
       });
+      await assertDistinctLocalNames(absoluteDirPath, entries, s3Path);
       // Every started file's directory work settles before a failure is
       // answered, and the first failure aborts the others' requests (see
       // settledOrThrow).
@@ -149,7 +170,7 @@ export class S3PackageSource implements PackageSource {
          await writeBody(item.Body, entry.absolutePath).catch(failedIn);
       });
       logger.info(
-         `Downloaded S3 directory ${loggedLocation(s3Path)} to ${absoluteDirPath}`,
+         `Downloaded S3 directory ${redactLocation(s3Path)} to ${absoluteDirPath}`,
       );
    }
 }

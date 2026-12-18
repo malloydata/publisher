@@ -976,21 +976,24 @@ describe("build-plan retries after an environment closes", () => {
          getVersionId: () => undefined,
       };
       const internals = env as unknown as {
-         schedulePlanRetry(p: unknown): void;
-         schedulePlanRefresh(p: unknown): void;
-         planRefreshBackoff: Map<unknown, { timer?: unknown }>;
+         schedulePlanRefresh(p: unknown, changed: string[]): void;
+         planRefreshes: {
+            scheduleRetry(p: unknown): void;
+            backoff: Map<unknown, { timer?: unknown }>;
+         };
       };
+      const queue = internals.planRefreshes;
 
-      internals.schedulePlanRetry(pkg);
-      expect(internals.planRefreshBackoff.get(pkg)?.timer).toBeDefined();
+      queue.scheduleRetry(pkg);
+      expect(queue.backoff.get(pkg)?.timer).toBeDefined();
 
       await env.closeAllConnections();
-      expect(internals.planRefreshBackoff.size).toBe(0);
+      expect(queue.backoff.size).toBe(0);
 
       // Nothing queues or runs after close.
-      internals.schedulePlanRefresh(pkg);
-      internals.schedulePlanRetry(pkg);
-      expect(internals.planRefreshBackoff.size).toBe(0);
+      internals.schedulePlanRefresh(pkg, []);
+      queue.scheduleRetry(pkg);
+      expect(queue.backoff.size).toBe(0);
       expect(refreshBuildPlan).not.toHaveBeenCalled();
    });
 
@@ -998,19 +1001,23 @@ describe("build-plan retries after an environment closes", () => {
       const envPath = path.join(dir, "shutdown-env");
       fs.mkdirSync(envPath);
       const env = await Environment.create("shutdownEnv", envPath, []);
-      const internals = env as unknown as {
-         schedulePlanRetry(p: unknown): void;
-         planRefreshBackoff: Map<unknown, unknown>;
-      };
-      internals.schedulePlanRetry({
+      const queue = (
+         env as unknown as {
+            planRefreshes: {
+               scheduleRetry(p: unknown): void;
+               backoff: Map<unknown, unknown>;
+            };
+         }
+      ).planRefreshes;
+      queue.scheduleRetry({
          refreshBuildPlan: async () => true,
          isBuildPlanUnavailable: () => true,
          getPackageName: () => "p",
       });
-      expect(internals.planRefreshBackoff.size).toBe(1);
+      expect(queue.backoff.size).toBe(1);
 
       Environment.cancelAllPlanRefreshes();
-      expect(internals.planRefreshBackoff.size).toBe(0);
+      expect(queue.backoff.size).toBe(0);
    });
 });
 

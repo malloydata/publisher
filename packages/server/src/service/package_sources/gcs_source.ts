@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { Storage } from "@google-cloud/storage";
+import type { File, Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as path from "path";
+import { Readable } from "stream";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
 import {
@@ -13,14 +14,16 @@ import {
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
    asFetchFailure,
-   loggedLocation,
+   folderKeyPrefix,
    nothingAt,
+   pathInFolder,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
-import { downloadAndUnzip } from "./zip";
+import { assertDistinctLocalNames } from "./local_names";
+import { capped, downloadAndUnzip, MAX_ARCHIVE_BYTES, writeBody } from "./zip";
 
 /** A `gs://bucket/prefix` location (a `.zip` key is one archive). */
 export function isGCSURL(location: string): boolean {
@@ -30,7 +33,10 @@ export function isGCSURL(location: string): boolean {
 /** Every object under a GCS prefix, or one archive extracted. */
 export class GcsPackageSource implements PackageSource {
    /** `client` builds the GCS client on first use, so construction does no I/O. */
-   constructor(private readonly client: () => Storage) {}
+   constructor(
+      private readonly client: () => Storage,
+      private readonly maxArchiveBytes = MAX_ARCHIVE_BYTES,
+   ) {}
 
    async fetch(
       gcsPath: string,
@@ -44,17 +50,22 @@ export class GcsPackageSource implements PackageSource {
       const trimmedPath = gcsPath.slice(5);
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
+      // An archive is the one object its key names; a folder is every object
+      // under its path's whole segments.
+      const folder = folderKeyPrefix(prefix);
       // The client takes no signal: a cancelled fetch stops waiting on it.
       const failed = asFetchFailure(gcsPath, signal);
       const [listed] = await unlessAborted(
-         this.client().bucket(bucketName).getFiles({ prefix }),
+         this.client()
+            .bucket(bucketName)
+            .getFiles({ prefix: isCompressedFile ? prefix : folder }),
          signal,
       ).catch(failed);
-      // An archive is the one object its key names, not every key it
-      // prefixes (`sales.zip.bak`).
-      const files = isCompressedFile
-         ? listed.filter((file) => file.name === prefix)
-         : listed;
+      const files = listed.filter((file) =>
+         isCompressedFile
+            ? file.name === prefix
+            : pathInFolder(file.name, folder) !== undefined,
+      );
       if (files.length === 0) throw nothingAt(gcsPath);
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
@@ -66,13 +77,20 @@ export class GcsPackageSource implements PackageSource {
                   recursive: true,
                });
                await settledOrThrow(files, signal, async (file, group) => {
-                  // Not started once cancelled: only a download already
-                  // running is left to finish unwaited.
+                  // Not started once cancelled.
                   group.throwIfAborted();
-                  return fs.promises.writeFile(
+                  const named = redactLocation(gcsPath);
+                  await writeBody(
+                     {
+                        transformToWebStream: () =>
+                           capped(
+                              objectStream(file, group),
+                              named,
+                              this.maxArchiveBytes,
+                           ),
+                     },
                      archivePath,
-                     await unlessAborted(file.download(), group).catch(failed),
-                  );
+                  ).catch(asFetchFailure(gcsPath, group));
                });
             },
             redactLocation(gcsPath),
@@ -80,7 +98,7 @@ export class GcsPackageSource implements PackageSource {
             signal,
          );
          logger.info(
-            `Downloaded GCS zip file ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
+            `Downloaded GCS zip file ${redactLocation(gcsPath)} to ${absoluteDirPath}`,
          );
          return;
       }
@@ -92,11 +110,7 @@ export class GcsPackageSource implements PackageSource {
       const entries = files
          .filter((file) => !file.name.endsWith("/"))
          .map((file) => {
-            // Strip a leading `/` (prefix without trailing slash), which
-            // `safeJoinUnderRoot` would reject as absolute.
-            const relativePath = file.name
-               .replace(prefix, "")
-               .replace(/^\/+/, "");
+            const relativePath = pathInFolder(file.name, folder)!;
             return {
                file,
                name: file.name,
@@ -104,23 +118,41 @@ export class GcsPackageSource implements PackageSource {
                absolutePath: safeJoinUnderRoot(absoluteDirPath, relativePath),
             };
          });
-      // Every started file's directory work settles before a failure is
-      // answered, and the first failure stops the others' downloads being
-      // waited on (see settledOrThrow).
+      await assertDistinctLocalNames(absoluteDirPath, entries, gcsPath);
+      // Every started file's transfer settles before a failure is answered,
+      // and the first failure stops the others' (see settledOrThrow).
       await settledOrThrow(entries, signal, async (entry, group) => {
          await fs.promises.mkdir(path.dirname(entry.absolutePath), {
             recursive: true,
          });
-         // Not started once cancelled: only a download already running is
-         // left to finish unwaited.
+         // Not started once cancelled.
          group.throwIfAborted();
-         return fs.promises.writeFile(
+         await writeBody(
+            { transformToWebStream: () => objectStream(entry.file, group) },
             entry.absolutePath,
-            await unlessAborted(entry.file.download(), group).catch(failed),
-         );
+         ).catch(asFetchFailure(gcsPath, group));
       });
       logger.info(
-         `Downloaded GCS directory ${loggedLocation(gcsPath)} to ${absoluteDirPath}`,
+         `Downloaded GCS directory ${redactLocation(gcsPath)} to ${absoluteDirPath}`,
       );
    }
+}
+
+/**
+ * `file`'s content as it streams, so memory holds a chunk rather than the
+ * object. The client takes no signal, so `signal` destroys the stream, which
+ * fails the write reading it.
+ */
+function objectStream(
+   file: File,
+   signal: AbortSignal,
+): ReadableStream<Uint8Array> {
+   const stream = file.createReadStream();
+   const stop = () => stream.destroy(signal.reason);
+   if (signal.aborted) stop();
+   else {
+      signal.addEventListener("abort", stop, { once: true });
+      stream.once("close", () => signal.removeEventListener("abort", stop));
+   }
+   return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
 }

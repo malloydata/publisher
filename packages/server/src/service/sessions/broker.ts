@@ -1723,7 +1723,21 @@ export class SessionBroker {
             this.requeue(waiter, err);
          } else {
             this.untake(waiter);
-            waiter.settle({ error: err });
+            // A login that outlived its own bound (a connect, then a setup
+            // that never answers) is the database being slow to log in,
+            // answered as one whatever the caller's wait: a load's, publish's
+            // or bind's deadline outlasts the bound, and the caller retries
+            // a login timeout as transient.
+            waiter.settle({
+               error:
+                  err instanceof SessionRoundTripTimeout
+                     ? new SessionLoginTimeoutError(
+                          conn.connectionName,
+                          this.timings.loginMs,
+                          "its login timeout",
+                       )
+                     : err,
+            });
          }
          this.retireIfUnused(gen);
          this.forget(conn);
@@ -1789,14 +1803,26 @@ export class SessionBroker {
       const driver = entry.gen.driver;
       let released = false;
       let cancelled = false;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
       const signal = waiter.signal;
       const onAbort = () => {
          if (released) return;
          cancelled = true;
          if (waiter.cancelRecord)
             waiter.cancelRecord.interruptedAtDriver = true;
+         // The cancel is sent before the statement learns of it: Postgres
+         // closes the cancel request's socket before the backend sends the
+         // statement its error. Closing the session then would cut that error
+         // off, and a row stream on it (pg-cursor) waits for an answer that
+         // never comes, so its statement never settles and its lease is never
+         // given back. The statement gets a round trip to answer the cancel;
+         // only one that has not is closed, and release closes the rest.
          void driver.cancel(entry.session).finally(() => {
-            if (!released) driver.close(entry.session);
+            if (released) return;
+            closeTimer = setTimeout(() => {
+               if (!released) driver.close(entry.session);
+            }, this.timings.roundTripMs);
+            closeTimer.unref?.();
          });
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -1810,6 +1836,7 @@ export class SessionBroker {
          release: (destroy = false) => {
             if (released) return;
             released = true;
+            clearTimeout(closeTimer);
             signal?.removeEventListener("abort", onAbort);
             this.untake(waiter);
             this.giveBack(entry, destroy, cancelled);

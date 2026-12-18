@@ -281,6 +281,10 @@ def verdict(row: dict[str, Any] | None, key: dict[str, Any] | None, moved: dict[
     return {**base, "status": status, "score": score, "answer": kind, "why": why}
 
 
+# The version of the rule below (a replay Scorecard's totals), to be stored beside each fact it makes.
+TOTALS_VERSION = 1
+
+
 def totals(verdicts: list[dict[str, Any]], rows: list[dict[str, Any]], k: values.Golden,
            settings: dict[str, Any] | None = None) -> dict[str, Any]:
     import query_replay  # noqa: E402  (imports this module; read here, at call time)

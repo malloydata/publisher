@@ -47,7 +47,6 @@ import {
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
    isRestIncludeHiddenFilesAndSources,
-   isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
 } from "../config";
@@ -91,13 +90,14 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
+   "inputs.recheckSweepSeconds": () =>
+      settings.get("inputs.recheckSweepSeconds"),
    refuseOnDrift: () => inputCheckModeSetting() === "enforce",
    strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
    versionPromotion: () => getVersionPromotionMode(),
-   packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
    theme: ({ serverRoot }) => getInstanceTheme(serverRoot),
    environments: ({ serverRoot }) =>

@@ -78,19 +78,34 @@ export interface TransientFailure {
    exhausted: boolean;
 }
 
+/** A transient failure with its background retry's timer, while one is armed. */
+export type TransientRetryEntry = TransientFailure & {
+   timer?: ReturnType<typeof setTimeout>;
+};
+
+/**
+ * Where the records live: a map of the retries' own, or the environment's
+ * version slots (docs/design/server-domain.md §1.5), each holding its work's.
+ */
+export interface TransientRetryStore {
+   get(key: string): TransientRetryEntry | undefined;
+   set(key: string, entry: TransientRetryEntry): void;
+   delete(key: string): void;
+   entries(): Iterable<[string, TransientRetryEntry]>;
+}
+
 /**
  * The transient failures of one environment's work, by key (a first load,
  * a version's rebind, a manifest bind), each with its background retry.
  * Owns the timers: {@link close} stops every one, and none is armed after.
  */
 export class TransientRetries {
-   private readonly entries = new Map<
-      string,
-      TransientFailure & { timer?: ReturnType<typeof setTimeout> }
-   >();
    private closed = false;
 
-   constructor(private readonly redact: (message: string) => string) {}
+   constructor(
+      private readonly redact: (message: string) => string,
+      private readonly entries: TransientRetryStore = new Map(),
+   ) {}
 
    /**
     * Record that `key`'s latest attempt failed with the transient `error`.
@@ -107,9 +122,7 @@ export class TransientRetries {
       const attempts = (previous?.attempts ?? 0) + 1;
       const firstFailedAt = previous?.firstFailedAt ?? now;
       const exhausted = now - firstFailedAt >= policy.windowMs;
-      const entry: TransientFailure & {
-         timer?: ReturnType<typeof setTimeout>;
-      } = {
+      const entry: TransientRetryEntry = {
          attempts,
          firstFailedAt,
          lastError: this.redact(
@@ -158,11 +171,11 @@ export class TransientRetries {
 
    /** Every exhausted record, by key. */
    exhausted(): [string, TransientFailure][] {
-      return [...this.entries].filter(([, entry]) => entry.exhausted);
+      return [...this.entries.entries()].filter(([, entry]) => entry.exhausted);
    }
 
    close(): void {
       this.closed = true;
-      for (const key of [...this.entries.keys()]) this.forget(key);
+      for (const [key] of [...this.entries.entries()]) this.forget(key);
    }
 }

@@ -146,6 +146,7 @@ describe("the package facade's public surface", () => {
          "holdBindingState",
          "markManifestBindFailed",
          "markServingLive",
+         "markStoreBound",
          "readDatabaseColumns",
          "recordManifestBound",
          "releaseBindingState",

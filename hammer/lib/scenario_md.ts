@@ -329,7 +329,12 @@ type Step =
    | { kind: "store"; label: string; sql: string }
    /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
    | { kind: "rows"; label: string; sql: string; expect: Table }
-   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   | {
+        kind: "ledger";
+        expect?: Table;
+        /** A row total, or `all` less `fewer` of this build's migrations. */
+        count?: number | { all: true; fewer: number };
+     }
    | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
@@ -1285,21 +1290,23 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   );
                }
             }
-            // `all`: as many rows as this build has migrations, so a scenario
-            // does not need editing each time a migration is added.
-            const count: number | "all" | undefined =
+            // `all`: as many rows as this build has migrations, and `all - n`
+            // that many fewer, so a scenario does not need editing each time a
+            // migration is added.
+            const relative = countKey?.trim().match(/^all(?:\s*-\s*(\d+))?$/);
+            const count: number | { all: true; fewer: number } | undefined =
                countKey === undefined
                   ? undefined
-                  : countKey.trim() === "all"
-                    ? "all"
+                  : relative
+                    ? { all: true, fewer: Number(relative[1] ?? 0) }
                     : Number(countKey);
             if (
                count !== undefined &&
-               count !== "all" &&
+               typeof count === "number" &&
                !Number.isInteger(count)
             ) {
                throw new Error(
-                  `## ${sec.header}: count: must be a whole number or \`all\``,
+                  `## ${sec.header}: count: must be a whole number, \`all\` or \`all - <n>\``,
                );
             }
             steps.push({ kind: "ledger", expect, count });
@@ -3370,9 +3377,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                if (step.count !== undefined) {
                   const want =
-                     step.count === "all"
-                        ? Object.keys(await releaseChecksums()).length
-                        : step.count;
+                     typeof step.count === "number"
+                        ? step.count
+                        : Object.keys(await releaseChecksums()).length -
+                          step.count.fewer;
                   assert.eq("ledger: rows", rows.length, want);
                }
                if (step.expect) {

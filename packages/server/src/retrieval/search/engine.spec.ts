@@ -1784,7 +1784,7 @@ describe("a package's retrieval settings reach box 5", () => {
          });
       });
 
-   it("sends no chat call when the package sets retrieval.fcj.judge to false, and answers unjudged with no warning", async () => {
+   it("sends no chat call when the package sets retrieval.fcj.judge to false, and answers unjudged, warning only of the targets it cut", async () => {
       const chat = picksFirst();
       harness.registry.chat.override(chat.model);
       try {
@@ -1799,7 +1799,26 @@ describe("a package's retrieval settings reach box 5", () => {
          expect(chat.prompts.length).toBe(before);
          expect(payload.retrieval_trace_full.fcj.rerank.mode).toBe("unjudged");
          expect(payload.sources.length).toBeGreaterThan(0);
-         expect(payload.warnings ?? []).toEqual([]);
+         for (const w of payload.warnings ?? []) {
+            expect(w).toStartWith(
+               "No ranking model checked these results, so only the top ",
+            );
+         }
+         // The full trace says what each offered node was searched by.
+         const indexed = payload.retrieval_trace_full.fcj.indexed as Array<{
+            key: string;
+            text: string;
+            doc_split_by?: string;
+         }>;
+         const offered = new Set(
+            (
+               payload.retrieval_trace_full.fcj.search as Array<{
+                  candidates: Array<{ key: string }>;
+               }>
+            ).flatMap((t) => t.candidates.map((c) => c.key)),
+         );
+         expect(new Set(indexed.map((n) => n.key))).toEqual(offered);
+         for (const n of indexed) expect(n.text.length).toBeGreaterThan(0);
       } finally {
          harness.registry.chat.reset();
       }

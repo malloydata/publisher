@@ -104,6 +104,14 @@ info:
     set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
     request can carry is `readOnly` as a whole.
 
+    - `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane that places
+    packages on workers, or a build runner (a `role: build` process). `x-audience: host` is for a host only: a gateway
+    in front of Publisher withholds the operation from its customers and strips the field from what it passes through.
+    `x-audience: [host, public]` is for both. No mark is public only. Every field an error body can carry, in `Error`
+    and in each `details` component, is marked explicitly, `[host, public]` included, so that no error field reaches
+    customers only because nobody decided; a spec check fails on an unmarked one. The mark names the caller; Publisher
+    itself grants and refuses nothing by it.
+
     - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
     sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
     write-only field is never in it either (a field a create needs says "Required on create." in its description). So
@@ -278,6 +286,7 @@ paths:
   /status:
     get:
       operationId: get-status
+      x-audience: host
       tags:
         - server
       summary: Read the server's state and every version it knows
@@ -348,6 +357,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-environment
+      x-audience: host
       tags:
         - environments
       summary: Create an environment
@@ -437,6 +447,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-environment
+      x-audience: host
       tags:
         - environments
       summary: Update an environment's fields
@@ -496,6 +507,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     delete:
       operationId: delete-environment
+      x-audience: host
       tags:
         - environments
       summary: Delete an environment and everything in it
@@ -643,6 +655,7 @@ paths:
       - $ref: "#/components/parameters/connectionName"
     get:
       operationId: get-connection
+      x-audience: [host, public]
       tags:
         - connections
       summary: Read a connection
@@ -823,6 +836,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-package
+      x-audience: host
       tags:
         - packages
       summary: Create a package
@@ -883,6 +897,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: get-package
+      x-audience: [host, public]
       tags:
         - packages
       summary: Read a package's record
@@ -1064,6 +1079,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: publish-version
+      x-audience: host
       tags:
         - versions
       summary: Publish a new version of the package
@@ -1260,6 +1276,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-version-status
+      x-audience: host
       tags:
         - versions
       summary: Read a version's serving state on this server
@@ -1345,6 +1362,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-version
+      x-audience: host
       tags:
         - versions
       summary: Update a version's lifecycle fields
@@ -1413,6 +1431,7 @@ paths:
           $ref: "#/components/responses/GatewayTimeout"
     delete:
       operationId: delete-version
+      x-audience: host
       tags:
         - versions
       summary: Delete a version
@@ -1459,6 +1478,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: load-version
+      x-audience: host
       tags:
         - versions
       summary: Load a version on this server, and wait
@@ -1513,6 +1533,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     post:
       operationId: unload-version
+      x-audience: host
       tags:
         - versions
       summary: Unload a version from this server
@@ -2667,6 +2688,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: list-entities
+      x-audience: host
       tags:
         - discovery
       summary: List what each model declares, for an indexer
@@ -2827,6 +2849,7 @@ paths:
       - $ref: "#/components/parameters/versionId"
     get:
       operationId: get-build-plan
+      x-audience: host
       tags:
         - materialization
       summary: Read the version's build plan
@@ -2995,6 +3018,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: list-runs
+      x-audience: host
       tags:
         - materialization
       summary: List the package's materialization runs
@@ -3058,6 +3082,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       operationId: create-run
+      x-audience: host
       tags:
         - materialization
       summary: Start a materialization run
@@ -3133,6 +3158,7 @@ paths:
       - $ref: "#/components/parameters/runId"
     get:
       operationId: get-run
+      x-audience: host
       tags:
         - materialization
       summary: Read a run
@@ -3171,6 +3197,7 @@ paths:
         - $ref: "#/components/parameters/ifNoneMatch"
     patch:
       operationId: update-run
+      x-audience: host
       tags:
         - materialization
       summary: Cancel a run
@@ -3378,6 +3405,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}/schemas:
     get:
       operationId: list-schemas
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the schemas the connection can read
@@ -3434,6 +3462,7 @@ paths:
       - $ref: "#/components/parameters/schemaName"
     get:
       operationId: list-tables
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the tables in a schema of the connection
@@ -3650,6 +3679,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}:run-sql:
     post:
       operationId: run-sql
+      x-audience: [host, public]
       tags:
         - connections
       summary: Run or describe a SQL statement on the connection
@@ -4655,16 +4685,25 @@ components:
             generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
             `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         generation:
+          x-audience: host
           type: integer
           format: int64
           minimum: 1
           description: >-
-            The generation this build writes, for a table built in
-            generations (today an extract's): the suffix of its table's name
-            for a full generation, the next number of the address's one
-            sequence for an incremental one. Required on an extract's
-            instruction, and refused (400) on any other. It is the only place
-            v1 names the generation: `ExtractInstruction` carries none.
+            The generation this build writes. On an extract's instruction:
+            the suffix of its table's name for a full generation, the next
+            number of the address's one sequence for an incremental one;
+            required. On a stored table's instruction: the host's number for
+            this build of the table, written back, as it came, as the
+            `generation` of the manifest entry the build produces; optional
+            in 0.27.x, required from 0.28.0, and not checked against an
+            earlier generation of the table (a later release may refuse one
+            that is not newer than the newest committed for its address).
+            An entry's generation is the build that last wrote its table; a
+            refresh that applied nothing carries none here, and from 0.28.0
+            keeps the previous one. A value that is not an integer of 1 or
+            more is refused (400). It is the only place v1 names the
+            generation: `ExtractInstruction` carries none.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -5040,6 +5079,7 @@ components:
         - problems
       properties:
         problems:
+          x-audience: [host, public]
           type: array
           items:
             $ref: "#/components/schemas/Problem"
@@ -5329,6 +5369,7 @@ components:
         the write that recreates it sends no `contentHash`."
       properties:
         currentContentHash:
+          x-audience: [host, public]
           type: string
           description: SHA-256 (hex) of the file's current text. Absent when the file no longer exists.
       readOnly: true
@@ -6098,23 +6139,46 @@ components:
         a host or a user. `details` is typed per reason where a client acts on it."
       required:
         - status
+        - retry
+        - scope
         - reason
         - message
         - requestId
       properties:
         status:
+          x-audience: [host, public]
           type: integer
           description: The HTTP status, repeated in the body.
         requestId:
+          x-audience: [host, public]
           type: string
           description: The request's id, as its `X-Request-Id` response header carries it. Quote it when reporting the error; it
             names the server's log lines and access record for this request.
         reason:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ErrorReason"
         message:
+          x-audience: [host, public]
           type: string
           description: What went wrong, for a person.
+        retry:
+          x-audience: [host, public]
+          type: string
+          enum: [none, same_target, other_replica]
+          description: "Whether to send the request again, and where; decide a retry on this and `scope`, never on `reason`.
+            `none`: do not send it again, here or to another copy, until something changes (the request, the package, a
+            credential, the configuration, or, with `scope: copy`, this copy's state, which an operator settles). `same_target`: the same request to the same target can succeed later,
+            after the `Retry-After` when one is sent; with `scope: copy`, another copy may answer it sooner.
+            `other_replica`: this copy cannot answer it now; send it to another copy."
+        scope:
+          x-audience: host
+          type: string
+          enum: [copy, all]
+          description: "Whose the failure is. `copy`: this copy's own state (its memory, its sessions, its disk, a load only it
+            ran), so another copy may answer differently. `all`: the request, the package, or a dependency every copy shares
+            (the database, the object store), so every copy answers the same."
         details:
+          x-audience: [host, public]
           type: object
           description: "Present for the reasons a client acts on, absent for the rest; its shape is the named component
             for the `reason`, so a client reads `reason` first and then reads `details` as that component.
@@ -6749,6 +6813,17 @@ components:
           description: >-
             Its manifest entry's `builtAt`: which build of the table the
             extract read.
+        generation:
+          x-audience: host
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            Its manifest entry's `generation`: which build of the table the
+            extract read. Accepted from 0.27.2 beside `builtAt` on an entry a
+            host echoes, and kept as it came; 0.27.x does not write it and
+            reads nothing from it. From 0.28.0 it is written and required,
+            and `builtAt` becomes optional.
 
     ExtractStatus:
       type: object
@@ -7370,27 +7445,34 @@ components:
       required: [target, modelPath]
       properties:
         target:
+          x-audience: [host, public]
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
+          x-audience: [host, public]
           type: string
           description: >-
             The target, when it is a named query: its name. Exactly one target
             form is present: `queryName` (a named query), `sourceName` and
             `viewName` (a view), or `sourceName` alone (a query-shaped source).
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
         viewName:
+          x-audience: [host, public]
           type: string
           description: The target's view, when it is a view of `sourceName`.
         modelPath:
+          x-audience: [host, public]
           type: string
           description: Version-relative path of the file that declares it.
         findingCode:
+          x-audience: [host, public]
           $ref: "#/components/schemas/ExtractFindingCode"
           description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
         field:
+          x-audience: [host, public]
           type: string
           description: >-
             With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
@@ -7708,6 +7790,7 @@ components:
         - field
       properties:
         field:
+          x-audience: [host, public]
           type: string
           description: The dotted path of the request field that failed validation (`postgres.port`), or the query parameter's name.
       readOnly: true
@@ -7719,6 +7802,7 @@ components:
         - currentStatus
       properties:
         currentStatus:
+          x-audience: host
           $ref: "#/components/schemas/RunStatus"
       readOnly: true
 
@@ -7879,14 +7963,19 @@ components:
             - sourceName
           properties:
             generation:
+              x-audience: host
               type: integer
               format: int64
               minimum: 1
               description: >-
-                The generation of a table built in generations (today an
-                extract's), as the build instruction chose it: required on an
-                extract's entry, which `ExtractManifestFields` names no
-                generation in. Publisher orders nothing by it: a host may bind
+                The generation of the build that wrote the entry's table, as
+                its build instruction named it: required on an extract's
+                entry, which `ExtractManifestFields` names no generation in.
+                On a stored table's entry, written when the instruction named
+                one (required from 0.28.0); an entry without it stays valid.
+                An entry's generation is the build that last wrote its table;
+                a refresh that applied nothing carries none here, and from
+                0.28.0 keeps the previous one. Publisher orders nothing by it: a host may bind
                 an older generation again (a rollback to the last good table)
                 by echoing its entry.
             extract:
@@ -8635,9 +8724,11 @@ components:
         - character
       properties:
         line:
+          x-audience: [host, public]
           type: integer
           minimum: 0
         character:
+          x-audience: [host, public]
           type: integer
           minimum: 0
       readOnly: true
@@ -8810,11 +8901,14 @@ components:
         - message
       properties:
         severity:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Severity"
         message:
+          x-audience: [host, public]
           type: string
           description: What the problem is, for a person.
         code:
+          x-audience: [host, public]
           type: string
           description: "A stable kebab-case name of the check that made the problem (for example `field-not-found`,
             `report-layout-unknown`, `materialize-reads-current-time` or `persist-reads-current-time` on a stored relation served as of its
@@ -8822,29 +8916,35 @@ components:
             `report-…` code of its own). Absent when the check names none. The set is open: treat a code you do
             not know as a problem like any other."
         modelPath:
+          x-audience: [host, public]
           type: string
           description: The version-relative path of the file the problem is in. A problem in text a compile check appended (scope
             `append`) names the model the text extends, and its `range` counts on from that model's last line. Absent
             for a finding on no file.
         sourceName:
+          x-audience: [host, public]
           type: string
           description: The source the problem is about, when it is about one.
         connection:
+          x-audience: [host, public]
           type: string
           description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
             connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
             creating), or for which no storage destination builds extracts."
         subject:
+          x-audience: [host, public]
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a
             report's name or the `source.dimension` a `# drill` is declared on, or, for a skill set or workflow finding, the
             set's or the workflow's name (see `code`). Absent when a finding sits on none of those, either because it spans
             several, in which case the message names them, or because it is about the lint itself."
         range:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Range"
           description: Where in `modelPath` the problem is. Absent when the problem has no position.
           readOnly: true
         replacement:
+          x-audience: [host, public]
           type: string
           description: A suggested fix, the text that replaces `range`. Absent when the problem has no mechanical fix.
       readOnly: true
@@ -9372,9 +9472,11 @@ components:
         - end
       properties:
         start:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Position"
           readOnly: true
         end:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Position"
           readOnly: true
       readOnly: true
@@ -9706,18 +9808,23 @@ components:
         then retry the drop on the same server, never another replica."
       properties:
         heldBy:
+          x-audience: host
           type: object
           required: [packageName, loaded, via]
           properties:
             packageName:
+              x-audience: host
               type: string
             versionId:
+              x-audience: host
               type: string
               description: The version; absent for the package's unversioned slot.
             loaded:
+              x-audience: host
               type: boolean
               description: Whether a copy of it is in memory on this server.
             via:
+              x-audience: host
               type: string
               enum: [run, binding, manifest]
               description: "`run`: a committed run of it names the table, or it would serve one as its newest run.
@@ -9733,6 +9840,7 @@ components:
         - capType
       properties:
         capType:
+          x-audience: [host, public]
           type: string
           enum:
             - rows
@@ -9758,6 +9866,7 @@ components:
         - currentRevision
       properties:
         currentRevision:
+          x-audience: [host, public]
           $ref: "#/components/schemas/Revision"
           readOnly: true
       readOnly: true
@@ -9823,6 +9932,7 @@ components:
           x-immutable: true
           description: How to run the build. Set on create; never changed.
         buildInstructions:
+          x-audience: host
           $ref: "#/components/schemas/BuildInstructions"
           writeOnly: true
           x-immutable: true
@@ -10094,6 +10204,7 @@ components:
           description: The host this server runs on (`os.hostname()`; the pod name on Kubernetes). Stable identity for an
             orchestrator.
         bootId:
+          x-audience: host
           type: string
           description: One UUID per process start.
         generatedAt:
@@ -10734,9 +10845,11 @@ components:
       required: [connection, table]
       properties:
         connection:
+          x-audience: [host, public]
           type: string
           description: The managed connection `into=` names.
         table:
+          x-audience: [host, public]
           type: string
           description: The table name `into=` names on it, as written.
 
@@ -10748,7 +10861,6 @@ components:
         - modelPath
         - name
         - joinOnly
-        - agentHidden
         - queryable
       properties:
         modelPath:
@@ -10764,11 +10876,6 @@ components:
         doc:
           type: string
           description: The source's own `#(doc)` text, when it has any.
-        agentHidden:
-          type: boolean
-          deprecated: true
-          description: Always false since 0.23.0, when `#(agent-hidden)` stopped having any effect; removed no earlier than
-            0.24.0.
         queryable:
           type: boolean
           description: Whether this server runs a query against the source directly. False for a source outside the package's
@@ -11386,6 +11493,17 @@ components:
               type: string
               description: The table's stable identity, the `tableId` of the manifest entry that built it, when the
                 caller has it.
+            generation:
+              x-audience: host
+              type: integer
+              format: int64
+              minimum: 1
+              description: >-
+                The upstream entry's `generation`, sent back as it came, when
+                its entry carries one. Carried with the reference and read
+                for nothing else; a value that is not an integer of 1 or more
+                is dropped, never refused. Echoed on every reference whose
+                entry carries one from 0.28.0.
 
     Version:
       type: object
@@ -11440,6 +11558,7 @@ components:
           default: false
           description: Exempt from server-made-version retention. Set with `PATCH`.
         manifestLocation:
+          x-audience: host
           type: string
           description: "The location of an externally computed manifest bound to this version: a JSON array of `ManifestEntry`
             with its read-only fields left out, `lateRows` and `mergeKeyNotUnique` passed through exactly as Publisher
@@ -11499,6 +11618,7 @@ components:
         - problems
       properties:
         problems:
+          x-audience: [host, public]
           type: array
           description: The problems the load found, each located by `modelPath` and `range` where it has a place; a failure that
             is not a compile's (the stored content cannot be read) is one `error` problem with no location.
