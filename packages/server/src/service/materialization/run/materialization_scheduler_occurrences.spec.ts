@@ -430,3 +430,39 @@ describe("MaterializationScheduler: a scheduled run that failed", () => {
       expect(h.started()).toEqual(["00:00", "01:00"]);
    });
 });
+
+describe("MaterializationScheduler: a fire refused because a host owns the package", () => {
+   it("logs host_owned, not run_active, warns once, and asks again each instant", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const h = harness();
+         const hostOwned = () =>
+            new MaterializationConflictError(
+               "bound to a host manifest",
+               undefined,
+               false,
+            );
+         h.createFaults.push(hostOwned(), hostOwned());
+         await h.minutes(T0, T0 + HOUR + 30 * MINUTE);
+         const skipped = (warn.mock.calls as unknown as [string, object][])
+            .filter(([m]) => m === "materialization.schedule.skipped")
+            .map(([, fields]) => fields);
+         expect(skipped).toEqual([
+            {
+               reason: "host_owned",
+               environmentName: "e",
+               packageName: "p",
+               versionId: undefined,
+            },
+         ]);
+         // Not retried within the hour; 01:00 asked again and was refused.
+         expect(h.createFaults).toHaveLength(0);
+         expect(h.started()).toEqual([]);
+         // Once the binding is cleared, the next instant fires.
+         await h.tickAt(T0 + 2 * HOUR);
+         expect(h.started()).toEqual(["02:00"]);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+});

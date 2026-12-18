@@ -79,6 +79,11 @@ interface ScheduleState {
    watching?: { runId: string; retried: boolean };
    /** The failed run the next fire retries, when it is a retry. */
    retryOf?: string;
+   /**
+    * Its last fire was refused because a host owns the package or version:
+    * the next refusal in a row is logged at debug, not warned again.
+    */
+   hostOwned?: boolean;
 }
 
 /** How a fire ended, for the caller that moves the schedule on. */
@@ -90,7 +95,13 @@ type FireOutcome =
    /** The create failed in a way that clears on its own: try it again. */
    | { kind: "transient" }
    /** Refused or failed: the occurrence passes to the next instant. */
-   | { kind: "failed" };
+   | { kind: "failed" }
+   /**
+    * Refused because a host owns the package or version: the occurrence
+    * passes to the next instant, which asks again, since the binding can
+    * be cleared.
+    */
+   | { kind: "host_owned" };
 
 /**
  * Most packages one tick fires, a stampede guard: a burst of due packages
@@ -526,6 +537,23 @@ export class MaterializationScheduler {
          // occurrence (cron cadence), never every tick.
          armed.nextFireAtMs = nextInstantMs;
          delete armed.retryOf;
+         if (outcome.kind === "host_owned") {
+            // Warned once, when the refusals begin; each instant asks again.
+            const fields = {
+               reason: "host_owned",
+               environmentName,
+               packageName,
+               versionId,
+            };
+            if (armed.hostOwned) {
+               logger.debug("materialization.schedule.skipped", fields);
+            } else {
+               logger.warn("materialization.schedule.skipped", fields);
+            }
+            armed.hostOwned = true;
+            return;
+         }
+         delete armed.hostOwned;
          if (outcome.kind === "fired") {
             armed.watching = {
                runId: outcome.runId,
@@ -925,6 +953,14 @@ export class MaterializationScheduler {
          });
          return { kind: "fired", runId: run.id };
       } catch (err) {
+         if (err instanceof MaterializationConflictError && !err.clears) {
+            // The one conflict an auto-run meets that does not clear: the
+            // package or version serves a host's manifest, or a host has
+            // bound or built it, so a local run would build tables it
+            // cannot serve. Not a run in the slot.
+            recordScheduledFire("conflict");
+            return { kind: "host_owned" };
+         }
          if (err instanceof MaterializationConflictError) {
             recordScheduledFire("conflict");
             const heldBy = err.active?.materializationId;
@@ -940,7 +976,7 @@ export class MaterializationScheduler {
             if (heldBy !== undefined) return { kind: "held", runId: heldBy };
             // A conflict that clears with no run named (a table another
             // run is writing) is tried again like any transient error.
-            return err.clears ? { kind: "transient" } : { kind: "failed" };
+            return { kind: "transient" };
          }
          recordScheduledFire("error");
          // The error taxonomy's retry class: `same_target` clears on its own
