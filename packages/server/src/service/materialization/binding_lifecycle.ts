@@ -2230,6 +2230,7 @@ export class BindingLifecycle implements BoundTables {
          const database = this.databaseEntries?.[id];
          return {
             physicalTableName: database?.tableName ?? "",
+            generation: database?.generation,
             builtAt: database?.builtAt,
          };
       };
@@ -2239,6 +2240,7 @@ export class BindingLifecycle implements BoundTables {
          verdicts.set(id, {
             reason: "contract_missing",
             physicalTableName: t.physicalTableName,
+            ...(t.generation !== undefined ? { generation: t.generation } : {}),
             ...(t.builtAt ? { builtAt: t.builtAt } : {}),
          });
       }
@@ -2249,6 +2251,7 @@ export class BindingLifecycle implements BoundTables {
          verdicts.set(i.sourceEntityId, {
             reason: "incompatible",
             physicalTableName: i.tableName,
+            ...(i.generation !== undefined ? { generation: i.generation } : {}),
             ...(i.builtAt ? { builtAt: i.builtAt } : {}),
             incompatibility: { code: i.code, columns: i.columns },
          });

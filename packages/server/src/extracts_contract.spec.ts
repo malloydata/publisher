@@ -382,8 +382,26 @@ describe("the extracts contract", () => {
          expect(
             sorted(schemas.ExtractUpstreamStoredTable.required ?? []),
          ).toEqual(
-            sorted(["kind", "sourceEntityId", "physicalTableName", "builtAt"]),
+            sorted([
+               "kind",
+               "sourceEntityId",
+               "physicalTableName",
+               // v1's moves with the v1 slice.
+               ...(name === "v1" ? ["builtAt"] : []),
+            ]),
          );
+         // The build read is named by its generation; builtAt is
+         // provenance, naming it only for an entry written before 0.28.0.
+         if (name === "v0") {
+            expect(
+               flat(
+                  schemas.ExtractUpstreamStoredTable.properties?.generation
+                     ?.description,
+               ),
+            ).toContain(
+               "an echoed entry without one is accepted through 0.28.x",
+            );
+         }
          expect(fields.properties?.base?.required).toEqual(["generation"]);
          expect(flat(fields.properties?.base?.description)).toContain(
             "Present exactly on an incremental generation.",
