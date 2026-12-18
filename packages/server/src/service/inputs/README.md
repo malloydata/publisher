@@ -78,21 +78,21 @@ hash (SD-I12). This directory holds no state of its own beyond
 
 ## Map
 
-| File                      | Holds                                                                                    |
-| ------------------------- | ---------------------------------------------------------------------------------------- |
+| File                      | Holds                                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
 | `contract.ts`             | `VersionContract`, `InputContract`, `buildContract`, `contractsMalloyText`, the type text |
-| `contract_schemas.ts`     | `ContractSchemas`: a compile's schema answers from a stored contract                     |
-| `schema_shape.ts`         | What a stored schema may hold (`schemaRefusal`, `defShape`). Pure, imports nothing      |
-| `contract_location.ts`    | A host's `contractLocation`: which locations are allowed, and reading one                |
-| `release.ts`              | `currentRelease`: the release a contract records as its capturer                         |
-| `binding_check.ts`        | The binding check, its findings and the `enforce`/`observe` mode                         |
-| `check_file.ts`           | A declared contract's check file                                                         |
-| `uncached_schema_read.ts` | The check's schema reads past a connection's cache. Imports nothing                      |
-| `verdict.ts`              | `InputVerdict`, `BindingReason`, recorded and covered verdicts; a leaf                  |
-| `binding_record.ts`       | `parseBindingRecord`, `recordVerdicts`: a host's pushed record                           |
-| `refusal.ts`              | `verdictsOf`, `refusalOf`, `refusedSourcesOf`: the refusal provider                      |
-| `inputs_metrics.ts`       | The check's and the refusal provider's metrics                                           |
-| `testdata/release_skew/`  | Contracts captured by an earlier release, for the release-skew specs                     |
+| `contract_schemas.ts`     | `ContractSchemas`: a compile's schema answers from a stored contract                      |
+| `schema_shape.ts`         | What a stored schema may hold (`schemaRefusal`, `defShape`). Pure, imports nothing        |
+| `contract_location.ts`    | A host's `contractLocation`: which locations are allowed, and reading one                 |
+| `release.ts`              | `currentRelease`: the release a contract records as its capturer                          |
+| `binding_check.ts`        | The binding check, its findings and the `enforce`/`observe` mode                          |
+| `check_file.ts`           | A declared contract's check file                                                          |
+| `uncached_schema_read.ts` | The check's schema reads past a connection's cache. Imports nothing                       |
+| `verdict.ts`              | `InputVerdict`, `BindingReason`, recorded and covered verdicts; a leaf                    |
+| `binding_record.ts`       | `parseBindingRecord`, `recordVerdicts`: a host's pushed record                            |
+| `refusal.ts`              | `verdictsOf`, `refusalOf`, `refusedSourcesOf`: the refusal provider                       |
+| `inputs_metrics.ts`       | The check's and the refusal provider's metrics                                            |
+| `testdata/release_skew/`  | Contracts captured by an earlier release, for the release-skew specs                      |
 
 ## Seams
 

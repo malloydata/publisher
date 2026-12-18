@@ -70,23 +70,23 @@ it).
 
 ## Map
 
-| File                        | Holds                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
+| File                        | Holds                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `extract.ts`                | `extractPackageEntities`, `EntitiesQueryRoute`, resolve against the route, `advertisedQueryability`, finding codes |
-| `plan.ts`                   | `planModelFileEntities`: the worker-side plan, its findings and reasons                     |
-| `source_extraction.ts`      | The per-source walk: fields, joins and their metadata, givens, filters, gates, guarded descents |
-| `explore_walk.ts`           | Explore-tree walk, source-name composition, queryability guards and boundary descents        |
-| `field_helpers.ts`          | Per-field reads: access modifier, type, doc, tags, hidden; `FileURLReader`                   |
-| `access_gates.ts`           | Which `#(authorize)` and `#(access_filter)` gates apply to a source, and their terms         |
-| `filters.ts`                | A source's `#(filter)` notes across its `extend` chain                                       |
-| `dim_index_discovery.ts`    | Which dimensions need a fingerprint, the dim-index refusals, gate terms for them              |
-| `dim_index_entity_id.ts`    | The fingerprint query and its compiled-SQL hash                                              |
-| `index_reach_record.ts`     | The build IDs an `#(index)` dimension's query reaches (`BuildPlan.indexes`)                  |
-| `model_text.ts`             | The Malloy text a source or field was declared with, with the per-run cache                  |
-| `source_info_serializer.ts` | An explore as `SourceInfo` (`sourceSchemas`)                                                 |
-| `internal_types.ts`         | The extraction's internal shapes                                                             |
-| `to_api.ts`                 | Internal shapes to the `GET …/entities` payload                                               |
-| `test_support.ts`           | Spec-only: compile a throwaway package and extract it                                        |
+| `plan.ts`                   | `planModelFileEntities`: the worker-side plan, its findings and reasons                                            |
+| `source_extraction.ts`      | The per-source walk: fields, joins and their metadata, givens, filters, gates, guarded descents                    |
+| `explore_walk.ts`           | Explore-tree walk, source-name composition, queryability guards and boundary descents                              |
+| `field_helpers.ts`          | Per-field reads: access modifier, type, doc, tags, hidden; `FileURLReader`                                         |
+| `access_gates.ts`           | Which `#(authorize)` and `#(access_filter)` gates apply to a source, and their terms                               |
+| `filters.ts`                | A source's `#(filter)` notes across its `extend` chain                                                             |
+| `dim_index_discovery.ts`    | Which dimensions need a fingerprint, the dim-index refusals, gate terms for them                                   |
+| `dim_index_entity_id.ts`    | The fingerprint query and its compiled-SQL hash                                                                    |
+| `index_reach_record.ts`     | The build IDs an `#(index)` dimension's query reaches (`BuildPlan.indexes`)                                        |
+| `model_text.ts`             | The Malloy text a source or field was declared with, with the per-run cache                                        |
+| `source_info_serializer.ts` | An explore as `SourceInfo` (`sourceSchemas`)                                                                       |
+| `internal_types.ts`         | The extraction's internal shapes                                                                                   |
+| `to_api.ts`                 | Internal shapes to the `GET …/entities` payload                                                                    |
+| `test_support.ts`           | Spec-only: compile a throwaway package and extract it                                                              |
 
 ## Seams
 

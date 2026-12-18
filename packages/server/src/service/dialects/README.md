@@ -1,8 +1,8 @@
 # Dialects
 
 The **connection-type registry**: what Publisher knows about a connection by
-its *configured type* (`postgres`, `bigquery`, `ducklake`, `publisher`, …).
-That is distinct from what Malloy's *dialect* can do, which is the capability
+its _configured type_ (`postgres`, `bigquery`, `ducklake`, `publisher`, …).
+That is distinct from what Malloy's _dialect_ can do, which is the capability
 table `materialization/domain/dialect.ts`, keyed by Malloy's `dialectName`. The
 two keys differ. `duckdb`, `motherduck` and `ducklake` share the dialect
 `duckdb`, Redshift connects as `postgres`, and a `publisher` proxy has no
@@ -35,7 +35,7 @@ It is a frozen record of facts and functions:
   (`attachedDatabases[]`).
 - `passthrough` (**exactly** the `FederatedSourceType`s: bigquery, snowflake,
   postgres, mysql): `federate` sets the source's credentials on a
-  *build-scoped* DuckDB session and returns a `FederatedHandle` (a project, a
+  _build-scoped_ DuckDB session and returns a `FederatedHandle` (a project, a
   secret name, or a fresh `__publisher_source_` alias, with an optional `close`
   for tunnels and broker sessions). `wrap` writes the native passthrough call.
   Source credentials are never set on a serve connection.
@@ -70,24 +70,24 @@ that may have changed.
 
 ## Map
 
-| File                   | Holds                                                                                     |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| `index.ts`             | `CONNECTION_DIALECTS`, the lookup, `federateSourceForPassthrough`                         |
-| `types.ts`             | The entry's shape, `CONNECTION_TYPE_DIALECTS`, `attributesOf`, the passthrough, destination, introspector and forwarded-collation types |
-| `bigquery.ts`          | BigQuery's entry: credentials, client, passthrough attach                                 |
-| `snowflake.ts`         | Snowflake's entry: key normalization, passthrough secret                                  |
-| `postgres.ts`          | Postgres's entry: passthrough ATTACH under a private alias, proxy tunnel                  |
-| `mysql.ts`             | MySQL's entry: session setup, passthrough ATTACH                                          |
-| `databricks.ts`        | Databricks's entry                                                                        |
-| `sqlserver.ts`         | SQL Server's entry                                                                        |
-| `trino.ts`             | Trino's entry                                                                             |
-| `duckdb.ts`            | DuckDB's entry: the file-named, locked-down connection and its attached databases         |
-| `motherduck.ts`        | MotherDuck's entry                                                                        |
-| `ducklake.ts`          | DuckLake's entry and the catalog attach (destination)                                     |
-| `ducklake_catalog.ts`  | Reads of an attached catalog's own metadata; the storage-secret scope                     |
-| `ducklake_inlining.ts` | Data-inlining reconcile on attach, and its warning                                        |
-| `publisher.ts`         | The `publisher` proxy type: attributes resolved at runtime, credential refusal            |
-| [`sql/`](sql/README.md) | Each Malloy dialect's SQL text row (keyed by dialect, not type)                          |
+| File                    | Holds                                                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`              | `CONNECTION_DIALECTS`, the lookup, `federateSourceForPassthrough`                                                                       |
+| `types.ts`              | The entry's shape, `CONNECTION_TYPE_DIALECTS`, `attributesOf`, the passthrough, destination, introspector and forwarded-collation types |
+| `bigquery.ts`           | BigQuery's entry: credentials, client, passthrough attach                                                                               |
+| `snowflake.ts`          | Snowflake's entry: key normalization, passthrough secret                                                                                |
+| `postgres.ts`           | Postgres's entry: passthrough ATTACH under a private alias, proxy tunnel                                                                |
+| `mysql.ts`              | MySQL's entry: session setup, passthrough ATTACH                                                                                        |
+| `databricks.ts`         | Databricks's entry                                                                                                                      |
+| `sqlserver.ts`          | SQL Server's entry                                                                                                                      |
+| `trino.ts`              | Trino's entry                                                                                                                           |
+| `duckdb.ts`             | DuckDB's entry: the file-named, locked-down connection and its attached databases                                                       |
+| `motherduck.ts`         | MotherDuck's entry                                                                                                                      |
+| `ducklake.ts`           | DuckLake's entry and the catalog attach (destination)                                                                                   |
+| `ducklake_catalog.ts`   | Reads of an attached catalog's own metadata; the storage-secret scope                                                                   |
+| `ducklake_inlining.ts`  | Data-inlining reconcile on attach, and its warning                                                                                      |
+| `publisher.ts`          | The `publisher` proxy type: attributes resolved at runtime, credential refusal                                                          |
+| [`sql/`](sql/README.md) | Each Malloy dialect's SQL text row (keyed by dialect, not type)                                                                         |
 
 `destination_attach.golden.json` pins each destination attach's statements. The
 `*_conservation.spec.ts` files pin behaviour that the registry moved out of

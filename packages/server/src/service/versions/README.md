@@ -96,14 +96,14 @@ VersionSlot owning the binding (SD-K-D3).
 
 ## Map
 
-| File                      | Holds                                                                                                     |
-| ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| File                      | Holds                                                                                                                                              |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `version_service.ts`      | `VersionService`: the version rules; `VersionHost` (what it needs of the environment), `VersionRegistry`, `requestedVersionId`, `promoteOnPublish` |
-| `version_cache.ts`        | `VersionCache`: loaded copies, single-flight loads, evict/detach/replace, the phase moves                 |
-| `version_store.ts`        | `VersionStore`: version folders, staging, legacy trees, placement markers; `readManifestVersion`         |
-| `version_owner.ts`        | `VersionOwner`, `OwnerPolicy`, `ownerPolicy`, the owner codec. Pure, imports nothing                      |
-| `load_fault.ts`           | `isVersionFault`: which load failures `/status` reports as the version's                                  |
-| `package_content_hash.ts` | `hashPackageTree`: the content hash a publish compares                                                    |
+| `version_cache.ts`        | `VersionCache`: loaded copies, single-flight loads, evict/detach/replace, the phase moves                                                          |
+| `version_store.ts`        | `VersionStore`: version folders, staging, legacy trees, placement markers; `readManifestVersion`                                                   |
+| `version_owner.ts`        | `VersionOwner`, `OwnerPolicy`, `ownerPolicy`, the owner codec. Pure, imports nothing                                                               |
+| `load_fault.ts`           | `isVersionFault`: which load failures `/status` reports as the version's                                                                           |
+| `package_content_hash.ts` | `hashPackageTree`: the content hash a publish compares                                                                                             |
 
 ## Seams
 

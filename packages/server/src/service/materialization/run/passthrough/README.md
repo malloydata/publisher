@@ -35,12 +35,12 @@ passthrough type does not compile until it has an entry. Its optional members ar
 The build session (`../materialization_build_session.ts`) is the only caller
 (`passthroughBuildOf`). It never branches on a source type itself.
 
-| Type      | Its part                                                                                                   |
-| --------- | ---------------------------------------------------------------------------------------------------------- |
+| Type      | Its part                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | BigQuery  | Each read marked with the build session's comment. A cancel lists the service account's running jobs and cancels the marked ones, best-effort and bounded, because DuckDB's interrupt stops only its own wait while BigQuery runs and bills the job. A read with query metadata is labelled through the split (`bigquery_execute` sets `@@query_label`, `bigquery_scan` reads the result) after a probe that job records can be listed. Its cost is read from the same job record. A lost billed read fails the build (`billed_read_lost`) |
-| Snowflake | DuckDB reuses one session across `snowflake_query()` calls. It is aligned with Malloy's live session settings and checked, tagged with the build's query metadata (rendered as the Malloy connector renders it), its cost read back from session history, and the tag cleared before release |
-| Postgres  | DuckDB reads an unconstrained `numeric` (and any `p > 38`) as DOUBLE. Those columns are found by a probe Postgres plans but does not run, read as Postgres's exact text, staged, and stored as the `DECIMAL(38, s)` that holds every value, or kept as text when none does (logged `extract_numeric_kept_as_text`). A `bytea` or `interval` keeps its warehouse type |
-| MySQL     | No module of its own. Its entry in `PASSTHROUGH_BUILDS` reads as written                                    |
+| Snowflake | DuckDB reuses one session across `snowflake_query()` calls. It is aligned with Malloy's live session settings and checked, tagged with the build's query metadata (rendered as the Malloy connector renders it), its cost read back from session history, and the tag cleared before release                                                                                                                                                                                                                                               |
+| Postgres  | DuckDB reads an unconstrained `numeric` (and any `p > 38`) as DOUBLE. Those columns are found by a probe Postgres plans but does not run, read as Postgres's exact text, staged, and stored as the `DECIMAL(38, s)` that holds every value, or kept as text when none does (logged `extract_numeric_kept_as_text`). A `bytea` or `interval` keeps its warehouse type                                                                                                                                                                       |
+| MySQL     | No module of its own. Its entry in `PASSTHROUGH_BUILDS` reads as written                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 These modules hold no state of their own beyond the per-build job tracker
 (`BigQueryBuildJobs`). They take no lock. The run that called the build holds
@@ -49,10 +49,10 @@ plus logs and attribution-skipped counts.
 
 ## Map
 
-| File           | Holds                                                                                                     |
-| -------------- | --------------------------------------------------------------------------------------------------------- |
-| `bigquery.ts`  | Read marking, the job lister and cancel (`BigQueryBuildJobs`), the label grammar, the split read and its cost |
-| `snowflake.ts` | The session-parity and check SQL, the query-tag value and statements, the read cost after the build, the tag clear |
+| File           | Holds                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `bigquery.ts`  | Read marking, the job lister and cancel (`BigQueryBuildJobs`), the label grammar, the split read and its cost             |
+| `snowflake.ts` | The session-parity and check SQL, the query-tag value and statements, the read cost after the build, the tag clear        |
 | `postgres.ts`  | The numeric probe, exact-text read, staging and recast (`recastPostgresNumerics`), the storage rule (`numericStorageFor`) |
 
 ## Seams

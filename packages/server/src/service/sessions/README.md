@@ -78,18 +78,18 @@ takes no ranked lock (§2.1 lists none for it). `/status` reads it through
 
 ## Map
 
-| File                    | Holds                                                                                          |
-| ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `broker.ts`             | `SessionBroker`: members, generations, pools, queues, login buckets, breakers, `/status`       |
-| `instance.ts`           | The process's broker (`sessionBroker`) and its limits from settings                            |
+| File                    | Holds                                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `broker.ts`             | `SessionBroker`: members, generations, pools, queues, login buckets, breakers, `/status`                          |
+| `instance.ts`           | The process's broker (`sessionBroker`) and its limits from settings                                               |
 | `scope.ts`              | `SessionScope`, `Lane`, and the `with*` helpers that set a statement's lane, signal and deadline. Imports nothing |
-| `postgres_sessions.ts`  | The Postgres `SessionDriver`, lane settings, group keys, `BrokeredPgPool`                      |
-| `sqlserver_sessions.ts` | The SQL Server `SessionDriver`, lane settings, group keys, `BrokeredSqlServerPool`             |
-| `duckdb_attach.ts`      | Reservations for DuckDB's Postgres attaches                                                    |
-| `cap_findings.ts`       | `sessions-cap-too-small` findings per environment                                              |
-| `cap_messages.ts`       | That finding's code and words, shared by the broker and its findings                           |
-| `metrics.ts`            | The broker's telemetry, labelled by connection                                                 |
-| `timeouts.ts`           | `statementTimeoutFor`: a statement's database timeout from a query's timeout                   |
+| `postgres_sessions.ts`  | The Postgres `SessionDriver`, lane settings, group keys, `BrokeredPgPool`                                         |
+| `sqlserver_sessions.ts` | The SQL Server `SessionDriver`, lane settings, group keys, `BrokeredSqlServerPool`                                |
+| `duckdb_attach.ts`      | Reservations for DuckDB's Postgres attaches                                                                       |
+| `cap_findings.ts`       | `sessions-cap-too-small` findings per environment                                                                 |
+| `cap_messages.ts`       | That finding's code and words, shared by the broker and its findings                                              |
+| `metrics.ts`            | The broker's telemetry, labelled by connection                                                                    |
+| `timeouts.ts`           | `statementTimeoutFor`: a statement's database timeout from a query's timeout                                      |
 
 ## Seams
 

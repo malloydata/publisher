@@ -20,14 +20,14 @@ package's files and may answer `PackageFetched` (today only `gitRef`, the branch
 or tag a GitHub `/tree/<ref>` location was cloned at, recorded on the version).
 There is one implementation per scheme:
 
-| Source                      | Scheme                         | How                                                                        |
-| --------------------------- | ------------------------------ | -------------------------------------------------------------------------- |
+| Source                      | Scheme                             | How                                                                                                  |
+| --------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `GitPackageSource`          | GitHub (`github_url.ts` host rule) | shallow clone, then hoist the package subdirectory; a query in the URL is refused, userinfo stripped |
-| `GcsPackageSource`          | `gs://`                        | list the folder prefix, download at most 8 objects at a time, or a `.zip`  |
-| `S3PackageSource`           | `s3://`                        | the same as GCS, over the S3 client                                        |
-| `AzureBlobPackageSource`    | Azure Blob `.zip`              | through `service/azure_blob.ts`                                            |
-| `HttpsArchivePackageSource` | https `.zip`                   | through the guarded fetch                                                  |
-| `LocalPackageSource`        | absolute or relative path      | copy a directory (links kept verbatim) or extract a `.zip` straight into the target |
+| `GcsPackageSource`          | `gs://`                            | list the folder prefix, download at most 8 objects at a time, or a `.zip`                            |
+| `S3PackageSource`           | `s3://`                            | the same as GCS, over the S3 client                                                                  |
+| `AzureBlobPackageSource`    | Azure Blob `.zip`                  | through `service/azure_blob.ts`                                                                      |
+| `HttpsArchivePackageSource` | https `.zip`                       | through the guarded fetch                                                                            |
+| `LocalPackageSource`        | absolute or relative path          | copy a directory (links kept verbatim) or extract a `.zip` straight into the target                  |
 
 **`PackageSources`** (`index.ts`) holds one of each, with lazily built clients,
 and two selections that differ on purpose. `forConfiguredLocation` (configured
@@ -58,21 +58,21 @@ collide there. Cancellation is one `AbortSignal` throughout (`unlessAborted`,
 
 ## Map
 
-| File                      | Holds                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `index.ts`                | `PackageSources`: the two selections by scheme, and the directory's public exports               |
-| `types.ts`                | `PackageSource`, `PackageFetched`, fetch options, `asFetchFailure`, the bounded concurrent download group |
-| `git_source.ts`           | `GitPackageSource`: clone, hoist, `gitRef`, the GitHub-URL checks                                |
-| `github_url.ts`           | The one GitHub host rule, URL parse, `/tree/<ref>`                                                |
-| `clone_progress.ts`       | Shallow clone options, the progress line, stripping git's progress noise from errors             |
-| `gcs_source.ts`           | `GcsPackageSource`                                                                               |
-| `s3_source.ts`            | `S3PackageSource`                                                                                |
-| `azure_source.ts`         | `AzureBlobPackageSource`                                                                         |
-| `https_archive_source.ts` | `HttpsArchivePackageSource`                                                                      |
+| File                      | Holds                                                                                                       |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `index.ts`                | `PackageSources`: the two selections by scheme, and the directory's public exports                          |
+| `types.ts`                | `PackageSource`, `PackageFetched`, fetch options, `asFetchFailure`, the bounded concurrent download group   |
+| `git_source.ts`           | `GitPackageSource`: clone, hoist, `gitRef`, the GitHub-URL checks                                           |
+| `github_url.ts`           | The one GitHub host rule, URL parse, `/tree/<ref>`                                                          |
+| `clone_progress.ts`       | Shallow clone options, the progress line, stripping git's progress noise from errors                        |
+| `gcs_source.ts`           | `GcsPackageSource`                                                                                          |
+| `s3_source.ts`            | `S3PackageSource`                                                                                           |
+| `azure_source.ts`         | `AzureBlobPackageSource`                                                                                    |
+| `https_archive_source.ts` | `HttpsArchivePackageSource`                                                                                 |
 | `https_fetch.ts`          | The guarded https fetch (address guard, failure classes, `httpsGet`), and which manifest locations it reads |
-| `local_source.ts`         | `LocalPackageSource`, `isLocalPath`, `resolvePackageLocation`                                    |
-| `local_names.ts`          | The volume's name rules and the object-store name-collision check                                |
-| `zip.ts`                  | Bounded zip extract, download-then-unzip, the root-escape check                                  |
+| `local_source.ts`         | `LocalPackageSource`, `isLocalPath`, `resolvePackageLocation`                                               |
+| `local_names.ts`          | The volume's name rules and the object-store name-collision check                                           |
+| `zip.ts`                  | Bounded zip extract, download-then-unzip, the root-escape check                                             |
 
 ## Seams
 

@@ -25,14 +25,14 @@ There are three deprecated things, and each one is read, warned about and counte
 - **Deprecated publisher.json keys** (`manifest_keys.ts`). `explores` and
   `queryableSources` still work. `agents` is no longer read. A root `skills/`
   directory that no declared skill set covers is no longer read either. The
-  package-load worker reads which keys were *written* off the raw manifest,
+  package-load worker reads which keys were _written_ off the raw manifest,
   because the resolved manifest always fills `explores` and `queryableSources`.
   The main thread counts them once per load or reload. `agents` and an unread
   `skills/` each raise a finding with a stable code
   (`package-agents-not-read`, `package-skills-dir-not-read`).
 - **Deprecated in-model formats** (`lints.ts`). One `DeprecatedLint` per
   format: a `.malloynb` file (`deprecated-malloynb-notebook`) and a source
-  that *declares* `#(filter)` (inherited or imported filters are not
+  that _declares_ `#(filter)` (inherited or imported filters are not
   reported, since the fix is in the declaring file). `deprecatedFormatWarnings`
   is spread into the package's warnings at one call site. It is computed per
   request. `recordDeprecatedFormatUsage` counts the same lints once per load,
@@ -50,12 +50,12 @@ compiled models.
 
 ## Map
 
-| File               | Holds                                                                                          |
-| ------------------ | ---------------------------------------------------------------------------------------------- |
-| `malloynb.ts`      | The `.malloynb` format: path test, cell parse, refused-cell warning codes and the bounded listing |
+| File               | Holds                                                                                              |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `malloynb.ts`      | The `.malloynb` format: path test, cell parse, refused-cell warning codes and the bounded listing  |
 | `manifest_keys.ts` | Which deprecated publisher.json keys a manifest declares, their usage count, the not-read findings |
-| `lints.ts`         | The deprecated-format package warnings (`.malloynb`, declared `#(filter)`) and their usage count |
-| `explores.ts`      | What `explores` adds to the report surface checks, and the refusal fix text it implies          |
+| `lints.ts`         | The deprecated-format package warnings (`.malloynb`, declared `#(filter)`) and their usage count   |
+| `explores.ts`      | What `explores` adds to the report surface checks, and the refusal fix text it implies             |
 
 ## Seams
 

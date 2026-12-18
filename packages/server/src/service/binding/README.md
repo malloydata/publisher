@@ -70,11 +70,11 @@ of the per-site methods; this directory moving under `service/environment/`
 
 ## Map
 
-| File                     | Holds                                                                                   |
-| ------------------------ | --------------------------------------------------------------------------------------- |
-| `binding_coordinator.ts` | `BindingCoordinator`, its `BindingPorts`, `TierApply`, `BindSkip`                       |
-| `bind_policy.ts`         | `BIND_POLICY` (one row per bind site), `BindPolicy`, `BindSite`, `BindingSourceKind`    |
-| `binding_sources.ts`     | `BindingSource`, `SourcedEntries`, the `BindingSources` constructors                    |
+| File                     | Holds                                                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `binding_coordinator.ts` | `BindingCoordinator`, its `BindingPorts`, `TierApply`, `BindSkip`                                                                                         |
+| `bind_policy.ts`         | `BIND_POLICY` (one row per bind site), `BindPolicy`, `BindSite`, `BindingSourceKind`                                                                      |
+| `binding_sources.ts`     | `BindingSource`, `SourcedEntries`, the `BindingSources` constructors                                                                                      |
 | `bindable.ts`            | The structural shapes the coordinator calls on a copy and its materialization (`BindableCopy`, `BindableMaterialization`, `BindableBinding`); `messageOf` |
 
 ## Seams

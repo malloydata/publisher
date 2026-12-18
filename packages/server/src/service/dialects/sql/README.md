@@ -43,18 +43,18 @@ dialect in `materialization/run/dialect_statements.golden.json`.
 
 ## Map
 
-| File            | Holds                                                                                   |
-| --------------- | --------------------------------------------------------------------------------------- |
-| `index.ts`      | `sqlOf`: the total row table by `dialectName`                                           |
-| `port.ts`       | `DialectSql`, the batch and read shapes, `UNREGISTERED_SQL`, the shared catalog helpers |
-| `duckdb.ts`     | DuckDB (and DuckLake via DuckDB): catalog reads, attached catalogs, collations           |
-| `postgres.ts`   | Postgres: catalog reads, collations, comments, swap                                     |
+| File            | Holds                                                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `index.ts`      | `sqlOf`: the total row table by `dialectName`                                                              |
+| `port.ts`       | `DialectSql`, the batch and read shapes, `UNREGISTERED_SQL`, the shared catalog helpers                    |
+| `duckdb.ts`     | DuckDB (and DuckLake via DuckDB): catalog reads, attached catalogs, collations                             |
+| `postgres.ts`   | Postgres: catalog reads, collations, comments, swap                                                        |
 | `bigquery.ts`   | BigQuery (`standardsql`): dataset INFORMATION_SCHEMA reads, `OPTIONS(description)` marks, `ERROR()` guards |
-| `snowflake.ts`  | Snowflake                                                                               |
-| `sqlserver.ts`  | SQL Server                                                                              |
-| `mysql.ts`      | MySQL                                                                                   |
-| `databricks.ts` | Databricks                                                                              |
-| `trino.ts`      | Trino and Presto (one family row; Presto reads no comment)                              |
+| `snowflake.ts`  | Snowflake                                                                                                  |
+| `sqlserver.ts`  | SQL Server                                                                                                 |
+| `mysql.ts`      | MySQL                                                                                                      |
+| `databricks.ts` | Databricks                                                                                                 |
+| `trino.ts`      | Trino and Presto (one family row; Presto reads no comment)                                                 |
 
 ## Seams
 

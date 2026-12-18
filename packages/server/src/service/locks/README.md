@@ -19,21 +19,21 @@ name) and a `key` (its identity among peers of that kind). It is not
 reentrant. Its owner builds it as a field and keeps it as long as the owner
 lives, so there is no lock map to prune:
 
-| Kind (rank)              | Field of                                                        |
-| ------------------------ | --------------------------------------------------------------- |
-| `server` (5)             | `EnvironmentRegistry`, the server's registry of environment lock nodes (`environment_node.ts`) |
-| `environment` (10)       | an `EnvironmentNode`, one per folded name, used for locking only (`environment_node.ts`) |
-| `connections` (20)       | `Environment.connectionMutex`                                   |
-| `packages` (25)          | `PackageRegistry`, an environment's package registry (`package_node.ts`) |
-| `package` (30)           | a `PackageNode` (`package_node.ts`)                             |
-| `versionSlot` (40)       | a `VersionSlot`: its rows and copy (`version_slot.ts`)          |
-| `versionSlotFiles` (45)  | a `VersionSlot`: its folder                                     |
-| `packagePlacement` (47)  | a `PackageNode`: a new version's folder placement, and a package delete's move aside |
-| `tableSet` (50)          | a `KeyedLock` in `materialization/run/table_claims.ts`, by `envId\|package` |
-| `tableName` (60)         | a `KeyedLock` in `materialization/run/table_ownership.ts`, by `leafKey` |
-| `themeStore` (85)        | `ThemeStore`                                                    |
-| `storeConn` (95)         | the store's own DuckDB or Postgres connection (`storage/`); a leaf |
-| `statementGate` (96)     | a DuckDB connection's statement gate (`duckdb_statement_gate.ts`); a leaf |
+| Kind (rank)             | Field of                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `server` (5)            | `EnvironmentRegistry`, the server's registry of environment lock nodes (`environment_node.ts`) |
+| `environment` (10)      | an `EnvironmentNode`, one per folded name, used for locking only (`environment_node.ts`)       |
+| `connections` (20)      | `Environment.connectionMutex`                                                                  |
+| `packages` (25)         | `PackageRegistry`, an environment's package registry (`package_node.ts`)                       |
+| `package` (30)          | a `PackageNode` (`package_node.ts`)                                                            |
+| `versionSlot` (40)      | a `VersionSlot`: its rows and copy (`version_slot.ts`)                                         |
+| `versionSlotFiles` (45) | a `VersionSlot`: its folder                                                                    |
+| `packagePlacement` (47) | a `PackageNode`: a new version's folder placement, and a package delete's move aside           |
+| `tableSet` (50)         | a `KeyedLock` in `materialization/run/table_claims.ts`, by `envId\|package`                    |
+| `tableName` (60)        | a `KeyedLock` in `materialization/run/table_ownership.ts`, by `leafKey`                        |
+| `themeStore` (85)       | `ThemeStore`                                                                                   |
+| `storeConn` (95)        | the store's own DuckDB or Postgres connection (`storage/`); a leaf                             |
+| `statementGate` (96)    | a DuckDB connection's statement gate (`duckdb_statement_gate.ts`); a leaf                      |
 
 The ranks are `LOCK_RANKS` (`ranks.ts`). The Postgres advisory locks
 (`adminSchema` 68, `adminTable` 70) are not in-process mutexes and are not in
@@ -85,12 +85,12 @@ front through `locks.with`.
 
 ## Map
 
-| File        | Holds                                                                                                  |
-| ----------- | ------------------------------------------------------------------------------------------------------ |
-| `index.ts`  | `locks.root`/`with`/`within`/`detach`, the `Free` and `Held` tokens; re-exports the rest               |
-| `lock.ts`   | `Lock`, `KeyedLock`, `BoundedSemaphore`, `Release`: the only `async-mutex` import in the server        |
-| `ranks.ts`  | `LOCK_RANKS` and `LockKind`: every ranked lock and its rank                                            |
-| `held.ts`   | The test-only held set: `checkLockOrder`, `assertMayAcquire`, `runHolding`, `runFresh`, `heldLocks`, `LockOrderError` |
+| File       | Holds                                                                                                                 |
+| ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `index.ts` | `locks.root`/`with`/`within`/`detach`, the `Free` and `Held` tokens; re-exports the rest                              |
+| `lock.ts`  | `Lock`, `KeyedLock`, `BoundedSemaphore`, `Release`: the only `async-mutex` import in the server                       |
+| `ranks.ts` | `LOCK_RANKS` and `LockKind`: every ranked lock and its rank                                                           |
+| `held.ts`  | The test-only held set: `checkLockOrder`, `assertMayAcquire`, `runHolding`, `runFresh`, `heldLocks`, `LockOrderError` |
 
 ## Seams
 

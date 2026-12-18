@@ -31,11 +31,11 @@ path) and `tableListed`. Its `scope` says how the dialect is read, and it
 must agree with the dialect's `stringCollation` capability
 (`domain/dialect.ts`, checked by a spec):
 
-| Scope      | Reader              | How                                                                                       |
-| ---------- | ------------------- | ----------------------------------------------------------------------------------------- |
-| `instance` | `DUCKDB_COLLATION`  | A column's collation is not readable. Bytes unless the instance sets `default_collation` or a `COLLATE` appears in the SQL or any definition it holds. An unlisted table is unknown |
-| `column`   | `POSTGRES_COLLATION`| Each column's own collation (`pg_collation_for`) from the source's SQL or the table's catalog row, judged by provider and locale, never by name, plus the database default for literals and givens. A type that takes no collation (42804) is retried column by column |
-| `dataset`  | `BIGQUERY_COLLATION`| A project's collated datasets by region, the types of the tables a query reads, and a dataset's tables with collated columns and `STRUCT` fields. For author SQL, a dry run's result schema, held to a per-connection canary and to the catalog of each referenced table (`resultCollations`) |
+| Scope      | Reader               | How                                                                                                                                                                                                                                                                                           |
+| ---------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `instance` | `DUCKDB_COLLATION`   | A column's collation is not readable. Bytes unless the instance sets `default_collation` or a `COLLATE` appears in the SQL or any definition it holds. An unlisted table is unknown                                                                                                           |
+| `column`   | `POSTGRES_COLLATION` | Each column's own collation (`pg_collation_for`) from the source's SQL or the table's catalog row, judged by provider and locale, never by name, plus the database default for literals and givens. A type that takes no collation (42804) is retried column by column                        |
+| `dataset`  | `BIGQUERY_COLLATION` | A project's collated datasets by region, the types of the tables a query reads, and a dataset's tables with collated columns and `STRUCT` fields. For author SQL, a dry run's result schema, held to a per-connection canary and to the catalog of each referenced table (`resultCollations`) |
 
 `collationReaderOf(dialect)` (`index.ts`) picks the reader by that capability. A
 dialect with none (`binary`, or no fact) has no read: its strings compare as
@@ -49,13 +49,13 @@ statement gate.
 
 ## Map
 
-| File           | Holds                                                                                                     |
-| -------------- | --------------------------------------------------------------------------------------------------------- |
-| `index.ts`     | `collationReaderOf`: the readers by `stringCollation` scope                                               |
-| `catalog_io.ts`| `CatalogIO`, `SharedCatalogIO`, `CollationReader`, the dry-run shapes, the gated catalog read             |
-| `duckdb.ts`    | `DUCKDB_COLLATION`: instance-wide reads                                                                   |
-| `postgres.ts`  | `POSTGRES_COLLATION`: per-column reads, the uncollatable-type and column-error tests                      |
-| `bigquery.ts`  | `BigQueryCatalog` and `BIGQUERY_COLLATION`: dataset, table and dry-run reads, host-collated answers, limits |
+| File            | Holds                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| `index.ts`      | `collationReaderOf`: the readers by `stringCollation` scope                                                 |
+| `catalog_io.ts` | `CatalogIO`, `SharedCatalogIO`, `CollationReader`, the dry-run shapes, the gated catalog read               |
+| `duckdb.ts`     | `DUCKDB_COLLATION`: instance-wide reads                                                                     |
+| `postgres.ts`   | `POSTGRES_COLLATION`: per-column reads, the uncollatable-type and column-error tests                        |
+| `bigquery.ts`   | `BigQueryCatalog` and `BIGQUERY_COLLATION`: dataset, table and dry-run reads, host-collated answers, limits |
 
 ## Seams
 

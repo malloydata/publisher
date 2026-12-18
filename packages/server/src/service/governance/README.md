@@ -54,7 +54,7 @@ declaration or by `governBuild` and turned into SQL only by
 minters and the SQL sites.
 
 **The gate walk** (`gate_plan.ts`, `gatePlan`) is the one inheritance walk:
-which gates apply to a struct *as an entry point*, per route, and where each
+which gates apply to a struct _as an entry point_, per route, and where each
 was read. It walks own notes or the nearest ancestor's, then the base of a
 `query_source`, which derivation cannot launder, then a composite's resolved
 member. It never walks a join, because a gate governs the source it is declared
@@ -68,7 +68,7 @@ a model's declarations. It is shaped like the Malloy API that would replace it
 (`Model.bindGivens`). Its error predicates say which failures are given
 failures.
 
-**The oracle** (`oracle_guard.ts`). Pre-compile checks on the request *text*,
+**The oracle** (`oracle_guard.ts`). Pre-compile checks on the request _text_,
 so a refused caller hears the gate's 403 rather than a compile error that
 confirms a locked source's schema. They are advisory and can only over-deny.
 `govern()` decides again on the compiled query, unconditionally.
@@ -78,15 +78,15 @@ the caller holds.
 
 ## Map
 
-| File                   | Holds                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------- |
+| File                   | Holds                                                                                                                         |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `query_governor.ts`    | `QueryGovernor`: `govern`, `check`, `governBuild`, locks, caller joins, graft and proof, bind guards, ceiling, `GovernorHost` |
-| `governed_runnable.ts` | The `CallerRunnable`, `BuildRunnable` and `CheckedRunnable` brands and their minters        |
-| `gate_plan.ts`         | `gatePlan`, the one gate-inheritance walk, over a `GateGraph`                               |
-| `gate.ts`              | The gate record and its givens                                                              |
-| `givens.ts`            | `GivenBinder` and the given-failure predicates                                              |
-| `oracle_guard.ts`      | `OracleGuard`: the advisory pre-compile checks                                              |
-| [`ir/`](ir/README.md)  | The one reader of Malloy's compiled IR: model, source graph, prepared query, notes, fields, reads |
+| `governed_runnable.ts` | The `CallerRunnable`, `BuildRunnable` and `CheckedRunnable` brands and their minters                                          |
+| `gate_plan.ts`         | `gatePlan`, the one gate-inheritance walk, over a `GateGraph`                                                                 |
+| `gate.ts`              | The gate record and its givens                                                                                                |
+| `givens.ts`            | `GivenBinder` and the given-failure predicates                                                                                |
+| `oracle_guard.ts`      | `OracleGuard`: the advisory pre-compile checks                                                                                |
+| [`ir/`](ir/README.md)  | The one reader of Malloy's compiled IR: model, source graph, prepared query, notes, fields, reads                             |
 
 ## Seams
 

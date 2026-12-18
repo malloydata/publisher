@@ -22,13 +22,13 @@ Server root → Environment → Package → Version → Copy. Each node is one o
 carrying `life: creating | live | deleting | dead`
 ([§1.2](../../../../docs/design/server-domain.md#12-identities-registries-and-object-life-sd-k-d2)).
 
-| Concept | What it is | Where it lives today |
-| --- | --- | --- |
-| **Server root** | the environment registry, the store, boot and config | `environment_store.ts` (`EnvironmentStore`); `environment_node.ts` (`EnvironmentRegistry`, `EnvironmentNode`: the `server` and `environment` locks); `registry_keys.ts` (`EnvironmentKey`, `PackageKey` codecs); `environment_ports.ts` (the narrow roles adapters take); `store_rows_missing.ts` (boot check); `theme_store.ts` |
-| **Environment** | one environment: its packages, connections, destinations, and everything per version | `environment.ts` (`Environment`). Not yet split: see "The Environment today" below |
-| **Package** (`PackageNode`) | a package name in an environment: its version slots, `scope`, `latest`, lifecycle | `package_node.ts` (`PackageNode`, `PackageRegistry`: the `packages`, `package` and `packagePlacement` locks); `package_lifecycle.ts` (`PackageLifecycle`, `PackageLoadTracker`); `latest` and the version rules in `versions/version_service.ts` |
-| **Version** (`VersionSlot`) | one version, or an unversioned package's one copy: row, files, owner, runtime state | `version_slot.ts` (`VersionSlot`, `VersionPhase`, `LEGAL_FROM`, the `versionSlot` and `versionSlotFiles` locks); `versions/` (rows, files, the resident-copy cache, the owner) |
-| **Copy** | a compiled package value, swapped freely; the `Package` class | `package.ts` (`Package`), with `package_load_*.ts`, `package_manifest.ts`, `package_memory_governor.ts`; one `Model` (`model.ts`) per model file; compilation runs in `../package_load/` (the load worker) |
+| Concept                     | What it is                                                                           | Where it lives today                                                                                                                                                                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Server root**             | the environment registry, the store, boot and config                                 | `environment_store.ts` (`EnvironmentStore`); `environment_node.ts` (`EnvironmentRegistry`, `EnvironmentNode`: the `server` and `environment` locks); `registry_keys.ts` (`EnvironmentKey`, `PackageKey` codecs); `environment_ports.ts` (the narrow roles adapters take); `store_rows_missing.ts` (boot check); `theme_store.ts` |
+| **Environment**             | one environment: its packages, connections, destinations, and everything per version | `environment.ts` (`Environment`). Not yet split: see "The Environment today" below                                                                                                                                                                                                                                               |
+| **Package** (`PackageNode`) | a package name in an environment: its version slots, `scope`, `latest`, lifecycle    | `package_node.ts` (`PackageNode`, `PackageRegistry`: the `packages`, `package` and `packagePlacement` locks); `package_lifecycle.ts` (`PackageLifecycle`, `PackageLoadTracker`); `latest` and the version rules in `versions/version_service.ts`                                                                                 |
+| **Version** (`VersionSlot`) | one version, or an unversioned package's one copy: row, files, owner, runtime state  | `version_slot.ts` (`VersionSlot`, `VersionPhase`, `LEGAL_FROM`, the `versionSlot` and `versionSlotFiles` locks); `versions/` (rows, files, the resident-copy cache, the owner)                                                                                                                                                   |
+| **Copy**                    | a compiled package value, swapped freely; the `Package` class                        | `package.ts` (`Package`), with `package_load_*.ts`, `package_manifest.ts`, `package_memory_governor.ts`; one `Model` (`model.ts`) per model file; compilation runs in `../package_load/` (the load worker)                                                                                                                       |
 
 A Copy is not an aggregate. The resident copy of a version is `VersionCache.peek`
 (`versions/version_cache.ts`), never mirrored on the slot.
@@ -84,15 +84,15 @@ top-level files: `authorize*.ts`, `gate_*.ts`, `filter_binding_guard.ts`, `calle
 
 `Environment` composes what §4.1 plans as separate modules. Where each planned seam is now:
 
-| Planned (§4.1, §4.2) | Today |
-| --- | --- |
-| `package_node.ts`, `version_slot.ts` | built, as top-level files |
-| `plan_refresh_queue.ts` (`PlanRefreshQueue`) | built, top-level; `Environment` holds one |
-| `binding/` (`BindingCoordinator`, `BindingSources`) | built as `service/binding/`; the bind sites that call it are still mostly `Environment` methods |
-| `connection_set.ts` (`ConnectionSet`) | not built: `apiConnections`, `destinations`, both Malloy configs, `connectionGeneration` and the `connections` lock are `Environment` fields |
-| `inputs_coordinator.ts` | not built: `recheckVersion` and the refused-recheck timers are `Environment` methods |
-| `package_workspace.ts` | not built: staging, swap, rollback and model-file writes are `Environment` methods |
-| `status_projection.ts` | partly: `status_snapshot.ts` holds the version rows; the rest is `Environment` methods |
+| Planned (§4.1, §4.2)                                | Today                                                                                                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package_node.ts`, `version_slot.ts`                | built, as top-level files                                                                                                                    |
+| `plan_refresh_queue.ts` (`PlanRefreshQueue`)        | built, top-level; `Environment` holds one                                                                                                    |
+| `binding/` (`BindingCoordinator`, `BindingSources`) | built as `service/binding/`; the bind sites that call it are still mostly `Environment` methods                                              |
+| `connection_set.ts` (`ConnectionSet`)               | not built: `apiConnections`, `destinations`, both Malloy configs, `connectionGeneration` and the `connections` lock are `Environment` fields |
+| `inputs_coordinator.ts`                             | not built: `recheckVersion` and the refused-recheck timers are `Environment` methods                                                         |
+| `package_workspace.ts`                              | not built: staging, swap, rollback and model-file writes are `Environment` methods                                                           |
+| `status_projection.ts`                              | partly: `status_snapshot.ts` holds the version rows; the rest is `Environment` methods                                                       |
 
 ## Locks
 
@@ -110,22 +110,22 @@ other nest; nothing of it runs in production. The Postgres advisory locks (`admi
 
 ## Subdirectories
 
-| Directory | Holds |
-| --- | --- |
-| [`binding/`](./binding/README.md) | the one writer of what a loaded copy serves, and its bind policy |
-| [`deprecated/`](./deprecated/README.md) | retired formats still read (`.malloynb`, `explores`) |
-| [`dialects/`](./dialects/README.md) | the connection-type registry, one module per type |
-| [`entities/`](./entities/README.md) | what a compiled model file exposes, for discovery |
-| [`extracts/`](./extracts/README.md) | `#(extract)`: describing origins, binding readers |
-| [`governance/`](./governance/README.md) | gates, givens, the query governor, the compiled-IR readers (`ir/`) |
-| [`inputs/`](./inputs/README.md) | input contracts and the binding check |
-| [`locks/`](./locks/README.md) | `Lock`, ranks, the acquisition point, the test-only held set |
-| [`logs/`](./logs/README.md) | the log store and the built-in logs environment |
-| [`materialization/`](./materialization/README.md) | stored tables and extract builds, and serving from them |
+| Directory                                         | Holds                                                                 |
+| ------------------------------------------------- | --------------------------------------------------------------------- |
+| [`binding/`](./binding/README.md)                 | the one writer of what a loaded copy serves, and its bind policy      |
+| [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`)                  |
+| [`dialects/`](./dialects/README.md)               | the connection-type registry, one module per type                     |
+| [`entities/`](./entities/README.md)               | what a compiled model file exposes, for discovery                     |
+| [`extracts/`](./extracts/README.md)               | `#(extract)`: describing origins, binding readers                     |
+| [`governance/`](./governance/README.md)           | gates, givens, the query governor, the compiled-IR readers (`ir/`)    |
+| [`inputs/`](./inputs/README.md)                   | input contracts and the binding check                                 |
+| [`locks/`](./locks/README.md)                     | `Lock`, ranks, the acquisition point, the test-only held set          |
+| [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                       |
+| [`materialization/`](./materialization/README.md) | stored tables and extract builds, and serving from them               |
 | [`package_sources/`](./package_sources/README.md) | where a package's files come from (local, git, GCS, S3, Azure, HTTPS) |
-| [`sessions/`](./sessions/README.md) | the session broker |
-| [`skills/`](./skills/README.md) | bundled and package skills |
-| [`versions/`](./versions/README.md) | version rows, files, the resident-copy cache, the owner |
+| [`sessions/`](./sessions/README.md)               | the session broker                                                    |
+| [`skills/`](./skills/README.md)                   | bundled and package skills                                            |
+| [`versions/`](./versions/README.md)               | version rows, files, the resident-copy cache, the owner               |
 
 ## Seams and rules
 

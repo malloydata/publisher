@@ -69,14 +69,14 @@ values are immutable once adopted, and a reload replaces them with its Copy.
 
 ## Map
 
-| File                     | Holds                                                                                                  |
-| ------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `package_workflows.ts`   | The declared skill sets and workflows: walk, caps, budget, findings, digests, content shas, wire form, `packageSkill` readers |
-| `package_skills.ts`      | The bundled catalog, `resolveSkills` (bundled vs `default`), and the API views of sets and skill files  |
+| File                     | Holds                                                                                                                                               |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package_workflows.ts`   | The declared skill sets and workflows: walk, caps, budget, findings, digests, content shas, wire form, `packageSkill` readers                       |
+| `package_skills.ts`      | The bundled catalog, `resolveSkills` (bundled vs `default`), and the API views of sets and skill files                                              |
 | `skill_files.ts`         | One skill directory's file list: `.skillignore`, never-shipped and reference rules, bounded reads; dependency-free so build scripts load it by path |
-| `frontmatter.ts`         | `SKILL.md` frontmatter: a bounded YAML parse with a line-read fallback and the name rule                |
-| `build_skills_bundle.ts` | The build script that writes `skills_bundle.json` from the repo's `skills/`                            |
-| `skills_bundle.json`     | The committed bundle (generated; regenerate when `skills/` changes)                                     |
+| `frontmatter.ts`         | `SKILL.md` frontmatter: a bounded YAML parse with a line-read fallback and the name rule                                                            |
+| `build_skills_bundle.ts` | The build script that writes `skills_bundle.json` from the repo's `skills/`                                                                         |
+| `skills_bundle.json`     | The committed bundle (generated; regenerate when `skills/` changes)                                                                                 |
 
 `data_app_kit_*.spec.ts` test the data-app kit under
 `skills/malloy-html-data-apps/assets/`, not this directory's code.

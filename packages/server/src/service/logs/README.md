@@ -41,9 +41,9 @@ server adds columns, and an older server refuses a store it cannot read
 
 **The exporter** (`log_store_exporter.ts`) is registered when the
 OpenTelemetry SDK starts, before any store exists. Its lifecycle runs from
-*holding* (up to `MAX_HELD_ROWS`, with overflow counted in
-`publisher_logs_dropped_total`) to either *attached* (`attach(sink)` writes the
-held rows first, and then writes one batch at a time, in order) or *discarded*
+_holding_ (up to `MAX_HELD_ROWS`, with overflow counted in
+`publisher_logs_dropped_total`) to either _attached_ (`attach(sink)` writes the
+held rows first, and then writes one batch at a time, in order) or _discarded_
 (`discard()` when no store opens in this process). It is a process singleton
 (`logStoreExporter()`).
 
@@ -67,15 +67,15 @@ path's locks.
 
 ## Map
 
-| File                      | Holds                                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------- |
-| `tables.ts`               | The one table map: event name to `server.*` table, prefix, typed columns; imports nothing |
-| `events.ts`               | `emitEvent`, `eventsEnabled`, typed `EventAttributes`, JSON and clipping helpers            |
-| `query_event.ts`          | The stored form of a query's access record and its `publisher.query` attributes             |
-| `log_store.ts`            | `LogSink`, the store's port (`write`, `prune`, `serverId`)                                  |
-| `local_sink.ts`           | `LocalSink`: the DuckDB store, its migration and schema-version check, the batched upserts   |
-| `log_store_exporter.ts`   | The OpenTelemetry exporter: hold, attach, discard; the dropped and unmapped counters         |
-| `builtin_environment.ts`  | The built-in `logs` environment: setup, marker, bundled packages, retention, write refusals |
+| File                     | Holds                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `tables.ts`              | The one table map: event name to `server.*` table, prefix, typed columns; imports nothing   |
+| `events.ts`              | `emitEvent`, `eventsEnabled`, typed `EventAttributes`, JSON and clipping helpers            |
+| `query_event.ts`         | The stored form of a query's access record and its `publisher.query` attributes             |
+| `log_store.ts`           | `LogSink`, the store's port (`write`, `prune`, `serverId`)                                  |
+| `local_sink.ts`          | `LocalSink`: the DuckDB store, its migration and schema-version check, the batched upserts  |
+| `log_store_exporter.ts`  | The OpenTelemetry exporter: hold, attach, discard; the dropped and unmapped counters        |
+| `builtin_environment.ts` | The built-in `logs` environment: setup, marker, bundled packages, retention, write refusals |
 
 ## Seams
 
