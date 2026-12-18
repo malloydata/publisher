@@ -229,6 +229,12 @@ export class ManifestCommitter {
       metadata: Record<string, unknown>,
       serve?: (finish: (served: Served) => Promise<void>) => Promise<void>,
       serveTimeoutMs: number = AUTO_LOAD_TIMEOUT_MS,
+      /**
+       * Run under the table lock just before the final write; a throw keeps
+       * the run from being recorded committed, and the run settles as the
+       * throw says.
+       */
+      beforeFinal?: () => Promise<void>,
    ): Promise<Record<string, unknown>> {
       const manifest: BuildManifestResult = {
          builtAt: new Date().toISOString(),
@@ -262,6 +268,7 @@ export class ManifestCommitter {
          // The one read of the record per finish, and under the lock: the
          // marks may have changed since MANIFEST_ROWS_READY.
          const write = async () => {
+            await beforeFinal?.();
             const current = await this.repository.getMaterializationById(id);
             const superseded = current?.metadata?.[SUPERSEDED_TABLES_KEY];
             // The deprecated inputs the run was created with: the final

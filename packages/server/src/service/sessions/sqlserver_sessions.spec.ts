@@ -391,7 +391,7 @@ describe("a brokered SQL Server session", () => {
          { loginMs: 50 },
       );
       const err = await member.acquire("query", "spec").catch((e: Error) => e);
-      expect((err as Error).name).toBe("SessionRoundTripTimeout");
+      expect((err as Error).name).toBe("SessionLoginTimeoutError");
       answer?.();
       await tick();
       expect(late?.closed).toBe(true);

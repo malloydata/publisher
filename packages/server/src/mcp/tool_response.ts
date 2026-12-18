@@ -123,6 +123,8 @@ export function jsonToolError(
          error: details.message,
          suggestions: details.suggestions,
          ...(details.reason ? { reason: details.reason } : {}),
+         ...(details.retry ? { retry: details.retry } : {}),
+         ...(details.scope ? { scope: details.scope } : {}),
          ...(details.details ? { details: details.details } : {}),
          ...extraPayload,
       },

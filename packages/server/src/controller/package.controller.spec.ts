@@ -516,6 +516,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
                   "Publish the location as a version instead",
                ),
                reason: "PACKAGE_NOT_VERSIONED",
+               retry: "none",
+               scope: "all",
             },
          });
          expect(installPackage.called).toBe(false);
@@ -672,6 +674,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
             code: 409,
             message: expect.stringContaining("was installed from"),
             reason: "PACKAGE_INSTALLED_FROM_LOCATION",
+            retry: "none",
+            scope: "all",
          },
       });
    });

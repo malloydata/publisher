@@ -382,6 +382,8 @@
       "This is not transient. The same arguments will fail the same way, so change them rather than retrying.",
       "The message above names what was wrong. If it names an expected format, use that format exactly."
     ],
+    "retry": "none",
+    "scope": "all",
     "sources": []
   },
   "ranked/scoped to a source": {
