@@ -6,7 +6,9 @@ import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { BadRequestError } from "../../errors";
+import { BadRequestError, internalErrorToHttpError } from "../../errors";
+import { logger } from "../../logger";
+import { storedZip } from "../../test_helpers/stored_zip";
 import { GcsPackageSource } from "./gcs_source";
 import { FOLDER_DOWNLOAD_CONCURRENCY } from "./types";
 
@@ -15,7 +17,87 @@ const FIXTURE_ZIP = path.join(
    "../../../tests/fixtures/publish-locations/zips/sales-1.0.0.zip",
 );
 
+describe("GcsPackageSource logging", () => {
+   it("logs a location without a query or fragment", async () => {
+      const storage = () =>
+         ({
+            bucket: () => ({
+               // Answers under the prefix it is asked for, as GCS does.
+               getFiles: async ({ prefix }: { prefix: string }) => [
+                  [
+                     {
+                        name: `${prefix}a.malloy`,
+                        download: async () => [Buffer.from("x")],
+                     },
+                  ],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      const info = spyOn(logger, "info").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         await new GcsPackageSource(storage).fetch(
+            "gs://bucket/pkg?token=s3cr3t#frag",
+            path.join(dir, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         const logged = JSON.stringify(info.mock.calls);
+         expect(logged).toContain("gs://bucket/pkg");
+         expect(logged).not.toContain("s3cr3t");
+      } finally {
+         info.mockRestore();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
 describe("GcsPackageSource cancellation", () => {
+   it("stops a .zip's extract when the load is cancelled during it, removing the partial extract", async () => {
+      const controller = new AbortController();
+      const why = new Error("the load's deadline passed");
+      const zip = storedZip(
+         [1, 2, 3, 4, 5].map((n) => ({ name: `f${n}`, content: "x" })),
+      );
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => [
+                  [{ name: "pkg.zip", download: async () => [zip] }],
+               ],
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      let created = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         if (created === 2) controller.abort(why);
+         return create(...args);
+      }) as never);
+      try {
+         await expect(
+            new GcsPackageSource(storage).fetch(
+               "gs://bucket/pkg.zip",
+               path.join(dir, "pkg"),
+               {
+                  environmentName: "env",
+                  packageName: "pkg",
+                  signal: controller.signal,
+               },
+            ),
+         ).rejects.toBe(why);
+         expect(created).toBe(2);
+         expect(fs.existsSync(path.join(dir, "pkg"))).toBe(false);
+      } finally {
+         spy.mockRestore();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
    it("stops waiting on the GCS client, which takes no signal, when the load is cancelled", async () => {
       // A listing that never answers: only the load's signal ends the fetch.
       const storage = () =>
@@ -184,6 +266,109 @@ describe("GcsPackageSource cancellation", () => {
             new Promise((r) => setTimeout(() => r("still waiting"), 1_000)),
          ]);
          expect(outcome).toBe(failure);
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("GcsPackageSource failures answer PACKAGE_FETCH_FAILED", () => {
+   const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+
+   /** What a client is answered when the listing fails with `listing`. */
+   async function answerFor(listing: () => Promise<unknown>) {
+      const storage = () =>
+         ({
+            bucket: () => ({ getFiles: listing }),
+         }) as unknown as Storage;
+      const root = dir();
+      try {
+         const error = await new GcsPackageSource(storage)
+            .fetch("gs://bucket/pkg", path.join(root, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         const { status, json } = internalErrorToHttpError(error!, {
+            log: false,
+         });
+         return {
+            status,
+            reason: (json as { reason?: string }).reason,
+            message: error!.message,
+         };
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   }
+
+   it("a prefix that holds nothing is refused, 424", async () => {
+      expect(await answerFor(async () => [[]])).toMatchObject({
+         status: 424,
+         reason: "PACKAGE_FETCH_FAILED",
+      });
+   });
+
+   it.each([
+      ["a 403", { code: 403 }, 424],
+      ["a 400, ExpiredToken", { code: 400 }, 424],
+      ["a 404", { code: 404 }, 424],
+      ["a 429", { code: 429 }, 502],
+      ["a 503", { code: 503 }, 502],
+      ["a reset", { code: "ECONNRESET" }, 502],
+   ])(
+      "%s answers %i without the SDK's status or text",
+      async (_label, fields, status) => {
+         const answer = await answerFor(async () => {
+            throw Object.assign(new Error("SDK text: Forbidden"), fields);
+         });
+         expect(answer).toMatchObject({
+            status,
+            reason: "PACKAGE_FETCH_FAILED",
+         });
+         expect(answer.message).not.toMatch(/40\d|42\d|50\d|ECONN|SDK text/);
+      },
+   );
+});
+
+describe("GcsPackageSource credentials", () => {
+   it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
+      const denied = Object.assign(
+         new Error(
+            "EACCES: permission denied, open '/var/secrets/google/credentials.json'",
+         ),
+         {
+            code: "EACCES",
+            syscall: "open",
+            path: "/var/secrets/google/credentials.json",
+         },
+      );
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => {
+                  throw denied;
+               },
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const error = await new GcsPackageSource(storage)
+            .fetch("gs://bucket/orders.zip", path.join(dir, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .catch((e: Error) => e);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(JSON.stringify(answer.json)).toMatch(/EACCES/);
+         expect(answer.json).not.toMatchObject({
+            message: "Internal server error.",
+         });
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }

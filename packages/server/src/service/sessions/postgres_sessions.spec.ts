@@ -37,6 +37,7 @@ import {
 import * as metrics from "./metrics";
 import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
+import { isSessionSetupFailure, statementRejection } from "../../errors";
 
 describe("the database a Postgres connection reaches", () => {
    // The driver fills an omitted port or database from libpq's variables.
@@ -296,6 +297,104 @@ describe("a Postgres login", () => {
          expect((err as Error).message).toMatch(/timeout/i);
       } finally {
          silent.close();
+      }
+   });
+});
+
+describe("a session's setup that fails (#2664)", () => {
+   // A code the caller's own SELECT can raise too; raised by setup, it is the
+   // connection's, never answered 400 as the statement's.
+   const pgError = () =>
+      Object.assign(new Error('syntax error at or near "SETT"'), {
+         code: "42601",
+         severity: "ERROR",
+      });
+   const failingClient = () =>
+      ({
+         query: async () => {
+            throw pgError();
+         },
+      }) as unknown as Client;
+
+   it("marks a lane-settings failure as the session's", async () => {
+      const driver = postgresSessionDriver({
+         clientConfig: {},
+         setup: async () => undefined,
+      });
+      const session: PgSession = {
+         client: failingClient(),
+         broken: false,
+         closed: false,
+      };
+      const err = await driver
+         .lend(session, "query", "p")
+         .catch((e: unknown) => e);
+      expect(isSessionSetupFailure(err)).toBe(true);
+      expect(statementRejection(err)).toBeUndefined();
+   });
+
+   it("marks a setup failure after a login as the session's", async () => {
+      // The login answers; the connection's setup on it then fails.
+      const connect = spyOn(Client.prototype, "connect").mockResolvedValue(
+         undefined as never,
+      );
+      const end = spyOn(Client.prototype, "end").mockResolvedValue(
+         undefined as never,
+      );
+      try {
+         const driver = postgresSessionDriver({
+            clientConfig: {},
+            setup: async () => {
+               throw pgError();
+            },
+         });
+         const err = await driver.open().catch((e: unknown) => e);
+         expect(connect).toHaveBeenCalled();
+         expect((err as Error).message).toBe('syntax error at or near "SETT"');
+         expect(isSessionSetupFailure(err)).toBe(true);
+         expect(statementRejection(err)).toBeUndefined();
+      } finally {
+         connect.mockRestore();
+         end.mockRestore();
+      }
+   });
+
+   it("marks a reset's setup failure as the session's", async () => {
+      let calls = 0;
+      const client = {
+         // ROLLBACK and DISCARD ALL answer; the setup after them fails.
+         query: async () => {
+            calls++;
+            return { rows: [] };
+         },
+      } as unknown as Client;
+      const driver = postgresSessionDriver({
+         clientConfig: {},
+         setup: async () => {
+            throw pgError();
+         },
+      });
+      const err = await driver
+         .reset({ client, broken: false, closed: false })
+         .catch((e: unknown) => e);
+      expect(calls).toBe(2);
+      expect(isSessionSetupFailure(err)).toBe(true);
+   });
+
+   it("marks the connection's setup, which Malloy runs ahead of each statement, as the session's", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_setup_fails",
+         connectionString: "postgres://u@127.0.0.1:1/d",
+      });
+      try {
+         const err = await connection
+            .connectionSetup(failingClient())
+            .catch((e: unknown) => e);
+         expect((err as Error).message).toBe('syntax error at or near "SETT"');
+         expect(isSessionSetupFailure(err)).toBe(true);
+         expect(statementRejection(err)).toBeUndefined();
+      } finally {
+         await connection.close();
       }
    });
 });

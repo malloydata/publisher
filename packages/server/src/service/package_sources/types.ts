@@ -1,6 +1,22 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   BadRequestError,
+   fetchFailureWords,
+   filesystemAccessFailure,
+   PackageFetchFailedError,
+   PackageVersionError,
+   PayloadTooLargeError,
+} from "../../errors";
+import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
+import {
+   classifyFetchFailure,
+   type FetchFailureClass,
+   HttpFetchError,
+} from "./https_fetch";
+
 /** What a fetch needs to know beyond the location: who asked, for messages. */
 export interface PackageFetchOptions {
    /** Named in a "not found" error. */
@@ -152,4 +168,101 @@ export interface PackageFetched {
     * when it differs from the location's ref.
     */
    gitRef?: string;
+}
+
+/**
+ * The one wrapper of a failed location read, for an object store's SDK call
+ * and an https download alike, passed to `.catch`: a failure that is a
+ * transport failure is a {@link PackageFetchFailedError} (424 when the
+ * location refused, 502 when it could not be reached), the message naming the
+ * class and never the status or text, which go to the log with the status and
+ * the SDK's error name; the cause is kept for the log. A cancelled load's own
+ * reason, a refusal already ours (a 413, a bad archive, a location the URL
+ * parser rejects, which is a 400 `INVALID_REQUEST`) and this disk's own
+ * failure (its path left out) pass; so does anything that is no transport
+ * failure (classifyFetchFailure), which stays a 500. A caller that classified the
+ * failure itself (a git clone, by git's text) passes it, so no status is made up.
+ */
+export function asFetchFailure(
+   location: string,
+   signal: AbortSignal | undefined,
+): (error: unknown, classified?: FetchFailureClass) => never {
+   return (error, classified) => {
+      if (signal?.aborted) throw signal.reason ?? error;
+      const named = redactLocation(location);
+      if (
+         error instanceof PayloadTooLargeError ||
+         error instanceof BadRequestError ||
+         error instanceof PackageFetchFailedError ||
+         error instanceof PackageVersionError
+      ) {
+         throw error;
+      }
+      if (error instanceof HttpFetchError && error.code === "ERR_INVALID_URL") {
+         throw new PackageVersionError(
+            "INVALID_REQUEST",
+            `The package location ${named} is not a valid URL.`,
+         );
+      }
+      // This disk's own failure (the archive's write, an SDK's credentials
+      // read): its code and syscall, which the mappers name, and no path of the
+      // server's; the cause stays for the log.
+      const disk = !(error instanceof HttpFetchError)
+         ? filesystemAccessFailure(error)
+         : undefined;
+      if (disk) {
+         throw Object.assign(
+            new Error(
+               `Could not use the disk for the package from ${named}: ${disk.code}`,
+               { cause: error },
+            ),
+            { code: disk.code, syscall: disk.syscall },
+         );
+      }
+      const failure = classified ?? classifyFetchFailure(error);
+      if (failure === undefined) throw error;
+      const detail = error as {
+         name?: string;
+         status?: number;
+         statusCode?: number;
+         $metadata?: { httpStatusCode?: number };
+      };
+      logger.warn(
+         `Failed to download the package from ${loggedLocation(location)}`,
+         {
+            failure,
+            status:
+               detail.status ??
+               detail.$metadata?.httpStatusCode ??
+               detail.statusCode ??
+               (typeof (error as { code?: unknown }).code === "number"
+                  ? (error as { code: number }).code
+                  : undefined),
+            errorName: detail.name,
+            // The error's own code, or its cause's; none is none, never a stand-in text.
+            code: [
+               (error as { cause?: { code?: unknown } }).cause?.code,
+               (error as { code?: unknown }).code,
+            ].find((value) => typeof value === "string"),
+         },
+      );
+      throw new PackageFetchFailedError(
+         `Could not download the package from ${named}: ${fetchFailureWords(failure, error)}.`,
+         failure,
+         { cause: error },
+      );
+   };
+}
+
+/** An object-store location as a log line names it: a bucket and key carry no credential, but userinfo, a query or a fragment appended to one might. The stored location stays as written. */
+export function loggedLocation(location: string): string {
+   return redactLocation(location.split(/[?#]/)[0], { anyScheme: true });
+}
+
+/** A location with nothing under it: refused, as an object store that answers 404 is. */
+export function nothingAt(location: string): PackageFetchFailedError {
+   return new PackageFetchFailedError(
+      `Could not download the package from ${redactLocation(location)}: ${fetchFailureWords("refused")}.`,
+      "refused",
+   );
 }

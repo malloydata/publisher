@@ -104,6 +104,7 @@ import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./domain/incremental";
 import { splitManifestEntries } from "./run/manifest_loader";
+import { readableManifestLocation } from "../package_sources/https_fetch";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -1284,6 +1285,7 @@ export class PackageMaterialization {
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),
+         ...this.contentManifestWarnings(),
          ...this.incrementalCheckWarnings(),
          ...this.unprovenGenerationWarnings(),
          ...this.keptTableWarnings(),
@@ -1385,6 +1387,15 @@ export class PackageMaterialization {
    simulationManifestWarnings(): ApiPackageWarning[] {
       return warnings.simulationManifestWarnings(
          this.manifestSkippedUnderSimulation,
+      );
+   }
+
+   /** See package_warnings.ts, `contentManifestWarnings`. */
+   private contentManifestWarnings(): ApiPackageWarning[] {
+      const named = this.owner.metadata().manifestLocation;
+      return warnings.contentManifestWarnings(
+         Boolean(named) &&
+            readableManifestLocation(this.owner.versionId(), named) === null,
       );
    }
 

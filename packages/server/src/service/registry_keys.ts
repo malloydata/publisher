@@ -33,8 +33,8 @@ export function environmentKeyOf(name: string): EnvironmentKey {
 
 /**
  * The registry key of a package named `name`: the name folded to lower case
- * (SD-A6). Names are ASCII (SAFE_NAME_RE), so lower case is the whole fold,
- * as for the package locks (lockKeyOf).
+ * (SD-A6). Names are ASCII (SAFE_NAME_RE), so lower case is the whole fold.
+ * The package's locks are fields of its node under this key (SD-Q14).
  */
 export function packageKeyOf(name: string): PackageKey {
    return name.toLowerCase() as PackageKey;
