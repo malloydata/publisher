@@ -6182,12 +6182,17 @@ def same_content_served_by_r(st: State, first: dict, now: dict | None, ident: di
 MAX_SET_ASIDE = 2
 
 
+# The file archive_moved writes into a run it set aside because the server moved under it.
+MOVED_MARK = "set-aside-why.txt"
+
+
 def set_aside_bound(a, label: str, again: str) -> None:
-    """Refuse a rerun whose label was set aside MAX_SET_ASIDE times already: each time its answers were paid
-    for and not counted, and a rerun the server keeps moving under would be paid for without end."""
+    """Refuse a run whose label the server moved under MAX_SET_ASIDE times already (archive_moved's mark; a
+    run set aside because it stopped incomplete is not counted): each time its answers were paid for and
+    not counted, and a run the server keeps moving under would be paid for without end."""
     aside = workdir(a) / "set-aside"
-    n = len([p for p in aside.glob(f"{label}-*") if re.fullmatch(rf"{re.escape(label)}-\d+", p.name)]) \
-        if aside.is_dir() else 0
+    n = len([p for p in aside.glob(f"{label}-*") if re.fullmatch(rf"{re.escape(label)}-\d+", p.name)
+             and (p / MOVED_MARK).is_file()]) if aside.is_dir() else 0
     if n >= MAX_SET_ASIDE:
         raise Refused(f"{label} was set aside {n} times: the model server loaded again while it ran each time, "
                       f"so its answers were paid for and not counted. R will not pay for it again.",
@@ -6250,6 +6255,8 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
         while (aside / f"{run.name}-{k}").exists():
             k += 1
         run.rename(aside / f"{run.name}-{k}")
+        # Says why, and marks it as a run the server moved under, which set_aside_bound counts.
+        (aside / f"{run.name}-{k}" / MOVED_MARK).write_text(why + "\n")
     except OSError as exc:
         raise Refused(f"{label} is not recorded: {why}. R could not move its run out of the runs folder ({exc}), "
                       f"so it stays in {run}, and R will not record it.",
@@ -6779,6 +6786,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
     rc = 0
+    set_aside_bound(a, label, "R measure again")
     moved_run_guard(a, st, run, label, "R measure again")
     set_aside_unfinished(a, run, size)
     if not (run / "run.json").is_file():

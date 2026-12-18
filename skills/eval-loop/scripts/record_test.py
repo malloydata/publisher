@@ -5619,6 +5619,7 @@ class SelectionTest(SelectionBase):
         aside = self.work / "set-aside"
         for k in (1, 2):
             (aside / f"q-{wf}-k3r1b1-{k}").mkdir(parents=True)
+            (aside / f"q-{wf}-k3r1b1-{k}" / record.MOVED_MARK).write_text("the server loaded again\n")
         before = len(self.runs())
         msg = self.refused("decide")
         self.assertIn(f"q-{wf}-k3r1b1 was set aside 2 times", msg)
@@ -8340,6 +8341,24 @@ class ServedGuardTest(Base):
     def test_a_rerun_continued_on_other_content_is_set_aside(self):
         other = {"sourceContentSha": "c-edit", "servedRevision": "r3"}
         self.assertIn("is not recorded: the server loaded", self.continued(other, other))
+
+    def test_a_measurement_the_server_moved_under_twice_is_refused_not_paid_again(self):
+        """The bound on runs the server keeps moving under covered reruns only; a first measurement was paid for
+        again after every set-aside. Now it is refused after two."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        label = f"q-{self.state()['workflow']}-1a"
+        for k in (2, 3):  # the server loads again during each run
+            self.fake.after_run = lambda k=k: setattr(self, "loads", [{"sourceContentSha": f"c{k}",
+                                                                      "servedRevision": f"r{k}"}])
+            self.assertIn(f"{label} is not recorded: the server loaded", self.refused("measure"))
+        runs = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        msg = self.refused("measure")
+        self.assertIn(f"{label} was set aside 2 times", msg)
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), runs, "nothing is paid for")
+        self.assertTrue((self.work / "set-aside" / f"{label}-1" / record.MOVED_MARK).is_file())
 
     def test_an_index_read_while_the_server_loaded_again_is_read_again_on_one_load(self):
         """R read the index, then the served load. A load between the two tied the index of the load before
