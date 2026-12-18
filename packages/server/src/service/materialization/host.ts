@@ -283,6 +283,8 @@ interface MaterializationVersions {
       rawVersionId?: unknown,
    ): Promise<{ versionId: string } | null>;
    latestOf(packageName: string): Promise<string | null>;
+   /** The package's `latest`, read from the registry now rather than kept. */
+   versionRecords?(packageName: string): Promise<{ latest: string | null }>;
    isVersioned(packageName: string): Promise<boolean>;
    withVersionLock<T>(
       packageName: string,

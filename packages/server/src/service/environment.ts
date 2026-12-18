@@ -4967,6 +4967,15 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
+            // A delete of the package's last version removes the package,
+            // so it stops the package's builds and reclaims their tables
+            // first, as deletePackage does.
+            stopPackageRuns: (packageName) =>
+               this.abortPackageRuns(packageName, true),
+            reclaimRemovedPackage: async (packageName) => {
+               locks.detach(() => this.abortPackageRuns(packageName, false));
+               await this.packageReclaimHook?.(packageName);
+            },
             get purgeWithPackageRow() {
                const purge = rowHooks().purgeWithPackageRow;
                return purge
