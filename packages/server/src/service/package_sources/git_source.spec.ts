@@ -132,7 +132,9 @@ describe("GitPackageSource on the real simple-git", () => {
                () => undefined,
                (e: unknown) => e as Error,
             );
-         expect(error?.message).toContain("does not exist");
+         // git words a missing repository differently on Windows; both name the path.
+         expect(error?.message).toContain("fatal:");
+         expect(error?.message).toContain("no-such-repository");
          expect(error?.message).not.toMatch(/environment guard|not permitted/);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });

@@ -59,7 +59,7 @@ export class LocalPackageSource implements PackageSource {
    async fetch(
       environmentPath: string,
       absoluteTargetPath: string,
-      { environmentName, packageName }: PackageFetchOptions,
+      { environmentName, packageName, signal }: PackageFetchOptions,
    ): Promise<void> {
       // `environmentPath` is the operator-supplied mount source and may
       // legitimately be a relative path that resolves outside the
@@ -82,7 +82,7 @@ export class LocalPackageSource implements PackageSource {
       if (environmentPath.endsWith(".zip") && source.isFile()) {
          // Extract straight into the server-owned target: nothing is written
          // beside the archive, so a read-only mount works.
-         await extractZipInto(environmentPath, absoluteTargetPath);
+         await extractZipInto(environmentPath, absoluteTargetPath, { signal });
       } else if (source.isDirectory()) {
          await fs.promises.rm(absoluteTargetPath, {
             recursive: true,
