@@ -55,7 +55,6 @@ import {
 import type { LookupConnection } from "@malloydata/malloy/connection";
 import { AxiosError } from "axios";
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -218,6 +217,7 @@ import { openProxy, type ProxyEndpoint } from "./proxy";
 import { azureQualifiedPath } from "./azure_paths";
 import { quoteIdentifier, TablePath } from "./quoting";
 import { runSQLBounded } from "./bounded_sql";
+import { canonicalJson, sha256Hex, short } from "./address/digest";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -608,16 +608,7 @@ async function attachAzureStorage(
  * that did not touch it, failing queries in flight against it.
  */
 export function attachmentDigest(config: object): string {
-   const canonical = JSON.stringify(config, (_key, value: unknown) =>
-      value !== null && typeof value === "object" && !Array.isArray(value)
-         ? Object.fromEntries(
-              Object.entries(value as Record<string, unknown>).sort(
-                 ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
-              ),
-           )
-         : value,
-   );
-   return createHash("sha256").update(canonical).digest("hex");
+   return sha256Hex(canonicalJson(config));
 }
 
 /**
@@ -879,10 +870,11 @@ export interface AttachmentOwner {
  * names sanitize alike still get two secrets.
  */
 export function azureSecretName(owner: AttachmentOwner, name: string): string {
-   const digest = createHash("sha256")
-      .update(JSON.stringify([owner.environment, owner.connection, name]))
-      .digest("hex")
-      .slice(0, 12);
+   // Its own preimage, kept: it names a DuckDB secret.
+   const digest = short(
+      sha256Hex(canonicalJson([owner.environment, owner.connection, name])),
+      12,
+   );
    return sanitizeSecretName(
       `azure_${owner.environment}_${owner.connection}_${name}_${digest}`,
    );
