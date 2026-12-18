@@ -805,6 +805,35 @@ describe("S3PackageSource local names (#2643)", () => {
       expect(sent).toBe(0);
    });
 
+   for (const keys of [
+      ["pkg/data", "pkg/data/x.csv"],
+      ["pkg/data/x.csv", "pkg/data"],
+   ]) {
+      it(`refuses, before any download, an object stored as another's folder (${keys.join(", ")})`, async () => {
+         let sent = 0;
+         const s3 = () =>
+            ({
+               listObjectsV2: async () => ({
+                  Contents: keys.map((Key) => ({ Key })),
+               }),
+               send: async () => {
+                  sent += 1;
+                  return { Body: body("x", false) };
+               },
+            }) as unknown as S3;
+         const attempt = new S3PackageSource(s3).fetch(
+            "s3://bucket/pkg",
+            path.join(root, "pkg"),
+            { environmentName: "env", packageName: "pkg" },
+         );
+         await expect(attempt).rejects.toBeInstanceOf(BadRequestError);
+         await expect(attempt).rejects.toThrow(
+            /objects "pkg\/data" and "pkg\/data\/x\.csv" cannot both be written locally/,
+         );
+         expect(sent).toBe(0);
+      });
+   }
+
    it("refuses names that differ only in case on a case-insensitive volume, and keeps both on a case-sensitive one", async () => {
       const s3 = () =>
          ({
