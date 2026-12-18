@@ -15,7 +15,7 @@ import {
    type UpstreamTable,
    upstreamTableKey,
 } from "../domain/upstream_schemas";
-import { computeSourceEntityId } from "./addressing";
+import { plannedAddressOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 const MODEL = `##! experimental.persistence
@@ -95,13 +95,7 @@ describe("R-13: a source whose upstream table has no reading", () => {
             const source = Object.values(sourcesIn(plan)).find(
                (s) => s.name === "by_cat",
             )!;
-            return computeSourceEntityId(
-               source,
-               plan.connectionDigests,
-               undefined,
-               undefined,
-               plan.upstreamSchemas,
-            );
+            return plannedAddressOf(plan, source.sourceID, source);
          };
          expect(addressOf(first)).toBe(addressOf(second));
       });

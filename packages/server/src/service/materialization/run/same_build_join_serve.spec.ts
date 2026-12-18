@@ -254,7 +254,8 @@ for (const [label, keys, apart] of [
             // Every entry the build wrote, a stored source's, a persisted
             // view's, a named query's and a rollup's, records the address it
             // was built at, its key: a bind declines one filed under another
-            // (`address_moved`).
+            // (`address_moved`). The view and the named query compile to one
+            // SQL but are two texts, so two tables.
             expect(
                entries
                   .map((e) => [
@@ -267,6 +268,7 @@ for (const [label, keys, apart] of [
                   ["a", true],
                   ["j__by_k__view", true],
                   ["jm", true],
+                  ["q__query", true],
                   ["r__rollup__k", true],
                ].sort(),
             );
@@ -274,18 +276,18 @@ for (const [label, keys, apart] of [
             expect(served.view.servedBy).toBe("view");
             expect(served.query.servedBy).toBe("query");
             expect(served.rollup.servedBy).toBe("rollup");
-            // The named query has the view's SQL, so it is the view's table, at
-            // the view's address: the view's provenance below is the query's.
+            // The named query has the view's SQL but its own text, so it is
+            // a table of its own, at its own address.
             const pkg = await env.getPackage(parsePackageName("pa"), false);
             const planned = Object.values(pkg.getBuildPlan()?.sources ?? {});
             const addressOf = (name: string) =>
                planned.find((p) => p.name === name)?.sourceEntityId;
             expect(addressOf("q__query")).toBeDefined();
-            expect(addressOf("q__query")).toBe(addressOf("j__by_k__view"));
+            expect(addressOf("q__query")).not.toBe(addressOf("j__by_k__view"));
             expect(
                entries.find((e) => e.sourceName === "j__by_k__view")
                   ?.sourceEntityId,
-            ).toBe(addressOf("q__query"));
+            ).toBe(addressOf("j__by_k__view"));
             // Each was built from the one stored table, never from raw: its
             // entry reads it, once.
             for (const name of [/^j__by_k__view$/, /^r__rollup__/, /^jm$/]) {

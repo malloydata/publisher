@@ -11,11 +11,7 @@
 import { describe, expect, it } from "bun:test";
 import { Manifest } from "@malloydata/malloy";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const RAW = `##! experimental { persistence }
 source: raw is duckdb.sql("""
@@ -47,7 +43,7 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
          });
          const a = Object.values(c.tables).find((t) => t.source.name === "a")!;
-         const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+         const aAddress = plannedAddressOf(c, a.source.sourceID, a.source);
          const manifest = new Manifest();
          manifest.update(aAddress, { tableName: "os_a_table" });
          manifest.update(compilerBuildId(a.source), {
@@ -164,7 +160,7 @@ source: s is a extend {
       const variant = view!.overStoredBase!;
       expect(variant.rerootedSourceID).toBe(a.source.sourceID);
       expect(variant.pairLeafKeys).toEqual(["leaf:p.pick_id"]);
-      const aAddress = computeSourceEntityId(a.source, c.connectionDigests);
+      const aAddress = plannedAddressOf(c, a.source.sourceID, a.source);
       const manifest = new Manifest();
       manifest.update(aAddress, { tableName: "os_pair_table" });
       manifest.update(compilerBuildId(a.source), {
@@ -412,13 +408,14 @@ source: jm is a extend { join_one: b on b.cat = cat }
 });
 
 describe("a persisted view over two stored sources that share one table", () => {
-   // `a` and `b` have one build SQL and no `name=`: one physical table.
+   // `a` and `b` have one text and no `name=`: one address, one physical
+   // table.
    it("is proven over that table once, never refused", async () => {
       const { c } = await packages.plan({
          "m.malloy": `##! experimental { persistence }
 source: raw is duckdb.sql("SELECT 1 AS k, 2 AS v")
 #(materialize)
-source: a is raw -> { select: k, v }
+source: a is raw -> { select: k, v } extend { primary_key: k }
 #(materialize)
 source: b is raw -> { select: k, v } extend { primary_key: k }
 source: j is a extend {

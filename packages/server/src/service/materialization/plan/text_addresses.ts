@@ -3,8 +3,8 @@
 
 /**
  * Each planned table's text address (`publisher-stored/1`,
- * service/address/stored_address.ts), computed beside today's address: the
- * plan carries it, nothing reads it until the flip.
+ * service/address/stored_address.ts): the address every plan, build, bind
+ * and serve path keys its table by (plan/addressing.ts).
  *
  * Per table, the plan supplies what only the plan knows: which compiled
  * source its build reads (for the upstream fold) and which definition its
@@ -39,6 +39,7 @@ import type {
    PersistedViewName,
 } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
+import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -46,7 +47,7 @@ import {
 
 /** What one planned table's build reads, from its model's compile. */
 export interface AddressReads {
-   reads: SourceColumnRead[];
+   reads: readonly SourceColumnRead[];
    /**
     * The named source a query source's query reads, an input written in
     * place followed to the source it refines (`SourceMap.queryInputSourceID`),
@@ -279,10 +280,8 @@ function packageFilesRead(
    return [...files.values()];
 }
 
-/** Why a table has no text address. */
-export interface Untextable {
-   untextable: string;
-}
+export type { Untextable } from "./addressing";
+import type { Untextable } from "./addressing";
 
 /** Each planned table's text address, or why it has none, by sourceID. */
 export function textAddressesOf(
@@ -357,6 +356,30 @@ export function textAddressesOf(
       if (unrecorded) {
          out[sourceID] = {
             untextable: `the output of its read ${unrecorded.handle} was not recorded`,
+         };
+         continue;
+      }
+      // A table whose catalog read failed has no columns to fold: its
+      // address is not known until a read succeeds (`upstream_unread`
+      // refuses it), never one folded over the failure.
+      const failed = reads.reads.find((read) => {
+         if (read.kind !== "table") return false;
+         const reading =
+            plan.upstreamSchemas?.[
+               upstreamTableKey({
+                  connectionName: read.connectionName,
+                  table: read.handle,
+               })
+            ];
+         return (
+            reading !== undefined &&
+            "unread" in reading &&
+            isFailedRead(reading.unread)
+         );
+      });
+      if (failed) {
+         out[sourceID] = {
+            untextable: `the columns of "${failed.handle}" on connection ${failed.connectionName}, which its build reads, could not be read`,
          };
          continue;
       }

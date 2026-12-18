@@ -11,6 +11,10 @@
  * a table takes from the sources served through it, as v1 stamped it.
  */
 
+import {
+   storedAddressFor,
+   withStoredAddress,
+} from "../../../test_helpers/text_address_packages";
 import { parseSourceID } from "../../source_identity";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
@@ -109,8 +113,10 @@ async function plan(text: string, prefix = "p"): Promise<Planned> {
             importBaseURL: base,
          }),
       });
+      await withStoredAddress(parts, dir);
       const packagePlan = derivePackagePlan(
          finishBuildPlan(parts, {
+            ...storedAddressFor(parts),
             connectionDigests: { duckdb: "digest" },
             connections: new Map(),
             versionScoped: false,
@@ -189,8 +195,9 @@ describe("the persist leg plans what v1 planned", () => {
       expect(out.omitted).toEqual([]);
    });
 
-   it("a parameter default of every kind Malloy accepts, at the address v1 gave it", async () => {
-      const address = await controlAddress();
+   it("a parameter default of every kind Malloy accepts, its default in its text address", async () => {
+      const control = await controlAddress();
+      const seen = new Set<string>([control]);
       for (const declared of [
          "p::timestamp is @2024-01-01 10:20:30[America/New_York]",
          "p::date is @2024-01",
@@ -206,11 +213,16 @@ describe("the persist leg plans what v1 planned", () => {
             `${FLAGS}${T}#@ persist\nsource: q(${declared}) is ${QUERY}\n`,
          );
          expect(out, declared).toMatchObject({
-            planned: [`q=${address}`],
             omitted: [],
             refused: [],
             gate: "",
          });
+         // Planned, at an address of its own: the default is in its text.
+         expect(out.planned, declared).toHaveLength(1);
+         const [name, address] = out.planned[0].split("=");
+         expect(name, declared).toBe("q");
+         expect(seen.has(address), declared).toBe(false);
+         seen.add(address);
       }
    });
 
@@ -306,10 +318,9 @@ describe("a table takes the narrowest freshness of every source served through i
    ];
    for (const [label, text, stamped] of cases) {
       it(label, async () => {
-         const control = await controlAddress();
          const out = await plan(text);
-         // No table of its own, and the base's address unchanged.
-         expect(out.planned).toEqual([`q=${control}`]);
+         // No table of its own: the base's alone.
+         expect(out.planned.map((p) => p.split("=")[0])).toEqual(["q"]);
          expect(out.tables).toEqual({ q: stamped });
       });
    }

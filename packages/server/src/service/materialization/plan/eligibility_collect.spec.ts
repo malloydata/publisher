@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { BASE } from "../../../test_helpers/materialize_spec_models";
-import { computeSourceEntityId } from "./addressing";
+import { plannedAddressOf } from "./addressing";
 import { derivePackagePlan } from "./build_plan";
 
 /**
@@ -39,11 +39,10 @@ describe("rollups of same-named bases in two models", () => {
          const names = rollups.map(([, t]) => t.source.name);
          expect(new Set(names).size).toBe(2);
          const addresses = rollups.map(([id]) =>
-            computeSourceEntityId(
+            plannedAddressOf(
+               c,
+               c.tables[id].source.sourceID,
                c.tables[id].source,
-               c.connectionDigests,
-               c.tables[id].target,
-               c.tableFolds,
             ),
          );
          expect(new Set(addresses).size).toBe(2);

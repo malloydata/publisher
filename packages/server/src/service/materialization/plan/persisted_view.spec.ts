@@ -401,7 +401,10 @@ source: b is a extend {
       expect(viewSources(c)).toEqual(["a__v__view", "b__v2__view"]);
    });
 
-   it("plans a view an include: re-annotates with #@ persist, on the including source", async () => {
+   // Its view's text is its declaring source's, which no definition of
+   // the including source holds: it has no text address, so it is refused,
+   // never addressed by a guess.
+   it("refuses a view an include: re-annotates with #@ persist: its text is not read", async () => {
       const c =
          await compiled(`##! experimental { persistence access_modifiers }
 source: a is ${TABLE} extend {
@@ -414,7 +417,7 @@ source: b is a include {
   public: *
 }
 `);
-      expect(viewSources(c)).toEqual(["b__v__view"]);
+      expect(viewSources(c)).toEqual([]);
    });
 });
 

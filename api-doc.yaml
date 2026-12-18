@@ -16120,20 +16120,29 @@ components:
         sourceEntityId:
           type: string
           description: >-
-            Stable, content-addressed identity of this persisted source. A
-            deterministic UUID5 derived from the source's scope, its connection
-            `fingerprint`, and its canonical compiled SQL — deliberately
-            independent of package version, so it changes only when the source's
-            data identity changes. Consumers treat it as an opaque token and use
+            Stable, content-addressed identity of this persisted source: its
+            text address, under `addressScheme`. A digest of what its rows are
+            made of: its environment and package, its connection's identity,
+            the Malloy text that defines it and its ancestors, the upstream
+            columns it reads with their types, and the package files it reads.
+            Package-scoped and independent of the Malloy release and of the
+            SQL it compiles to, so it changes only when the source's data
+            identity changes. Consumers treat it as an opaque token and use
             the supplied value verbatim.
+        addressScheme:
+          type: string
+          enum: [publisher-stored/1]
+          description: >-
+            The scheme `sourceEntityId` is computed under. Every stored table
+            moved to `publisher-stored/1` at 0.28.0 and rebuilt once.
         sql:
           type: string
           description: >-
             The source's address SQL: what it computes, fully inlined, with no
             build manifest applied, so an upstream already built never changes
-            it. The table's address is derived from it. It is not the SQL a build
-            runs, which reads each dependency the build manifest holds from its
-            table.
+            it. The key the compiler files its table under is derived from it;
+            its address is not. It is not the SQL a build runs, which reads
+            each dependency the build manifest holds from its table.
         strippedTerms:
           type: array
           items:

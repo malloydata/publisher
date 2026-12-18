@@ -4,13 +4,11 @@
 /**
  * Characterization: every content address a run computes for a planned
  * table is the one its plan recorded (`RunPlan.addresses`). The run
- * addresses a table with `computeSourceEntityId` at eleven sites, some with
- * the table's build target and some without (the target then comes from
- * the compile's own lookup), each with the plan's digests, table folds and
- * upstream readings. For every table of these shapes both forms equal the
- * plan's address, a table the plan could not address throws the plan's
- * reason, and the chained plan facts address each table the same way, so
- * the run can read the address from its plan. The shapes cover each fold:
+ * addresses a table with `plannedAddressOf` at eleven sites, some with
+ * the table's build target and some without. For every table of these
+ * shapes both forms equal the plan's address, a table the plan could not
+ * address throws the plan's reason, and the chained plan facts address each
+ * table the same way, so the run reads the address from its plan. The shapes cover each fold:
  * a `name=` collision, an `except:` twin, the
  * upstream readings, and gated and given-reading sources.
  */
@@ -18,7 +16,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { chainedPlanFacts } from "./build_upstreams";
-import { computeSourceEntityId } from "../plan/addressing";
+import { plannedAddressOf } from "../plan/addressing";
 import { compileRunPlan } from "./run_plan";
 
 const RAW = `##! experimental { persistence composite_sources givens }
@@ -130,41 +128,29 @@ describe("every address a run computes is its plan's", () => {
                Object.keys(runPlan.tableFolds ?? {}).length,
             ).toBeGreaterThan(0);
          }
-         // Without the plan's addresses, so the facts compute their own.
-         const facts = chainedPlanFacts({
-            tables: runPlan.tables,
-            connectionDigests: runPlan.connectionDigests,
-            tableFolds: runPlan.tableFolds,
-            upstreamSchemas: runPlan.upstreamSchemas,
-         });
+         const facts = chainedPlanFacts(runPlan);
          for (const id of ids) {
             const { source, target } = runPlan.tables[id];
             const planned = runPlan.addresses?.[id];
             expect(planned).toBeDefined();
-            const args = [
-               runPlan.connectionDigests,
-               runPlan.tableFolds,
-               runPlan.upstreamSchemas,
-            ] as const;
+            // Read by sourceID, whichever target the caller holds.
             const withTarget = attempt(() =>
-               computeSourceEntityId(source, args[0], target, args[1], args[2]),
+               plannedAddressOf(runPlan, id, source, target),
             );
             const byLookup = attempt(() =>
-               computeSourceEntityId(
-                  source,
-                  args[0],
-                  undefined,
-                  args[1],
-                  args[2],
-               ),
+               plannedAddressOf(runPlan, id, source),
             );
+            const expected =
+               typeof planned === "string"
+                  ? planned
+                  : { unaddressable: planned!.unaddressable };
             expect({ id, address: withTarget }).toEqual({
                id,
-               address: planned!,
+               address: expected,
             });
             expect({ id, address: byLookup }).toEqual({
                id,
-               address: planned!,
+               address: expected,
             });
             expect({ id, address: facts.addressBySourceId[id] }).toEqual({
                id,

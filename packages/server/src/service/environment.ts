@@ -7114,7 +7114,11 @@ export class Environment {
    private compileVersionCopy(
       packageName: string,
       versionPath: string,
-      version: { versionId: string; contentHash?: string },
+      version: {
+         versionId: string;
+         contentHash?: string;
+         fileManifest?: string | null;
+      },
       refreshSchemas: boolean,
       inputs: PackageLoadInputs,
       manifest: Promise<FetchedManifest> | undefined,
@@ -7148,6 +7152,10 @@ export class Environment {
             ...(refreshSchemas ? { refreshSchemas } : {}),
             inputs: {
                ...inputs,
+               // What its stored tables' addresses fold for its files.
+               ...((files) => (files ? { versionFiles: files } : {}))(
+                  decodeVersionFiles(version.fileManifest),
+               ),
                // A check that does not finish keeps the verdicts of the
                // copy this load replaces.
                previousVerdicts:

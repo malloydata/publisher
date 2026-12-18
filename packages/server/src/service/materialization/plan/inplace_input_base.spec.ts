@@ -25,11 +25,7 @@ import {
    sourcesIn,
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const packages = planPackages();
 
@@ -97,10 +93,10 @@ async function planned(model: string | Record<string, string>) {
       return [...out].sort();
    };
    const address = (name: string) =>
-      computeSourceEntityId(
+      plannedAddressOf(
+         c,
+         sourcesIn(c)[idOf(name)].sourceID,
          sourcesIn(c)[idOf(name)],
-         c.connectionDigests,
-         targetsIn(c)?.[idOf(name)],
       );
    /** `reader`'s build SQL with `stored`'s table in the build manifest. */
    const buildSQL = (reader: string, stored: string) => {

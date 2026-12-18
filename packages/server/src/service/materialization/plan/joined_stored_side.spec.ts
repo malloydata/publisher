@@ -18,11 +18,7 @@ import {
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { generatedPlans } from "../../../test_helpers/materialize_spec_models";
-import {
-   buildSQLOf,
-   compilerBuildId,
-   computeSourceEntityId,
-} from "./addressing";
+import { buildSQLOf, compilerBuildId, plannedAddressOf } from "./addressing";
 
 const packages = planPackages();
 
@@ -60,10 +56,10 @@ async function planned(files: string) {
       generatedPlans(c).find((p) => p.sourceName === name)!;
    const address = (name: string) => {
       const p = plan(name);
-      return computeSourceEntityId(
+      return plannedAddressOf(
+         c,
+         sourcesIn(c)[p.sourceID].sourceID,
          sourcesIn(c)[p.sourceID],
-         c.connectionDigests,
-         targetsIn(c)?.[p.sourceID],
       );
    };
    /** `orders`' build SQL with `regions`' table in the build manifest. */
@@ -75,10 +71,6 @@ async function planned(files: string) {
       manifest.update(compilerBuildId(source, target), {
          tableName: "regions_tbl",
       });
-      manifest.update(
-         computeSourceEntityId(source, c.connectionDigests, target),
-         { tableName: "regions_tbl" },
-      );
       const orders = plan("orders");
       return buildSQLOf(
          sourcesIn(c)[orders.sourceID],
@@ -146,7 +138,7 @@ describe("a build over a joined stored side", () => {
    );
 
    it(
-      "leaves a join the build does not read out: no copy, no order, no address move",
+      "leaves a join the build does not read out: no copy, no order",
       async () => {
          const unread = { orders: "#(materialize)" };
          const before = await planned(model(unread));
@@ -155,7 +147,9 @@ describe("a build over a joined stored side", () => {
          );
          expect(before.plan("orders").joinedStored).toBeUndefined();
          expect(before.dependsOn("orders")).toEqual([]);
-         expect(after.address("orders")).toBe(before.address("orders"));
+         // The joined source's text is in its own, as an ancestor's: an
+         // edit to it moves the address, read or not (one rebuild).
+         expect(after.address("orders")).not.toBe(before.address("orders"));
       },
       { timeout: 30000 },
    );
