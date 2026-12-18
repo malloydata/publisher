@@ -82,7 +82,10 @@ info:
     - `PATCH` is JSON merge-patch: present fields are set, `null` unsets, absent fields are untouched, lists replace. A
     merge-patch body, its nested objects included, is not checked against the schema's `required`, and its `null` clears
     an optional field although no schema spells `null`. An orchestrator pushes an environment's desired state as a
-    `PATCH` whose `connections` list replaces the stored one. A version's `serving` is replaced whole, never merged. `PUT`
+    `PATCH` whose `connections` list replaces the stored one. A version's `serving` is the one exception to the
+    merge-patch rule, on the version `PATCH` and `PUT` alike: it is replaced whole, never merged; whenever it is sent,
+    it is checked against `ServingState`'s `required` (`servingGeneration` and `entries`); and `serving: null` answers
+    400 `INVALID_REQUEST`, since nothing clears it: the unbound state is `entries: []` at a newer `servingGeneration`. `PUT`
     is used only by the report write, which replaces a file, and the version `PUT`, which publishes or places one
     version, idempotently. `POST` on a collection answers 201 with the resource and a `Location`; `DELETE` answers 204. A create or a
     write takes its own resource's writable fields; an action that takes input (`:query`, `:compile`, `:run-sql`) takes
@@ -11587,7 +11590,8 @@ components:
         of one), and replaced whole, never merged.
         Write-only, and outside `revision` and `If-Match`: its fence is `servingGeneration`. The applied state is read
         on `VersionStatus.serving`. `entries: []` is the unbound state, in which the version serves live; there is no
-        clear of its own."
+        clear of its own, and `serving: null` answers 400 `INVALID_REQUEST`. Its `required` is checked whenever it is
+        sent, on a merge-patch too, the one exception to the merge-patch rule."
       required:
         - servingGeneration
         - entries
