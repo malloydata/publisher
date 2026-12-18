@@ -1986,7 +1986,9 @@ export class MaterializationService {
          carried = await this.committer.seedFromReferences(
             opts.referenceManifest,
             pkg,
-            instructions,
+            environment.boundManifestSnapshot?.(pkg),
+            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
+            opts.buildInstructions ?? [],
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {

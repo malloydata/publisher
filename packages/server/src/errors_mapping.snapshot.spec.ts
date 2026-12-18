@@ -86,6 +86,8 @@ import {
    PackageAdmissionRefusedError,
    PackageManifestError,
    PackageNotFoundError,
+   PackageFetchFailedError,
+   PackageArchiveInvalidError,
    PackageScopeConflictError,
    PackageVersionError,
    type PackageVersionErrorReason,
@@ -109,6 +111,7 @@ import {
    UnconfiguredConnectionError,
    UnparseableTextError,
    UnsupportedCatalogFormatError,
+   ArchiveTooLargeError,
    VersionFilesMissingError,
    WriteConflictError,
    InstalledFromLocationError,
@@ -324,6 +327,26 @@ const CASES: Array<[string, () => unknown]> = [
             cause: errno("EACCES", "open", "/srv/publisher_data/env/pkg"),
          }),
    ],
+   [
+      "PackageFetchFailedError (refused)",
+      () =>
+         new PackageFetchFailedError(
+            "the location did not serve it",
+            "refused",
+         ),
+   ],
+   [
+      "PackageFetchFailedError (unreachable)",
+      () =>
+         new PackageFetchFailedError(
+            "the location could not be reached",
+            "unreachable",
+         ),
+   ],
+   [
+      "PackageArchiveInvalidError",
+      () => new PackageArchiveInvalidError("not a readable zip archive"),
+   ],
    ["ModelNotFoundError", () => new ModelNotFoundError("Model not found")],
    ["ReportNotFoundError", () => new ReportNotFoundError("Report not found")],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
@@ -477,6 +500,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionFilesMissingError",
       () => new VersionFilesMissingError("version files are missing"),
+   ],
+   [
+      "ArchiveTooLargeError",
+      () => new ArchiveTooLargeError("past a fixed limit"),
    ],
    [
       "PackageManifestError",
@@ -969,6 +996,30 @@ const CASES: Array<[string, () => unknown]> = [
             new Error("No build manifest at s3://bucket/manifest.json"),
             false,
             "not_found",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (refused fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("HTTP 403"),
+            false,
+            undefined,
+            false,
+            "refused",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (unreachable fetch)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("ECONNRESET"),
+            false,
+            undefined,
+            false,
+            "unreachable",
          ),
    ],
    [

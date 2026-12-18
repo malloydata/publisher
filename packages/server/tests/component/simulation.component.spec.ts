@@ -858,7 +858,7 @@ describe("a watched package with a manifestLocation", () => {
             {
                manifest: {
                   name: "pkg",
-                  manifestLocation: "https://example.invalid/manifest.json",
+                  manifestLocation: "gs://example-bucket/manifest.json",
                } as never,
             },
          );
