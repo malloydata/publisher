@@ -182,7 +182,9 @@ too. A stage whose record names another row, such as one a failed create left be
 of the same name succeeded, is never settled into that environment: it is judged as a create with no
 row. A delete of an environment or a versioned package moves its folder aside
 (`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
-folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
+folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot (an
+environment's without the packages its delete had already deleted: it deletes each package, failing
+closed, before its own folder goes aside),
 and so is the package of an environment create cut after its row was written. An environment delete marks its folder aside (`.delete-committed`) once
 its row is gone, so a folder a failed remove left is removed at the next boot whatever the log. A
 create's stage with a record and no row is removed only after an open that replayed a `.wal`; after
@@ -238,8 +240,9 @@ kinds, and the exact steps for each (the message names the real paths):
     next start puts the set-aside folder back); then start again.
   - its row is gone after an open with no `.wal`, and it holds no `.delete-committed`: restore
     `publisher.db` with its `.wal` and start again. Without that log: if that delete had answered
-    success, remove the folder; if it had not, move it out of `publisher_data/`, start, create the
-    environment, and publish its packages again from the moved copy; then start again.
+    success, remove the folder; if it had not, remove the folder, start, and, to keep the environment,
+    create it again and publish its packages from where you publish them (the folder holds none of
+    them: the delete deleted each package before it set the folder aside).
 
 On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
 remove in place, after the rows, that earlier releases did. That keeps these crash windows open:

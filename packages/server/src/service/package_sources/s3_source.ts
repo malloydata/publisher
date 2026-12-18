@@ -12,13 +12,16 @@ import {
 } from "../../path_safety";
 import {
    asFetchFailure,
+   folderKeyPrefix,
    loggedLocation,
    nothingAt,
+   pathInFolder,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { assertDistinctLocalNames } from "./local_names";
 import { downloadAndUnzip, writeBody } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
@@ -82,16 +85,17 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      // Every object under the prefix, page by page: a listing answers at
-      // most 1,000 keys.
-      const objects: _Object[] = [];
+      // Every object under the path's whole segments, page by page: a
+      // listing answers at most 1,000 keys.
+      const folder = folderKeyPrefix(prefix);
+      const contents: _Object[] = [];
       let continuationToken: string | undefined;
       do {
          const page = await unlessAborted(
             s3Client.listObjectsV2(
                {
                   Bucket: bucketName,
-                  Prefix: prefix,
+                  Prefix: folder,
                   ...(continuationToken
                      ? { ContinuationToken: continuationToken }
                      : {}),
@@ -100,7 +104,7 @@ export class S3PackageSource implements PackageSource {
             ),
             signal,
          ).catch(failed);
-         objects.push(...(page.Contents ?? []));
+         contents.push(...(page.Contents ?? []));
          continuationToken = page.IsTruncated
             ? page.NextContinuationToken
             : undefined;
@@ -108,12 +112,15 @@ export class S3PackageSource implements PackageSource {
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
+      const objects = contents.filter(
+         (object) =>
+            object.Key !== undefined &&
+            pathInFolder(object.Key, folder) !== undefined,
+      );
       if (objects.length === 0) throw nothingAt(s3Path);
       const entries = objects.flatMap((object) => {
-         const key = object.Key;
-         if (!key) return [];
-         // Strip a leading `/`, as for GCS.
-         const relativePath = key.replace(prefix, "").replace(/^\/+/, "");
+         const key = object.Key!;
+         const relativePath = pathInFolder(key, folder)!;
          if (!relativePath || relativePath.endsWith("/")) return [];
          return [
             {
@@ -123,6 +130,7 @@ export class S3PackageSource implements PackageSource {
             },
          ];
       });
+      await assertDistinctLocalNames(absoluteDirPath, entries, s3Path);
       // Every started file's directory work settles before a failure is
       // answered, and the first failure aborts the others' requests (see
       // settledOrThrow).
