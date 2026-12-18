@@ -289,8 +289,8 @@ describe("a table takes the narrowest freshness of every source served through i
          { freshnessWindowSeconds: 3600, freshnessFallback: "live" },
       ],
       [
-         "an extension's live fallback over a base's retired stale_ok: the strictest, refuse, wins",
-         `${FLAGS}${T}#@ persist freshness.window="24h" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
+         "an extension's live fallback over a base's refuse: the strictest, refuse, wins",
+         `${FLAGS}${T}#@ persist freshness.window="24h" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.fallback="live"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 86400, freshnessFallback: "refuse" },
       ],
       [
@@ -316,26 +316,26 @@ describe("a table takes the narrowest freshness of every source served through i
 
    // The strictest fallback wins (decided 2026-12-12): one source that
    // refuses past the bound refuses for every source served through the
-   // table, the retired stale_ok read as refuse.
+   // table.
    const fallbacks: [label: string, text: string, stamped: unknown][] = [
       [
-         "a base with a window and no fallback, an extension's stale_ok, a silent sibling: refuse",
-         `${FLAGS}${T}#@ persist freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
+         "a base with a window and no fallback, an extension's refuse, a silent sibling: refuse",
+         `${FLAGS}${T}#@ persist freshness.window="5s"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\nsource: e2 is q extend { dimension: y is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
-         "a base's live beside an extension's stale_ok: refuse",
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         "a base's live beside an extension's refuse: refuse",
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="live"\nsource: q is ${QUERY}\n#@ freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
-         "a base with no freshness, an extension's window and stale_ok: refuse",
-         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
+         "a base with no freshness, an extension's window and refuse: refuse",
+         `${FLAGS}${T}#@ persist\nsource: q is ${QUERY}\n#@ freshness.window="5s" freshness.fallback="refuse"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
       [
-         "a base's retired stale_ok and an extension's narrower window: stamped refuse, the extension inheriting it",
-         `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
+         "a base's refuse and an extension's narrower window: stamped refuse, the extension inheriting it",
+         `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "refuse" },
       ],
    ];
@@ -349,7 +349,7 @@ describe("a table takes the narrowest freshness of every source served through i
 
    it("two planned sources at one address keep their own freshness on the wire; the run stamps the first sourceID's", async () => {
       const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist\nsource: q2 is ${QUERY}\n`,
+         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="refuse"\nsource: q is ${QUERY}\n#@ persist\nsource: q2 is ${QUERY}\n`,
       );
       expect(out.planned.map((p) => p.split("=")[0]).sort()).toEqual([
          "q",
@@ -358,7 +358,7 @@ describe("a table takes the narrowest freshness of every source served through i
       // One table: the same address.
       expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
       expect(out.wire).toEqual({
-         q: { window: "5s", fallback: "stale_ok" },
+         q: { window: "5s", fallback: "refuse" },
          q2: null,
       });
       // `q2@…` sorts before `q@…`, so q2, which declares nothing, stamps
@@ -374,7 +374,7 @@ describe("a table takes the narrowest freshness of every source served through i
    });
 });
 
-describe("a shared table's bound and the retired stale_ok", () => {
+describe("a shared table's bound", () => {
    it("stamps a table two sources share with the first's bound, not the tighter of both (freshness v1)", async () => {
       // q declares no max (2h, twice its window); q2 declares 6h. They
       // disagree, which freshness-shared-table-mismatch reports; the run
@@ -407,28 +407,4 @@ describe("a shared table's bound and the retired stale_ok", () => {
          expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 7200 });
       });
    }
-
-   for (const spelling of ["#@ persist", "#(materialize)"]) {
-      it(`warns a source served through a ${spelling} table that wrote stale_ok, and not one that wrote refuse`, async () => {
-         const out = await plan(
-            `${FLAGS}${T}${spelling} freshness.window="1h"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n#@ freshness.fallback="refuse"\nsource: r is q extend { dimension: y is 1 }\n`,
-         );
-         expect(
-            out.findings.filter((f) =>
-               f.startsWith("freshness-stale-ok-retired"),
-            ),
-         ).toEqual(["freshness-stale-ok-retired e"]);
-      });
-   }
-
-   it("warns each source that wrote stale_ok, though its table folds with another's", async () => {
-      const out = await plan(
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist freshness.fallback="refuse"\nsource: q2 is ${QUERY}\n`,
-      );
-      expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
-      expect(
-         out.findings.filter((f) => f.startsWith("freshness-stale-ok-retired")),
-      ).toEqual(["freshness-stale-ok-retired q"]);
-      expect(out.tables.q).toMatchObject({ freshnessFallback: "refuse" });
-   });
 });

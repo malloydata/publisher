@@ -7491,11 +7491,10 @@ components:
           enum:
             - live
             - refuse
-            - stale_ok
           description: "What a query does once no stored table satisfies the source's contract (none built, or past its
             freshness bound), in `publisher.json`'s words: `live`, read the source's own warehouse, provided its upstream
             input is bound; `refuse`, answer 409 `SOURCE_REFUSED`. Within the bound the table serves, marked stale past its
-            window. `stale_ok` is retired in 0.25.0 and read as `refuse`."
+            window."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
@@ -8575,7 +8574,7 @@ components:
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, derived from its fallback, not its
-            kind - an entry whose `freshness.fallback` is `refuse` (or the retired `stale_ok`), and an extract's table
+            kind - an entry whose `freshness.fallback` is `refuse`, and an extract's table
             (`#(extract) into=`), which has no live answer. A missing, refused or expired such table is an error
             (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own `extract-*` finding or `load-table-expired`), never a fallback to
             the origin. Absent means false. A host must not plan or serve a `neverLive` entry with a live fallback.
@@ -9483,7 +9482,7 @@ components:
         neverLive:
           type: boolean
           description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
-            policy and never from its kind - a source declared `refuse` (or the retired `stale_ok`), and an extract (`#(extract)
+            policy and never from its kind - a source declared `refuse`, and an extract (`#(extract)
             into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
             Absent means false.
           readOnly: true
@@ -10727,10 +10726,8 @@ components:
               description: The note's `freshness.window=`, such as `1d`.
             fallback:
               type: string
-              enum: [live, refuse, stale_ok]
-              description: >-
-                The note's `freshness.fallback=`. `stale_ok` is retired and
-                read as `refuse`.
+              enum: [live, refuse]
+              description: The note's `freshness.fallback=`.
 
     FieldRollup:
       type: object

@@ -28,7 +28,7 @@ export function neverLiveField(neverLive: boolean): { neverLive?: true } {
 /**
  * The `neverLive` field of a plan entry, derived from its resolved freshness,
  * never from its kind: `true` when its fallback refuses a live answer
- * (`refuse`, or the retired `stale_ok`). An extract resolves to
+ * (`refuse`). An extract resolves to
  * {@link EXTRACT_FALLBACK}, fixed, so every extract carries it. The one call
  * every plan entry and refused source takes.
  */
@@ -36,7 +36,7 @@ export function neverLiveOf(
    freshness: { fallback?: string | null } | null | undefined,
 ): { neverLive?: true } {
    const fallback = freshness?.fallback;
-   return neverLiveField(fallback === "refuse" || fallback === "stale_ok");
+   return neverLiveField(fallback === "refuse");
 }
 
 /**

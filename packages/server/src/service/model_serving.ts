@@ -938,7 +938,7 @@ export class ModelServing {
     *   live (a join the table does not store) can refuse it.
     * - A query answered live is refused when a stored table on the queried
     *   source's chain is past its bound and its `freshness.fallback` refuses
-    *   (`refuse`, or the retired `stale_ok`), with `load-table-expired`; and
+    *   (`refuse`), with `load-table-expired`; and
     *   when it reaches an input bound to the refusal provider (through its
     *   source, any source it extends or joins, or any source it names): a
     *   `live` fallback answers live only over a bound upstream.
@@ -1123,8 +1123,7 @@ export class ModelServing {
 
    /**
     * Whether a stored answer stands for a table whose `freshness.fallback`
-    * refuses rather than answers live (`refuse`, or the retired
-    * `stale_ok`): a table it read, or, for a rollup, the rollup's own entry
+    * refuses rather than answers live (`refuse`): a table it read, or, for a rollup, the rollup's own entry
     * or its base's table. Such an answer is never retried on the warehouse
     * when its store fails (docs/freshness.md).
     */

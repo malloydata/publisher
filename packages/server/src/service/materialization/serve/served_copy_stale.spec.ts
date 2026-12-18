@@ -227,14 +227,6 @@ describe("staleDeclineFor", () => {
       expect(isStale(decline)).toBe(true);
    });
 
-   it('expires the retired fallback="stale_ok" at the bound like any other', async () => {
-      const { decline } = await judged(
-         [binding({ source: "base", freshnessFallback: "stale_ok" })],
-         LAPSED,
-      );
-      expect(isStale(decline)).toBe(true);
-   });
-
    it("keeps the decline when the author query cannot be read", async () => {
       const original = notServed();
       const broken = {
@@ -273,7 +265,7 @@ describe("readsLapsedAt", () => {
       expect(readsLapsedAt([max], at((WINDOW + 5) * 1000 + 1))).toBe(true);
    });
 
-   it("never lapses with no window; lapses at once with no anchor or an unreadable one; the retired stale_ok lapses at the bound", () => {
+   it("never lapses with no window; lapses at once with no anchor or an unreadable one; refuse lapses at the bound", () => {
       const late = at(10 * 365 * 24 * 3600 * 1000);
       expect(
          readsLapsedAt([b({ freshnessWindowSeconds: undefined })], late),
@@ -285,7 +277,7 @@ describe("readsLapsedAt", () => {
       ]) {
          expect(readsLapsedAt([unanchored], at(0))).toBe(true);
       }
-      expect(readsLapsedAt([b({ freshnessFallback: "stale_ok" })], late)).toBe(
+      expect(readsLapsedAt([b({ freshnessFallback: "refuse" })], late)).toBe(
          true,
       );
    });
