@@ -28,17 +28,6 @@ const SAFE_ENVIRONMENT_PATH_RE = /^(?:\/|[A-Za-z]:[\\/])[\x20-\x7E]*$/;
 const MAX_ENVIRONMENT_PATH_LEN = 4096;
 
 /**
- * The key a name is locked by: its folded form. A package's or an
- * environment's folder is named after it, and on a case-insensitive file
- * system (macOS, Windows) `Sales` and `sales` are one folder, so the locks
- * over it must be one lock. Names are ASCII (SAFE_NAME_RE), so lower case is
- * the whole fold.
- */
-export function lockKeyOf(name: string): string {
-   return name.toLowerCase();
-}
-
-/**
  * The name in `existing` that differs from `name` only in letter case, if
  * any. An environment's directory is named after it, so on a case-insensitive
  * file system (macOS, Windows) the two resolve to one directory.

@@ -162,6 +162,7 @@ import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
+import { locks } from "../../locks";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -1984,7 +1985,9 @@ export class MaterializationService {
          carried = await this.committer.seedFromReferences(
             opts.referenceManifest,
             pkg,
-            instructions,
+            environment.boundManifestSnapshot?.(pkg),
+            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
+            opts.buildInstructions ?? [],
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {
@@ -2376,7 +2379,8 @@ export class MaterializationService {
       // An extract's reads of its origin go in the `build` lane: each node's
       // build in a scope of its own (AsyncLocalStorage, so it is the async
       // build that carries it), its reservations its own, as builds are
-      // serial.
+      // serial. Its DuckDB attach reserves from the `build` pool of the
+      // origin connection of that name in the run's environment.
       return {
          ...builder,
          build: (node: ExtractNode) =>
@@ -2385,6 +2389,7 @@ export class MaterializationService {
                   lane: "build",
                   path: "extract",
                   reservations: new Map(),
+                  environment: run.environmentName,
                   signal: undefined,
                },
                () => builder.build(node),
@@ -2835,8 +2840,10 @@ export class MaterializationService {
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
-         void trackBackgroundWork(() =>
-            this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+         locks.detach(() =>
+            trackBackgroundWork(() =>
+               this.reclaimer.retryVetoedReclaims(environmentName, packageName),
+            ),
          );
       }
 

@@ -131,6 +131,39 @@ describe("PATCH of a package installed from a location", () => {
       expect((await metadata()).location).toBe(V1);
    });
 
+   it("accepts the location recorded sent back with userinfo or a fragment, and refuses one with a query, which a signature cannot be told from", async () => {
+      const stored = "https://storage.example.com/pkg___1.0.0.zip";
+      await env.installPackage("pkg", (staging) => writeTree(V1, staging), {
+         update: { name: "pkg", location: stored },
+      });
+
+      await controller.updatePackage("testEnv", "pkg", {
+         name: "pkg",
+         location: `${stored}#f`,
+      });
+      expect((await metadata()).location).toBe(stored);
+
+      const queried = await controller
+         .updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            location: `${stored}?versionId=2`,
+         })
+         .catch((e: Error) => e);
+      expect((queried as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
+
+      const error = await controller
+         .updatePackage("testEnv", "pkg", {
+            name: "pkg",
+            location: "https://storage.example.com/other.zip?sig=abc",
+         })
+         .catch((e: Error) => e);
+      expect((error as PackageVersionError).reason).toBe(
+         "PACKAGE_NOT_VERSIONED",
+      );
+   });
+
    it("after a restart, judges a PATCH by the location the package records", async () => {
       // A fresh Environment over the same directory: nothing is resident
       // until a request reads it.

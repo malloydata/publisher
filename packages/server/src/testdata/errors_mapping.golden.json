@@ -1398,6 +1398,111 @@
       ]
     }
   },
+  "PackageFetchFailedError (refused)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "the location did not serve it",
+        "reason": "PACKAGE_FETCH_FAILED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location did not serve it",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageFetchFailedError (unreachable)": {
+    "class": "PackageFetchFailedError",
+    "http": {
+      "status": 502,
+      "json": {
+        "code": 502,
+        "message": "the location could not be reached",
+        "reason": "PACKAGE_FETCH_FAILED"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "the location could not be reached",
+      "suggestions": [
+        "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly."
+      ],
+      "reason": "PACKAGE_FETCH_FAILED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "PackageArchiveInvalidError": {
+    "class": "PackageArchiveInvalidError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "not a readable zip archive",
+        "reason": "PACKAGE_ARCHIVE_INVALID"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "not a readable zip archive",
+      "suggestions": [
+        "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive."
+      ],
+      "reason": "PACKAGE_ARCHIVE_INVALID",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ModelNotFoundError": {
     "class": "ModelNotFoundError",
     "http": {
@@ -2024,13 +2129,135 @@
       "message": "The connection pool is full.",
       "suggestions": [
         "Retry shortly; this clears as other queries on the connection finish.",
-        "If it persists, run fewer queries at once on that database, or ask the operator to raise the limit that binds: the cap for one database is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach it, and PUBLISHER_SESSIONS_TOTAL caps the server; raising one that is not the lowest changes nothing."
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The connection pool is full.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a catalog read's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "metadata",
+          "class": "query",
+          "catalogConnection": true,
+          "cap": 4,
+          "inUse": 4,
+          "waiting": 2,
+          "waitedMs": 10000,
+          "cause": "cap"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for a catalog read on its catalog connection: this server holds at most 4 in that pool of the connection, and none came free within 10 s. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionPoolExhaustedError (a build's pool)": {
+    "class": "ConnectionPoolExhaustedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+        "reason": "CONNECTION_POOL_EXHAUSTED",
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
+      "suggestions": [
+        "Retry shortly; this clears as other queries on the connection finish.",
+        "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server."
+      ],
+      "reason": "CONNECTION_POOL_EXHAUSTED",
+      "details": {
+        "pool": {
+          "connection": "pg",
+          "lane": "build",
+          "class": "build",
+          "cap": 2,
+          "inUse": 2,
+          "waiting": 1,
+          "waitedMs": 10000,
+          "cause": "queue_full"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection 'pg' has no free database session for its build pool: this server holds at most 2 in that pool of the connection, and 1 statements were already waiting for one. Retry once fewer statements are running on that connection.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -2648,6 +2875,38 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: version files are missing",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ArchiveTooLargeError": {
+    "class": "ArchiveTooLargeError",
+    "http": {
+      "status": 413,
+      "json": {
+        "code": 413,
+        "message": "past a fixed limit"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "past a fixed limit",
+      "suggestions": [
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: past a fixed limit",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5356,14 +5615,14 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_UNAVAILABLE"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5372,7 +5631,80 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (refused fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (unreachable fetch)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_UNAVAILABLE"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -5733,7 +6065,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": []
@@ -5742,7 +6074,7 @@
       "message": "Connection 'pg' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
       "suggestions": [
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-        "If this persists, reduce the load on that database. When the message says this server opened all the sessions it may, the cap is the lowest of PUBLISHER_SESSIONS_PER_DATABASE and every sessionLimit of the connections that reach the database, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
+        "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds."
       ],
       "reason": "CONNECTION_POOL_EXHAUSTED",
       "logs": [
