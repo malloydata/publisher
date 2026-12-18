@@ -857,6 +857,15 @@ export class MaterializationScheduler {
                  versionId,
               )
             : new Date(nowMs);
+      // Sweeps overlap: another may have armed this schedule while this one
+      // read its anchor. Arming it again would fire its catch-up twice, and
+      // an arming from a cron edited since this sweep read it is newer than
+      // this sweep's: it is never replaced. With a different cron this
+      // sweep arms nothing, and the next reads the schedule afresh.
+      const armedMeanwhile = this.state.get(key);
+      if (armedMeanwhile !== existing) {
+         return armedMeanwhile?.schedule === schedule ? armedMeanwhile : null;
+      }
       if (anchor === null) return null;
 
       const armed: ScheduleState = {

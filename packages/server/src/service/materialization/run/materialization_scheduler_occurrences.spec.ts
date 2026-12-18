@@ -78,6 +78,12 @@ function harness(
    const createFaults: Error[] = [];
    /** How many reads of the last fire fail before one answers. */
    const anchorFaults = { remaining: 0 };
+   /** The package's cron, which a spec may edit. */
+   const cron = { value: HOURLY };
+   /** With `next` set, the next read of the last fire waits for `release`. */
+   const anchorStall: { next: boolean; release?: () => void } = {
+      next: false,
+   };
    /** How the next scheduler runs settle, in order; then the default. */
    const plannedOutcomes: {
       outcome: FakeRun["outcome"];
@@ -135,6 +141,12 @@ function harness(
          };
       },
       getLatestScheduledFireAt: async () => {
+         if (anchorStall.next) {
+            anchorStall.next = false;
+            await new Promise<void>(
+               (resolve) => (anchorStall.release = resolve),
+            );
+         }
          if (anchorFaults.remaining > 0) {
             anchorFaults.remaining--;
             throw new Error("store busy");
@@ -146,7 +158,7 @@ function harness(
    const pkg = {
       getPackageName: () => "p",
       getPackageMetadata: () => ({
-         materialization: { schedule: HOURLY },
+         materialization: { schedule: cron.value },
          manifestLocation: null,
       }),
       persistencePolicyWarnings: () => [],
@@ -180,6 +192,8 @@ function harness(
          return scheduler.tick(ms);
       },
       anchorFaults,
+      anchorStall,
+      cron,
       plannedOutcomes,
       /** The scheduler's runs, by when each began. */
       started: () =>
@@ -295,6 +309,51 @@ describe("MaterializationScheduler: a due occurrence behind a running build", ()
       } finally {
          warn.mockRestore();
       }
+   });
+});
+
+describe("MaterializationScheduler: overlapping first sweeps", () => {
+   it("arms a schedule once when a sweep's read of its last fire returns after another sweep armed it", async () => {
+      // A restart at 00:20, with 00:00 missed while down.
+      const h = harness({ lastFireAt: new Date(T0 - HOUR) });
+      // The catch-up's run fails, so no run covers a second arming's fire.
+      h.plannedOutcomes.push({
+         outcome: "FAILED",
+         metadata: { errorRetryable: false },
+      });
+      // Sweep A stalls reading the last fire; sweep B arms and fires the
+      // catch-up at 00:21.
+      h.anchorStall.next = true;
+      const a = h.sweepAt(T0 + 20 * MINUTE);
+      await Bun.sleep(1);
+      await h.tickAt(T0 + 21 * MINUTE);
+      expect(h.started()).toEqual(["00:21"]);
+      h.anchorStall.release!();
+      await a;
+      await h.minutes(T0 + 22 * MINUTE, T0 + HOUR - MINUTE);
+      expect(h.started()).toEqual(["00:21"]);
+   });
+
+   it("keeps the newer arming when the cron was edited while a sweep read the last fire", async () => {
+      const h = harness({
+         lastFireAt: new Date(T0 - HOUR),
+         buildMs: 30_000,
+      });
+      // Sweep A read the hourly cron and stalls reading the last fire.
+      h.anchorStall.next = true;
+      const a = h.sweepAt(T0 + 20 * MINUTE);
+      await Bun.sleep(1);
+      // The cron is edited to :45; sweep B arms it, and its catch-up (23:45
+      // was missed) fires at 00:21.
+      h.cron.value = "45 * * * *";
+      await h.tickAt(T0 + 21 * MINUTE);
+      expect(h.started()).toEqual(["00:21"]);
+      // A resumes at 00:22, once B's catch-up has finished building.
+      h.at(T0 + 22 * MINUTE);
+      h.anchorStall.release!();
+      await a;
+      await h.minutes(T0 + 22 * MINUTE, T0 + 50 * MINUTE);
+      expect(h.started()).toEqual(["00:21", "00:45"]);
    });
 });
 
