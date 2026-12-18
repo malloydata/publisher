@@ -79,6 +79,46 @@ is how a local authoring loop talks to a hosted environment.
 | **[packages/sdk](../packages/sdk/)**       | React component library the Console is built from (internal — see above).                                                                       |
 | **[packages/app](../packages/app/)**       | Reference implementation and production-ready data exploration tool built with the SDK.                                                         |
 
+## The main thread and the load workers
+
+The server is one process with one JavaScript main thread. Its event loop serves every request (the
+REST and MCP APIs, `/status` and the health probes, manifest binds) and runs every timer
+(schedulers, the memory governor, leases). While code on it runs without reaching an `await`,
+nothing else is served: a request that arrives waits behind it, and a host that polls `/status`
+for health reads a server that stops answering for a few seconds as down.
+
+Two kinds of work run elsewhere:
+
+- **The package-load workers** (`package_load/package_load_worker.ts`, a pool sized by
+  `packageLoad.workers`) compile a package's model files. They hold no connections: each schema
+  read and connection lookup is proxied back to the main thread, and their result crosses back as
+  plain data (`package_load/protocol.ts`).
+- **Native work**: DuckDB queries and file and network I/O. The main thread only waits for them.
+
+Everything else runs on the main thread, including the parts of a package load outside the worker:
+preparing it (`compileConnections` in `package_load/package_load_pool.ts`, which binds the
+package's extracts) and adopting its result (the build plan, the extract plan, the load gates),
+as well as compiling the query each request asks for.
+
+What costs main-thread time, and at what scale:
+
+- **Translating Malloy** parses and translates a text and every file it imports from scratch,
+  unless a translated model is reused. It is synchronous between short awaits, and a source of a
+  few hundred fields with joins takes hundreds of milliseconds. Work that translates per item, or
+  per use of an item, multiplies that.
+- **Walking a ModelDef**, **building a `QueryModel`** and computing metadata grow with a model's
+  sources, fields and dimensions.
+- **Production scale** is packages of hundreds of sources, thousands of fields and indexed
+  dimensions, and tens of declarations (extracts, rollups) over one large source, with tens of
+  packages and versions on one server. Test fixtures are a small fraction of that, so main-thread
+  work is judged at this scale.
+
+Work that grows with a package therefore runs in a load worker, or once per load behind a cache that
+hits. A loop that has to stay on the main thread yields between items (`createEventLoopYielder` in
+`service/event_loop_yield.ts`, every 10 ms) without serializing the I/O it waits on.
+[performance-profile.md](performance-profile.md) has the measurements. The main-thread regression
+check (`packages/server/tests/perf/main-thread/`) measures only what its fixture packages exercise.
+
 ## Materialization inside the server
 
 Materialization (`packages/server/src/service/materialization/`) builds stored tables from a
