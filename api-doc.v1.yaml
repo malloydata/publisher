@@ -6936,11 +6936,12 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`), AND the version's bound-manifest digest (v0
-        `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
-        of the bytes the host wrote. The bound URI alone is not sufficient: a
-        host that rewrites one URI in place cannot tell two builds apart by
-        it.
+        `generation`), AND the version's applied serving generation
+        (`VersionStatus.serving.servingGeneration`) equals the one the host
+        bound. The host hashes nothing: the entries travel inline in
+        `Version.serving`, and a serving generation names exactly one serving
+        state on a copy, since the same generation with other state is refused
+        (`SERVING_GENERATION_STALE`); `servingStateHash` is there to confirm it.
       required: [target, modelPath, address, state]
       properties:
         target:
@@ -12047,8 +12048,8 @@ components:
             says whether readers are answered from its table and, when not,
             why. An extract's row also carries its generation facts
             (`generation`, `manifestGeneration`, and the full `extract`
-            detail), which a control plane's activation gate reads
-            (`ExtractStatus` says how). Publisher is one replica; a control
+            detail), which a control plane's activation gate reads with this
+            status's `serving` (`ExtractStatus` says how). Publisher is one replica; a control
             plane aggregates the rows of every serving replica. Present on a
             loaded version that plans a table; absent otherwise. Replaces
             the `extracts` list of earlier drafts.

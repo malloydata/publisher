@@ -100,6 +100,12 @@ function inV0Words(schema: Schema, name: string): Schema {
          .replaceAll("`refresh` `incremental`", "`mode` `incremental`");
    }
    text = text
+      // v1's activation gate reads the applied serving generation, where v0
+      // compares a bound manifest's digest.
+      .replaceAll(
+         "AND the version's applied serving generation (`VersionStatus.serving.servingGeneration`) equals the one the host bound. The host hashes nothing: the entries travel inline in `Version.serving`, and a serving generation names exactly one serving state on a copy, since the same generation with other state is refused (`SERVING_GENERATION_STALE`); `servingStateHash` is there to confirm it.",
+         "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote. The bound URI alone is not sufficient: a host that rewrites one URI in place cannot tell two builds apart by it.",
+      )
       .replaceAll(
          "an incremental one in its base generation's table",
          "an incremental one in `base.entry`'s table",
@@ -925,12 +931,19 @@ describe("the extracts contract", () => {
          expect(fields).not.toContain("a deleted run's");
          // drop-materialized-table is database-tier only; it never reaches an extract.
          expect(fields).not.toContain("drop-materialized-table");
-         // C2: the digest is required, the URI is not enough.
+         // C2: v0's gate needs the digest, since the URI is not enough; v1's
+         // reads the applied serving generation, since entries travel inline.
          const status = flat(schemas.ExtractStatus.description);
-         expect(status).toContain(
-            "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote",
-         );
-         expect(status).toContain("The bound URI alone is not sufficient");
+         if (schemas === v0) {
+            expect(status).toContain(
+               "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote",
+            );
+            expect(status).toContain("The bound URI alone is not sufficient");
+         } else {
+            expect(status).toContain(
+               "AND the version's applied serving generation (`VersionStatus.serving.servingGeneration`) equals the one the host bound. The host hashes nothing",
+            );
+         }
       }
       for (const phrase of [
          "**An empty manifest**",
