@@ -538,10 +538,9 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  * only setup SQL a Postgres session runs is Publisher's own (its statement
  * timeout and lane settings), and a Snowflake session runs none.
  *
- * Not tagged by phase: a session-setup failure carrying one of these codes
- * would answer 400 too. No dialect read here runs author setup SQL, so none
- * can; tag setup errors 502 before extending this to one that does (DuckDB,
- * SQL Server).
+ * A failure in a session's setup is never read as the statement's, whatever
+ * its code ({@link markSessionSetupFailure}, #2664): it stays the 502 of the
+ * connection's fault.
  *
  * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
  * its own error number). Left out: 0A000 (feature_not_supported), which a
@@ -560,6 +559,46 @@ const STATEMENT_DATA_SQLSTATES = new Set([
    "21000", // cardinality_violation: a scalar subquery's second row
    "54001", // statement_too_complex
 ]);
+
+/**
+ * Errors a database session's setup raised, before the caller's statement ran
+ * (#2664): Postgres's `connectionSetup` (its time zone, Publisher's own
+ * setupSQL) and lane settings, and a DuckDB connection's baseline and
+ * author-written setupSQL. The setup is the connection's, so whatever SQLSTATE
+ * it carries, {@link statementRejection} leaves it to the 502 that pages.
+ *
+ * SQL Server is not covered: Malloy's connector sends the connection's
+ * setupSQL in the same batch as the statement, so a failure in it cannot be
+ * told from the statement's. Extend statementRejection to SQL Server only
+ * once that setup runs on its own.
+ */
+const SESSION_SETUP = Symbol("publisher.sessionSetupFailure");
+
+/**
+ * Mark `error` as raised by a session's setup, and return it, to rethrow.
+ * The mark is on the error itself, a driver's own instance: a thrown
+ * non-object, or a frozen error, is returned unmarked.
+ */
+export function markSessionSetupFailure<T>(error: T): T {
+   if (
+      typeof error === "object" &&
+      error !== null &&
+      Object.isExtensible(error)
+   ) {
+      Object.defineProperty(error, SESSION_SETUP, { value: true });
+   }
+   return error;
+}
+
+/** Whether `error`, or anything in its cause chain, a session's setup raised. */
+export function isSessionSetupFailure(error: unknown): boolean {
+   for (const current of causeChain(error)) {
+      if ((current as { [SESSION_SETUP]?: unknown })[SESSION_SETUP] === true) {
+         return true;
+      }
+   }
+   return false;
+}
 
 /** snowflake-sdk's error for a statement the warehouse failed: `sqlState` is the SQLSTATE. */
 const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
@@ -581,7 +620,9 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  *
  * Code and message come from the same error in the `cause` chain, since a
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
- * session and is never raised by the caller's SELECT.
+ * session and is never raised by the caller's SELECT. So is an error the
+ * session's setup raised ({@link markSessionSetupFailure}): the setup is the
+ * connection's.
  *
  * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
  * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
@@ -597,6 +638,7 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
 export function statementRejection(
    error: unknown,
 ): InvalidArgumentError | TableNotFoundError | undefined {
+   if (isSessionSetupFailure(error)) return undefined;
    for (const current of causeChain(error)) {
       const { code, severity } = current as Error & {
          code?: unknown;
