@@ -6988,10 +6988,11 @@ export class Environment {
                refreshSchemas,
                {
                   ...inputs.load,
-                  // An accepted version with no copy serving here refuses a
-                  // file that does not compile, with its importers, and
-                  // serves the rest. A publish's load is strict and fails
-                  // (docs/inputs.md, §5, decided item 27).
+                  // An accepted version with no copy serving here (or a new
+                  // one a non-strict placement names) refuses a file that
+                  // does not compile, with its importers, and serves the
+                  // rest. A strict publish's load fails (docs/inputs.md, §5,
+                  // decided item 27).
                   ...(accepted ? { refuseFailedModels: true } : {}),
                   ...(this.peekSlot(packageName, version.versionId)?.inputs
                      .recheck?.byQuery

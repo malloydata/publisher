@@ -622,14 +622,21 @@ it; a warning (`load-type-field-precision`, `load-contract-large`, and the packa
 reports today) is returned with the answer and never refuses. When to load strictly:
 
 - An explicit `strict=true` is always strict, on every load path that takes it.
-- A publish and its dry run with no `contractLocation` and no `strict` follow `strictPublish`
-  ([§8](#8-how-publisher-builds-it)), on by default. This includes a host's publish or re-publish
-  of a version without a contract: it answers 424 on drift unless it sends `strict=false`.
-- A **placement**, which here means a publish that carries a `contractLocation` and only that, is
-  not strict unless it sends `strict=true` (from 0.25.1). Its host captured the contract, so it
-  accepted the version, and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or
-  replacement worker answered such a placement 424 over an input that had drifted since, while the
-  workers already holding the version served it degraded.
+- A publish and its dry run with no `contractLocation`, `manifestLocation` or `bindingRecord` and
+  no `strict` follow `strictPublish` ([§8](#8-how-publisher-builds-it)), on by default. This
+  includes a host's publish or re-publish of a version with none of them: it answers 424 on drift
+  unless it sends `strict=false`.
+- A **placement**, which here means a publish that carries a `contractLocation`, a
+  `manifestLocation` or a `bindingRecord`, is not strict unless it sends `strict=true` (from
+  0.25.1 for a `contractLocation`, from 0.27.0 for the other two). Its host accepted the version,
+  and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or replacement worker
+  answered such a placement 424 over an input that had drifted since, while the workers already
+  holding the version served it degraded.
+- A publish with an explicit `strict=false`, and a placement with no `strict`, load the version as
+  accepted ([§5](#5-serving-and-refusal), "A file is refused only for a compile failure"), from
+  0.27.0: a model file that does not compile is refused, and the 200 lists every finding in
+  `inputFindings`. Before 0.27.0 a worker with no row for the version failed the whole publish
+  with 424.
 - A manifest bind and the reload of an accepted version are not strict: an accepted version
   degrades rather than failing.
 
@@ -647,7 +654,7 @@ every table read compiles against its stored contract, a change in a database ne
 
 | Answer | Meaning |
 | --- | --- |
-| 200 with findings | parts refused, the rest serves |
+| 200 with findings | parts refused, the rest serves; a publish's 200 lists them in `inputFindings` |
 | 200 with `load-nothing-servable` | every part refused; the version stays loaded, serving nothing |
 | 422 `VERSION_LOAD_REFUSED` | refused whole: its `index.malloy` is refused (`load-curation-refused`) |
 | 400 with findings | a strict publish refused because the package text is wrong: an annotation, or `publisher.json` |
@@ -718,8 +725,9 @@ it fails the load rather than refusing a handle.
 imports it, `load-import-refused`) applies only to a compile failure on a non-strict load of an
 accepted version with no previous model (a placement, a restart, a manifest bind's load; decided
 item 27): the compile error is the file's finding (`load-model-refused`), and the rest of the
-package serves. A failed `index.malloy` refuses the version whole (422 `VERSION_LOAD_REFUSED`,
-`load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
+package serves. Every model file refused answers 200 with `load-nothing-servable`: the version
+stays loaded, serving nothing, as when every source is refused. A failed `index.malloy` refuses the
+version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
 next load tries again rather than serving a cached refusal. Built in 0.25.0. A

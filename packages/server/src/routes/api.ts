@@ -28,7 +28,10 @@ import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
 import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
-import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
+import {
+   loadFindingsAnswer,
+   setPackagePatchDeprecationHeaders,
+} from "../controller/package.controller";
 import {
    AdmissionRefusedError,
    BadRequestError,
@@ -680,6 +683,9 @@ function registerPackageRoutes(
             return {
                ...(await environment.describePackage(added)),
                ...added.inputsAnswer(),
+               // What the load refused, so a host tells "some files refused"
+               // from "nothing servable" (docs/inputs.md, §4, §5).
+               ...loadFindingsAnswer(added),
             };
          },
          { cancelOnDisconnect: true },
