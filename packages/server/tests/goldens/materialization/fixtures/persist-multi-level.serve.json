@@ -64,7 +64,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_base",
-            "tableId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911"
+            "tableId": "7e8b77732d06a2df896aac9526438eb30e53fbf1c8f279711b6bff8dd43a0217"
           }
         ],
         "notConsidered": [
@@ -74,7 +74,7 @@
             "origin": "materialize",
             "relationship": "below",
             "sourceName": "orders_rollup",
-            "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2"
+            "tableId": "1c346e36efbf285074a59af152c2719d4ce7bcb9d0f0b7657801caf0320c13b3"
           }
         ],
         "query": {
@@ -89,7 +89,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "1bb28858164cefd3a2649fb9cb621d7d9f68d5389410c61e7701a3b891f6d911",
+          "tableId": "7e8b77732d06a2df896aac9526438eb30e53fbf1c8f279711b6bff8dd43a0217",
           "tableSql": "sha256:1d2fb1ba59a55917",
           "tier": "database",
           "via": "served_copy"
@@ -136,7 +136,7 @@
             "origin": "materialize",
             "outcome": "used",
             "sourceName": "orders_rollup",
-            "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2"
+            "tableId": "1c346e36efbf285074a59af152c2719d4ce7bcb9d0f0b7657801caf0320c13b3"
           }
         ],
         "notConsidered": [],
@@ -152,7 +152,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
-          "tableId": "ae2e931a995f7c0422af9e9930b2a6012974e4ba5ae5ce6bb59261c6c6f0cdd2",
+          "tableId": "1c346e36efbf285074a59af152c2719d4ce7bcb9d0f0b7657801caf0320c13b3",
           "tableSql": "sha256:55b9d95c19706730",
           "tier": "database",
           "via": "served_copy"

@@ -5,8 +5,8 @@
 -- ==== source edges__rollup__region_who__826fd815
 -- sourceID: edges__rollup__region_who__826fd815@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926
--- compiler key: b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926 (the sourceEntityId)
+-- sourceEntityId: 88d8b84d701b9ee4d5fdcf8b2afa9ecda8361e0f5cd2d4e4f111412ba3edcb32
+-- compiler key: b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -24,8 +24,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source edges__rollup__region_x__05697452
 -- sourceID: edges__rollup__region_x__05697452@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d
--- compiler key: 52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d (the sourceEntityId)
+-- sourceEntityId: f40dc118b9097fb0aa2b4a074bf3a49ce87f4dd8f0fd9ccee5e7b5e563b09845
+-- compiler key: 52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -43,8 +43,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source edges_nocase__rollup__region_who__7bc386f2
 -- sourceID: edges_nocase__rollup__region_who__7bc386f2@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a
--- compiler key: 2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a (the sourceEntityId)
+-- sourceEntityId: 537dec20017665c75e4d15c8ce6d1766e238bdf5dbad2078879f5108cc128c34
+-- compiler key: 2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -61,8 +61,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source no_orders__rollup__customer_id_region__4d129371
 -- sourceID: no_orders__rollup__customer_id_region__4d129371@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079
--- compiler key: ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079 (the sourceEntityId)
+-- sourceEntityId: c105409f4726e906a024a085537d898f72360473a06f016b9dce98e2490719b0
+-- compiler key: ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079
 -- build SQL:
 SELECT 
    base."customer_id" as "customer_id",
@@ -78,8 +78,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__created_day_region__8294fb46
 -- sourceID: orders__rollup__created_day_region__8294fb46@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b
--- compiler key: ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b (the sourceEntityId)
+-- sourceEntityId: 425540f1de20d4af1605089ee7bf2e8e25b8bf8bf6def69bce211854ecdd4974
+-- compiler key: ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b
 -- build SQL:
 SELECT 
    DATE_TRUNC('day', base."created_at") as "created_day",
@@ -100,8 +100,8 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source orders__rollup__customer_id_region__8d1f78d6
 -- sourceID: orders__rollup__customer_id_region__8d1f78d6@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa
--- compiler key: c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa (the sourceEntityId)
+-- sourceEntityId: 9b1dbac3f6344ecb200256d1dabe7e47fc1df0f30d7e9ba97767662fb3a5d20e
+-- compiler key: c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa
 -- build SQL:
 SELECT 
    base."customer_id" as "customer_id",
@@ -126,8 +126,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__customers_segment_region__2e4ddc16
 -- sourceID: orders__rollup__customers_segment_region__2e4ddc16@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac
--- compiler key: 6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac (the sourceEntityId)
+-- sourceEntityId: c421feb24aef21af82ccc7dd7210ab993e23ceb1d501db125c3e07f5fad85529
+-- compiler key: 6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac
 -- build SQL:
 SELECT 
    customers_0."segment" as "customers__segment",
@@ -154,8 +154,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__lines_sku_region__28611baf
 -- sourceID: orders__rollup__lines_sku_region__28611baf@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b
--- compiler key: d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b (the sourceEntityId)
+-- sourceEntityId: c4c80bae4ddde15a73dc2ba7280e7ba864a1a572e6621ea578a112832ff4acb5
+-- compiler key: d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b
 -- build SQL:
 SELECT 
    lines_0."sku" as "lines__sku",
@@ -182,8 +182,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__region_twin_status__50a1680e
 -- sourceID: orders__rollup__region_twin_status__50a1680e@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de
--- compiler key: 332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de (the sourceEntityId)
+-- sourceEntityId: b3663ce1ddf6356c4b53893c8ccf2275150fb3ce4b4ca3a7f267c9c268f108ee
+-- compiler key: 332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de
 -- build SQL:
 SELECT 
    base."region" as "region",
@@ -214,8 +214,8 @@ ORDER BY 3 desc NULLS LAST
 -- ==== source orders__rollup__customer_id_region_status__8a6be01a
 -- sourceID: orders__rollup__customer_id_region_status__8a6be01a@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2
--- compiler key: 9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2 (the sourceEntityId)
+-- sourceEntityId: 989fac23965c46474919784a56d2af1fbd9eff497dd826c9ea2135b76f4b4439
+-- compiler key: 9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2
 -- build SQL:
 SELECT 
    base."customer_id" as "customer_id",

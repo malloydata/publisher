@@ -88,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/esc/esc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "esc_daily"
         },
@@ -120,7 +121,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d7a2cd2ced9af53d2a314a49fbb60f101666fb1c246b34cd74ce417c65aef624",
+        "sourceEntityId": "11bfc5f2d9181f3fdc54ef4b6d11aae401b89cab0f0ccd1ce7091995767f6e69",
         "sourceID": "daily@<hammer>/esc/esc.malloy",
         "sql": "sha256:31e3f1bca901a755"
       }

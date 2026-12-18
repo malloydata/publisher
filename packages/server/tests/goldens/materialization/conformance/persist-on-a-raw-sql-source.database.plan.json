@@ -112,6 +112,7 @@
     "refusedSources": {},
     "sources": {
       "raw_direct@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "raw_direct"
         },
@@ -134,7 +135,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "1e1f98e3727ab4f0ce7de85d34d4f237f7a11123dd46e7b8a969abec8bbe672e",
+        "sourceEntityId": "4663e962539b02ffeeff99944a944b69100c399f2b8685a04b23f73c050b5515",
         "sourceID": "raw_direct@<pkg>/m.malloy",
         "sql": "sha256:67db551f223d004b"
       }

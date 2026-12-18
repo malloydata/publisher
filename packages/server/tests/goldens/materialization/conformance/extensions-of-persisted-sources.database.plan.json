@@ -148,6 +148,7 @@
     "refusedSources": {},
     "sources": {
       "base_daily@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "base_daily"
         },
@@ -186,7 +187,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "175f2f43939e80ff617d5364d7ab308c4eb085496735fa2e2a87fc98d9c331ad",
+        "sourceEntityId": "e947c734075efb3b714547a25db9939250bbe693a0dcebb8b1272ce6827fb6aa",
         "sourceID": "base_daily@<pkg>/m.malloy",
         "sql": "sha256:669c9a1159c0ee2c"
       }

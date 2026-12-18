@@ -5,8 +5,8 @@
 -- ==== source orders_by_cast
 -- sourceID: orders_by_cast@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8
--- compiler key: d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8 (the sourceEntityId)
+-- sourceEntityId: e26344c5e5330a422a923e23a16b51cb878750f0f0459a51f765dc8b922c1965
+-- compiler key: d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -43,8 +43,8 @@ FROM (
 -- ==== source orders_by_int
 -- sourceID: orders_by_int@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe
--- compiler key: ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe (the sourceEntityId)
+-- sourceEntityId: 063f44c7fc06c0cd26ece4f594defab3d15f514dff1fd9aa699be4b22103ac68
+-- compiler key: ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe
 -- build SQL:
 SELECT 
    base."id" as "id",

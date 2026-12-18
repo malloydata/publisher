@@ -250,6 +250,7 @@
     "refusedSources": {},
     "sources": {
       "customer_dim@<pkg>/dims.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "customer_dim"
         },
@@ -276,11 +277,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+        "sourceEntityId": "c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49",
         "sourceID": "customer_dim@<pkg>/dims.malloy",
         "sql": "sha256:8a0625f7f9864927"
       },
       "order_facts@<pkg>/facts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order_facts"
         },
@@ -311,7 +313,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+        "sourceEntityId": "c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239",
         "sourceID": "order_facts@<pkg>/facts.malloy",
         "sql": "sha256:21e13ad9d9bed26f"
       }

@@ -5,8 +5,8 @@
 -- ==== source r
 -- sourceID: r@<hammer>/uxp/uxp.malloy
 -- connection: orders_pg
--- sourceEntityId: b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c
--- compiler key: b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c (the sourceEntityId)
+-- sourceEntityId: 2690c5b8c3df2b01c26ab2c32034917106d400d6ddcd6e41ac953181d1e0dcc2
+-- compiler key: b05ff593c05baa5c661267ddc1867e6e45221c23710dd944fe0ad9bc4b18b85c
 -- build SQL:
 SELECT 
    base."order_date" as "order_date"

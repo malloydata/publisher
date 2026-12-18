@@ -189,6 +189,7 @@
     "refusedSources": {},
     "sources": {
       "big_orders@<hammer>/ufw/ufw.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ufw_big"
         },
@@ -215,11 +216,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b3a7b4387305e65a36cc06104d98177215fbab151e1c3a6efdff636e75d03094",
+        "sourceEntityId": "e0d50ea5b11bf6b945381eeb528185556dddc0bc16c0dc9e9f6b242d53742b33",
         "sourceID": "big_orders@<hammer>/ufw/ufw.malloy",
         "sql": "sha256:246af13178fb637e"
       },
       "north_orders@<hammer>/ufw/ufw.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "ufw_north"
         },
@@ -246,7 +248,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "44589c74b782738c623f171e7e7c544148c90a3890ccf366d4970854621b76ac",
+        "sourceEntityId": "5d0f530e2598ab3731a1b59d7fb6e793179f1826a67c2427784d81691780a510",
         "sourceID": "north_orders@<hammer>/ufw/ufw.malloy",
         "sql": "sha256:246af13178fb637e"
       }

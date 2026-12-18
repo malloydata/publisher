@@ -5,8 +5,8 @@
 -- ==== source classified
 -- sourceID: classified@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2
--- compiler key: 7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2 (the sourceEntityId)
+-- sourceEntityId: bcb794707efd7500ece1ba9df52e6a8500e122f2ff0039ef55c17135ce6bf340
+-- compiler key: 7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2
 -- build SQL:
 SELECT 
    base."customer_id" as "customer_id",

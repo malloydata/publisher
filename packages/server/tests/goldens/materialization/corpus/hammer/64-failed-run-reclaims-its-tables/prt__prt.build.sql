@@ -5,8 +5,8 @@
 -- ==== source a
 -- sourceID: a@<hammer>/prt/prt.malloy
 -- connection: orders_pg
--- sourceEntityId: ef59ef604cf0537e4feb3033b52a659cc58b225653ea5d6099bcba3c226073a9
--- compiler key: ef59ef604cf0537e4feb3033b52a659cc58b225653ea5d6099bcba3c226073a9 (the sourceEntityId)
+-- sourceEntityId: 6b4f1cfd46ba9f7f34ae344f08462e62b690dde687ee9bb30aa518baeda05a98
+-- compiler key: ef59ef604cf0537e4feb3033b52a659cc58b225653ea5d6099bcba3c226073a9
 -- build SQL:
 SELECT 
    base."k" as "k",
@@ -19,8 +19,8 @@ ORDER BY 2 desc NULLS LAST
 -- sourceID: b@<hammer>/prt/prt.malloy
 -- connection: orders_pg
 -- reads: a@<hammer>/prt/prt.malloy
--- sourceEntityId: ba0a6a4fc6cc47b06d9a4c4f8e5b1f1c1012b5c693a95b860fdf8cb33b2c0c70
--- compiler key: ba0a6a4fc6cc47b06d9a4c4f8e5b1f1c1012b5c693a95b860fdf8cb33b2c0c70 (the sourceEntityId)
+-- sourceEntityId: 6cd70772c055f864cd15924e9262fb850815b47cac7261d83027a70a79e5702a
+-- compiler key: ba0a6a4fc6cc47b06d9a4c4f8e5b1f1c1012b5c693a95b860fdf8cb33b2c0c70
 -- build SQL:
 WITH __stage0 AS (
   SELECT 

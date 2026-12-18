@@ -5,8 +5,8 @@
 -- ==== source order_rows
 -- sourceID: order_rows@<hammer>/xt/xt.malloy
 -- connection: orders_pg
--- sourceEntityId: a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba
--- compiler key: a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba (the sourceEntityId)
+-- sourceEntityId: 049d61064f0ea8c2d049e412570dcd16ed012741027ad5a1b609f3e961b5c465
+-- compiler key: a5362d1c70d80dd3e761f0cd761d1175187b5f2645fc76c5963d2b4202d554ba
 -- build SQL:
 SELECT 
    base."order_id" as "order_id",
